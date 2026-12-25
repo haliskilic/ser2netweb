@@ -39,8 +39,13 @@ dosyaları, süreli kayıtlar ve CAN kayıtlarıyla yan yana çalışır.
   hattın en yenisi kalır (canlı olarak silinmiş bir hattınki de, silme kaydedilene kadar);
   all.log ilk silmeyi, sonra en fazla dakikada bir satırı yazar. Başka bir programın
   doldurduğu disk de aynı şekilde ele alınır: geçmiş ortak tabana yazmak yerine kendi en eski
-  segmentlerini siler ve bir hat ancak geçmişten silinecek bir şey kalmadığında duraklar (bir
-  boşluk kaydı ne kadarının eksik olduğunu söyler).
+  segmentlerini siler ve bir hat ancak geçmişten silinecek bir şey kalmadığında ya da silmek
+  yer açmadığında duraklar (bir boşluk kaydı ne kadarının eksik olduğunu söyler). Bazı dosya
+  sistemleri (btrfs, ZFS) silinen bir dosyanın yerini ancak saniyeler sonra gösterir: bu yer o
+  arada boş sayılır, böylece gerekenden fazlası silinmez. Bir dakika sonra hâlâ görünmüyorsa
+  (dosya sistemi anlık görüntüleri dosyaları tutuyordur) başka segment silinmez, all.log bunu
+  yazar ve hatlar diskte daha çok boş yer olunca devam eder; her saat bir segment daha
+  denenir.
 - **Özet zinciri:** her segment kendinden öncekinin üzerine bir SHA-256 zincir değeri taşır
   ve her saat her hattın zincir başı satırları da kendi aralarında bir özet zinciri olan
   `data/history/anchors.log` dosyasına, en yeni satırının özeti denetim kaydına yazılır
@@ -69,7 +74,10 @@ sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** se
   kapsıyorsa (yoğun bir CAN hattı) bir ipucu ne kadarını kapsadığını söyler; adminler için
   boyut formuyla birlikte.
 - **Oturumlar:** numara, tür, kim (hesap ya da token), adres, açılış, kapanış, süre, gelen ve
-  giden bayt (çerçeve), kapanma nedeni. Tıklamak o oturumun olaylarını gösterir. Oturumlarda ve
+  giden bayt (çerçeve), kapanma nedeni. Tıklamak o oturumun olaylarını gösterir. Liste
+  okunabilenlerden hazırlanır: bir segment açılamadığı sürece, onun içinde başlayıp biten bir
+  oturum listede yer almaz, yalnızca onun içinde biten bir oturum ise açık görünebilir
+  (olaylarda orada bir boşluk görünür, listenin indirilmesi de yarıda kesilir). Oturumlarda ve
   olaylarda bir kullanıcının adının yanında nasıl davrandığı yazar: *[yerel hesap]*, *[LDAP]*,
   *[Tek oturum açma (OIDC)]*, *[oturum açmadan]*, *[API token]* ya da *[küme düğümü, hub
   üzerinden]* (başka bir düğümün ilettiği bir çağrı): adı yalnızca bir başkasınınkine benzeyen
@@ -105,17 +113,17 @@ sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** se
 | Biçim | Ne için |
 |---|---|
 | Metin (`.log`) | ms, UTC farkı, oturum ve adresiyle iz biçimi: `2026-12-12 19:52:07.123+03:00 #3 10.0.0.5:51234 net>ser [8] 01 03 ...`; oturumlar, hat olayları ve boşluklar kendi satırlarında, Modbus ` \| ` ardından çözülmüş |
-| CSV | olay başına bir satır: UTC zaman, epoch ns, kayıt, tür, oturum, oturumun türü, kullanıcısı ve adresi, yön, uzunluk, CAN kimliği (candump'ın yazdığı gibi: `123`, `18FF50E5x`) ve bayrakları (FD, BRS, ESI, RTR, ERR), hex, metin, ayrıntılar. BOM'lu UTF-8: bir hesap tablosu onu UTF-8 olarak okur. `=`, `+`, `-`, `@` (tam genişlikli biçimleri de), sekme ya da CR ile, boşluklardan ya da sıfır genişlikli karakterlerden sonra da, başlayan bir metin hücresinin önüne `'` konur; böylece hiçbir hesap tablosu bir cihazın ya da istemcinin baytlarını formül olarak çalıştırmaz; hex sütunu baytları tam olarak tutar |
+| CSV | olay başına bir satır: UTC zaman, epoch ns, kayıt, tür, oturum, oturumun türü, kullanıcısı ve adresi, yön, uzunluk, CAN kimliği (candump'ın yazdığı gibi: `123`, `18FF50E5x`) ve bayrakları (FD, BRS, ESI, RTR, ERR), hex, metin, ayrıntılar. BOM'lu UTF-8: bir hesap tablosu onu UTF-8 olarak okur. `=`, `+`, `-`, `@` (tam genişlikli biçimleri de), sekme ya da CR ile, boşluklardan ya da sıfır genişlikli karakterlerden sonra da, başlayan bir metin hücresinin önüne, hücre içinde de `;` ardından (Türkçe ya da Almanca bölge ayarlı bir hesap tablosu satırı orada böler) `'` konur; böylece hiçbir hesap tablosu bir cihazın ya da istemcinin baytlarını formül olarak çalıştırmaz; hex sütunu baytları tam olarak tutar |
 | JSON Lines | her alan, satır başına bir nesne (betikler, bir SIEM); satır ayırıcıları, bidi ve diğer denetim karakterleri metin biçimindeki gibi `\uXXXX` olarak yazılır, her kayıt tek satırdır |
-| pcapng | Wireshark: hat için bir arayüz, her veri kaydı için yönü ve ns zaman damgasıyla bir paket, oturum ve hattın olayları paket yorumlarında; bir CAN hattı SocketCAN çerçeveleri, bir eşlemenin baytları ham yük (`LINKTYPE_USER0`) olarak |
+| pcapng | Wireshark: hat için bir arayüz, her veri kaydı için yönü ve ns zaman damgasıyla bir paket, oturum ve hattın olayları paket yorumlarında (son paketten sonrakiler sonda verisiz bir pakette); bir CAN hattı SocketCAN çerçeveleri, bir eşlemenin baytları ham yük (`LINKTYPE_USER0`) olarak |
 | candump, ASC, TRC, BLF | can-utils, Vector ve PEAK araçları için bir CAN hattının çerçeveleri (biçimin yorum satırı varsa oturumlar ve olaylar yorum olarak; BLF python-can ister). Bir BLF dosyası ilk baytı gitmeden önce veri diskinde bütün olarak yapılır: en çok 500 000 kayıt (daha fazlası için candump ya da ASC alın) ve disk neredeyse doluyken yapılmaz |
 | Ham arşiv (`.zip`) | segmentler ve `manifest.json` saklandığı gibi: `ser2netweb history verify <zip>` çevrimdışı denetler, `ser2netweb history export <zip>` dönüştürür |
-| Oturumlar (CSV, JSON) | yalnızca oturum listesi, trafik olmadan; oturumların bittiği sırayla (hâlâ açık olanlar sonda) |
+| Oturumlar (CSV, JSON) | yalnızca oturum listesi, trafik olmadan (süzgeçlerden zaman aralığı ve oturum uygulanır); oturumların bittiği sırayla (hâlâ açık olanlar sonda) |
 
 Her indirme denetim kaydına yazılır (`history_export`, `api_history_export`: kim, hat, biçim,
-aralık, süzgeçler). Sonuna kadar okunamayan bir indirme (hasarlı bir blok, sınırın bu arada
-sildiği bir segment) yarıda kesilir: tarayıcı ya da istemci eksik bir indirme bildirir, asla
-tam bir indirme değil; all.log `broken off` yazar; `ser2netweb history export` 2 ile çıkar ve
+aralık, süzgeçler). Sonuna kadar okunamayan bir indirme (hasarlı bir blok, açılamayan ya da
+sınırın bu arada sildiği bir segment) yarıda kesilir: tarayıcı ya da istemci eksik bir indirme
+bildirir, asla tam bir indirme değil; all.log `broken off` yazar; `ser2netweb history export` 2 ile çıkar ve
 başladığı dosyayı siler.
 
 Geçmişi okumak köprüleri hiç bekletmez: sayfalar, zincir denetimleri ve indirmeler kendi
@@ -211,12 +219,14 @@ ser2netweb history export plc.zip --format pcapng -o plc.pcapng
 
 `ser2netweb history verify <klasör | data/history | zip> [--anchor METİN] [--json]` bir hattı,
 her hattı ya da bir arşivi denetler (`--anchor` ile denetim kaydındaki bir zincir başına göre;
-`--json` sonucu JSON olarak yazar; çıkış durumu 0 sağlam, 1 bozuk, 2 okunamıyor);
+`--json` sonucu JSON olarak yazar; çıkış durumu 0 sağlam, 1 bozuk, 2 okunamıyor ya da trafik geçmişi değil);
 `ser2netweb history export <klasör | zip> --format BİÇİM [--from --to --session --dir --type
 --text --hex --can-id --can-mask --modbus --content hex|text|both --encoding KODLAMA --utc
 --gzip -o DOSYA]` her indirme biçimini yazar (`--content` ve `--encoding`: metin biçiminde
 baytlar onaltılık, metin ya da ikisi birden, ve metnin kodlaması, bir eşlemenin konsolundaki
-gibi).
+gibi). `-o` ile verilen dosya, yenisi tamamlanınca değiştirilir; dışa aktarma başarısız olursa
+olduğu gibi kalır (yeni dosya aynı klasörde oluşturulur, klasör yazılabilir olmalıdır).
+Okunan geçmişin kendisi çıktı olamaz.
 
 ## Diğer düğümler ve Tüm geçmiş
 

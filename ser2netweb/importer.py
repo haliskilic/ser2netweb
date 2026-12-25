@@ -36,17 +36,20 @@ import dataclasses
 import ipaddress
 import json
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional, TypeVar, Union
 
+from . import changes as changesmod
 from . import i18n
 from .bootenv import board as boardmod
 from .bootenv import section as bootsect
 from .bootenv import transfer
 from .can.config import CAN_BUSES_MAX, SERVICE_PORTS, CanBusConfig
 from .config import (
-    AppConfig, ConfigError, MappingConfig, ModbusPoint, PortPool, _new_id, check_mqtt_clashes, host_port,
-    migrate_boards, normalize_cidr,
+    REDACTED, AppConfig, ConfigError, MappingConfig, ModbusPoint, PortPool, _new_id,
+    canonical_device, check_mqtt_clashes, host_port, identity_text, migrate_boards, normalize_cidr,
+    serial_conflict,
 )
 from .i18n import _
 from .ser2net_import import Note, looks_yaml, parse_ser2net
@@ -60,6 +63,23 @@ MAX_MAPPINGS = 1000
 # parsing: how deep the parser itself goes depends on the Python version and the stack
 # (3.14 takes far deeper files), and reading a mapping recurses into its values.
 MAX_DEPTH = 64
+# The secrets an answer of the REST API masks (REDACTED): (section, setting). A file made of
+# such an answer has the mask in their place, which is never stored (_unmask).
+MAPPING_SECRETS = (("mqtt", "password"), ("mqtt", "client_key_password"),
+                   ("network", "tls_key_password"))
+BUS_SECRETS = (("mqtt", "password"), ("mqtt", "client_key_password"))
+
+Item = TypeVar("Item", MappingConfig, CanBusConfig)
+
+
+class FileBuses(list[CanBusConfig]):
+    """The CAN buses of a file, with the settings it doesn't have of each (`absent`, as
+    ImportPlan.absent): a merge keeps their current values."""
+
+    def __init__(self, buses: Sequence[CanBusConfig] = (),
+                 absent: Sequence[list[str]] = ()) -> None:
+        super().__init__(buses)
+        self.absent = list(absent)
 
 
 @dataclass
@@ -73,7 +93,8 @@ class ImportPlan:
     log_source: str = ""
     log_warnings: list[str] = field(default_factory=list)
     # per mapping, the settings the file doesn't have (see absent_settings); a merge keeps
-    # their current values. Empty for a classic ser2net configuration.
+    # their current values. Of a classic ser2net configuration only "enabled": a connection
+    # that comes in disabled although the file doesn't turn it off (ser2net_import.Parsed.held)
     absent: list[list[str]] = field(default_factory=list)
     # the port pools a classic ser2net file's rotators become (its mappings name them);
     # an import adds those whose name no pool has yet (merged_pools)
@@ -178,8 +199,9 @@ def parse_mappings_file(raw: bytes, filename: str = "", data_dir: str = "",
             # edit's rules ask whether they exist
             moved = AppConfig(mappings=[m]).find_moved_tls_files()
             m.validate_input()
-        except (TypeError, ValueError) as e:  # ConfigError is a ValueError
-            raise ConfigError(_("Mapping #{0} ({1}): {2}").format(i, item.get('name', '?'), e)) from None
+        except (TypeError, ValueError, OverflowError) as e:  # ConfigError is a ValueError
+            raise ConfigError(_("Mapping #{0} ({1}): {2}").format(
+                i, _shown(str(item.get("name", "?"))), e)) from None
         if moved:
             warnings.append(_("Mapping #{0} ({1}): its TLS files are not where the file says; "
                               "the files of that name in this data directory's tls folder are "
@@ -188,17 +210,22 @@ def parse_mappings_file(raw: bytes, filename: str = "", data_dir: str = "",
         try:  # files of another machine: the mapping is taken, its MQTT stays off
             m.check_mqtt_tls_files()
         except ConfigError as e:
-            warnings.append(_("Mapping #{0} ({1}): {2} It runs without MQTT until that is "
-                              "fixed.").format(i, m.name, e))
+            if not _for_the_mask(e, m.mqtt.client_key_password):
+                warnings.append(_("Mapping #{0} ({1}): {2} It runs without MQTT until that is "
+                                  "fixed.").format(i, m.name, e))
         warnings.extend(_("Mapping #{0} ({1}): {2}").format(i, m.name, w)
                         for w in m.input_warnings() + m.ignored_settings())
         if item.get("id") and item["id"] != m.id:
             warnings.append(_("Mapping #{0} ({1}): {2} is not a valid mapping id (1-64 letters, "
                               "digits or _), so it gets a new one.").format(
                 i, m.name, repr(item["id"])[:80]))
+        if masked := _masked(m, MAPPING_SECRETS):
+            warnings.append(_("Mapping #{0} ({1}): {2}").format(i, m.name, masked))
         absent.append(absent_settings(item))
-        if absent[-1]:
-            names = list(dict.fromkeys(re.sub(r"\[\d+\]", "[]", p) for p in absent[-1]))
+        # (the content rules: said in the row of a mapping that has some, _steps)
+        names = list(dict.fromkeys(re.sub(r"\[\d+\]", "[]", p) for p in absent[-1]
+                                   if p != CONTENT_RULES))
+        if names:
             warnings.append(_("Mapping #{0} ({1}): the file has no {2} (an export of an older "
                               "version?). Merged into a mapping of the same name, they keep "
                               "their current values; otherwise they take the defaults.").format(
@@ -214,6 +241,9 @@ def parse_mappings_file(raw: bytes, filename: str = "", data_dir: str = "",
     elif whole_config:
         warnings.append(_("Only the mappings are imported from a config.json; users, "
                           "passwords and settings stay as they are."))
+    # (a name of no setting can hold an unpaired surrogate: a warning must reach the page, a
+    # JSON answer and the log)
+    warnings = [w.encode("utf-8", "backslashreplace").decode("utf-8") for w in warnings]
     return ImportPlan(source=source, mappings=mappings, warnings=warnings, absent=absent,
                       can_buses=buses, bootloader=boot)
 
@@ -283,19 +313,28 @@ def _can_buses(doc: dict, warnings: list[str]) -> Optional[list[CanBusConfig]]:
     if len(raw) > CAN_BUSES_MAX:
         raise ConfigError(_("The file has {0} CAN buses; at most {1} can be set up.").format(
             len(raw), CAN_BUSES_MAX))
-    buses = []
+    buses = FileBuses()
     for i, item in enumerate(raw, 1):
         if not isinstance(item, dict):
             raise ConfigError(_("CAN bus #{0} is not an object.").format(i))
         try:
             bus = CanBusConfig.from_dict(item)
             bus.validate_input()
-        except (TypeError, ValueError) as e:  # ConfigError is a ValueError
+        except (TypeError, ValueError, OverflowError) as e:  # ConfigError is a ValueError
             raise ConfigError(_("CAN bus #{0} ({1}): {2}").format(
                 i, _shown(str(item.get("name", "?"))), e)) from None
         warnings.extend(_("CAN bus #{0} ({1}): {2}").format(i, bus.label(), w)
                         for w in bus.input_warnings())
+        if masked := _masked(bus, BUS_SECRETS):
+            warnings.append(_("CAN bus #{0} ({1}): {2}").format(i, bus.label(), masked))
+        absent = absent_settings(item, _FULL_BUS)
+        if absent:
+            warnings.append(_("CAN bus #{0} ({1}): {2}").format(i, bus.label(), _(
+                "the file has no {0} (an export of an older version?). Merged into a CAN bus "
+                "that is here already, they keep their current values; otherwise they take "
+                "the defaults.").format(", ".join(absent[:8]) + (" …" if len(absent) > 8 else ""))))
         buses.append(bus)
+        buses.absent.append(absent)
     return buses
 
 
@@ -314,14 +353,28 @@ def without_can_buses(plan: ImportPlan) -> None:
                                        "import CAN buses."))
 
 
+def _masked(item: Union[MappingConfig, CanBusConfig],
+            secrets: tuple[tuple[str, str], ...]) -> str:
+    """The warning about the secrets a file has only the mask of ("" when none)."""
+    names = [f"{section}.{key}" for section, key in secrets
+             if getattr(getattr(item, section), key) == REDACTED]
+    return _("the file has only {0} for {1}, the mask of a password it doesn't show. What is "
+             "here already keeps its own; what the import adds has none, so set it "
+             "afterwards.").format(REDACTED, ", ".join(names)) if names else ""
+
+
+CONTENT_RULES = "options.content_rules"
 _FULL_MAPPING = MappingConfig().to_dict()
+_FULL_MAPPING["options"]["content_rules"] = []   # (to_dict leaves an empty list out)
+_FULL_BUS = CanBusConfig().to_dict()
 _FULL_POINT = dataclasses.asdict(ModbusPoint())
 _POINT = re.compile(r"modbus_poll\.points\[(\d+)\]")
 
 
 def absent_settings(item: dict, full: dict = _FULL_MAPPING, path: str = "") -> list[str]:
     """The settings (paths like "options.trace_max_mb", "modbus_poll.points[2].writable")
-    a mapping of an import file doesn't have, e.g. because an older version wrote it."""
+    a mapping (with `full`, a CAN bus) of an import file doesn't have, e.g. because an older
+    version wrote it."""
     out = []
     for key, default in full.items():
         if key == "id":
@@ -337,14 +390,12 @@ def absent_settings(item: dict, full: dict = _FULL_MAPPING, path: str = "") -> l
     return out
 
 
-def _keep_absent(m: MappingConfig, target: MappingConfig, absent: list[str]) -> MappingConfig:
-    """*m* (merged into *target*) with target's values for the settings the file didn't
-    have; a Modbus point's by its name ("writable" only while it is a coil or holding
+def _with_kept(file: dict[str, Any], old: dict[str, Any], absent: list[str]) -> dict[str, Any]:
+    """`file` (a mapping's or CAN bus's to_dict()) with `old`'s values for the settings
+    `absent`; a Modbus point's by its name ("writable" only while it is a coil or holding
     register)."""
-    if not absent:
-        return m
-    d, old = m.to_dict(), target.to_dict()
-    old_points = {p["name"]: p for p in old["modbus_poll"]["points"]}
+    d = copy.deepcopy(file)
+    old_points = {p["name"]: p for p in old.get("modbus_poll", {}).get("points", ())}
     for path in absent:
         head, _dot, key = path.rpartition(".")
         if pm := _POINT.fullmatch(head):
@@ -356,14 +407,45 @@ def _keep_absent(m: MappingConfig, target: MappingConfig, absent: list[str]) -> 
         src, dst = old, d
         for part in head.split(".") if head else ():
             src, dst = src[part], dst[part]
-        dst[key] = copy.deepcopy(src[key])
-    return MappingConfig.from_dict(d)
+        if key in src:   # (content_rules: only when there are any)
+            dst[key] = copy.deepcopy(src[key])
+    return d
+
+
+def _refusal(item: Union[MappingConfig, CanBusConfig]) -> str:
+    """Why an edit would refuse `item` as it is (validate_input), "" when it wouldn't."""
+    try:
+        item.validate_input()
+    except (TypeError, ValueError, OverflowError) as e:
+        return str(e) or type(e).__name__
+    return ""
+
+
+def _keep_absent(item: Item, target: Item, absent: list[str],
+                 read: Callable[[dict[str, Any]], Item]) -> tuple[Item, list[str]]:
+    """(`item`, merged into `target`, with target's values for the settings the file didn't
+    have, notes). Where one of these doesn't fit what the file says (dual_stack kept with a
+    single bind IP), so that every later edit would be refused, that one takes the file's
+    default instead, and a note says so."""
+    if not absent:
+        return item, []
+    file, old = item.to_dict(), target.to_dict()
+    result = read(_with_kept(file, old, absent))
+    if result.to_dict() == {**old, "id": result.id} or not (why := _refusal(result)) \
+            or _refusal(target):
+        return result, []
+    for path in absent:
+        fewer = _with_kept(file, old, [p for p in absent if p != path])
+        if fewer != _with_kept(file, old, absent) and not _refusal(tried := read(fewer)):
+            return tried, [_("{0} takes its default: the value it has here does not fit the "
+                             "file’s settings ({1})").format(path, why)]
+    return result, []
 
 
 def _classic_ser2net(text: str, filename: str) -> ImportPlan:
     """A configuration file of the classic C ser2net, converted (ser2netweb/ser2net_import).
     Nothing importable is an error, so a replace import cannot empty the mappings."""
-    dicts, warnings, pools = parse_ser2net(text, filename)
+    dicts, warnings, pools, held = parse_ser2net(text, filename)
     if not dicts:
         raise ConfigError(" ".join(warnings) or _("The file has no ser2net connections to import."))
     source = _("ser2net.yaml (ser2net 4.x)") if looks_yaml(text) else _("ser2net.conf (ser2net 3.x)")
@@ -375,6 +457,7 @@ def _classic_ser2net(text: str, filename: str) -> ImportPlan:
             note.mapping = i - 1   # (shown in its row of the preview)
             warnings.append(note)
     return ImportPlan(source=source, mappings=mappings, warnings=warnings, classic=True,
+                      absent=[["enabled"] if h else [] for h in held],
                       pools=[PortPool(**p) for p in pools])
 
 
@@ -393,14 +476,54 @@ def _tls_warning(i: int, m: MappingConfig) -> list[str]:
     try:
         m.check_tls_files()
     except ConfigError as e:
-        return [_("Mapping #{0} ({1}): {2} It can't start until that is fixed.").format(
-            i, m.name, e)]
+        if not _for_the_mask(e, m.network.tls_key_password):
+            return [_("Mapping #{0} ({1}): {2} It can't start until that is fixed.").format(
+                i, m.name, e)]
     return []
 
 
-def _match(existing: list[MappingConfig], m: MappingConfig):
-    return (next((e for e in existing if e.id == m.id), None)
-            or next((e for e in existing if e.name == m.name), None))
+def _for_the_mask(e: ConfigError, password: str) -> bool:
+    """Whether check_tls_files() / check_mqtt_tls_files() refused a certificate with its key
+    while the file has only the mask of the key's password: that is no password to try, and
+    the warning about the mask says what to do (_masked). A file that is not here is
+    reported all the same."""
+    return password == REDACTED and getattr(e.__context__, "kind", "") in (
+        "unusable", "cert_unusable")
+
+
+def _targets(current: Sequence[Item], incoming: Sequence[Item]) -> list[Optional[Item]]:
+    """What each incoming mapping (CAN bus) updates in a merge: the current one with its id,
+    else the first with its name that no other one of the file updates; None: it is added.
+    The ids are matched first, so the file's order doesn't matter, and two of one name in
+    the file never update the same one."""
+    by_id = {e.id: e for e in reversed(current)}
+    taken: set[int] = set()
+    out: list[Optional[Item]] = []
+    for m in incoming:
+        found = by_id.get(m.id)
+        if found is not None and id(found) in taken:
+            found = None
+        if found is not None:
+            taken.add(id(found))
+        out.append(found)
+    by_name: dict[str, list[Item]] = {}
+    for e in reversed(current):
+        if id(e) not in taken:
+            by_name.setdefault(e.name, []).append(e)
+    for i, m in enumerate(incoming):
+        if out[i] is None and (left := by_name.get(m.name)):
+            out[i] = left.pop()
+    return out
+
+
+def _unmask(item: Union[MappingConfig, CanBusConfig],
+            stored: Union[MappingConfig, CanBusConfig, None],
+            secrets: tuple[tuple[str, str], ...]) -> None:
+    """Put `stored`'s value (none: "") where `item` has only the mask of a secret."""
+    for section, key in secrets:
+        if getattr(getattr(item, section), key) == REDACTED:
+            setattr(getattr(item, section), key,
+                    getattr(getattr(stored, section), key) if stored is not None else "")
 
 
 def _bind_reach(ip: str) -> int:
@@ -410,6 +533,11 @@ def _bind_reach(ip: str) -> int:
     except ValueError:
         return 1
     return 0 if a.is_loopback else 2 if a.is_unspecified else 1
+
+
+def _listens(m: MappingConfig) -> bool:
+    """It takes clients from the network: no serial bridge, no connect-out."""
+    return m.kind == "net" and m.network.listens
 
 
 def _reach(net) -> int:
@@ -433,13 +561,17 @@ def _within(inner: list[str], outer: list[str]) -> bool:
                for n in nets_in)
 
 
-def _overlay(old: MappingConfig, new: MappingConfig) -> MappingConfig:
+def _overlay(old: MappingConfig, new: MappingConfig, held: bool = False) -> MappingConfig:
     """`new`, from a classic ser2net file, merged into `old`, the mapping it updates. The
     file says only part of what a mapping has here (what ser2net_import writes), so only
     that is taken from it, and never so that the mapping gets more open: a disabled
     mapping stays disabled, the bind IP (with the families it takes, dual_stack), the
     allowed clients and read-only are not widened, TLS is not turned off and a TLS client
-    CA is not dropped, a Modbus gateway stays one. What the file leaves at ser2netweb's
+    CA is not dropped, a Modbus gateway stays one, and a mapping that was made a connect-out
+    or a serial bridge here never listens again. `held`: `new` is disabled although the file
+    doesn't turn it off (its TLS files are missing, another connection has its device): that
+    doesn't disable `old`. A USB identity goes when the file names another device: it is the
+    former one's and would win over the port. What the file leaves at ser2netweb's
     default (no banner, no timeout, ...) keeps the mapping's own value, the port locking
     (flock / uucplock) too; the serial framing is always the file's (ser2netweb ran with it,
     9600N81 by default)."""
@@ -450,14 +582,35 @@ def _overlay(old: MappingConfig, new: MappingConfig) -> MappingConfig:
         for a in attrs:
             if getattr(src, a) != getattr(default, a):
                 setattr(dst, a, getattr(src, a))
-    r.name, r.kind = new.name, new.kind
-    r.enabled = old.enabled and new.enabled
+    r.name = new.name
+    r.enabled = old.enabled and (new.enabled or held)
     s, ns = r.serial, new.serial
+    if canonical_device(s.port) != canonical_device(ns.port):
+        s.match = plain.serial.match
     s.port, s.baudrate, s.bytesize, s.parity, s.stopbits, s.flowcontrol = (
         ns.port, ns.baudrate, ns.bytesize, ns.parity, ns.stopbits, ns.flowcontrol)
     given(s, ns, plain.serial, "rts_on_open", "dtr_on_open", "exclusive")
     given(s.advanced, ns.advanced, plain.serial.advanced, "hangup_when_done", "nobreak",
           "tiocexcl", "respect_uucp_locks")
+    if _listens(old):
+        _overlay_listener(old, r, new)
+    else:   # (its direction was set here: the file's listener is not taken)
+        r.network.read_only = r.network.read_only or new.network.read_only
+    o, no = r.options, new.options
+    given(o, no, plain.options, "idle_timeout_s", "banner", "openstr", "closestr", "closeon",
+          "rfc2217_signature")
+    if no.pack_gap_ms:  # chardelay, as the file sets it
+        o.pack_gap_ms, o.pack_delimiter, o.pack_max_bytes = (
+            no.pack_gap_ms, no.pack_delimiter, no.pack_max_bytes)
+    if no.trace_both:
+        o.trace_both, o.trace_hexdump, o.trace_timestamp = (
+            no.trace_both, no.trace_hexdump, no.trace_timestamp)
+    return r
+
+
+def _overlay_listener(old: MappingConfig, r: MappingConfig, new: MappingConfig) -> None:
+    """The listener's part of _overlay: `new`'s network settings into `r`'s."""
+    plain = MappingConfig().network
     n, nn = r.network, new.network
     n.mode, n.port = nn.mode, nn.port
     if old.network.protocol != "modbus" or nn.mode != "server":  # (a gateway is a TCP server)
@@ -471,31 +624,95 @@ def _overlay(old: MappingConfig, new: MappingConfig) -> MappingConfig:
         n.tls, n.tls_cert, n.tls_key = True, nn.tls_cert, nn.tls_key
         if nn.tls_client_ca:   # (clientauth with its CA file here; a CA the mapping has stays)
             n.tls_client_ca = nn.tls_client_ca
-    given(n, nn, plain.network, "kick_old_user", "max_connections", "pool")
+    for a in ("kick_old_user", "max_connections", "pool"):   # (the values the file sets)
+        if getattr(nn, a) != getattr(plain, a):
+            setattr(n, a, getattr(nn, a))
     if nn.udp_targets:  # a UDP connection's fixed remote addresses
         n.udp_targets, n.udp_broadcast = list(nn.udp_targets), n.udp_broadcast or nn.udp_broadcast
     if n.protocol == "rfc2217":
         n.max_connections = 1  # (RFC 2217 takes a single client here: the file's is 1 too)
-    o, no = r.options, new.options
-    given(o, no, plain.options, "idle_timeout_s", "banner", "openstr", "closestr", "closeon")
-    if no.pack_gap_ms:  # chardelay, as the file sets it
-        o.pack_gap_ms, o.pack_delimiter, o.pack_max_bytes = (
-            no.pack_gap_ms, no.pack_delimiter, no.pack_max_bytes)
-    if no.trace_both:
-        o.trace_both, o.trace_hexdump, o.trace_timestamp = (
-            no.trace_both, no.trace_hexdump, no.trace_timestamp)
-    return r
+
+
+@dataclass
+class _Step:
+    """What an import does with one mapping of the file: `target`, the mapping it updates
+    (None: it is added), `result`, how it will be (a copy), and notes about it."""
+    target: Optional[MappingConfig]
+    result: MappingConfig
+    notes: list[str] = field(default_factory=list)
 
 
 def _merged(target: MappingConfig, m: MappingConfig, classic: bool,
-            absent: Optional[list[str]] = None) -> MappingConfig:
-    """What `m` makes of the mapping `target` it updates (a copy; `m.id` is not used): a
-    classic ser2net file's mapping keeps what such a file can't say (_overlay), any other
-    target's values for the settings its file didn't have (`absent`, _keep_absent)."""
-    if classic:
-        return _overlay(target, m)
-    return MappingConfig.from_dict({**_keep_absent(m, target, absent or []).to_dict(),
-                                    "id": target.id})
+            absent: list[str]) -> tuple[MappingConfig, list[str]]:
+    """What `m` makes of the mapping `target` it updates (a copy), and notes: a classic
+    ser2net file's mapping keeps what such a file can't say (_overlay), any other target's
+    values for the settings its file didn't have (`absent`, _keep_absent)."""
+    if not classic:
+        result, notes = _keep_absent(m, target, absent, MappingConfig.from_dict)
+        result.id = target.id
+        if CONTENT_RULES in absent and (n := len(target.options.content_rules)):
+            notes.append(_("the file has no content alerts: the mapping keeps its own ({0})")
+                         .format(n))
+        return result, notes
+    result, notes = _overlay(target, m, "enabled" in absent), []
+    if target.kind == "serialbridge":
+        notes.append(_("this mapping is a serial-to-serial bridge here and stays one: the "
+                       "file’s listener is not taken over"))
+    elif not _listens(target):
+        notes.append(_("this mapping connects out here and goes on doing so: the file’s "
+                       "listener is not taken over"))
+    if target.serial.match and not result.serial.match:
+        notes.append(_("the file names another serial port, so the mapping is no longer bound "
+                       "to the USB device {0}").format(identity_text(target.serial.match)))
+    return result, notes
+
+
+def _steps(current: list[MappingConfig], incoming: list[MappingConfig], mode: str,
+           classic: bool, absent: Optional[list[list[str]]]) -> list[_Step]:
+    """What an import does with each of its mappings, for the preview (plan_rows) and the
+    import itself (apply_import) alike. The inputs are not modified."""
+    steps: list[_Step] = []
+    stored = {m.id: m for m in current}
+    targets = _targets(current, incoming) if mode == "merge" else [None] * len(incoming)
+    for i, (m, target) in enumerate(zip(incoming, targets, strict=True)):
+        m = MappingConfig.from_dict(m.to_dict())
+        # (a replace: the one of this id it replaces, once)
+        before = target if mode == "merge" else stored.pop(m.id, None)
+        _unmask(m, before, MAPPING_SECRETS)
+        notes: list[str] = []
+        if target is not None:
+            m, notes = _merged(target, m, classic,
+                               absent[i] if absent and i < len(absent) else [])
+        # (a timed capture's end: no setting a file brings)
+        m.options.trace_until = before.options.trace_until if before is not None else 0.0
+        steps.append(_Step(target, m, notes))
+    if classic and mode == "merge" and absent:
+        _one_per_device(current, steps, absent)
+        for step, kept in zip(steps, absent, strict=False):
+            # (next to the file's note, which says why it "is imported disabled")
+            if step.target is not None and step.result.enabled and "enabled" in kept:
+                step.notes.append(_("this mapping is enabled here and stays enabled: the file "
+                                    "does not turn it off"))
+    return steps
+
+
+def _one_per_device(current: list[MappingConfig], steps: list[_Step],
+                    absent: list[list[str]]) -> None:
+    """A classic file's connection held disabled because another one has its device leaves
+    the mapping here as it is: when that one is enabled, a mapping the import would add for
+    the device comes in disabled instead; next to any other enabled one it is disabled."""
+    touched = {id(s.target) for s in steps if s.target is not None}
+    after = [m for m in current if id(m) not in touched] + [s.result for s in steps]
+    for i, step in enumerate(steps):
+        if step.target is None or not step.result.enabled or "enabled" not in absent[i]:
+            continue
+        for other in steps:
+            if other.target is None and serial_conflict(other.result, [step.result]):
+                other.result.enabled = False
+                other.notes.append(_("disabled: {0} is used by '{1}' here").format(
+                    other.result.serial.port, step.result.name))
+        if serial_conflict(step.result, after):
+            step.result.enabled = False
 
 
 def apply_import(current: list[MappingConfig], incoming: list[MappingConfig],
@@ -512,85 +729,73 @@ def apply_import(current: list[MappingConfig], incoming: list[MappingConfig],
     update's is the existing one's; a bootloader follows it: bootenv/transfer.py)."""
     if mode not in MODES:
         raise ConfigError(_("Import mode must be one of {0}.").format(", ".join(MODES)))
-    ids: list[str] = []
-    capturing = {m.id: m.options.trace_until for m in current}
-    if mode == "replace":
-        seen: set[str] = set()
-        out = []
-        for m in incoming:
-            m = MappingConfig.from_dict(m.to_dict())
-            if m.id in seen:
-                m.id = _new_id()
-            seen.add(m.id)
-            m.options.trace_until = capturing.get(m.id, 0.0)
-            out.append(m)
-            ids.append(m.id)
-        if resolved is not None:
-            resolved[:] = ids
-        return out, list(out)
-    result = [MappingConfig.from_dict(m.to_dict()) for m in current]
+    steps = _steps(current, incoming, mode, classic, absent)
+    result = [] if mode == "replace" else [MappingConfig.from_dict(m.to_dict()) for m in current]
+    place = {id(m): i for i, m in enumerate(current)}
+    used = {m.id for m in result}
     touched = []
-    for i, m in enumerate(incoming):
-        m = MappingConfig.from_dict(m.to_dict())
-        m.options.trace_until = 0.0
-        target = _match(result, m)
-        if target is not None:
-            m = _merged(target, m, classic, absent[i] if absent and i < len(absent) else [])
-            m.options.trace_until = target.options.trace_until
-            ids.append(m.id)
-            if m.to_dict() == target.to_dict():
-                continue  # identical: nothing to restart
-            result[result.index(target)] = m
-        else:
-            if any(e.id == m.id for e in result):
+    for step in steps:
+        m, target = step.result, step.target
+        if target is None:
+            if m.id in used:
                 m.id = _new_id()
+            used.add(m.id)
             result.append(m)
-            ids.append(m.id)
+        elif m.to_dict() == target.to_dict():
+            continue  # identical: nothing to restart
+        else:
+            result[place[id(target)]] = m
         touched.append(m)
     if resolved is not None:
-        resolved[:] = ids
+        resolved[:] = [step.result.id for step in steps]
     return result, touched
 
 
-def _match_bus(existing: list[CanBusConfig], bus: CanBusConfig) -> Optional[CanBusConfig]:
-    return (next((e for e in existing if e.id == bus.id), None)
-            or next((e for e in existing if e.name == bus.name), None))
+def _bus_steps(current: list[CanBusConfig], incoming: list[CanBusConfig], mode: str,
+               ) -> list[tuple[Optional[CanBusConfig], CanBusConfig, list[str]]]:
+    """What an import does with each of its CAN buses: (the bus it updates, None: it is
+    added; how it will be, a copy; notes), for the preview and the import itself."""
+    absent = getattr(incoming, "absent", [])
+    stored = {b.id: b for b in current}
+    targets = _targets(current, incoming) if mode == "merge" else [None] * len(incoming)
+    out = []
+    for i, (bus, target) in enumerate(zip(incoming, targets, strict=True)):
+        bus = copy.deepcopy(bus)
+        _unmask(bus, target if mode == "merge" else stored.pop(bus.id, None), BUS_SECRETS)
+        notes: list[str] = []
+        if target is not None:
+            bus, notes = _keep_absent(bus, target, absent[i] if i < len(absent) else [],
+                                      CanBusConfig.from_dict)
+            bus.id = target.id
+        out.append((target, bus, notes))
+    return out
 
 
 def apply_can_import(current: list[CanBusConfig], incoming: Optional[list[CanBusConfig]],
                      mode: str) -> tuple[list[CanBusConfig], list[CanBusConfig]]:
     """(the CAN buses after an import, the ones it added or changed). Pure: the inputs are
     not modified. `incoming` None (the file has no can_buses): the buses as they are. A
-    merge replaces the bus with the same id, else the same name (it keeps its id), and adds
-    the others; a replace makes `incoming` all there are."""
+    merge replaces the bus with the same id, else the same name (it keeps its id, and its
+    values for the settings the file didn't have: FileBuses.absent), and adds the others; a replace makes `incoming` all there are."""
     if mode not in MODES:
         raise ConfigError(_("Import mode must be one of {0}.").format(", ".join(MODES)))
     if incoming is None:
         return list(current), []
-    if mode == "replace":
-        before = {b.id: b.to_dict() for b in current}
-        out: list[CanBusConfig] = []
-        for bus in incoming:
-            bus = copy.deepcopy(bus)
-            if any(b.id == bus.id for b in out):
-                bus.id = _new_id()
-            out.append(bus)
-        return out, [b for b in out if before.get(b.id) != b.to_dict()]
-    result = [copy.deepcopy(b) for b in current]
+    before = {b.id: b.to_dict() for b in current}
+    result = [] if mode == "replace" else [copy.deepcopy(b) for b in current]
+    place = {b.id: i for i, b in enumerate(result)}
+    used = set(place)
     touched = []
-    for bus in incoming:
-        bus = copy.deepcopy(bus)
-        target = _match_bus(result, bus)
+    for target, bus, _notes in _bus_steps(current, incoming, mode):
         if target is not None:
-            bus.id = target.id
-            if bus.to_dict() == target.to_dict():
-                continue
-            result[result.index(target)] = bus
+            result[place[target.id]] = bus
         else:
-            if any(e.id == bus.id for e in result):
+            if bus.id in used:
                 bus.id = _new_id()
+            used.add(bus.id)
             result.append(bus)
-        touched.append(bus)
+        if before.get(bus.id) != bus.to_dict():
+            touched.append(bus)
     return result, touched
 
 
@@ -622,7 +827,18 @@ def _can_looser(old: CanBusConfig, new: CanBusConfig) -> set[str]:
     if any(getattr(new.services, n).enabled is True and getattr(old.services, n).enabled
            is not True for n in SERVICE_PORTS):
         out.add(_("Network services"))
+    if new.lend.enabled is True and old.lend.enabled is not True:
+        out.add("lend.enabled")
     return out
+
+
+def _can_shown() -> dict[str, str]:
+    """The settings _can_fields shows: path -> its label."""
+    return {"enabled": _("State"), "adapter.backend": _("Adapter"),
+            "adapter.channel": _("Adapter"), "bus.bitrate": _("Bit rate"),
+            "bus.data_bitrate": _("Bit rate"), "bus.fd": _("Bit rate"),
+            "bus.listen_only": _("Mode"), "tx.enabled": _("Transmission"),
+            **{f"services.{n}.enabled": _("Network services") for n in SERVICE_PORTS}}
 
 
 def _can_kind(bus: CanBusConfig) -> str:
@@ -637,23 +853,25 @@ def can_rows(current: list[CanBusConfig], incoming: Optional[list[CanBusConfig]]
     if incoming is None:
         return []
     rows = []
-    for bus in incoming:
-        target = _match_bus(current, bus) if mode == "merge" else None
+    for bus, (target, result, notes) in zip(incoming, _bus_steps(current, incoming, mode),
+                                            strict=True):
         changes: list[dict] = []
         if target is None:
             action = "add"
+        elif result.to_dict() == target.to_dict():
+            action = "same"
         else:
-            result = copy.deepcopy(bus)
-            result.id = target.id
-            action = "same" if result.to_dict() == target.to_dict() else "update"
-            looser = _can_looser(target, bus)
+            action = "update"
+            looser = _can_looser(target, result)
             changes = [{"what": what, "before": b, "after": a, "kept": False,
                         "security": what in looser}
-                       for (what, b), (_l, a) in zip(_can_fields(target), _can_fields(bus),
+                       for (what, b), (_l, a) in zip(_can_fields(target), _can_fields(result),
                                                      strict=True) if b != a]
-        rows.append({"name": bus.name, "kind": _can_kind(bus), "action": action,
+            changes += _others(target, result, _can_shown(), changes, looser)
+        rows.append({"name": bus.name, "kind": _can_kind(result), "action": action,
                      "target": target.name if target is not None else "", "changes": changes,
-                     "after": None, "notes": [], "can": True})
+                     "after": None, "can": True,
+                     "notes": [{"text": n, "security": False} for n in notes]})
     if mode == "replace":
         rows += [{"name": e.name, "kind": _can_kind(e), "action": "remove", "target": "",
                   "changes": [], "after": None, "notes": [], "can": True} for e in current]
@@ -709,20 +927,19 @@ def plan_rows(current: list[MappingConfig], incoming: list[MappingConfig],
     mapping (_diff); `after` is how the mapping will be (_after); `notes` are its
     warnings (ImportPlan.split_warnings, in the order of `incoming`), those about its
     protection first. `classic` / `absent`: as for apply_import."""
-    rows = []
-    for i, m in enumerate(incoming):
-        target = _match(current, m) if mode == "merge" else None
+    rows: list[dict] = []
+    steps = _steps(current, incoming, mode, classic, absent)
+    for i, (m, step) in enumerate(zip(incoming, steps, strict=True)):
+        target, result = step.target, step.result
         changes: list[dict] = []
-        result = m
         if target is None:
             action = "add"
         else:
-            result = _merged(target, m, classic, absent[i] if absent and i < len(absent) else [])
             action = "same" if result.to_dict() == target.to_dict() else "update"
-            changes = _diff(target, m, result)
+            changes = _diff(target, m if classic else result, result)
         own = [{"text": getattr(n, "detail", "") or n, "security": getattr(n, "security", False)}
-               for n in (notes[i] if notes and i < len(notes) else [])]
-        rows.append({"name": m.name, "kind": _kind(m), "action": action,
+               for n in (notes[i] if notes and i < len(notes) else []) + step.notes]
+        rows.append({"name": m.name, "kind": _kind(result), "action": action,
                      "target": target.name if target is not None else "", "changes": changes,
                      "after": _after(result),
                      "notes": sorted(own, key=lambda n: not n["security"])})
@@ -738,7 +955,7 @@ def _after(m: MappingConfig) -> dict:
     enabled, TLS, read-only, `clients` (entries of its allow-list; None: it doesn't
     listen) and `open` (enabled and taking any client beyond the loopback)."""
     n = m.network
-    listens = m.kind == "net" and n.mode != "client"
+    listens = _listens(m)
     return {"enabled": m.enabled, "tls": listens and n.tls, "read_only": n.read_only,
             "clients": len(n.allowed_client_ips) if listens else None,
             "open": listens and m.enabled and not n.allowed_client_ips
@@ -786,6 +1003,7 @@ def _fields(m: MappingConfig) -> list[tuple[str, str]]:
     the mapping form."""
     s, n, o = m.serial, m.network, m.options
     on, off = _("on"), _("off")
+    listens = _listens(m)
     framing = s.compact() + (f" · {s.flowcontrol}" if s.flowcontrol != "none" else "")
     return [
         (_("State"), _("enabled") if m.enabled else _("disabled")),
@@ -793,12 +1011,17 @@ def _fields(m: MappingConfig) -> list[tuple[str, str]]:
         (_("Serial"), framing),
         (_("RTS on open"), s.rts_on_open),
         (_("DTR on open"), s.dtr_on_open),
-        (_("Protocol"), f"{n.mode}/{n.protocol}"),
-        (_("Bind IP"), _("All interfaces (IPv4 + IPv6)") if n.both_families else n.bind_ip),
-        (_("Listen port"), str(n.port)),
+        (_("Type"), _("Serial ↔ Serial") if m.kind == "serialbridge" else _("Serial ↔ Network")),
+        (_("Protocol"), "—" if m.kind == "serialbridge" else f"{n.mode}/{n.protocol}"),
+        (_("Bind IP"), "—" if not listens else
+         _("All interfaces (IPv4 + IPv6)") if n.both_families else n.bind_ip),
+        (_("Listen port"), str(n.port) if listens else "—"),
         ("TLS", on if n.tls else off),
+        (_("Client CA certificate file"), _shown(n.tls_client_ca)),
         (_("Allowed client IPs / CIDRs"), " ".join(n.allowed_client_ips) or _("any client")),
         (_("Read-only"), on if n.read_only else off),
+        (_("Writer client IPs / CIDRs"), " ".join(n.writer_client_ips) or _("any client")),
+        (_("MQTT writes to the device"), on if m.mqtt.tx_enabled else off),
         (_("Max connections"), str(n.max_connections)),
         (_("Kick old client"), on if n.kick_old_user else off),
         (_("Idle timeout (s)"), str(o.idle_timeout_s)),
@@ -810,28 +1033,85 @@ def _fields(m: MappingConfig) -> list[tuple[str, str]]:
     ]
 
 
+def _fields_shown() -> dict[str, str]:
+    """The settings _fields shows: path -> its label."""
+    out = {"enabled": _("State"), "kind": _("Type")}
+    for section, labels in (
+            ("serial", {"port": _("Serial port"), "rts_on_open": _("RTS on open"),
+                        "dtr_on_open": _("DTR on open"),
+                        **dict.fromkeys(("baudrate", "bytesize", "parity", "stopbits",
+                                         "flowcontrol"), _("Serial"))}),
+            ("network", {"mode": _("Protocol"), "protocol": _("Protocol"),
+                         "bind_ip": _("Bind IP"), "dual_stack": _("Bind IP"),
+                         "port": _("Listen port"), "tls": "TLS",
+                         "tls_client_ca": _("Client CA certificate file"),
+                         "allowed_client_ips": _("Allowed client IPs / CIDRs"),
+                         "read_only": _("Read-only"),
+                         "writer_client_ips": _("Writer client IPs / CIDRs"),
+                         "max_connections": _("Max connections"),
+                         "kick_old_user": _("Kick old client")}),
+            ("mqtt", {"tx_enabled": _("MQTT writes to the device")}),
+            ("options", {"idle_timeout_s": _("Idle timeout (s)"), "banner": _("Connect banner"),
+                         "openstr": "openstr", "closestr": "closestr",
+                         "closeon": _("Close-on string"), "trace_both": _("Trace file name")})):
+        out.update({f"{section}.{key}": label for key, label in labels.items()})
+    return out
+
+
+def _value(value: Any) -> str:
+    """A setting's value in the preview."""
+    if value is changesmod.MISSING or value is None or value in ("", [], {}):
+        return "—"
+    if isinstance(value, bool):
+        return _("on") if value else _("off")
+    return _shown(value if isinstance(value, str) else
+                  json.dumps(value, ensure_ascii=False, sort_keys=True))
+
+
+def _others(old: Union[MappingConfig, CanBusConfig], new: Union[MappingConfig, CanBusConfig],
+            shown: dict[str, str], listed: list[dict], looser: set[str]) -> list[dict]:
+    """The other settings an update changes, by their path (as the change history names
+    them, secrets masked): those `listed` doesn't show under the label `shown` has for them."""
+    labels = {c["what"] for c in listed if not c["kept"]}
+    return [{"what": f.path, "before": _value(f.old), "after": _value(f.new), "kept": False,
+             "security": f.path in looser}
+            for f in changesmod.fields(old.to_dict(), new.to_dict())
+            if f.path not in ("id", "name", "options.trace_until")
+            and shown.get(f.path) not in labels]
+
+
 def _looser(old: MappingConfig, new: MappingConfig) -> set[str]:
     """The fields (labels of _fields) in which `new` is more open than `old`: started,
-    TLS off, a wider bind IP or allow-list, writable."""
+    listening, TLS or its client certificates off, a wider bind IP or allow-list, writable
+    (by more clients, over MQTT)."""
     a, b = old.network, new.network
     out = set()
     if new.enabled and not old.enabled:
         out.add(_("State"))
+    if _listens(new) and not _listens(old):
+        out |= {_("Type"), _("Protocol"), _("Bind IP")}
     if a.tls and not b.tls:
         out.add("TLS")
+    if a.tls and a.tls_client_ca and not b.tls_client_ca:
+        out.add(_("Client CA certificate file"))
     if _reach(b) > _reach(a):
         out.add(_("Bind IP"))
     if not _within(b.allowed_client_ips, a.allowed_client_ips):
         out.add(_("Allowed client IPs / CIDRs"))
     if a.read_only and not b.read_only:
         out.add(_("Read-only"))
+    if not _within(b.writer_client_ips, a.writer_client_ips):
+        out.add(_("Writer client IPs / CIDRs"))
+    if new.mqtt.tx_enabled and not old.mqtt.tx_enabled:
+        out.add(_("MQTT writes to the device"))
     return out
 
 
 def _diff(old: MappingConfig, file: MappingConfig, result: MappingConfig) -> list[dict]:
     """What an update does to the mapping `old`: each field it changes ({what, before,
     after}) and, for a classic file, each one the file has otherwise that the mapping
-    keeps ({what, before, file, kept: True}). `security`: the change opens the mapping
+    keeps ({what, before, file, kept: True}); then the other settings it changes, by their
+    path (_others). `security`: the change opens the mapping
     up, or the file would have."""
     before, given, after = _fields(old), _fields(file), _fields(result)
     looser, would = _looser(old, result), _looser(old, file)
@@ -843,7 +1123,7 @@ def _diff(old: MappingConfig, file: MappingConfig, result: MappingConfig) -> lis
         elif f != a:
             out.append({"what": what, "before": b, "file": f, "kept": True,
                         "security": what in would})
-    return out
+    return out + _others(old, result, _fields_shown(), out, looser)
 
 
 def _kind(m: MappingConfig) -> str:

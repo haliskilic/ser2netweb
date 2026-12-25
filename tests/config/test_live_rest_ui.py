@@ -521,7 +521,8 @@ class FakePeers:
             return self.data
         return self.payloads[target["ip"]]
 
-    async def post_peer(self, target, path, fields, timeout=6.0, actor="", *, signed=False):
+    async def post_peer(self, target, path, fields, timeout=6.0, actor="", *, signed=False,
+                        late=False):
         self.posted.append((target["ip"], path, dict(fields), actor))
         return {"ok": True, "name": "remote-a", "change": "changed", "saved": True,
                 "failed": []}

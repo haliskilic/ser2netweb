@@ -41,9 +41,11 @@ from __future__ import annotations
 
 import array
 import bisect
+import collections.abc
 import hashlib
 import itertools
 import json
+import operator
 import os
 import re
 import secrets
@@ -51,7 +53,7 @@ import struct
 import sys
 import time
 import zlib
-from typing import Any, Callable, NamedTuple, Optional
+from typing import Any, Callable, Iterable, Iterator, NamedTuple, Optional, Union, overload
 
 from .records import FormatError, decode_block
 
@@ -110,11 +112,84 @@ class BlockRef(NamedTuple):
         return self.first_no + self.nrec - 1
 
 
+class BlockIndex(collections.abc.Sequence):
+    """The blocks of a segment as eight columns of whole numbers: 64 bytes a block, a
+    fifth of a list of BlockRefs (a slow line has a block a second: half a million in
+    100 MB). It reads as a list of BlockRefs and is never changed once made."""
+
+    __slots__ = ("cols", "ordered")
+    COST = 64   # bytes a block
+
+    def __init__(self, cols: Optional[list[Any]] = None) -> None:
+        self.cols = cols if cols is not None else [array.array("q") for _f in BlockRef._fields]
+        firsts = self.cols[6]
+        # (the record numbers go up, as a writer's do: window() may search for one)
+        self.ordered = all(map(operator.le, firsts, itertools.islice(firsts, 1, None)))
+
+    @classmethod
+    def of(cls, refs: Iterable[BlockRef]) -> "BlockIndex":
+        return cls().plus(refs)
+
+    def plus(self, refs: Iterable[BlockRef]) -> "BlockIndex":
+        """A new index: these blocks after its own."""
+        cols = [array.array("q", c) for c in self.cols]
+        for ref in refs:
+            for col, v in zip(cols, ref, strict=True):
+                col.append(v)
+        return BlockIndex(cols)
+
+    def __len__(self) -> int:
+        return len(self.cols[0])
+
+    @overload
+    def __getitem__(self, i: int) -> BlockRef: ...
+    @overload
+    def __getitem__(self, i: slice) -> list[BlockRef]: ...
+
+    def __getitem__(self, i: Union[int, slice]) -> Union[BlockRef, list[BlockRef]]:
+        if isinstance(i, slice):
+            return [BlockRef(*v) for v in zip(*(c[i] for c in self.cols), strict=True)]
+        return BlockRef(*(c[i] for c in self.cols))
+
+    def __iter__(self) -> Iterator[BlockRef]:
+        return map(BlockRef._make, zip(*self.cols, strict=True))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, collections.abc.Sequence):
+            return NotImplemented
+        return len(self) == len(other) and all(map(operator.eq, self, other))
+
+    __hash__ = None   # type: ignore[assignment]
+
+    @property
+    def min_ts(self) -> Optional[int]:
+        return min(self.cols[3], default=None)
+
+    @property
+    def max_ts(self) -> Optional[int]:
+        return max(self.cols[4], default=None)
+
+    def window(self, lo: int, hi: int) -> range:
+        """The places of the blocks that may hold records numbered within lo..hi."""
+        if not self.ordered:
+            return range(len(self))
+        firsts = self.cols[6]
+        return range(max(0, bisect.bisect_right(firsts, lo) - 1),
+                     bisect.bisect_right(firsts, hi))
+
+
 class Footer(NamedTuple):
     body_end: int
     body_sha256: bytes
     chain: bytes
     meta: dict[str, Any]
+
+
+class BlockEnds(NamedTuple):
+    """What split_footer() says of a block index it did not read."""
+    number: int     # of blocks
+    first: BlockRef
+    last: BlockRef
 
 
 def segment_name(seq: int) -> str:
@@ -167,6 +242,17 @@ def parse_header(buf: bytes) -> SegHeader:
         raise FormatError("the segment header's checksum is wrong")
     return SegHeader(seq, created, prev, buf[SEG_HEAD.size:end].decode("utf-8", "replace"),
                      end + _CRC.size, fmt)
+
+
+def unknown_format(buf: bytes) -> bool:
+    """Is the header at the start of `buf` a whole one of a format this version does not know
+    (not one of ours that was damaged)?"""
+    if len(buf) < SEG_HEAD.size:
+        return False
+    magic, fmt, _flags, _seq, _created, _prev, klen = SEG_HEAD.unpack_from(buf)
+    end = SEG_HEAD.size + klen
+    return magic == SEG_MAGIC and fmt not in FORMATS and len(buf) >= end + _CRC.size and \
+        _CRC.unpack_from(buf, end)[0] == zlib.crc32(buf[:end])
 
 
 # ---------------------------------------------------------------------------- blocks
@@ -351,10 +437,10 @@ def build_footer(meta: dict[str, Any], body_sha256: bytes, chain: bytes) -> byte
                                   FOOT_MAGIC)
 
 
-def read_footer(read_at: Callable[[int, int], bytes], size: int,
-                header_len: int) -> Optional[Footer]:
-    """The footer of a segment of `size` bytes (read_at(offset, n) reads from it), None
-    when it has none (still written, or cut off) or it is damaged."""
+def _footer_text(read_at: Callable[[int, int], bytes], size: int,
+                 header_len: int) -> Optional[tuple[int, bytes, bytes, bytes]]:
+    """(where the body ends, its SHA-256, the chain value, the footer's JSON) of a segment
+    of `size` bytes; None as read_footer()."""
     if size < header_len + TRAILER.size:
         return None
     tail = read_at(size - TRAILER.size, TRAILER.size)
@@ -372,16 +458,100 @@ def read_footer(read_at: Callable[[int, int], bytes], size: int,
     try:
         d = zlib.decompressobj()
         text = d.decompress(payload, FOOTER_RAW_MAX + 1)
-        if len(text) > FOOTER_RAW_MAX or not d.eof:
-            return None
-        if text.count(b"{") + text.count(b"[") > FOOTER_CONTAINERS_MAX:
-            return None   # (tiny objects by the million: no footer a writer makes)
+    except zlib.error:
+        return None
+    if len(text) > FOOTER_RAW_MAX or not d.eof:
+        return None
+    if text.count(b"{") + text.count(b"[") > FOOTER_CONTAINERS_MAX:
+        return None   # (tiny objects by the million: no footer a writer makes)
+    return body_end, body_sha, chain, text
+
+
+def _footer_meta(text: bytes) -> Optional[dict[str, Any]]:
+    try:
         meta = json.loads(text.decode("utf-8"))
-    except (zlib.error, UnicodeDecodeError, ValueError, RecursionError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
-    if not isinstance(meta, dict):
+    return meta if isinstance(meta, dict) else None
+
+
+def read_footer(read_at: Callable[[int, int], bytes], size: int,
+                header_len: int) -> Optional[Footer]:
+    """The footer of a segment of `size` bytes (read_at(offset, n) reads from it), None
+    when it has none (still written, or cut off) or it is damaged."""
+    got = _footer_text(read_at, size, header_len)
+    meta = _footer_meta(got[3]) if got is not None else None
+    if got is None or meta is None:
         return None
-    return Footer(body_end, body_sha, chain, meta)
+    return Footer(*got[:3], meta)
+
+
+# where a footer's block index begins and ends in its JSON as build_footer() writes it (no
+# text in it can hold either: a quote inside a JSON text has a backslash before it)
+_INDEX_FROM = b',"blocks":[['
+_INDEX_TO = b']],"'
+
+
+def _split(text: bytes) -> Optional[tuple[bytes, bytes]]:
+    """(a footer's JSON without its block index, the block index's); None when it is not
+    laid out as build_footer() does, or has no block."""
+    a = text.find(_INDEX_FROM)
+    b = text.find(_INDEX_TO, a) if a >= 0 else -1
+    if b < 0:
+        return None
+    return text[:a] + text[b + 2:], text[a + len(_INDEX_FROM) - 2:b + 2]
+
+
+def split_footer(read_at: Callable[[int, int], bytes], size: int, header_len: int
+                 ) -> Optional[tuple[Footer, Optional[BlockEnds]]]:
+    """read_footer() without its block index, which is nearly all of a slow line's footer
+    and takes a hundred times as long to read as the rest: (the footer, its meta without
+    "blocks"; how many blocks it lists, the first and the last of them). (footer, None):
+    the footer whole, "blocks" in its meta (one laid out otherwise, or without a block)."""
+    got = _footer_text(read_at, size, header_len)
+    if got is None:
+        return None
+    parts = _split(got[3])
+    if parts is not None:
+        meta, index = _footer_meta(parts[0]), parts[1]
+        try:
+            ends = footer_blocks({"blocks": [json.loads(index[1:index.index(b"]") + 1]),
+                                             json.loads(index[index.rindex(b"["):-1])]})
+        except (ValueError, RecursionError, FormatError):
+            meta = None
+        if meta is not None:
+            return Footer(*got[:3], meta), BlockEnds(index.count(b"[") - 1, *ends)
+    meta = _footer_meta(got[3])
+    return (Footer(*got[:3], meta), None) if meta is not None else None
+
+
+def read_index(read_at: Callable[[int, int], bytes], size: int, header_len: int) -> BlockIndex:
+    """The block index of a closed segment's footer (which split_footer() left out). Raises
+    FormatError when there is none."""
+    bad = FormatError("the footer's block index is damaged")
+    got = _footer_text(read_at, size, header_len)
+    if got is None:
+        raise FormatError("the footer is damaged")
+    parts = _split(got[3])
+    if parts is None:
+        meta = _footer_meta(got[3])
+        if meta is None:
+            raise bad
+        return BlockIndex.of(footer_blocks(meta))
+    # (as one flat list of numbers: no list object per block)
+    n = len(BlockRef._fields)
+    try:
+        flat = json.loads(b"[" + parts[1].replace(b"[", b"").replace(b"]", b"") + b"]")
+        if len(flat) != n * (parts[1].count(b"[") - 1) or set(map(type, flat)) != {int}:
+            raise bad
+        cols = [array.array("q", flat[i::n]) for i in range(n)]
+    except (ValueError, OverflowError):
+        raise bad from None
+    offsets, comps, raws, firsts, nrecs = cols[0], cols[1], cols[2], cols[6], cols[7]
+    if min(map(min, (offsets, comps, raws, firsts, nrecs))) < 0 or \
+            max(max(comps), max(raws)) > RAW_MAX or max(firsts) >= NO_MAX:
+        raise bad
+    return BlockIndex(cols)
 
 
 def meta_int(meta: Any, key: str, default: Optional[int] = None) -> Optional[int]:

@@ -405,6 +405,8 @@ class ModbusGatewayRunner:
             if (usable := _safe(p)) is not None and not mapping.network.read_only]
         self._supervised = False
         self._safe_task: Optional[asyncio.Task] = None
+        self._safe_due: dict[str, float] = {}   # points still to write in this outage: when
+        self._safe_again: set[str] = set()      # written in it, and commanded since: once more
         self._safe_away = asyncio.Event()  # set while whoever commands them is not there
         self._safe_steady: Optional[asyncio.TimerHandle] = None  # (see _supervision)
         self._cycle: Optional[_Reads] = None  # the reads of the unit being polled (see _Reads.drop)
@@ -1279,7 +1281,9 @@ class ModbusGatewayRunner:
         if not up:
             self._safe_away.set()
             if self._safe_task is None:
-                self._watch_safe()  # (else the outage goes on: that session was too short)
+                self._watch_safe()
+            else:  # (the outage goes on: that session was too short)
+                self._safe_once_more()
             return
         self._safe_away.clear()  # (no safe value is written while it is there)
         if self._safe_task is None:
@@ -1296,6 +1300,7 @@ class ModbusGatewayRunner:
         if self._safe_task is not None:
             self._safe_task.cancel()
             self._safe_task = None
+        self._safe_due, self._safe_again = {}, set()
         written = [p["name"] for p in self.status.safe.get("points", ()) if p.get("written")]
         if written:
             self._log(f"safe values: the {self._watching()} is back; {_names(written)} "
@@ -1317,20 +1322,48 @@ class ModbusGatewayRunner:
             self._safe_task.cancel()
         self._safe_away.set()
         self._safe_status("waiting", time.time())
+        now = asyncio.get_running_loop().time()
+        self._safe_due = {p.name: now + after for p, _value, after in self._safe_points}
+        self._safe_again = set()
+        self._safe_task = asyncio.create_task(
+            self._safe_watch(), name=f"modbus-safe:{self.mapping.name}")
+
+    def _safe_commanded(self, name: str) -> None:
+        """A command wrote the point `name` in an outage that is not over (its broker was
+        back for a moment) after its safe value was written: it gets that once more,
+        safe_after_s after whoever commands it is gone again."""
+        rows = {row["name"]: row for row in self.status.safe.get("points", ())}
+        if self._safe_task is None or name not in rows or name in self._safe_due:
+            return
+        rows[name]["written"] = None
+        self.status.safe["state"] = "waiting"
+        self._safe_again.add(name)
+        if self._safe_away.is_set():   # (gone already, the command waited for the bus)
+            self._safe_once_more()
+
+    def _safe_once_more(self) -> None:
+        """The points of _safe_again are due once more, from now."""
+        if not self._safe_again or self._closing:
+            return
+        now = asyncio.get_running_loop().time()
+        self._safe_due.update({p.name: now + after for p, _value, after in self._safe_points
+                               if p.name in self._safe_again})
+        self._safe_again.clear()
+        if self._safe_task is not None:   # (it may have ended, or wait for a later point)
+            self._safe_task.cancel()
         self._safe_task = asyncio.create_task(
             self._safe_watch(), name=f"modbus-safe:{self.mapping.name}")
 
     async def _safe_watch(self) -> None:
-        """Write each point's safe value once its safe_after_s has passed (in that order;
+        """Write each point's safe value once its time (_safe_due) has come (in that order;
         through the write queue, so within the point's limits and in turn with the other
         writes), and try a failed one again every SAFE_RETRY_S. A point whose time comes
         while whoever commands it is back for a moment (not yet for SAFE_STEADY_S) is
         written when it is gone again. Cancelled once it is back for good, and when the
         mapping stops."""
         loop = asyncio.get_running_loop()
-        start, watching = loop.time(), self._watching()
+        due, watching = self._safe_due, self._watching()
         rows = {row["name"]: row for row in self.status.safe["points"]}
-        due = {p.name: start + after for p, _value, after in self._safe_points}
         points = {p.name: (p, value, after) for p, value, after in self._safe_points}
         while due:
             name = min(due, key=lambda n: due[n])
@@ -1361,7 +1394,8 @@ class ModbusGatewayRunner:
                 self._note(f"safe {name}", p.unit, f"safe value of '{name}' not written "
                            f"({err}); trying again every {SAFE_RETRY_S:g} s")
                 due[name] = loop.time() + SAFE_RETRY_S
-        self.status.safe["state"] = "applied"
+        if not self._safe_again:
+            self.status.safe["state"] = "applied"
 
     async def _read_back(self, point) -> Any:
         """After a write: the point's value, read and published (Sparkplug B: in a DDATA
@@ -1519,6 +1553,7 @@ class ModbusGatewayRunner:
             value = await self.write_point(w.point, w.value, w, source=w.source)
             if w.origin in self._sessions:
                 self._write_counts[w.origin] = self._write_counts.get(w.origin, 0) + 1
+                self._safe_commanded(w.point.name)
             return None, value
         except _Withdrawn:
             return _NOT_WANTED, None

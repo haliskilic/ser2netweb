@@ -6850,8 +6850,8 @@ class ConfigStore:
     keeps no backups (2.7) and drops what it doesn't know at its first save loses nothing.
     Identical content is not copied twice; the newest BACKUPS_KEPT are kept, and besides
     them the ones an admin keeps (KEPT_FILE, keep(): never pruned, at most KEPT_MAX).
-    Starting and stopping mappings takes no backup of its own (save(backup=False)), so it
-    doesn't push the backups of real changes out, and the newest keeps the time of the
+    A timed capture's begin and end take no backup of their own (save(backup=False)), so they
+    don't push the backups of real changes out, and the newest keeps the time of the
     change that made it (unless it is kept: then the change is a backup of its own). Who
     wrote each backup (the account, how: the web UI, the REST API, a cluster node,
     the command line, ser2netweb itself) is noted next to it as it is written

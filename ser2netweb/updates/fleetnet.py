@@ -43,6 +43,7 @@ from . import USER_AGENT
 
 TIMEOUT_S = 6.0                 # connect / each read of a node's REST call
 DEADLINE_S = 20.0               # a node's REST call as a whole, at most
+CHECK_S = 90.0                  # ... one that has the node ask its update sources first
 REPLY_MAX = 1024 * 1024         # a node's REST answer, at most
 PROBE_TIMEOUT_S = 1.5           # the scan: connect / TLS handshake / answer, each
 PROBE_DEADLINE_S = 4.0          # the scan: one probe's request and answer as a whole
@@ -257,17 +258,21 @@ def _extra(headers: Optional[dict[str, str]]) -> dict[str, str]:
 def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
          plain_ok: bool = False, body: Optional[dict] = None, timeout: float = TIMEOUT_S,
          limit: int = REPLY_MAX, deadline: float = DEADLINE_S,
-         headers: Optional[dict[str, str]] = None) -> Reply:
+         headers: Optional[dict[str, str]] = None, wait: Optional[float] = None) -> Reply:
     """One request to a node's REST API (path: "/api/v1/..."), as the module docstring
-    says, done within `deadline` seconds as a whole. A 401 is NodeError("token-refused");
+    says, done within `deadline` seconds as a whole. `wait`: how long the node may take for
+    its answer once it is connected (`timeout` by default, which stays the limit of the
+    connection; the deadline is at least as long). A 401 is NodeError("token-refused");
     any other status is the Reply's (the caller reads its JSON). Raises NodeError."""
     w = where(url)
     if not w.https and not plain_ok:
         raise NodeError("plain-http", "plain HTTP is used only for a node marked as on a "
                         "trusted network")
+    if wait is not None:
+        deadline = max(deadline, wait)
     end = _Deadline(deadline)
     try:
-        return _call(w, method, path, token, pin, body, timeout, limit, end, headers)
+        return _call(w, method, path, token, pin, body, timeout, limit, end, headers, wait)
     except NodeError:
         if end.fired or end.left() <= 0:   # (or a wait that ended by it: until())
             raise NodeError("unreachable", f"no whole answer within {deadline:g} s") from None
@@ -278,7 +283,7 @@ def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
 
 def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional[dict],
           timeout: float, limit: int, end: _Deadline,
-          extra: Optional[dict[str, str]] = None) -> Reply:
+          extra: Optional[dict[str, str]] = None, wait: Optional[float] = None) -> Reply:
     if w.https:
         conn, seen, tls = _connect(w, pin, min(timeout, max(0.1, end.left())))
     else:
@@ -295,7 +300,7 @@ def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional
     try:
         conn.request(method, w.base + path, body=raw, headers=headers)
         end.watch(conn)   # (a plain connection has its socket now)
-        end.until(timeout)
+        end.until(timeout if wait is None else max(timeout, wait))
         resp = conn.getresponse()
         status = resp.status
         if 300 <= status < 400:

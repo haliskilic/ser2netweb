@@ -300,7 +300,8 @@ def _host_port(conn: Conn) -> str | None:
         port = rest[1:] if rest.startswith(":") else ""
     else:
         port = host.rpartition(":")[2] if host.count(":") == 1 else ""
-    return str(int(port)) if port.isascii() and port.isdigit() else ""
+    # (no port has more than 5 digits; int() refuses more than 4300)
+    return str(int(port)) if len(port) <= 5 and port.isascii() and port.isdigit() else ""
 
 
 def cookie_tag(conn: Conn) -> str:

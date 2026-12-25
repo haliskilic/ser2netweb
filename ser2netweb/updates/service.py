@@ -507,8 +507,9 @@ class UpdateChecker:
                 "install": ist["state"],
                 "auto": auto["state"] if auto is not None else "",
                 "approval": auto is not None and auto["state"] == "approval-needed",
+                # (not one that only could not be tried: the main ring would hold it)
                 "last": {k: last.get(k) for k in ("id", "to", "state", "at")}
-                if last is not None else None,
+                if last is not None and last.get("retry") is not True else None,
                 "peer_install": bool(s.allow_peer_install is True and can),
                 "ring": s.ring,
                 "failed": [{"version": f["version"], "at": f.get("at")}
@@ -545,6 +546,14 @@ class UpdateChecker:
             if isinstance(entry, dict) and entry.get("version") == version:
                 return entry
         return None
+
+    def went_back(self, version: str) -> Optional[dict[str, Any]]:
+        """last() when `version` was installed here and an older one runs now: somebody
+        put it back by hand."""
+        last = self.last()
+        return last if last is not None and last["to"] == version \
+            and last.get("state") == _install.INSTALLED and newer(version, __version__) \
+            else None
 
     def install_status(self, public: bool = True) -> dict[str, Any]:
         """The `install` part of the status: whether this installation installs an update
@@ -626,6 +635,7 @@ class UpdateChecker:
             mode=s.mode, offered=offered, staged=self.staged(), installer_kind=inst.kind,
             restarts=bool(inst.restarts), available=ok, why_not=why, trusted=self._trusted,
             failed=self.failed_before(version) if version else None,
+            went_back=self.went_back(version) if version else None,
             approved=self.approved(version) if version else None, busy=busy,
             window=s.window, seen=_number(self._auto_data().get("seen")),
             started_at=self.started_at, now=now,
@@ -1947,7 +1957,7 @@ class UpdateChecker:
             f"mapping(s) and {len(snapshot['can_buses'])} CAN bus(es) run")
         self._set("installing", version)
         try:
-            await asyncio.to_thread(installer.begin, data_dir, request)
+            await asyncio.to_thread(_install.to_its_end, installer.begin, data_dir, request)
         except Exception as e:  # InstallError, or an installer's bug: nothing was handed over
             await self._ended(pending, _install.FAILED, str(e) or type(e).__name__)
             return
@@ -2111,7 +2121,10 @@ class UpdateChecker:
         try:   # (without the checks' lock: this may download for minutes)
             await asyncio.to_thread(
                 _relay.keep, data_dir, source, found, verification, need, cache, at=at,
-                local=local, api=self.api, site=self.site, say=said.append, skip=skip)
+                local=local, api=self.api, site=self.site, say=said.append, skip=skip,
+                stop=lambda: self._stopping)
+        except _relay.Stopped:   # (a stop does not wait for it: the next start goes on)
+            return
         except (_relay.RelayError, OSError, ValueError) as e:
             why = (e.strerror or str(e)) if isinstance(e, OSError) else str(e)
             said.append(f"ser2netweb {version} is not relayed to other cluster nodes: "
@@ -2172,19 +2185,21 @@ class UpdateChecker:
         except _install.InstallError:
             pass   # (another process prepares an update right now: these are its files)
 
-    async def _remember(self, pending: dict[str, Any], state: str, detail: str) -> None:
+    async def _remember(self, pending: dict[str, Any], state: str, detail: str,
+                        retry: bool = False) -> None:
         """Keep an installation's outcome in the state file ("last"; a failed one's
-        version in "failed")."""
+        version in "failed", but not one that may work later: `retry`)."""
         await self._load()
         now = time.time()
-        failed = [f for f in self._data.get("failed") or []
-                  if isinstance(f, dict) and f.get("version") != pending["to"]]
-        if state != _install.INSTALLED:
-            failed.append({"version": pending["to"], "at": now, "reason": detail})
-        self._data["failed"] = failed[-FAILED_KEPT:]
+        if not retry:
+            failed = [f for f in self._data.get("failed") or []
+                      if isinstance(f, dict) and f.get("version") != pending["to"]]
+            if state != _install.INSTALLED:
+                failed.append({"version": pending["to"], "at": now, "reason": detail})
+            self._data["failed"] = failed[-FAILED_KEPT:]
         self._data["last"] = {"id": pending["id"], "from": pending["from"],
                               "to": pending["to"], "state": state, "detail": detail,
-                              "at": now}
+                              "at": now, **({"retry": True} if retry else {})}
         if state == _install.INSTALLED:
             self._drop_approval(installed=pending["to"])
         await self._save()
@@ -2272,7 +2287,7 @@ class UpdateChecker:
                 raise _install.InstallError("this is not the pip installation it was")
             return str(roll_back(data_dir, pending))
         try:
-            await asyncio.to_thread(back)
+            await asyncio.to_thread(_install.to_its_end, back)
         except Exception as e:  # InstallError, or a bug: what to do by hand is said
             said = str(e) if isinstance(e, _install.InstallError) else \
                 f"{type(e).__name__}: {e}"
@@ -2304,10 +2319,16 @@ class UpdateChecker:
         itself), remember its version, remove its files."""
         result = await asyncio.to_thread(_install.read_result, self.state.data_dir,
                                          pending["id"])
+        said = await asyncio.to_thread(_install.read_outcome, self.state.data_dir,
+                                       pending["id"])
+        # (root's updater could not ask its sources now: nothing changed, and the next
+        # maintenance window or a rollout may try again)
+        retry = outcome == _install.FAILED and said is not None \
+            and said["state"] == _install.FAILED and said.get("retry") is True
         told = result is not None and result["ok"] is False
         try:
             _selfcheck.report_failed(self.state, pending, outcome, why, notify=not told)
-            await self._remember(pending, outcome, why)
+            await self._remember(pending, outcome, why, retry)
             await asyncio.to_thread(self._clean, "")
         finally:   # (what became of it is shown even when tidying up failed)
             self._staged = None

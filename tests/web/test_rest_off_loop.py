@@ -48,7 +48,7 @@ def config() -> dict:
                            "bus": {"bitrate": 125000}}],
             "mappings": [{"id": mid, "name": f"line ş {i}", "enabled": False,
                           "serial": {"port": f"/dev/s2n-loop-{i}", "match": {"vid": "0403"}},
-                          "network": {"bind_ip": "127.0.0.1", "port": 45300 + i},
+                          "network": {"bind_ip": "127.0.0.1", "port": 45300 + i},   # fixed port: disabled
                           "mqtt": {"host": "broker", "password": f"secret-{i}"}}
                          for i, mid in enumerate(IDS)]}
 
@@ -134,7 +134,7 @@ def test_lists() -> None:
         call(a, "POST", f"/api/v1/mappings/{IDS[7]}/capture", {"minutes": 5})
         added = call(a, "POST", "/api/v1/mappings", {
             "name": "new", "enabled": False, "serial": {"port": "/dev/s2n-loop-new"},
-            "network": {"bind_ip": "127.0.0.1", "port": 45399}})[0]["id"]
+            "network": {"bind_ip": "127.0.0.1", "port": 45399}})[0]["id"]   # fixed port: disabled
         call(a, "PATCH", f"/api/v1/can/buses/{BUS}", {"name": "bench"}, tok=ADMIN_T)
         now = [m for m in IDS if m != IDS[5]] + [added]
         for tok, secret in ((OP_T, "secret-3"), (VIEW_T, "********")):

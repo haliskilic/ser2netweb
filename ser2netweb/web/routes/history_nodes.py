@@ -630,6 +630,16 @@ def _unsigned(node: Node) -> dict[str, str]:
             "detail": _("{0} did not answer (signed) for its history").format(node.name)}
 
 
+def _encoded(body: dict[str, Any]) -> bytes:
+    """JSONResponse's bytes of a page of events, made event by event (in a worker thread:
+    the other threads run in between)."""
+    def text(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return ("{" + ",".join(
+        f"{text(str(k))}:" + ("[" + ",".join(text(x) for x in v) + "]" if isinstance(v, list)
+                              else text(v)) for k, v in body.items()) + "}").encode("utf-8")
+
+
 def _answer(status: int, body: Any) -> JSONResponse:
     """Another node's JSON answer (a 429 with this node's Retry-After: its own is not in
     what a cluster node sends)."""
@@ -1263,6 +1273,10 @@ class NodeCalls:
         if op == "verify":
             return await node_verify(self.state, node, who, key, query)
         status, body = await node_json(self.state, node, who, op, key, query)
+        if op == "events" and status == 200 and isinstance(body, dict):
+            # (megabytes: never encoded in one go, nor on the event loop)
+            return Response(await asyncio.to_thread(_encoded, body),
+                            media_type="application/json")
         return _answer(status, body)
 
 

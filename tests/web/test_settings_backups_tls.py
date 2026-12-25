@@ -9,7 +9,8 @@ when they change nothing or do more than the usual (tests/_asgi.App, no server):
     turns the cluster off (its key is not restored), names the address of the next
     start, or would leave no admin; delete / remove-account failures, a reload of a
     config.json that does not load; the preview's notes and the helpers that describe a
-    restore.
+    restore; a backup of one mapping and one account is listed in the singular;
+  * the REST API token section says which role the first token has.
 
 Run: python3 tests/web/test_settings_backups_tls.py
 """
@@ -268,6 +269,23 @@ def test_restore_preview_helpers() -> None:
           "the session key; why a backup can't be read  OK")
 
 
+def test_settings_texts() -> None:
+    one = [u for u in users() if u["username"] == "admin"]
+    with App({"users": one, "mappings": [
+            {"id": "a00000000001", "name": "one", "enabled": False,
+             "serial": {"port": "/dev/ser2net-none"}, "network": {"port": 4001}}]}) as a:
+        start(a)
+        ui = Ui(a)
+        for name in ("n1", "n2"):   # (a save keeps the configuration before it as a backup)
+            done(ui.post("/settings/node-name", {"node_name": name}), "admin-interface")
+        page = ui.get("/settings")[2]
+        backups = page.split('id="backups"', 1)[1].split("</section>", 1)[0]
+        assert "1 mapping, 1 user<" in backups and "1 mappings" not in backups, backups[:1500]
+        token = page.split('id="api-token"', 1)[1].split("</section>", 1)[0]
+        assert "admin unless you pick another" in token and "These tokens belong" not in token
+    print("Settings: counts of one in the backups' list, the first API token's role  OK")
+
+
 def main() -> None:
     t0 = time.monotonic()
     test_admin_tls_files_that_do_not_load()
@@ -275,6 +293,7 @@ def main() -> None:
     test_import_paths()
     test_backup_paths()
     test_restore_preview_helpers()
+    test_settings_texts()
     print(f"\nPASS: Settings: admin TLS, import, backups ({time.monotonic() - t0:.1f}s)")
 
 

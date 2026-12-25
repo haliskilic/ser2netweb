@@ -1438,7 +1438,8 @@ Kvaser'in 5.53 sürücüleri (CANlib) ve CanKing 7.6 ile gösterdikleri:
   (Kvaser adaptörleri seri numarasıyla; sanal kanallar `0:0`, `0:1` olarak, yani sanal
   cihazdaki kanallarıyla).
 - **Seri numarası** Linux'ta ve Aygıt Yöneticisi'nde `014244-27449` (EAN'ın sonu, sonra seri),
-  CANlib'de `27449`'dur; ser2netweb ikisini de kabul eder.
+  CANlib'de `27449`'dur; ser2netweb CANlib üzerinden ikisini de, Linux'ta (SocketCAN ve
+  adaptörü ödünç vermek) uzun olanı kabul eder.
 - **Ödünç verme.** usbip-win2 0.9.8.1 (imzalı, yeniden başlatma gerektirmez, bağlamak için
   yönetici gerekmez) ödünç alınmış bir Leaf'te CanKing'i yereldeki gibi çalıştırır;
   Windows'tan "LED'ini yakıp söndür" sunucudaki Leaf'i yakıp söndürür. Ağda kısa bir kesinti

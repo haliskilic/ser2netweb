@@ -3,8 +3,8 @@
 # "systemd unit (binary)"). It needs systemd as PID 1 and passwordless sudo, as on GitHub's
 # ubuntu runners, and it installs a user, /opt/ser2netweb and a service: run it only on a
 # throwaway machine.
-#   tests/systemd_smoke.sh            # systemd/ser2netweb.service, a source tree in /opt/ser2netweb
-#   tests/systemd_smoke.sh <binary>   # systemd/ser2netweb-standalone.service with that binary
+#   tests/systemd_smoke.sh            # packaging/systemd/ser2netweb.service, a source tree in /opt/ser2netweb
+#   tests/systemd_smoke.sh <binary>   # packaging/systemd/ser2netweb-standalone.service with that binary
 # The source unit, installed verbatim:
 # 1. a fresh tree (git archive: no lib/, no data/): the unit makes data/ and lib/ for the
 #    ser2netweb user (0700), the first start installs lib/ offline, /healthz answers,
@@ -20,7 +20,7 @@
 # 7. an upgrade: lib/ as 2.8 left it (no record, an old version's metadata, a package added
 #    by hand) is refreshed on the next start, once; the added package stays;
 # 8. stop: the clean shutdown line, no restart;
-# 9. the privileged helper (systemd/ser2netweb-helper.service: python3 -E -s -m
+# 9. the privileged helper (packaging/systemd/ser2netweb-helper.service: python3 -E -s -m
 #    ser2netweb.helper as root, CAP_NET_ADMIN only): it starts in its sandbox, its socket
 #    is /run/ser2netweb/helper.sock (0660 root:ser2netweb), it answers the account's ping,
 #    and a stop removes the socket.
@@ -150,8 +150,11 @@ for d in "$DATA" "$LIB"; do
     [ "$(sudo stat -c '%U %a' "$d")" = "ser2netweb 700" ] || fail "$d: $(sudo stat -c '%U %a' "$d")"
 done
 sudo test -f "$LIB/.ser2net-deps.json" || fail "lib/ has no install record"
-sudo find /opt/ser2netweb -path "$DATA" -prune -o -path "$LIB" -prune -o -user ser2netweb -print \
-    | grep -q . && fail "ser2netweb owns files outside data/ and lib/"
+# (what find says is read whole first: under pipefail a `| grep -q` that stops reading makes the
+# pipeline fail, and the check pass)
+left=$(sudo find /opt/ser2netweb -path "$DATA" -prune -o -path "$LIB" -prune \
+    -o -user ser2netweb -print) || fail "find failed"
+[ -z "$left" ] || fail "ser2netweb owns files outside data/ and lib/: $(head -n 5 <<<"$left")"
 systemd-analyze security --no-pager ser2netweb | tail -n 1 || true
 echo "fresh tree: data/ and lib/ made for ser2netweb (0700), lib/ installed, active, no restarts  OK"
 
@@ -159,7 +162,8 @@ echo "== 2. --set-password as the service user while it runs"
 out=$(printf 'systemd-pass-1\n' | sudo -u ser2netweb python3 /opt/ser2netweb/ser2netweb.py \
     --data-dir "$DATA" --set-password admin 2>&1) || fail "--set-password: $out"
 grep -q "done by the running ser2netweb" <<<"$out" || fail "not handed to the running server: $out"
-sudo find "$DATA" ! -user ser2netweb | grep -q . && fail "files in data/ not owned by ser2netweb"
+left=$(sudo find "$DATA" ! -user ser2netweb) || fail "find failed"
+[ -z "$left" ] || fail "files in data/ not owned by ser2netweb: $(head -n 5 <<<"$left")"
 echo "--set-password beside the running service  OK"
 
 echo "== 3. the sandbox from inside"

@@ -312,7 +312,7 @@ class TlsProblem:
 def _tls_problem(exc: BaseException, settings: LdapSettings) -> TlsProblem | None:
     if isinstance(exc, CaFileError):
         return TlsProblem("ca_file", exc.reason, settings.server_uri, exc.path, exc.unreadable)
-    reason = tls_failure(exc) if settings.uses_tls else None
+    reason = tls_failure(exc)
     if reason is None:
         return None
     name = reason.startswith(("Hostname mismatch", "IP address mismatch"))
@@ -332,6 +332,11 @@ def _result_text(result: Mapping[str, Any]) -> str:
 
 
 # ---------------- bind + group lookup (ldap3) ----------------
+# How long the directory may take for one answer (a search for nested groups in a large
+# domain takes a while); connecting to it has 5 s.
+ANSWER_TIMEOUT_S = 20
+
+
 class DirectoryGroups(list[str]):
     """The group DNs read for a user whose bind succeeded (authenticate).
     lookup_failed tells "they are in no group" apart from "their groups could not be
@@ -501,18 +506,39 @@ def authenticate(settings: LdapSettings, username: str, password: str,
         return None
     try:
         import ldap3
+        from ldap3.core.exceptions import LDAPBindError, LDAPStartTLSError
         from ldap3.utils.conv import escape_filter_chars
         from ldap3.utils.dn import escape_rdn
     except Exception as e:  # not only ImportError: never a 500 for the sign-in
         log(f"LDAP login disabled: {optional.problem(e, 'ldap3')}")
         return None
 
+    uri = settings.server_uri.strip()
+    # LDAPS: ldaps://, and a host name that begins with "ldaps" typed without a scheme (it
+    # has always been connected to over TLS). Checked like ldaps://, whatever the URI says
+    ldaps = uri.lower().startswith("ldaps")
+    over_tls = ldaps or settings.uses_tls
+
     def _default_factory(srv: Any, user: str, pw: str) -> Any:
-        ab = ldap3.AUTO_BIND_TLS_BEFORE_BIND if settings.start_tls else ldap3.AUTO_BIND_NO_TLS
         # over TLS, ldap3 would follow a referral to another server (with these
         # credentials) without checking its certificate, or in plain text: it doesn't
-        return ldap3.Connection(srv, user=user, password=pw, auto_bind=ab,
-                                auto_referrals=not settings.uses_tls)
+        conn = ldap3.Connection(srv, user=user, password=pw, auto_bind=ldap3.AUTO_BIND_NONE,
+                                auto_referrals=not over_tls)
+        try:
+            conn.open(read_server_info=False)
+            # not ldap3's receive_timeout: it sets SO_RCVTIMEO from two C longs as well,
+            # which a 32-bit system with a 64-bit time_t (Debian 13 on armhf) refuses.
+            # (StartTLS keeps the socket's timeout)
+            conn.socket.settimeout(ANSWER_TIMEOUT_S)
+            # (LDAPS is encrypted from the start: StartTLS on top of it is refused)
+            if settings.start_tls and not ldaps and not conn.start_tls(read_server_info=False):
+                raise LDAPStartTLSError(f"StartTLS not successful - {conn.last_error}")
+            if not conn.bind():
+                raise LDAPBindError(f"bind not successful - {conn.last_error}")
+        except Exception:
+            _unbind(conn)
+            raise
+        return conn
 
     def _unbind(conn: Any) -> None:
         with contextlib.suppress(Exception):
@@ -523,9 +549,8 @@ def authenticate(settings: LdapSettings, username: str, password: str,
         if server is None:
             # connect_timeout so a dead/unreachable directory fails the login fast
             # instead of hanging the worker thread on the OS socket timeout
-            server = ldap3.Server(settings.server_uri, get_info=ldap3.NONE, connect_timeout=5,
-                                  use_ssl=settings.server_uri.lower().startswith("ldaps"),
-                                  tls=_tls(settings, ldap3) if settings.uses_tls else None)
+            server = ldap3.Server(uri, get_info=ldap3.NONE, connect_timeout=5, use_ssl=ldaps,
+                                  tls=_tls(settings, ldap3) if over_tls else None)
         if settings.user_dn_template.strip():
             # direct bind: the supplied credentials bind as the templated DN (or AD
             # sign-in name: {username}@corp.local, CORP\{username})
@@ -537,7 +562,12 @@ def authenticate(settings: LdapSettings, username: str, password: str,
             finally:
                 _unbind(conn)
         # search+bind: bind as the service account, find the user, then bind as them
-        svc = factory(server, settings.bind_dn, settings.bind_password)
+        try:
+            svc = factory(server, settings.bind_dn, settings.bind_password)
+        except LDAPBindError as e:
+            log(f"LDAP: the service account {settings.bind_dn!r} (ldap.bind_dn) was refused, so "
+                f"nobody can sign in through the directory: {e}")
+            return None
         try:
             flt = settings.user_search_filter.format(username=escape_filter_chars(username))
             svc.search(settings.user_search_base, flt, attributes=[settings.group_attr])
@@ -546,6 +576,9 @@ def authenticate(settings: LdapSettings, username: str, password: str,
                 if r.get("result"):   # an error answer, not just "no such user"
                     log(f"LDAP: the user search under {settings.user_search_base!r} failed — "
                         f"{_result_text(r)}")
+                else:   # (without the name typed, which may be a password)
+                    log(f"LDAP: no entry under {settings.user_search_base!r} matches the user "
+                        f"search filter {settings.user_search_filter!r} with the name typed")
                 return None
             entry = svc.entries[0]
             user_dn = entry.entry_dn

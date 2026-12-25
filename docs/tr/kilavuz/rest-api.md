@@ -307,7 +307,8 @@ Durdurma her zaman durdurur.
 yazdığını ya da `GET /mappings`'in döndürdüğünü (`{"mappings": [...]}`), bütün bir
 `config.json`'u (yalnızca eşlemeleri kullanılır) ya da klasik bir `ser2net.yaml` /
 `ser2net.conf`'u alır. `?mode=merge` (varsayılan) aynı id'li, yoksa aynı adlı eşlemeyi
-günceller (güncellenen bir eşleme gövdede olmayan ayarlarını korur), diğerlerini ekler;
+günceller (güncellenen bir eşleme gövdede olmayan ayarlarını, gövdede `********` maskesi olan
+yerde de kayıtlı parolasını korur; eklenen eşlemede o parola boş kalır), diğerlerini ekler;
 `?mode=replace` mevcut eşlemelerin hepsini gövdedekilerle
 değiştirir. Tek bir kayıttır — tek yedek, ya hep ya hiç: geçerli olmayan bir sonuç (aynı portta
 iki eşleme gibi) bütünüyle reddedilir (HTTP 400) ve hiçbir şey değişmez. Bir dışa aktarmanın ya
@@ -407,7 +408,8 @@ saniyelik süre ya da aynı token'ın hattaki daha yeni bir sayfası yüzünden 
 devam edin), `full` (sayfa sınırında ya da boyutunda bitti), `cancelled` (daha yeni bir sayfa
 onu bitirdi), `last` (bir canlı izlemenin `order=asc` ile devam ettiği yer) ve sayfanın
 `sessions`'ı vardır. En yeni sayfa yazılmış olanı, en çok bir saniye eskisini gösterir. `GET /history/{key}/export?format=` text, csv, jsonl, pcapng, candump,
-asc, trc, blf, raw, sessions-csv ya da sessions-json; aynı süzgeçler, `gzip=1`, `utc=1`,
+asc, trc, blf, raw, sessions-csv ya da sessions-json; aynı süzgeçler (oturum
+listesinde `from`, `to` ve `session`; diğerleri dikkate alınmaz), `gzip=1`, `utc=1`,
 `content=hex|text|both` (text) ve `modbus=1` ile dosyayı akış olarak verir (`api_history_export`
 olarak denetim kaydına yazılır; `HEAD` yalnızca başlıkları verir ve denetim kaydına yazılmaz;
 500 000 kayıttan fazla bir BLF için `400`, python-can yoksa BLF için `501`, ona yer yoksa
@@ -514,8 +516,8 @@ kimliği>/stop` onu durdurur, `GET /console/bulks/<kimlik>` ve `POST /console/bu
 toplu çalıştırma için aynısını yapar. `GET /console/mappings/<kimlik>/writers` orada iş
 çalışıp çalışamayacağını, şu an başka kimin yazdığını ve portu hangi işin tuttuğunu söyler.
 Ret: 409 `unsupported` (`reason`: `kind`, `modbus`, `read_only`, `stopped`) ya da `busy`
-(`job`: portu tutan işin kimliği), 400 `validation` (`path`: yanlış olan kısım; toplu
-çalıştırmada `rows`), 429 `limit`.
+(`job`: portu tutan işin kimliği), 400 `validation` (`path`: yanlış olan kısım) ya da
+toplu çalıştırmada `invalid` (`rows`), 429 `limit`.
 ```bash
 # kayıtlı bir diziyi değerleriyle çalıştır, sonucu 60 sn'ye kadar bekle
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \

@@ -1384,7 +1384,8 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   may take the number a virtual channel had. Buses keep their device (Kvaser adapters by serial
   number; virtual channels as `0:0`, `0:1`, their channel on the virtual device).
 - **Its serial number** is `014244-27449` on Linux and in Device Manager (the end of the EAN,
-  then the serial) and `27449` in CANlib; ser2netweb takes either.
+  then the serial) and `27449` in CANlib; through CANlib ser2netweb
+  takes either, on Linux (SocketCAN, and lending the adapter) the long one.
 - **Lending.** usbip-win2 0.9.8.1 (signed, no reboot, no administrator for attaching) runs
   CanKing on a lent Leaf as on a local one; "Blink its LED" from Windows blinks the Leaf at the
   server. A short break in the network (tens of seconds) heals by itself within the lease's

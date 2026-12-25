@@ -754,6 +754,14 @@ def test_heads(a, w):
           "status, a connection error - each its status; a good one its headers  OK")
 
 
+def test_events_encoded():
+    """A page of another node's events is encoded piece by piece to JSONResponse's bytes."""
+    for body in ({"events": [{"t": 1, "text": "çğ \u2028", "n": None}, [], "x"], "next": "5"},
+                 {"events": []}, {}, {"a": {"b": [1, 2]}, "é": 1.5}):
+        assert hn._encoded(body) == hn.JSONResponse(body).body, body
+    print("a page of events encoded event by event: the same bytes  OK")
+
+
 def test_reader_after_end():
     reader = hn._Reader()
     reader.end()
@@ -1165,6 +1173,7 @@ def test_peer_answer(a):
 
 def main() -> None:
     t0 = time.monotonic()
+    test_events_encoded()
     test_reader_after_end()
     with App(config()) as a:
         data.build_all(a.state.history.folder)

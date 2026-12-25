@@ -420,6 +420,16 @@ def test_noexec_tmp():
         run("postremove.sh", "rw,noexec", "remove")
         assert dropins() == [] and os.listdir(path("etc")) == [], dropins()
         assert os.listdir(path("cache")) == ["other"], os.listdir(path("cache"))
+        # one ser2netweb-install.sh wrote goes with that script's --uninstall: replaced by the
+        # package's own
+        os.makedirs(path("etc/ser2netweb.service.d"))
+        with open(path("etc/ser2netweb.service.d/tmpdir.conf"), "w", encoding="utf-8") as fh:
+            fh.write("# written by ser2netweb-install.sh: /tmp is mounted noexec here, and the "
+                     "binary\n[Service]\nEnvironment=TMPDIR=/var/cache/ser2netweb\n")
+        run("postinstall.sh", "rw,noexec", "configure", "")
+        with open(path("etc/ser2netweb.service.d/tmpdir.conf"), encoding="utf-8") as fh:
+            assert fh.readline().startswith("# written by the ser2netweb package")
+        run("postremove.sh", "rw,noexec", "remove")
         # the admin's own TMPDIR stays the one in force, through a removal too
         os.makedirs(path("etc/ser2netweb.service.d"))
         with open(path("etc/ser2netweb.service.d/override.conf"), "w", encoding="utf-8") as fh:

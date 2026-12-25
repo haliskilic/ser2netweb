@@ -799,12 +799,17 @@ def root_trusts(source: Any, verification: Any, trusted: Optional[list]) -> bool
         any(t.get("kind") == "github" for t in listed)
 
 
+def _when_of(entry: Optional[dict]) -> float:
+    at = (entry or {}).get("at")
+    return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else 0.0
+
+
 def decide(*, mode: str, offered: Optional[dict], staged: Optional[dict],
            installer_kind: str, restarts: bool, available: bool, why_not: str,
            trusted: Optional[list], failed: Optional[dict], approved: Optional[dict],
            busy: list, window: Any, seen: float, started_at: float, now: float,
            node_id: str, current: str, gate: Optional[Gate] = None,
-           localtime=time.localtime, mktime=time.mktime) -> Decision:
+           went_back: Optional[dict] = None, localtime=time.localtime, mktime=time.mktime) -> Decision:
     """What the auto mode does now (UPDATE_SPEC_P3.md 2.2): the first of off, nothing,
     manual, approval-needed, waiting-download, waiting-ring, waiting-window, waiting-busy
     that applies, else install.
@@ -813,7 +818,9 @@ def decide(*, mode: str, offered: Optional[dict], staged: Optional[dict],
     staged.json; `installer_kind` / `restarts` / `available` / `why_not`: this
     installation's installer; `trusted`: the sources root's updater accepts (the Linux
     binary under systemd; None for any other installation); `failed`: {"version", "at",
-    "reason"} when installing the offered version failed before; `approved`: the admin's
+    "reason"} when installing the offered version failed before; `went_back`: its
+    installation ({"at"}) when it ran here and an older version was put back by hand (only
+    an approval given since then installs it by itself again); `approved`: the admin's
     approval {"version", "by", "at", "reasons"}, good for those reasons only; `busy`: guards.busy(); `window`:
     config.UpdateWindow; `seen`: the start of the latest window this node's loop ran in;
     `started_at`: when this process started; `node_id`: config.instance_id (the spread);
@@ -840,6 +847,10 @@ def decide(*, mode: str, offered: Optional[dict], staged: Optional[dict],
         return Decision("manual", f"installing ser2netweb {version} failed before ({reason}): "
                                   "it is not installed by itself again; an admin can install "
                                   "it (Install)")
+    if went_back and not _when_of(approved) > _when_of(went_back):
+        return Decision("manual", f"ser2netweb {version} was installed here before, and "
+                                  f"{current} was put back since: it is not installed by "
+                                  "itself again; an admin can install it (Install)")
     if not available:
         return Decision("manual", "this installation does not install an update by itself"
                                   + (f" ({why_not})" if why_not else "")

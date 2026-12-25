@@ -194,7 +194,7 @@ class FakeCluster:
     async def fetch_peer(self, peer, timeout=2.5):
         return {"version": "3.1.0"}
 
-    async def post_peer(self, target, path, fields, timeout=6.0, actor=""):
+    async def post_peer(self, target, path, fields, timeout=6.0, actor="", *, late=False):
         self.posted.append(path)
         return {"ok": True, "name": "m"}
 
@@ -258,6 +258,7 @@ class Peer(FakeCluster):
         super().__init__(mapping)
         self.up, self.rev, self.ports = True, "rev-1", list(ports)
         self.saved, self.after = [], None
+        self.answer, self.forgot = None, 0   # (a save's or an action's own answer)
 
     async def get_peer(self, target, path, query=None, timeout=3.0):
         if not self.up:
@@ -268,10 +269,18 @@ class Peer(FakeCluster):
                     "rev": self.rev, "live_change": None, "default": None}
         return {"version": __version__}
 
-    async def post_peer(self, target, path, fields, timeout=6.0, actor=""):
+    async def post_peer(self, target, path, fields, timeout=6.0, actor="", *, late=False):
         self.saved.append(dict(fields))
+        if self.answer is not None:
+            return dict(self.answer)
         self.mapping = self.after or self.mapping
         return {"ok": True, "name": "m"}
+
+    async def control_peer(self, target, mapping_id, action, actor=""):
+        return dict(self.answer)
+
+    def forget(self, peer=None):
+        self.forgot += 1
 
 
 def stored(**parts):
@@ -394,6 +403,57 @@ def test_usb_identity_of_a_link():
           "port in its list that it didn't keep is  OK")
 
 
+def test_usb_box_after_a_refusal():
+    """The box newly ticked for a port that is a link of the peer's own stays ticked when
+    the peer refuses the save, or its answer does not come."""
+    with App({"users": users()}) as a:
+        h = sign_in(a)
+        for answer in ({"ok": False, "error": "not that"}, {"ok": False, "unanswered": True}):
+            a.state.cluster = peer = Peer(stored(serial={"port": "/dev/plc1"}), [{
+                "device": "/dev/ttyUSB0", "by_id": None, "by_path": None, "vid": "0403",
+                "pid": "6001", "serial_number": "A1"}])
+            peer.answer = answer
+            st, _h, page = save(a, h, typed(open_form(a, h), serial_usb_match="on"))
+            assert st == 400 and len(peer.saved) == 1, (st, page[:400])
+            assert dict(Form(page).data()).get("serial_usb_match"), ("unticked", answer)
+    print("a USB box ticked for a link of the peer's own stays ticked after a refusal  OK")
+
+
+def test_outcome_not_known():
+    """A request the peer got but did not answer in time: said so, in the audit log, and the
+    fleet view asks that peer again."""
+    with App({"users": users()}) as a:
+        h = sign_in(a)
+        a.state.cluster = peer = Peer(stored())
+        fields = open_form(a, h)
+        peer.answer = {"ok": False, "unanswered": True}
+        st, _h, page = save(a, h, fields)
+        assert st == 400 and "it may have applied the change" in page, (st, page[:400])
+        assert "rejected the change" not in page and peer.forgot == 1
+        st, hdrs, page = a.call("POST", "/api/cluster/control-peer", headers=h, fields={
+            "host": PEER["ip"], "port": str(PEER["port"]), "mid": "abc", "action": "stop"})
+        assert st == 504 and "it may have done it" in page, (st, page[:400])
+        assert header(hdrs, "hx-trigger") == "refreshCluster" and peer.forgot == 2
+        said = {r["action"]: r["detail"] for r in a.state.read_audit()}
+        for action in ("cluster_edit", "cluster_control_stop"):
+            assert "no answer in time" in said.get(action, ""), (action, said)
+    print("no answer in time: said as not known, audited, the fleet view asks again  OK")
+
+
+def test_what_the_save_reset():
+    """The peer's own notes of what it put back to its default are in the notice."""
+    with App({"users": users()}) as a:
+        h = sign_in(a)
+        a.state.cluster = peer = Peer(stored())
+        fields = open_form(a, h)
+        peer.answer = {"ok": True, "name": "m", "replaced": ["TLS was turned off.", 5]}
+        st, hdrs, page = save(a, h, fields)
+        note = json.loads(urllib.parse.unquote(header(hdrs, "x-notice")))
+        assert st == 200 and note["kind"] == "warn" and "TLS was turned off." in json.dumps(
+            note), (st, note)
+    print("what the peer's save reset is said in the notice  OK")
+
+
 def test_not_kept():
     # what a fleet-view save sent, against what the peer stores afterwards (read back):
     # only the settings the peer has are compared, the trace and the id never
@@ -428,6 +488,9 @@ def main():
     test_no_answer_keeps_the_form()
     test_change_said_first()
     test_usb_identity_of_a_link()
+    test_usb_box_after_a_refusal()
+    test_outcome_not_known()
+    test_what_the_save_reset()
     test_not_kept()
     print("\nPASS: fleet-view edit proxy forwards only known, validated fields")
 

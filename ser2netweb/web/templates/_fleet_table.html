@@ -4,7 +4,8 @@
 {% from "_macros.html" import update_state_label %}
 {% set autos = {'approval-needed': _("approval needed"), 'waiting-ring': _("waits for the early ring"), 'waiting-window': _("waits for its window"), 'waiting-busy': _("waits: busy"), 'waiting-download': _("downloading"), 'install': _("installs now"), 'installing': _("installing"), 'manual': _("an admin installs it")} %}
 {% set installs = {'downloading': _("downloading"), 'installing': _("installing"), 'waiting-restart': _("waits for a restart"), 'failed': _("failed"), 'rolled-back': _("rolled back"), 'staged': _("downloaded")} %}
-<form id="fleet-form" hx-post="{{ base }}/api/fleet/action" hx-target="#form-panel" hx-swap="innerHTML show:top" hx-disabled-elt="find button">
+{% set lasts = {'installed': _("installed"), 'failed': _("failed"), 'rolled-back': _("rolled back")} %}
+<form id="fleet-form" hx-post="{{ base }}/api/fleet/action" hx-target="#form-panel" hx-swap="innerHTML show:top" hx-disabled-elt="#fleet-form button">
 <div class="table-scroll">
 <table class="grid list stackable fleet-nodes" id="fleet-nodes">
   <thead>
@@ -28,7 +29,7 @@
       <td data-label="{{ _('Updates') }}">{% if n.online %}{{ update_state_label(u) }}
         {%- if u.auto and u.auto in autos %} <span class="muted">· {{ autos[u.auto] }}</span>{% endif %}
         {%- if u.install and u.install in installs %} <span class="tag">{{ installs[u.install] }}</span>{% endif %}
-        {%- if u.last and u.last.to %}<br><span class="muted">{{ _("last: %(version)s %(state)s", version=u.last.to, state=u.last.state) }}</span>{% endif %}
+        {%- if u.last and u.last.to %}<br><span class="muted">{{ _("last: %(version)s %(state)s", version=u.last.to, state=lasts.get(u.last.state, u.last.state)) }}</span>{% endif %}
         {%- else %}<span class="muted">—</span>{% endif %}</td>
       <td data-label="{{ _('Ring') }}">{% if n.ring == 'early' %}<span class="tag">{{ _("early") }}</span>{% elif n.ring == 'main' %}{{ _("main") }}{% if n.ring_wait_days and n.ring_wait_days > 0 %} <span class="muted">({{ ngettext("waits %(num)s day", "waits %(num)s days", n.ring_wait_days) }})</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
       <td data-label="{{ _('Last seen') }}">{% if n.seen_at %}{{ _("%(ago)s ago", ago=n.seen_at|since) }}{% else %}<span class="muted">—</span>{% endif %}</td>
@@ -58,14 +59,16 @@
   </label>
   <label class="chk"><input type="checkbox" name="force" value="1" id="fleet-force"> {{ _("Also when something runs on a node that the installation interrupts") }}</label>
 </div>
+{#- the three that ask first make the request themselves (the form's fields go with it):
+    htmx looks for the question on the element that asks, not on the button that submits #}
 <div class="toolbar">
   <button type="submit" class="btn sm" name="action" value="refresh" id="fleet-refresh">{{ _("Refresh") }}</button>
   <button type="submit" class="btn sm" name="action" value="check" id="fleet-check">{{ _("Check now") }}</button>
-  <button type="submit" class="btn sm" name="action" value="approve" id="fleet-approve"
+  <button type="button" class="btn sm" name="action" value="approve" id="fleet-approve" hx-post="{{ base }}/api/fleet/action"
           hx-confirm="{{ _('Approve the release for the maintenance window of the nodes ticked?') }}">{{ _("Approve") }}</button>
-  <button type="submit" class="btn sm" name="action" value="install" id="fleet-install"
+  <button type="button" class="btn sm" name="action" value="install" id="fleet-install" hx-post="{{ base }}/api/fleet/action"
           hx-confirm="{{ _('Install the release on every node ticked now? Each one restarts, this node last.') }}">{{ _("Install") }}</button>
-  <button type="submit" class="btn sm primary" name="action" value="rollout" id="fleet-rollout"
+  <button type="button" class="btn sm primary" name="action" value="rollout" id="fleet-rollout" hx-post="{{ base }}/api/fleet/action"
           hx-confirm="{{ _('Roll the release out to the nodes ticked: one first, then a few at a time, stopping at the first failure?') }}">{{ _("Roll out") }}</button>
 </div>
 {% set notes = rows|selectattr("why")|list %}

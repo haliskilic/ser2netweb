@@ -81,21 +81,23 @@ from typing import Any, Callable, NamedTuple, Optional
 from .. import clockwatch, storage
 from . import records as R
 from .records import FormatError
-from .segment import (BLOCK_HEAD_LEN, FORMAT, ZERO_CHAIN, BlockRef, block_records, build_block,
-                      build_footer, build_header, chain_next, encode_session_index,
-                      file_reader, footer_blocks, list_segments, meta_int, NO_MAX, parse_header,
-                      read_footer, read_manifest, resync, scan_blocks, scan_resync,
-                      segment_name, session_index, write_manifest)
+from .segment import (BLOCK_HEAD_LEN, FORMAT, SEGMENT_FILE_MAX, ZERO_CHAIN, BlockRef,
+                      block_records, build_block, build_footer, build_header, chain_next,
+                      encode_session_index, file_reader, footer_blocks, list_segments,
+                      meta_int, NO_MAX, parse_header, read_footer, read_manifest, resync,
+                      scan_blocks, scan_resync, segment_name, session_index, split_footer,
+                      write_manifest)
 from .pool import WriterPool, default_pool
 
 MB = 1024 * 1024
 DROPPED_NOTES = 100   # what a deleted line's manifest keeps of the segments dropped for room
 
 # what the queue carries (the first item of a tuple)
-_REC, _META, _OPEN, _CLOSE, _JSON, _CAN, _CANMIX, _SETTINGS, _BATCH, _OWN = range(10)
+_REC, _META, _OPEN, _CLOSE, _JSON, _CAN, _CANMIX, _SETTINGS, _BATCH, _OWN, _ENDED = range(11)
 _CONTROL = frozenset({_OPEN, _CLOSE, _JSON})   # (counted in the control budget)
 _HELD = frozenset({_OPEN, _CLOSE, _JSON, _OWN})   # (held while paused)
 _DATA_TYPES = frozenset({R.TO_DEVICE, R.FROM_DEVICE, R.PAIR})
+_UNITS = ("bytes", "frames", "records")   # what a GAP record counts
 _DISK_FULL = frozenset(e for e in (getattr(errno, "ENOSPC", None), getattr(errno, "EDQUOT", None))
                         if e is not None)   # (a write that found the disk full)
 I64 = 1 << 63
@@ -113,6 +115,8 @@ class _Job:
         self.future: concurrent.futures.Future = concurrent.futures.Future()
 
     def run(self, on_error: Optional[Callable[[BaseException], None]] = None) -> None:
+        if not self.future.set_running_or_notify_cancel():
+            return   # (whoever asked stopped waiting: not done; from here on it is)
         try:
             self.future.set_result(self.fn())
         except BaseException as e:  # (for the waiter; a failed write pauses the store too)
@@ -130,6 +134,7 @@ class _Seg(NamedTuple):
     min_ts: Optional[int]
     max_ts: Optional[int]
     body: int = 0        # bytes before its footer (what its chain value covers)
+    known: bool = True   # prev_chain was read (False: the segment could not be)
 
 
 class _Every:
@@ -190,6 +195,7 @@ class HistoryStore:
     #                         behind (a quarter of the line's memory share queued)
     CAN_PIECE = 1024        # frames in one CAN_RX_BATCH record at most
     LOG_EVERY_S = 600.0
+    OPEN_WAIT_S = 2.0       # a start tries segments that can't be opened again this long
     RECORD_COST = 64    # bytes of memory a queued record takes besides its payload
     FRAME_COST = 160    # a queued CAN frame (a can.frame.Frame and its data)
     STEP_MIN_NS = int(clockwatch.STEP_MIN_S * 1e9)
@@ -252,6 +258,10 @@ class HistoryStore:
         self._chain = ZERO_CHAIN          # the chain value of the newest closed segment
         self._next_no = 1                 # the record number of the next record
         self._sessions: dict[int, dict[str, Any]] = {}   # open: sid -> {ts, attrs...}
+        # sessions whose close record had no room (_end_unsaid)
+        self._accepted: set[int] = set()      # open for the callers: their open was queued
+        self._held_opens: set[int] = set()    # their open is among _held, no close yet
+        self._ended: set[int] = set()         # ... and there was no room for the close
         # the segment being written (path None: none; fh None with a path: one left open
         # by a failure, closed with a footer when writing goes on)
         self._fh: Any = None
@@ -278,7 +288,6 @@ class HistoryStore:
         self._last_clock: Optional[tuple[int, int, str]] = None
         self._reopen: Optional[tuple[str, int]] = None   # (path, size): written on at start
         self._reopen_close = False
-        self._renew: Optional[str] = None   # a newest segment without header: begun again
         self._unclean = False               # recovery found an unclean stop
         # the block being collected (encoded as the records come: records.put_record)
         self._raw = bytearray()
@@ -288,6 +297,11 @@ class HistoryStore:
         self._blk_since = 0.0               # time.monotonic() at its first record
         self._blk_types = [0] * 16          # its records per type
         self._blk_loss = [0, 0, 0]          # bytes, frames, records in it (lost if unwritten)
+        # what the GAP records in it say is missing (_UNITS), how many they are, and since
+        # when the oldest of the store's own says so: in the totals once the block is
+        # written, said by the next GAP when it can't be (_failed)
+        self._blk_gap = [0, 0, 0, 0]
+        self._blk_gap_since = 0
         self._blk_sess: list[tuple[int, int, int]] = []   # (record in it, 1: close, sid)
         self._blk_off: Optional[int] = None  # the offset of its CAN records (OFFSET record)
         self._wake_pending = False          # the pool will wake the writer (COALESCE_S)
@@ -321,6 +335,7 @@ class HistoryStore:
         self._clock: Optional[tuple[int, int]] = (w0, r0)
         self._stat: dict[str, Any] = {}
         self._start_records: list[tuple] = []   # what recovery has to say first
+        self._open_by: Optional[float] = None   # (_open_old)
         self._recover()
         self._update_stat()
         self._pool.register(self)
@@ -342,7 +357,9 @@ class HistoryStore:
             sid = self._next_sid
             self._next_sid = sid + 1 if sid < R.SID_LAST else 1
         a = {"kind": kind, "peer": peer, "user": user, "role": role, **attrs}
-        self._put_control((_OPEN, self._stamp(a, ts, mono_ns), sid, a))
+        self._accepted.add(sid)
+        if not self._put_control((_OPEN, self._stamp(a, ts, mono_ns), sid, a)):
+            self._accepted.discard(sid)
         return sid
 
     def close_session(self, sid: int, reason: str = "", *, ts: Optional[int] = None,
@@ -351,7 +368,10 @@ class HistoryStore:
         `ts` / `mono_ns`: when (default now)."""
         if sid.__class__ is int and 0 < sid <= R.SID_LAST and not self._closing:
             a = {"reason": reason, **counters}
-            self._put_control((_CLOSE, self._stamp(a, ts, mono_ns), sid, a))
+            was = sid in self._accepted
+            self._accepted.discard(sid)
+            if not self._put_control((_CLOSE, self._stamp(a, ts, mono_ns), sid, a)) and was:
+                self._put((_ENDED, sid))   # (one at most for each session that was open)
 
     def to_device(self, sid: int, data: bytes, **meta: Any) -> None:
         """Bytes session `sid` sent to the device (0: ser2netweb itself, e.g. a poll;
@@ -740,14 +760,16 @@ class HistoryStore:
         self._kick()
         return job.future
 
-    def _put_control(self, item: Any) -> None:
+    def _put_control(self, item: Any) -> bool:
         """Queue a control record (session, line event, gap): they have a budget of their
-        own (WriterPool.reserve_control); past it one is counted (a GAP "queue-full")."""
+        own (WriterPool.reserve_control); past it one is counted (a GAP "queue-full"), False
+        then."""
         if not self._pool.reserve_control(self):
             with self._lock:
-                self._lost["records"] += 1
-            return
+                _count_out(self._lost, item)
+            return False
         self._put(item)
+        return True
 
     def _put(self, item: Any) -> None:
         """Queue a record: the writer is woken within COALESCE_S (at once once EAGER_BYTES
@@ -827,6 +849,22 @@ class HistoryStore:
         if self._unclean:
             self._skip_numbers()
 
+    def _open_old(self, path: str) -> Any:
+        """Open a segment at start. One that can't be opened for a moment (Windows: a backup
+        or a scanner has it) is tried again, OPEN_WAIT_S for all of them together: to go on
+        without it would break the hash chain."""
+        while True:
+            try:
+                return open(path, "rb")
+            except OSError as e:
+                now = time.monotonic()
+                if self._open_by is None:
+                    self._open_by = now + self.OPEN_WAIT_S
+                if isinstance(e, FileNotFoundError) or os.path.isdir(path) or \
+                        now >= self._open_by:
+                    raise
+                time.sleep(0.05)
+
     def _read_head(self, path: str):
         try:
             with open(path, "rb") as fh:
@@ -836,20 +874,21 @@ class HistoryStore:
 
     def _closed_segment(self, seq: int, path: str) -> tuple[_Seg, dict[str, Any]]:
         """A segment before the newest: what the store keeps of it, and its footer's meta
-        ({} without one). One without a footer (a failed write) is read through."""
+        (without its block index; {} without one). One without a footer (a failed write) is
+        read through."""
         try:
-            with open(path, "rb") as fh:
+            with self._open_old(path) as fh:
                 size = os.fstat(fh.fileno()).st_size
                 head = parse_header(fh.read(4096))
-                foot = read_footer(file_reader(fh), size, head.length)
-                if foot is not None:
-                    m = foot.meta
+                got = split_footer(file_reader(fh), size, head.length)
+                if got is not None:
+                    foot, m = got[0], got[0].meta
                     return _Seg(seq, path, size, head.prev_chain, meta_int(m, "min_ts"),
                                 meta_int(m, "max_ts"), foot.body_end), m
                 fh.seek(0)
                 data = fh.read()
         except (OSError, FormatError):
-            return _Seg(seq, path, _size(path), ZERO_CHAIN, None, None), {}
+            return _Seg(seq, path, _size(path), ZERO_CHAIN, None, None, known=False), {}
         blocks, end, _damaged, _why = scan_resync(data, head.length)
         meta = {"next_no": max(b.first_no + b.nrec for b in blocks)} if blocks else {}
         return _Seg(seq, path, size, head.prev_chain,
@@ -869,7 +908,7 @@ class HistoryStore:
         power cut, with no header and no whole block on disk, is begun again in place (its
         number kept, so the chain has no hole: it goes on from the segment before it)."""
         try:
-            with open(path, "rb") as fh:
+            with self._open_old(path) as fh:
                 data = fh.read()
         except OSError as e:
             self._log(f"history {self.key}: segment {seq} can't be read ({e}); a new "
@@ -887,8 +926,7 @@ class HistoryStore:
             prev = self._chain_before_newest()
             self._unclean = True
             if resync(data, 0, -1) is None:
-                self._seq = seq - 1
-                self._renew = path
+                self._seq = seq - 1   # (_segment_file)
                 self._chain = prev
                 self._log(f"history {self.key}: segment {seq} was begun but not written "
                           f"({len(data)} bytes on disk: ser2netweb did not stop cleanly); "
@@ -1175,6 +1213,9 @@ class HistoryStore:
     def _take(self, item: tuple) -> None:
         """One queued item into the block (or, while paused, counted or held)."""
         kind = item[0]
+        if kind == _ENDED:
+            self._end_unsaid(item[1])
+            return
         if self._paused or self._dropping:
             self._miss(item)
             return
@@ -1206,6 +1247,9 @@ class HistoryStore:
             self._add(R.SESSION_OPEN, ts, sid, payload)
             self._sessions[sid] = {"ts": ts, **{k: v for k, v in attrs.items()
                                                 if k != "mono_ns"}}
+            if sid in self._ended:   # (it ended while its open was held)
+                self._ended.discard(sid)
+                self._sessions.pop(sid)
             # (no _next_sid from it: open_session handed it out after _recover set where the
             # ids go on - one above _next_sid is from before the ids went round to 1, and
             # its successor would hand out SID_UNATTRIBUTED or an id given already)
@@ -1220,12 +1264,7 @@ class HistoryStore:
             payload, attrs = self._json(attrs)
             self._add(rtype, ts, sid, payload)
             if rtype == R.GAP:
-                totals = self._totals
-                totals["gaps"] += 1
-                for unit in ("bytes", "frames", "records"):
-                    n = attrs.get(unit)
-                    if isinstance(n, int) and not isinstance(n, bool) and n > 0:
-                        totals[unit] += n
+                self._gap_taken(attrs, kind == _OWN)
         elif kind == _BATCH:
             self._take_batch(item[1], item[3])
             return
@@ -1235,6 +1274,19 @@ class HistoryStore:
         if len(self._raw) >= self.BLOCK_RAW_MAX:
             self._seal()
             self._after_write()
+
+    def _gap_taken(self, attrs: dict[str, Any], own: bool) -> None:
+        """A GAP record went into the block. What one of the store's own says is said again
+        by the next one when the block can't be written: it is no record lost itself."""
+        gap = self._blk_gap
+        for i, n in enumerate(_missing(attrs)):
+            gap[i] += n
+        gap[3] += 1
+        if own:
+            self._blk_loss[2] -= 1
+            since = meta_int(attrs, "since_ns", 0) or 0
+            if since and (not self._blk_gap_since or since < self._blk_gap_since):
+                self._blk_gap_since = since
 
     def _add(self, rtype: int, ts: int, sid: int, payload: bytes, n: int = 1,
              lo: Optional[int] = None, hi: Optional[int] = None,
@@ -1401,7 +1453,11 @@ class HistoryStore:
                 run.append(item)
                 continue
             if run:
-                self._take_can(tuple(run), m, offset)
+                try:
+                    self._take_can(tuple(run), m, offset)
+                except Exception:   # (it counted its own: this one and those after it)
+                    self._missed["frames"] += len(items) - n
+                    raise
                 run = []
             try:
                 sid, frame, result = item
@@ -1456,6 +1512,8 @@ class HistoryStore:
         self._blk_n = 0
         self._blk_types = [0] * 16
         self._blk_loss = [0, 0, 0]
+        self._blk_gap = [0, 0, 0, 0]
+        self._blk_gap_since = 0
         self._blk_sess = []
         self._blk_off = None
 
@@ -1467,8 +1525,14 @@ class HistoryStore:
         elif kind in _HELD:
             if len(self._held) < self.HELD_MAX:
                 self._held.append(item)
+                if kind == _OPEN:
+                    self._held_opens.add(item[2])
+                elif kind == _CLOSE:
+                    self._held_opens.discard(item[2])
             else:
-                self._missed["records"] += 1
+                _count_out(self._missed, item)
+                if kind == _CLOSE:
+                    self._end_unsaid(item[2])
         elif kind == _CAN or kind == _CANMIX:
             self._missed["frames"] += len(item[1])
         elif kind == _BATCH:
@@ -1476,11 +1540,20 @@ class HistoryStore:
         else:
             self._missed["bytes"] += len(item[4])
 
+    def _end_unsaid(self, sid: int) -> None:
+        """A session ended and there was no room for its close record: the next SNAPSHOT no
+        longer lists it, so readers show it ended ("not-recorded"), not open for good."""
+        if self._sessions.pop(sid, None) is not None:
+            self._update_stat()
+        elif sid in self._held_opens:
+            self._held_opens.discard(sid)
+            self._ended.add(sid)
+
     def _control(self, rtype: int, attrs: dict[str, Any], sid: int = 0,
                  ts: Optional[int] = None) -> None:
         """A record of the store's own (GAP, CLOCK, MARK, LINE_EVENT), with mono_ns."""
         attrs = {**attrs, "mono_ns": self._ref()}
-        self._take((_JSON, rtype, self._wall() if ts is None else ts, sid, attrs))
+        self._take((_OWN, rtype, self._wall() if ts is None else ts, sid, attrs))
 
     def _note_lost(self) -> None:
         """A GAP record for traffic the queue had no room for (since the last one), and
@@ -1628,28 +1701,34 @@ class HistoryStore:
     def _seg_target(self) -> int:
         return min(self._segment_bytes, max(self.SEGMENT_MIN, self._limit_now // 8))
 
+    @staticmethod
+    def _segment_file(path: str) -> tuple[Any, bool]:
+        """A new segment's file, and whether it was made now. One that is there with no whole
+        block in it is begun again in place: a segment begun right before a power cut
+        (_recover_newest), or a header whose write failed and whose file could not be
+        deleted. Raises OSError (FileExistsError: it holds records)."""
+        try:
+            return open(path, "xb"), True
+        except FileExistsError:
+            if not _nothing_whole(path):
+                raise
+        return open(path, "r+b"), False
+
     def _new_segment(self) -> None:
         seq = max(self._seq + 1, self._anchor_seq)
         path = os.path.join(self.folder, segment_name(seq))
         created = self._wall()
         header = build_header(self.key, seq, created, self._chain)
-        renew = self._renew == path
-        fh: Any = None
-        if renew:   # (begun before, nothing of it on disk: begun again in place)
-            try:
-                fh = open(path, "r+b")
-            except FileNotFoundError:
-                renew = False
-        if not renew:
-            fh = open(path, "xb")
+        fh, made = self._segment_file(path)
         try:
-            if renew:
+            if not made:
                 fh.truncate(0)
             fh.write(header)
             fh.flush()
         except BaseException:
-            fh.close()
-            if not renew:
+            with contextlib.suppress(OSError):   # (it writes what it still holds once more:
+                fh.close()                       # that fails as well, the file is closed)
+            if made:
                 with contextlib.suppress(OSError):
                     os.remove(path)
             raise
@@ -1671,8 +1750,8 @@ class HistoryStore:
         held = None
         if self._blk_n:  # (never so: every caller writes its block first)
             held = (self._raw, self._blk_n, self._blk_base, self._blk_lo, self._blk_hi,
-                    self._blk_since, self._blk_types, self._blk_loss, self._blk_sess,
-                    self._blk_off)
+                    self._blk_since, self._blk_types, self._blk_loss, self._blk_gap,
+                    self._blk_gap_since, self._blk_sess, self._blk_off)
             self._reset_block()
         self._add(R.SNAPSHOT, created, 0, R.json_payload(self._snapshot(seq)))
         self._seal()
@@ -1680,11 +1759,10 @@ class HistoryStore:
         # segment without its header while the one before it is closed)
         os.fsync(fh.fileno())
         _fsync_dir(self.folder)
-        self._renew = None
         if held is not None:
             (self._raw, self._blk_n, self._blk_base, self._blk_lo, self._blk_hi,
-             self._blk_since, self._blk_types, self._blk_loss, self._blk_sess,
-             self._blk_off) = held
+             self._blk_since, self._blk_types, self._blk_loss, self._blk_gap,
+             self._blk_gap_since, self._blk_sess, self._blk_off) = held
 
     def _snapshot(self, seq: int) -> dict[str, Any]:
         with self._lock:
@@ -1716,6 +1794,9 @@ class HistoryStore:
         self._seg_hash.update(block)
         self._seg_size += len(block)
         self._totals["written"] += len(block)
+        if self._blk_gap[3]:
+            for key, amount in zip((*_UNITS, "gaps"), self._blk_gap, strict=True):
+                self._totals[key] += amount
         self._unchecked += len(block)
         self._seg_index.append(BlockRef(offset, len(block) - BLOCK_HEAD_LEN, len(raw), lo, hi,
                                         mono, first_no, n))
@@ -1851,7 +1932,8 @@ class HistoryStore:
                 raise OSError(f"the last segment of {self.key} is not dropped")
             before = (self._anchor, self._anchor_seq)
             self._anchor_seq = rest[0].seq if rest else self._seq
-            self._anchor = rest[0].prev_chain if rest else self._seg_prev
+            self._anchor = self._seg_prev if not rest else rest[0].prev_chain \
+                if rest[0].known else self._chain_between(dropped[-1], rest[0])
             try:
                 self._write_manifest()
             except BaseException:
@@ -1862,6 +1944,17 @@ class HistoryStore:
             self._pending += [(seg.path, seg.size) for seg in dropped]
             self._delete_pending()
         return dropped
+
+    def _chain_between(self, before: _Seg, seg: _Seg) -> bytes:
+        """The chain value `seg` follows, which could not be read at start: its header's,
+        else that of the segment `before` it."""
+        head = self._read_head(seg.path)
+        return head.prev_chain if head is not None else _chain_of(before.path)
+
+    def _oldest_size(self) -> int:
+        """For the pool's make_room: the bytes _drop_for_room() deletes."""
+        with self._segs:
+            return self._closed[0].size if self._closed else 0
 
     def _droppable(self) -> Optional[float]:
         """For the pool's make_room: the time of the oldest record of this line's oldest
@@ -2000,8 +2093,8 @@ class HistoryStore:
         if fh is not None:
             with contextlib.suppress(Exception):
                 fh.close()
-        if not self._paused:
-            self._missed_since = self._wall()
+        if not self._paused:   # (a GAP lost with the block: since the pause it told of)
+            self._missed_since = self._blk_gap_since or self._wall()
         # (a disk another program filled: the retry makes room from the history's own
         # oldest segments first, as below its floor)
         low = isinstance(e, storage.LowSpace) or (
@@ -2010,10 +2103,8 @@ class HistoryStore:
             or type(e).__name__
         self._paused = "disk-low" if low else "write-error"
         self._low_space = low
-        lost_bytes, lost_frames, lost_records = self._blk_loss
-        self._missed["bytes"] += lost_bytes
-        self._missed["frames"] += lost_frames
-        self._missed["records"] += lost_records
+        for i, unit in enumerate(_UNITS):
+            self._missed[unit] += self._blk_loss[i] + self._blk_gap[i]
         self._reset_block()
         self._retry_at = time.monotonic() + self.RETRY_S
         with self._lock:
@@ -2037,11 +2128,24 @@ class HistoryStore:
         missed = {k: v for k, v in self._missed.items() if v}
         self._missed = {"bytes": 0, "frames": 0, "records": 0}
         self._control(R.GAP, {"why": why, "since_ns": self._missed_since, **missed})
-        held, self._held = self._held, []
-        for item in held:
-            self._take(item)
+        self._take_held()
         self._log(f"history {self.key}: written again")
         self._update_stat()
+
+    def _take_held(self) -> None:
+        """Write the records held while paused, in their order. Raises OSError when that
+        fails again: the ones not taken yet stay held (those of the block being written are
+        lost, and counted by _failed)."""
+        held, self._held = self._held, []
+        for n, item in enumerate(held):
+            try:
+                self._take(item)
+            except OSError:
+                self._held = held[n + 1:]
+                raise
+            except Exception as e:   # (one that can't be encoded)
+                self._bad_item(e)
+        self._held_opens.clear()
 
     def _shutdown(self) -> None:
         with self._lock:
@@ -2057,9 +2161,7 @@ class HistoryStore:
                     if missed:
                         self._control(R.GAP, {"why": "shutdown",
                                               "since_ns": self._missed_since, **missed})
-                    held, self._held = self._held, []
-                    for item in held:
-                        self._take(item)
+                    self._take_held()
                 for sid in sorted(self._sessions):
                     self._take((_CLOSE, self._wall(), sid, {"reason": "shutdown",
                                                             "mono_ns": self._ref()}))
@@ -2077,9 +2179,11 @@ class HistoryStore:
                     fh.close()
             self._closing = True
             self._update_stat()
-        self._drain()   # (a job or a record queued as the writer ended)
-        self._pool.unregister(self)
-        self._finished.set()
+        try:
+            self._drain()   # (a job or a record queued as the writer ended)
+        finally:   # (close() waits for it)
+            self._pool.unregister(self)
+            self._finished.set()
 
     def _drain(self) -> None:
         """Empty the queue once the writer ended: a job's future gets None, the memory
@@ -2091,7 +2195,8 @@ class HistoryStore:
             except IndexError:
                 break
             if isinstance(item, _Job):
-                item.future.set_result(None)
+                if item.future.set_running_or_notify_cancel():   # (not given up)
+                    item.future.set_result(None)
             elif isinstance(item, tuple):
                 freed += self._cost(item)
                 control += item[0] in _CONTROL
@@ -2145,11 +2250,17 @@ def dormant_oldest(folder: str, keep_one: bool) -> Optional[float]:
         with open(kept[0][1], "rb") as fh:
             size = os.fstat(fh.fileno()).st_size
             head = parse_header(fh.read(4096))
-            foot = read_footer(file_reader(fh), size, head.length)
+            got = split_footer(file_reader(fh), size, head.length)
     except (OSError, FormatError):
         return float("-inf")
-    ts = meta_int(foot.meta, "min_ts") if foot is not None else head.created_ns
+    ts = meta_int(got[0].meta, "min_ts") if got is not None else head.created_ns
     return float(ts if ts is not None else head.created_ns)
+
+
+def dormant_size(folder: str) -> int:
+    """The bytes of what drop_dormant() deletes."""
+    _man, kept, left = _kept_segments(folder)
+    return sum(_size(path) for _seq, path in left or kept[:1])
 
 
 def drop_dormant(folder: str, keep_one: bool, why: str = "disk-low",
@@ -2180,7 +2291,7 @@ def drop_dormant(folder: str, keep_one: bool, why: str = "disk-low",
             with open(kept[1][1], "rb") as fh:
                 anchor = parse_header(fh.read(4096)).prev_chain
         except (OSError, FormatError):
-            anchor = ZERO_CHAIN
+            anchor = _chain_of(path)
         anchor_seq = kept[1][0]
     else:
         anchor = _chain_of(path)
@@ -2241,6 +2352,22 @@ class _Replay:
 _I64 = struct.Struct("<q")
 
 
+def _missing(attrs: dict[str, Any]) -> tuple[int, ...]:
+    """What a GAP record says is missing (_UNITS)."""
+    return tuple(max(0, meta_int(attrs, unit, 0) or 0) for unit in _UNITS)
+
+
+def _count_out(counts: dict[str, int], item: tuple) -> None:
+    """Count a control record there is no room for; of a GAP what it says is missing too
+    (one of the store's own is no record lost itself: _gap_taken)."""
+    gap = item[0] in (_JSON, _OWN) and item[1] == R.GAP
+    if gap:
+        for unit, n in zip(_UNITS, _missing(item[4]), strict=True):
+            counts[unit] += n
+    if not gap or item[0] != _OWN:
+        counts["records"] += 1
+
+
 def _sid_of(v: Optional[int]) -> int:
     """A next session id as a footer or a SNAPSHOT says it, within 1 .. SID_LAST."""
     return min(max(v or 1, 1), R.SID_LAST)
@@ -2286,6 +2413,13 @@ def _fsync_dir(folder: str) -> None:
         pass
     finally:
         os.close(fd)
+
+
+def _nothing_whole(path: str) -> bool:
+    """A segment's file that holds no whole block (a header at most). Raises OSError."""
+    with open(path, "rb") as fh:
+        data = fh.read(SEGMENT_FILE_MAX + 1)
+    return len(data) <= SEGMENT_FILE_MAX and resync(data, 0, -1) is None
 
 
 def _size(path: str) -> int:

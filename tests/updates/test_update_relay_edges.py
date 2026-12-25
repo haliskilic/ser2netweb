@@ -265,6 +265,31 @@ def test_keep_link_and_space():
           "little disk space said and left out; free space unknown: kept  OK")
 
 
+def test_keep_stops():
+    """A stop of ser2netweb ends a pass at once: between two files, and in one."""
+    with tempfile.TemporaryDirectory() as tmp:
+        share = os.path.join(tmp, "share")
+        _files, manifest, sums = write_release(share, MINOR, size=3 << 20)
+        found = found_of(manifest, sums)
+        for after in (0, 1, 2):   # (asked before a file, after its first pieces)
+            data = os.path.join(tmp, f"data{after}")
+            asked = []
+
+            def stop(asked=asked, after=after):
+                asked.append(1)
+                return len(asked) > after
+            try:
+                relay.keep(data, UpdateSource("folder", path=share), found, {},
+                           ["linux-x64", "windows-x64"], Cache(), stop=stop)
+            except relay.Stopped:
+                pass
+            else:
+                raise AssertionError("it went on")
+            assert len(asked) == after + 1, asked
+            assert os.listdir(relay.relay_dir(data, MINOR)) == [], "nothing half-fetched stays"
+    print("keep(): a stop ends it before the next file and within one  OK")
+
+
 # ---------------------------------------------------------------------------- Peers
 class Cluster:
     """ClusterDiscovery as relay.Peers uses it: nodes [(target, /api/cluster/local answer)],
@@ -435,6 +460,7 @@ def main():
     test_kept_skips_damage()
     test_open_file_changed()
     test_keep_link_and_space()
+    test_keep_stops()
     test_peers_find()
     test_own_timeout()
     test_peers_download()

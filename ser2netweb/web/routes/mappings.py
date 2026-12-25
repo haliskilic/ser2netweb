@@ -66,7 +66,7 @@ def _start_failure(error: str, retrying: bool) -> tuple[str, str]:
 
 
 # what _mappings_body.html shows of a mapping's status (st.*), apart from the counters and
-# the clients (tests/test_live_table.py checks the template uses no other field)
+# the clients (tests/web/test_live_table.py checks the template uses no other field)
 _SHOWN = ("state", "device", "last_error", "client_count", "dropped_clients", "bytes_dropped",
           # a connect-out link's state, a serial port's hint and warnings, the bind retry
           "link", "link_error", "hint", "warnings", "retrying", "next_retry_s",

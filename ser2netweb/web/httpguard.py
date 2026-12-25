@@ -54,6 +54,9 @@ from ..engine import netguard, tls
 BODY_MIN_RATE = 1024
 
 
+SWEEP_EVERY = 64  # connections let in between two looks for closed ones (AdminGuard.admit)
+
+
 class AdminGuard:
     """What the admin UI's connections share (one per server)."""
 
@@ -67,6 +70,7 @@ class AdminGuard:
         self._refused = netguard.LogEvery(log)
         self._failed = netguard.LogEvery(lambda msg: log(f"admin UI: {msg}"))
         self._handshakes: dict[Any, asyncio.Task] = {}
+        self._added = 0  # connections let in
 
     def stopping(self) -> bool:
         return bool(self.server is not None and self.server.should_exit)
@@ -95,6 +99,12 @@ class AdminGuard:
             transport.close()
             return False
         self.connections.add(transport, ip)
+        # a connection that became a WebSocket is not taken out when it closes (its protocol
+        # is another one then): counting drops the closed ones, which nothing else does
+        # while there is no limit
+        self._added += 1
+        if self._added % SWEEP_EVERY == 0:
+            len(self.connections)
         return True
 
     def begin_tls(self, transport: Any, protocol: asyncio.Protocol) -> None:

@@ -20,7 +20,7 @@
   --amber: #d29922;
   /* text in a status colour (badges, client chips, banners, short errors) and links:
      per theme, each at least 4.5:1 on the panels and on its own tint (the WCAG AA
-     level for small text; tests/test_ui_contrast.py checks it) */
+     level for small text; tests/web/test_ui_contrast.py checks it) */
   --ok: #4dd069;
   --warn: #e3b341;
   --err: #ff7b72;
@@ -458,9 +458,12 @@ legend .muted { font-weight: 400; font-size: var(--fs-sm); }
   table.stackable tr { padding: 8px 0; border-bottom: 1px solid var(--border); }
   table.stackable td { border: 0; padding: 3px 2px; }
   table.stackable td.col-name { font-weight: 600; }
-  table.stackable td[data-label] { position: relative; padding-left: 6.5rem; }
+  /* the label floats in the cell's left padding (its margin box takes no width from the
+     value), so that a label of two lines makes the cell as high as itself */
+  table.stackable td[data-label] { display: flow-root; position: relative; padding-left: 6.5rem; }
   table.stackable td[data-label]::before {
-    content: attr(data-label); position: absolute; left: 2px; top: 4px; width: 6rem;
+    content: attr(data-label); float: left; width: 6rem; margin: 1px 0 0 calc(2px - 6.5rem);
+    white-space: normal;
     color: var(--muted); font-family: var(--font);
     font-size: var(--fs-xs); font-weight: 600;
   }

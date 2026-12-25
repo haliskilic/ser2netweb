@@ -89,7 +89,7 @@
   <p class="muted history-cover-hint" data-h-cover-hint hidden><span data-h-cover-text></span>{% if h.is_admin %} <button type="button" class="btn sm" data-h-resize>{{ _("Change the size…") }}</button>{% endif %}</p>
   <p class="banner warn" data-h-notice hidden></p>
 
-  <form class="history-download mform" id="h-download-{{ h.key }}" data-h-download hidden>
+  <form class="history-download" id="h-download-{{ h.key }}" data-h-download hidden>
     <div class="send-grid">
       <label>{{ _("Format") }}
         <select name="format" data-h-format>
@@ -105,7 +105,7 @@
       <label class="chk"><input type="checkbox" name="utc" value="1"> {{ _("times in UTC") }}</label>
       <button type="submit" class="btn primary">{{ _("Download") }}</button>
     </div>
-    <p class="muted">{{ _("The time range and the filters of the Events view apply (a raw archive takes whole segments of the range). Every download is recorded in the audit log.") }}{% if not h.content %} {{ _("As a viewer you can download the session list only.") }}{% endif %}</p>
+    <p class="muted">{{ _("The time range and the filters of the Events view apply (a raw archive takes whole segments of the range, a session list the time range and the session only). Every download is recorded in the audit log.") }}{% if not h.content %} {{ _("As a viewer you can download the session list only.") }}{% endif %}</p>
   </form>
 
   {% if h.is_admin %}

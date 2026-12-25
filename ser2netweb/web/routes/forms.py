@@ -891,7 +891,7 @@ def mapping_for_rerender(form: Form, existing: MappingConfig | None,
 
 # Blocks of the form a node reads only from this version on: the fleet view leaves them
 # out of the form for a peer running an older version, which would not keep them. A new
-# field of the form goes into one (tests/test_mixed_version_edit.py names a field an older
+# field of the form goes into one (tests/cluster/test_mixed_version_edit.py names a field an older
 # peer would be shown); the MQTT client ID is in none: every version's save reads it.
 #   block (as _mapping_form.html names it) -> the first version that reads it
 FORM_BLOCKS_SINCE = {

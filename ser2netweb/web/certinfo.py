@@ -21,12 +21,14 @@ from ..engine import tls
 
 SOON_DAYS = 30            # a certificate that ends sooner than this is flagged
 _MAX_BYTES = 1024 * 1024  # a certificate file larger than this is not read
+_EPOCH = datetime.datetime(1970, 1, 1)
 
 
 @dataclasses.dataclass
 class CertInfo:
-    subject: str              # its common name (CN), else the whole subject
-    names: list[str]          # its subject alternative names (DNS names, IP addresses)
+    subject: str              # its common name (CN), else the whole subject; "": not decodable
+    # its subject alternative names (DNS names, IP addresses); [] when they can't be decoded
+    names: list[str]
     not_before: float         # valid from (epoch seconds)
     not_after: float          # valid until
     self_signed: bool         # issued by itself
@@ -54,21 +56,23 @@ class CertInfo:
     def describe(self, now: float | None = None) -> str:
         """One line for the log: subject, validity in UTC and what that means now."""
         def day(t: float) -> str:
-            return time.strftime("%Y-%m-%d %H:%M", time.gmtime(t))
+            # (not time.gmtime(): on Windows it refuses dates after the year 3000)
+            return (_EPOCH + datetime.timedelta(seconds=t)).isoformat(" ")[:16]
         state, days = self.state(now), self.days_left(now)
         count = f"{days} day" if days == 1 else f"{days} days"
         what = {"not_yet_valid": "NOT YET VALID (this host's clock is behind its start?)",
                 "expired": "EXPIRED", "expiring": f"ends in {count}",
                 "valid": f"{count} left"}[state]
         kind = ", self-signed" if self.self_signed else ""
-        return (f"{self.subject}{kind}, valid {day(self.not_before)} to "
+        return (f"{self.subject or '(name not readable)'}{kind}, valid {day(self.not_before)} to "
                 f"{day(self.not_after)} UTC: {what}")
 
 
 class CertReadError(Exception):
     """The file can't be read as a certificate. `code`: "unreadable" (str(self) says
-    why), "not_pem" (no PEM certificate in it) or "no_decoder" (neither cryptography nor
-    the ssl module's decoder is available)."""
+    why), "not_pem" (no PEM certificate in it), "no_decoder" (neither cryptography nor
+    the ssl module's decoder is available) or "undecodable" (there is a certificate, but its
+    details can't be decoded; TLS may well work with it)."""
 
     def __init__(self, code: str, detail: str = "") -> None:
         super().__init__(detail or code)
@@ -91,8 +95,16 @@ def read(path: str) -> CertInfo:
         info = _with_cryptography(data)
     except ImportError:
         info = _with_ssl(path)
+    except CertReadError:
+        raise
+    except Exception as e:   # what a decoder raises for an odd certificate is its own affair
+        raise CertReadError("undecodable", _undecodable(e)) from None
     info.sha256 = pem_sha256(data)
     return info
+
+
+def _undecodable(e: Exception) -> str:
+    return f"its details can't be decoded ({type(e).__name__}: {str(e)[:200]})"
 
 
 def colon_hex(digest: str) -> str:
@@ -123,6 +135,9 @@ def _utc(value: datetime.datetime) -> float:
 
 
 def _with_cryptography(data: bytes) -> CertInfo:
+    """The names are decoded one by one when they are asked for, and more strictly than
+    OpenSSL does (a name in another character set or of an unusual type raises): what can't
+    be decoded is left out, the validity still counts."""
     from cryptography import x509
     from cryptography.x509.oid import NameOID
 
@@ -130,19 +145,25 @@ def _with_cryptography(data: bytes) -> CertInfo:
         cert = x509.load_pem_x509_certificate(data)
     except ValueError:
         raise CertReadError("not_pem") from None
-    cn = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    subject = ""
     names: list[str] = []
-    try:
+    with contextlib.suppress(Exception):
+        cn = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+        subject = str(cn[0].value) if cn else cert.subject.rfc4514_string()
+    with contextlib.suppress(Exception):   # (x509.ExtensionNotFound: it has none)
         san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
         names = [*san.get_values_for_type(x509.DNSName),
                  *(str(ip) for ip in san.get_values_for_type(x509.IPAddress))]
-    except x509.ExtensionNotFound:
-        pass
+    try:
+        self_signed = cert.issuer == cert.subject
+    except Exception:   # a name that can't be decoded: the same bytes?
+        from . import tlsupload
+        self_signed = tlsupload.same_issuer(data)
     return CertInfo(
-        subject=str(cn[0].value) if cn else cert.subject.rfc4514_string(), names=names,
+        subject=subject, names=names,
         not_before=_utc(getattr(cert, "not_valid_before_utc", None) or cert.not_valid_before),
         not_after=_utc(getattr(cert, "not_valid_after_utc", None) or cert.not_valid_after),
-        self_signed=cert.issuer == cert.subject)
+        self_signed=self_signed)
 
 
 def _with_ssl(path: str) -> CertInfo:
@@ -162,6 +183,8 @@ def _with_ssl(path: str) -> CertInfo:
                         names=names, not_before=float(ssl.cert_time_to_seconds(d["notBefore"])),
                         not_after=float(ssl.cert_time_to_seconds(d["notAfter"])),
                         self_signed=subject == issuer)
+    except UnicodeDecodeError as e:   # a name that is not UTF-8
+        raise CertReadError("undecodable", _undecodable(e)) from None
     except (ssl.SSLError, ValueError, KeyError, TypeError):
         raise CertReadError("not_pem") from None
 

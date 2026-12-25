@@ -275,6 +275,8 @@ async def _client_output_paths():
             await asyncio.wait_for(c2._until_kicked(), 5)
         except bridge._Disconnect as e:
             assert str(e) == "closeon"
+        else:
+            raise AssertionError("asyncio.wait_for: not refused")
         pump.cancel()
     assert bytes(w.data) == b"tail" and w.aborted and c2.close_reason == "closeon"
     # a graceful close with a full queue: aborted at once

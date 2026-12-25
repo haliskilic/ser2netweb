@@ -249,6 +249,8 @@ def test_edit_refusals():
             CanBusConfig.from_dict(bus(name="")).validate_input()
         except ConfigError as e:
             assert str(e) == "CAN hattının bir adı olmalı.", str(e)
+        else:
+            raise AssertionError("CanBusConfig.from_dict: not refused")
     finally:
         i18n.reset(tok)
     # warnings, not refusals

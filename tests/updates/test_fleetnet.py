@@ -332,6 +332,23 @@ def test_call_answers():
           "deadline, a refused token  OK")
 
 
+def test_wait_for_the_answer():
+    """`wait`: a longer wait for the answer than for the connection."""
+    def slow(_request):
+        time.sleep(1.2)
+        return http_answer("HTTP/1.1 200 OK", b'{"state": "current"}')
+    s = Raw(slow)
+    url = f"http://127.0.0.1:{s.port}"
+    try:
+        raises("unreachable", fleetnet.call, url, "POST", "/x", plain_ok=True, timeout=0.4,
+               deadline=0.8)
+        r = fleetnet.call(url, "POST", "/x", plain_ok=True, timeout=0.4, deadline=0.8, wait=20.0)
+        assert (r.status, r.data) == (200, {"state": "current"}), r
+    finally:
+        s.close()
+    print("an answer that takes longer than a connection may: with `wait` it is read  OK")
+
+
 def test_open_stream():
     s = Stand()
     try:
@@ -568,6 +585,7 @@ def main():
     test_where_and_reasons()
     test_deadline_before_connection()
     test_call_answers()
+    test_wait_for_the_answer()
     test_open_stream()
     test_certificate_unreachable()
     test_tls_second_connection()

@@ -9,7 +9,7 @@ age (log_max_age_days), and it counts toward neither (so up to BACKUPS_KEPT othe
 to KEPT_MAX kept ones); Settings -> Configuration backups refuses to delete one until it is
 released (Delete all backups leaves the kept ones). Taking a deleted account out of every
 backup rewrites a kept one under its name: it stays kept. Identical content is never
-written twice (the newest backup stays the one that is kept), and a start or stop that
+written twice (the newest backup stays the one that is kept), and a change that
 would update the newest backup in place writes a backup of its own when that one is kept.
 
 Stored next to authors.json, in backups/kept.json: {backup name: {"note", "by", "time"}}

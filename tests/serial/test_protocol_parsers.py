@@ -517,6 +517,8 @@ async def _endless_subnegotiation():
                 await w.drain()
                 await asyncio.sleep(0.01)
             closed = not await asyncio.wait_for(r.read(64), timeout=2)
+        except asyncio.TimeoutError:   # (an OSError since Python 3.11: it is open still)
+            closed = False
         except (ConnectionError, OSError):
             closed = True
         assert closed, "the client was not disconnected"

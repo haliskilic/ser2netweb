@@ -72,6 +72,8 @@ PORTABLE = [
     "ops/test_log_maintenance.py",
     "web/test_web_auth.py",
     "web/test_web_helpers.py",        # web helpers with odd input: sessions, certificates, OIDC/LDAP, parsers
+    "web/test_sign_in_edges.py",      # sign-in's rarer turns: slow SSO providers, unread LDAP groups, odd headers
+    "web/test_certificate_edges.py",  # certificates that can't be decoded in full, failed Generate, PEM blocks
     "web/test_open_access.py",
     "web/test_form_validation.py",
     "web/test_form_uploads.py",    # form posts refuse file parts (400, not 500)
@@ -211,7 +213,7 @@ PORTABLE = [
     "packaging/test_windows_service.py",  # real service part: Windows + SER2NETWEB_SERVICE_TESTS=1 (CI)
     "packaging/test_systemd_units.py",    # systemd/*.service (also ser2netweb@.service): paths, sandbox, verify
     "packaging/test_docker_entrypoint.py",  # the image's entrypoint with stand-ins: account, group, caps
-    "packaging/test_install_script.py",   # systemd/ser2netweb-install.sh, staged under a scratch root
+    "packaging/test_install_script.py",   # packaging/systemd/ser2netweb-install.sh, staged under a scratch root
     "packaging/test_install_layout.py",   # default data folder per installation (source, binary, package, pip)
     "packaging/test_layout_edges.py",     # licence folders, snap data dirs, RELOADING=1 without a clock reading
     "packaging/test_windows_channels.py",  # winget / Scoop / Chocolatey packages and their workflows

@@ -285,7 +285,8 @@ that brings port pools or bootloaders). A stop always stops.
 writes or `GET /mappings` answers (`{"mappings": [...]}`), a whole `config.json` (only its
 mappings are used) or a classic `ser2net.yaml` / `ser2net.conf`. `?mode=merge` (the default)
 updates a mapping with the same id, else the same name, and adds the others (a mapping it
-updates keeps the settings the body doesn't have);
+updates keeps the settings the body doesn't have, and the stored password where the body has
+the mask `********`; a mapping it adds then has none);
 `?mode=replace` makes the body's mappings the only ones. It is one save — one backup, all
 or nothing: a result that isn't valid (two mappings on one port, ...) is refused whole
 (HTTP 400) and nothing changes. The CAN buses of an export or a `config.json` (`can_buses`)
@@ -379,7 +380,8 @@ newer page of the same token on the line: go on with `next`), `full` (the page e
 limit or size), `cancelled` (a newer page ended it), `last` (where a tail goes on with
 `order=asc`) and the page's `sessions`. The newest page shows what was written, a second old
 at most. `GET /history/{key}/export?format=` text, csv, jsonl,
-pcapng, candump, asc, trc, blf, raw, sessions-csv or sessions-json, with the same filters,
+pcapng, candump, asc, trc, blf, raw, sessions-csv or sessions-json, with the same filters (a
+session list: `from`, `to` and `session`; the others are ignored),
 `gzip=1`, `utc=1`, `content=hex|text|both` (text) and `modbus=1`, streams the file (audited
 as `api_history_export`; `HEAD` answers the headers only and is not audited; `400` for a BLF
 of more than 500 000 records, `501` for BLF without python-can, `507` without room for it).
@@ -484,7 +486,7 @@ stops it, `GET /console/bulks/<id>` and `POST /console/bulks/<id>/stop` do it fo
 run. `GET /console/mappings/<id>/writers` says whether a job can run there, who else writes
 now and which job holds the port. A refusal: 409 `unsupported` (`reason`: `kind`, `modbus`,
 `read_only`, `stopped`) or `busy` (`job`: the id of the job that holds the port), 400
-`validation` (`path`: the part that is wrong; `rows` for a bulk run), 429 `limit`.
+`validation` (`path`: the part that is wrong) or, for a bulk run, `invalid` (`rows`), 429 `limit`.
 ```bash
 # run a saved sequence with its values, and wait up to 60 s for the result
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \

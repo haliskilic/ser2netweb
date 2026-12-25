@@ -106,9 +106,11 @@
     this.tick();
   }
 
+  // (a text with a count {0} is [the form for 1, the form for other numbers])
   History.prototype.t = function (key) {
     var s = this.texts[key];
     if (s === undefined) s = key;
+    if (Array.isArray(s)) s = s[arguments[1] === 1 ? 0 : 1];
     for (var i = 1; i < arguments.length; i++) s = String(s).split("{" + (i - 1) + "}").join(arguments[i]);
     return s;
   };
@@ -620,7 +622,9 @@
   History.prototype.canText = function (e) {
     var id = e.can_id >>> 0, ext = (id & 0x80000000) !== 0;
     var shown = ext ? pad((id & 0x1FFFFFFF).toString(16).toUpperCase(), 8) + "x" : pad((id & 0x7FF).toString(16).toUpperCase(), 3);
-    return shown + " [" + e.len + "] " + this.hexText(e.hex || "").toUpperCase() + (e.result && e.result !== "ok" ? " (" + e.result + ")" : "");
+    // (a remote request has no data: the length it asks for)
+    var rtr = (id & 0x40000000) !== 0, n = rtr && e.can_len !== undefined ? e.can_len : e.len;
+    return shown + " [" + n + "] " + (rtr ? "RTR" : this.hexText(e.hex || "").toUpperCase()) + (e.result && e.result !== "ok" ? " (" + e.result + ")" : "");
   };
 
   History.prototype.render = function (toBottom) {
@@ -688,6 +692,7 @@
     var fmt = form.elements.format.value;
     parts.unshift("format=" + encodeURIComponent(fmt));
     if (fmt === "raw") parts = parts.filter(function (p) { return /^(format|from|to)=/.test(p); });
+    else if (/^sessions-/.test(fmt)) parts = parts.filter(function (p) { return /^(format|from|to|session)=/.test(p); });
     if (form.elements.gzip.checked) parts.push("gzip=1");
     if (form.elements.utc.checked) parts.push("utc=1");
     if (form.elements.content && fmt === "text") parts.push("content=" + encodeURIComponent(form.elements.content.value));

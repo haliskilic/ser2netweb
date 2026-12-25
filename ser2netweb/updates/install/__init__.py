@@ -44,9 +44,10 @@ import re
 import secrets
 import stat
 import sys
+import threading
 import time
-from collections.abc import Iterator
-from typing import Any, Optional
+from collections.abc import Callable, Iterator
+from typing import Any, Optional, TypeVar
 
 FORMAT = 1
 UPDATES_DIR = "updates"            # in the data folder
@@ -229,13 +230,16 @@ def new_result(request_id: str, version: str, problems: list[str]) -> dict[str, 
             "problems": [str(p)[:500] for p in problems[:20]], "checked_at": time.time()}
 
 
-def new_outcome(request: dict[str, Any], state: str, detail: str = "") -> dict[str, Any]:
-    """outcome.json: how the installer's work on `request` ended (one of OUTCOMES)."""
+def new_outcome(request: dict[str, Any], state: str, detail: str = "",
+                retry: bool = False) -> dict[str, Any]:
+    """outcome.json: how the installer's work on `request` ended (one of OUTCOMES).
+    `retry` (FAILED only; left out when false): nothing changed, for a reason that passes
+    (a source could not be asked), so the version is no failed one."""
     if state not in OUTCOMES:
         raise ValueError(state)
     return {"format": FORMAT, "id": request.get("id", ""), "from": request.get("from", ""),
             "to": request.get("version", ""), "state": state, "detail": str(detail)[:1000],
-            "finished_at": time.time()}
+            "finished_at": time.time(), **({"retry": True} if retry else {})}
 
 
 def valid_request(data: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
@@ -281,6 +285,28 @@ class Unavailable(Installer):
 
     def available(self) -> tuple[bool, str]:
         return False, self.why
+
+
+_T = TypeVar("_T")
+_finishing: set[threading.Thread] = set()   # the threads in to_its_end()
+
+
+def to_its_end(job: Callable[..., _T], *args: Any) -> _T:
+    """job(*args), in a worker thread (asyncio.to_thread): an installation, or the way back,
+    which a stop of ser2netweb waits for (runtime.leave_workers leaves the other threads'
+    jobs behind): the program is being replaced, and what is left to do after pip (is the
+    version in place, removing the private copy) belongs to it."""
+    me = threading.current_thread()
+    _finishing.add(me)
+    try:
+        return job(*args)
+    finally:
+        _finishing.discard(me)
+
+
+def finishing() -> list[threading.Thread]:
+    """The threads with a job that a stop waits for (to_its_end)."""
+    return [t for t in list(_finishing) if t.is_alive()]
 
 
 def installer_for(state: Any, *, kind: Optional[str] = None,

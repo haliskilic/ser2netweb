@@ -127,9 +127,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return render(request, "login_totp.html", status_code=status_code, error=error,
                       username=user.username, headers=NO_STORE)
 
-    def _start_again(request: Request, status_code: int, error: str) -> Response:
+    def _start_again(request: Request, status_code: int, error: str,
+                     username: str = "") -> Response:
+        """The sign-in form again, with `username` filled in (else it says "admin", and a
+        retry that re-types only the password would go to that account)."""
         resp = render(request, "login.html", status_code=status_code, error=error,
-                      oidc_enabled=state.config.oidc.enabled, next=_pending_next(request))
+                      oidc_enabled=state.config.oidc.enabled, username=username,
+                      next=_pending_next(request))
         auth.delete_cookie(resp, request, state.config, PENDING_COOKIE, PENDING_PATH)
         return resp
 
@@ -150,10 +154,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                                 "Sign in again."))
         if state.rate_limiter.blocked(ip):  # wrong passwords and codes from this address
             return _start_again(request, 429, _("Too many attempts. Wait a few minutes and "
-                                                "try again."))
+                                                "try again."), user.username)
         if shared.limiter.blocked(user.username):
             return _start_again(request, 429, _("Too many wrong codes. Wait a few minutes "
-                                                "and sign in again."))
+                                                "and sign in again."), user.username)
         if not _check(user, form.get("code")):
             state.rate_limiter.record_failure(ip)
             shared.limiter.record_failure(user.username)
@@ -219,18 +223,36 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     async def settings_page(request: Request) -> Response:
         return _page(request)
 
-    async def _password_ok(me: User, password: object) -> bool:
+    async def _password_refused(request: Request, me: User, password: object,
+                                secret: str | None = None) -> Response | None:
+        """None when `password` is the account's, else the page saying it isn't (`secret`:
+        the key being set up, shown again). Wrong ones count under the account's name with
+        failed sign-ins, are logged and audited, as in *Change your password*: a session
+        someone else got hold of must not be a way to guess the password itself."""
+        if state.name_limiter.blocked(me.username):
+            return _page(request, 429, secret=secret, error=_(
+                "Too many attempts. Wait a few minutes and try again."))
+        state.name_limiter.record_failure(me.username)
         # (scrypt: with the sign-ins' limit on such work at a time, AppState.password_work)
-        return await state.password_work.run(auth.verify_password, str(password or ""),
-                                             me.password_hash)
+        if not await state.password_work.run(auth.verify_password, str(password or ""),
+                                             me.password_hash):
+            state.log(f"two-factor sign-in settings of {me.username} not changed: wrong "
+                      f"current password (from {client_ip(request)})")
+            ctx.audit(request, "totp_failed", f"{me.username}: wrong current password")
+            return _page(request, 400, error=_("Current password is incorrect."), secret=secret)
+        state.name_limiter.reset(me.username)
+        return None
 
-    async def _store(request: Request, me: User, secret: str) -> Response | None:
+    async def _store(request: Request, me: User, secret: str,
+                     version: int) -> Response | None:
         """Save `secret` ("" = off) for the signed-in account and end its other sessions
-        (pwd_version + 1); None when saved, else the page with the error."""
+        (pwd_version + 1); None when saved, else the page with the error. `version`: its
+        pwd_version when its password was checked - another one now: nothing is saved."""
         try:
             async with state.edit_config():
                 user = state.config.get_user(me.username)
-                if user is None or user is not me:  # deleted or replaced meanwhile
+                # deleted or replaced meanwhile, or its password was set
+                if user is None or user is not me or user.pwd_version != version:
                     return _page(request, 409, error=_("Your account changed meanwhile. Sign "
                                                        "in again."))
                 user.totp_secret, user.pwd_version = secret, user.pwd_version + 1
@@ -252,15 +274,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 or not totp.is_secret(data.get("s"))):
             return _page(request, 400, error=_("This setup has expired. Add the new key below "
                                                "to your app and try again."))
-        secret = data["s"]
-        if not await _password_ok(me, form.get("password")):
-            return _page(request, 400, error=_("Current password is incorrect."), secret=secret)
+        secret, version = data["s"], me.pwd_version
+        if refused := await _password_refused(request, me, form.get("password"), secret):
+            return refused
         step = totp.verify(secret, form.get("code"))
         if step is None:
             return _page(request, 400, secret=secret, error=_(
                 "That code is not right. Enter the code your app shows now for this key; if "
                 "it never works, the clock of this server or of your device is off."))
-        if failed := await _store(request, me, secret):
+        if failed := await _store(request, me, secret, version):
             return failed
         shared.steps[me.username] = step
         state.log(f"two-factor sign-in turned on for {me.username}; their other sessions "
@@ -278,8 +300,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return _page(request, 400)  # the refusal
         if not me.totp_on:
             return proxy.redirect(request, PAGE)  # off already: the page says so
-        if not await _password_ok(me, form.get("password")):
-            return _page(request, 400, error=_("Current password is incorrect."))
+        version = me.pwd_version
+        if refused := await _password_refused(request, me, form.get("password")):
+            return refused
         if shared.limiter.blocked(me.username):
             return _page(request, 429, error=_("Too many wrong codes. Wait a few minutes and "
                                                "try again."))
@@ -287,7 +310,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             shared.limiter.record_failure(me.username)
             return _page(request, 400, error=_("That code is not right. Enter the code your "
                                                "app shows now."))
-        if failed := await _store(request, me, ""):
+        if failed := await _store(request, me, "", version):
             return failed
         state.log(f"two-factor sign-in turned off for {me.username}; their other sessions "
                   "were signed out")
