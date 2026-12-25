@@ -620,6 +620,12 @@ def test_can() -> None:
         rl(st.can.start_all())
         hub = st.can.hub(BUS)
         assert hub is not None
+        # (start_all doesn't wait for the adapter: the hub's reader opens it, and settings
+        # are refused until then)
+        end = time.monotonic() + 15
+        while hub.state != "running":
+            assert time.monotonic() < end, hub.snapshot()
+            time.sleep(0.01)
         code, _h, body = a.call("PUT", f"/api/v1/can/buses/{BUS}/settings",
                                 json_body={"bitrate": 250000}, headers=bearer)
         assert code == 200 and json.loads(body)["settings"]["ok"], body
