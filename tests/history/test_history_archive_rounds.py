@@ -24,6 +24,7 @@ Run: python3 tests/history/test_history_archive_rounds.py
 import asyncio
 import builtins
 import contextlib
+import dataclasses
 import datetime
 import errno
 import json
@@ -269,6 +270,128 @@ def test_unclean_stop_numbers():
     print("the numbers an unclean stop skipped are not counted as dropped records  OK")
 
 
+def _cut(a, key):
+    """The history as a power cut leaves the disk now, started again."""
+    history = a.state.history
+    folder = os.path.join(history.folder, key)
+    shutil.copytree(folder, folder + "-cut")
+    _run(a, history.close())
+    shutil.rmtree(folder)
+    os.rename(folder + "-cut", folder)
+    _run(a, history.start())
+
+
+def _first(a, key):
+    return next(i.blocks[0].first_no for i in a.state.history.reader(key).segments()
+                if i.blocks)
+
+
+def test_skipped_numbers_of_the_history_before():
+    for away in (False, True):   # (the new history first seen by this manager, by the next)
+        with running(config()) as a:
+            arch, history = a.state.archive, a.state.history
+            dest = _add(a, lines=[K1])
+            folder = os.path.join(history.folder, K1)
+            _traffic(a, K1, 200)
+            _cut(a, K1)
+            _traffic(a, K1, 100, seed=3)
+            assert _asked(a, dest) is True
+            (lo, hi), = arch._skips[K1]["ranges"]
+            assert lo < 1000 and hi > 1_000_000, (lo, hi)
+            # only its manifest written again: the same history, the numbers stay known
+            _run(a, history.close())
+            os.remove(os.path.join(folder, "manifest.json"))
+            _run(a, history.start())
+            _traffic(a, K1, 5, seed=4)
+            gen = arch._skips[K1]["gen"]
+            infos, man = arch._look(K1)
+            assert man["created_ns"] != gen
+            later = [i for i in infos if i.blocks][-1:]   # (the step's segment dropped)
+            arch._learn_skips(K1, man["created_ns"],
+                              [dataclasses.replace(i, steps=()) for i in later])
+            assert arch._skips[K1]["ranges"] == [[lo, hi]], arch._skips
+            assert arch._skips[K1]["gen"] == man["created_ns"]
+            _run(a, arch._save_missed())
+            # begun again: records have these numbers now
+            _run(a, history.close())
+            shutil.rmtree(folder)
+            if away:
+                _run(a, arch.close())
+                arch = a.state.archive = am.ArchiveManager(a.state)
+                arch._load()
+                assert arch._skips[K1]["ranges"] == [[lo, hi]], arch._skips
+            _run(a, history.start())
+            _traffic(a, K1, 300, seed=5)
+            assert _asked(a, dest) is True, arch.status(dest.id)["error"]
+            assert K1 not in arch._skips, arch._skips
+            assert K1 not in json.loads(_read(arch.missed_path))["skipped"]
+            mark = arch.status(dest.id)["lines"][K1]["no"]
+            _traffic(a, K1, 25_000, seed=6)
+            first = _first(a, K1)
+            lost = first - 1 - mark
+            assert mark < first - 1 < hi, (mark, first)
+            assert _asked(a, dest) is True, arch.status(dest.id)["error"]
+            assert arch.status(dest.id)["missed"] == lost, (arch.status(dest.id), lost)
+            sides = "".join(_read(_out(a), f) for f in _tree(_out(a)) if f.endswith(".sha256"))
+            assert f"not archived: records {mark + 1}-{first - 1} ({lost}) " in sides, sides
+            # a line whose folder is gone: its entry goes at the next write
+            arch._skips["m-gone"] = {"gen": 1, "ranges": [[5, 9]], "no": 10, "seg": [1, 1]}
+            arch._missed_changed = True
+            _run(a, arch._save_missed())
+            assert "m-gone" not in arch._skips
+            assert json.loads(_read(arch.missed_path))["skipped"] == {}
+    print("the skipped numbers go with their history: one begun again counts its own  OK")
+
+
+def test_segment_unreadable_for_a_moment():
+    real = hr.read_footer
+    for fmt in ("raw", "jsonl"):
+        for which in ("oldest", "middle", "newest"):
+            with running(config()) as a:
+                arch, history = a.state.archive, a.state.history
+                dest = _add(a, format=fmt, lines=[K1])
+                _traffic(a, K1, 9000)
+                closed = [i for i in history.reader(K1).segments() if i.closed and i.blocks]
+                assert len(closed) >= 3, len(closed)
+                bad = closed[{"oldest": 0, "middle": 1, "newest": -1}[which]]
+                # (up to the one before it was sent)
+                before = bad.blocks[0].first_no - 1
+                arch._marks_of(dest.id)["lines"][K1] = {
+                    "no": before, "gen": history.reader(K1).manifest()["created_ns"]}
+                failed = []
+
+                def foot(read_at, size, header_len, bad=bad, failed=failed):
+                    if size == bad.size and not failed:
+                        failed.append(size)
+                        raise OSError(errno.EIO, "Input/output error")
+                    return real(read_at, size, header_len)
+
+                hr.read_footer = foot
+                try:
+                    info = arch._measure([dest])[dest.id][K1]
+                    assert failed and info["dropped"] == 0, (fmt, which, info["dropped"])
+                    failed.clear()
+                    arch._indexes.clear()
+                    assert _asked(a, dest) is False, (fmt, which)
+                    st = arch.status(dest.id)
+                    assert f"segment {bad.seq} " in st["error"], (fmt, which, st["error"])
+                    assert not _tree(_out(a)) and st["missed"] == 0, (fmt, which)
+                    assert _asked(a, dest) is True, arch.status(dest.id)["error"]
+                finally:
+                    hr.read_footer = real
+                assert arch.status(dest.id)["missed"] == 0
+                files = [f for f in _tree(_out(a)) if not f.endswith(".sha256")]
+                if fmt == "raw":
+                    names = []
+                    for f in files:
+                        with zipfile.ZipFile(os.path.join(_out(a), f)) as z:
+                            names += [n for n in z.namelist() if n.endswith(".s2h")]
+                    assert names == [i.name for i in closed if i.seq >= bad.seq], names
+                else:
+                    assert _numbers(_out(a))[0] <= before + 2, which
+    print("a segment that can't be read for a moment is read again, never left out  OK")
+
+
 # ---------------------------------------------------------------------------- when
 def test_overdue_at_the_start():
     now = datetime.datetime(2026, 12, 14, 9, 30).timestamp()
@@ -379,6 +502,42 @@ def test_refused_sidecar_holds_up_nobody():
         FolderDestination._write = real
         crypto.LOG2_N = real_n
     print("a .sha256 that is refused: the other lines and the backup go on  OK")
+
+
+def test_refused_sidecar_gives_the_others_their_turn():
+    real = FolderDestination._write
+    tried = []
+
+    def write(self, src, path):
+        if ".sha256" in path:
+            tried.append(path)
+            if "bad" in path:
+                raise PermissionError(errno.EACCES, "Permission denied")
+        return real(self, src, path)
+
+    FolderDestination._write = write
+    try:
+        with running(config()) as a:
+            arch = a.state.archive
+            _traffic(a, K1, 10)
+            dest = _add(a, lines=[K1])
+            _asked(a, dest)
+            for key in (K1, ""):   # ("": as 3.12.0 kept them, and the backups')
+                names = ["L1/bad1", "L1/good1", "L2/good2", "L2/bad2", "L2/good3"]
+                arch._marks_of(dest.id)["pending"] = [
+                    {"path": f"{n}{len(key)}.jsonl.sha256", "data": "x\n", "key": key}
+                    for n in names]
+                tried.clear()
+                _asked(a, dest)
+                bad = [p for p in tried if "bad" in p]
+                assert len(bad) == (1 if key else 2), (key, tried)
+                for _n in range(3):
+                    _asked(a, dest)
+                left = sorted(p["path"] for p in arch._marks_of(dest.id)["pending"])
+                assert left == [f"L{n}/bad{n}{len(key)}.jsonl.sha256" for n in (1, 2)], left
+    finally:
+        FolderDestination._write = real
+    print("a .sha256 refused for good: the ones after it get their turn  OK")
 
 
 def test_stop_before_the_sidecar():
@@ -756,8 +915,11 @@ def test_damaged_block_the_last_file_ended_in():
 
 
 TESTS = [test_look_reads_a_segment_once, test_dropped_before_the_build,
-         test_unclean_stop_numbers, test_overdue_at_the_start,
-         test_refused_sidecar_holds_up_nobody, test_stop_before_the_sidecar,
+         test_unclean_stop_numbers,
+         test_skipped_numbers_of_the_history_before, test_segment_unreadable_for_a_moment,
+         test_overdue_at_the_start,
+         test_refused_sidecar_holds_up_nobody,
+         test_refused_sidecar_gives_the_others_their_turn, test_stop_before_the_sidecar,
          test_corrected_while_the_old_one_is_tried, test_switched_off_or_deleted_while_sending,
          test_other_server_in_the_form, test_dead_mount_blocks_nobody,
          test_state_file_read_errors, test_state_file_of_wrong_types,
