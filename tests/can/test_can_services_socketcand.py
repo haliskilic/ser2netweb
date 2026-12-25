@@ -16,7 +16,9 @@ simulated bus with a raw client:
     escape above 4095 bytes answered with an overflow, a transfer that breaks off counted;
     the sending side's flow control cases (WAIT limit, WAIT then CTS with the receiver's or
     our own forced STmin, overflow, a bad status, a first or consecutive frame the hub
-    refuses, stop() in the middle) against a stand-in client;
+    refuses, a frame that expires, a flow control that overtakes the results, stop() in
+    the middle) against a stand-in client; transfers longer than a frame's maximum age,
+    under a rate limit, in blocks longer than the wait for a flow control, two in a row;
   * the beacon: no bus, no psutil, no network with a broadcast address (said once), a
     failing send counted in the log.
 
@@ -487,11 +489,87 @@ def test_isotp_refused_by_bus():
     print("socketcand ISO-TP: single and first frames refused by the bus answered  OK")
 
 
+class Receiver:
+    """An ISO-TP receiver on the simulated bus with a block size and an STmin (ms)."""
+
+    def __init__(self, bs: int, stmin: int) -> None:
+        self.bs, self.stmin = bs, stmin
+        self.pdus: list[bytes] = []
+        self.data, self.need, self.cfs = b"", 0, 0
+
+    def on_frame(self, node, raw) -> None:
+        d = bytes(raw.data)
+        if raw.can_id != 0x7E0 or not d:
+            return
+        if d[0] >> 4 == 0:
+            self.pdus.append(d[1:1 + d[0]])
+            return
+        if d[0] >> 4 == 1:
+            self.need = ((d[0] & 15) << 8) | d[1]
+            self.data, self.cfs = d[2:], 0
+        elif d[0] >> 4 == 2 and self.need:
+            self.data += d[1:]
+            self.cfs += 1
+            if len(self.data) >= self.need:
+                self.pdus.append(self.data[:self.need])
+                self.need = 0
+                return
+            if not self.bs or self.cfs % self.bs:
+                return
+        else:
+            return
+        node.send(0x7E8, bytes([0x30, self.bs, self.stmin]))
+
+
+def test_isotp_long_transfers():
+    """Transfers that take longer than a frame may wait in the hub, more frames than the
+    rate limit takes at once (also with no gap asked for, and the PDUs after them), blocks
+    that take longer than N_Bs, two PDUs in a row."""
+    old = scd.N_BS_S
+    scd.N_BS_S = 0.5
+    try:
+        for label, bs, stmin, tx, sizes in (
+                ("longer than max_age_ms", 0, 20, {"max_age_ms": 200}, (300,)),
+                ("under a rate limit", 0, 60, {"rate_limit": 20}, (200,)),
+                ("above the rate limit", 0, 0, {"rate_limit": 40}, (500, 5, 40)),
+                ("above the rate limit, in blocks", 8, 0, {"rate_limit": 40}, (400,)),
+                ("blocks longer than N_Bs", 8, 100, {}, (110,)),
+                ("two in a row", 0, 40, {}, (150, 30))):
+            peer = Receiver(bs, stmin)
+            bench = Bench("scd-iso-long", {"socketcand": service(free_port(), tx=True)},
+                          on_frame=peer.on_frame)
+            try:
+                bench.dict["tx"].update(tx)
+                bench.reconfigure()
+                s = opened(bench, "isotpmode")
+                s.sendall(b"< isotpconf 7E0 7E8 0 0 0 >")
+                pdus = [bytes(i & 0xFF for i in range(n)) for n in sizes]
+                for pdu in pdus:
+                    s.sendall(b"< sendpdu " + pdu.hex().encode() + b" >")
+                assert _wait(lambda: len(peer.pdus) == len(pdus), 20), \
+                    (label, "arrived", len(peer.pdus), "of the open one", len(peer.data),
+                     flush(s))
+                assert peer.pdus == pdus, label
+                assert flush(s) == b"" and errors(bench) == 0, (label, errors(bench))
+                s.close()
+            finally:
+                bench.close()
+    finally:
+        scd.N_BS_S = old
+    print("socketcand ISO-TP: transfers longer than tx.max_age_ms, under and above "
+          "tx.rate_limit, in blocks longer than N_Bs and two in a row arrive  OK")
+
+
 class StandIn:
     """What _IsoTp uses of its client: submit() answers from `codes` (a list per call;
-    'queued' when empty)."""
+    'queued' when empty); each frame queued gets its result from `results` ("sent" when
+    empty) on the loop's next turn, once `iso` is set."""
 
     def __init__(self) -> None:
+        self.iso = None
+        self.last_ref = 0
+        self.results: list[str] = []
+        self.held: list[int] | None = None      # (a list: the results wait for the test)
         self.closing = False
         self.peer = "10.0.0.9:4000"
         self.calls: list[list] = []
@@ -503,9 +581,27 @@ class StandIn:
         self.out = 0
         self.sent: list[bytes] = []
 
-    def submit(self, reqs):
+    def rate_limit(self):
+        return 0
+
+    def submit(self, reqs, again=""):
         self.calls.append(list(reqs))
-        return self.codes.pop(0) if self.codes else ["queued"] * len(reqs)
+        codes = self.codes.pop(0) if self.codes else ["queued"] * len(reqs)
+        for code in codes:
+            self.last_ref += 1
+            if code != "queued":
+                continue
+            if self.held is not None:
+                self.held.append(self.last_ref)
+            else:
+                asyncio.get_running_loop().call_soon(self.result, self.last_ref)
+        return codes
+
+    def result(self, ref):
+        self.iso.on_tx({"ref": ref, "result": self.results.pop(0) if self.results else "sent"})
+
+    def max_age_ns(self):
+        return 50_000_000
 
     def error_seen(self, count=1):
         self.errors += count
@@ -533,7 +629,8 @@ async def _until(predicate, timeout=5.0):
 
 
 def _isotp(client, flags=0, stmin=0):
-    return scd._IsoTp(client, 0x7E0, 0x7E8, flags, 0, stmin, 0, scd.ISOTP_PAD, 0, 0)
+    client.iso = scd._IsoTp(client, 0x7E0, 0x7E8, flags, 0, stmin, 0, scd.ISOTP_PAD, 0, 0)
+    return client.iso
 
 
 def test_isotp_flow_control_cases():
@@ -593,6 +690,40 @@ def test_isotp_flow_control_cases():
         iso.on_frame(fc(0))
         await _until(lambda: iso._task is None)
         assert c.replies == ["locked"], c.replies
+        # a consecutive frame that is not sent: the transfer ends, the client is told
+        c = StandIn()
+        c.results = ["sent", "expired"]
+        iso = _isotp(c)
+        iso.send(bytes(500))
+        await armed(iso)
+        iso.on_frame(fc(0, 0, 20))
+        await _until(lambda: iso._task is None)
+        assert c.replies == ["isotp: a frame was not sent (expired)"], c.replies
+        assert c.errors == 1 and len(c.calls) == 2 and len(c.calls[1]) == 2, \
+            ("handed over ahead of the results", [len(x) for x in c.calls])
+        # no result at all (nobody acknowledges): given up, not waited for without end
+        c = StandIn()
+        c.held = []
+        iso = _isotp(c)
+        old, scd.N_BS_S = scd.N_BS_S, 0.05
+        try:
+            iso.send(pdu)
+            await _until(lambda: iso._task is None)
+        finally:
+            scd.N_BS_S = old
+        assert c.replies == ["isotp: a frame was not sent in time"], c.replies
+        # flow controls (WAIT, then CTS) that come before the first frame's result
+        c = StandIn()
+        c.held = []
+        iso = _isotp(c)
+        iso.send(pdu)
+        await _until(lambda: c.held)
+        iso.on_frame(fc(1))
+        iso.on_frame(fc(0))
+        held, c.held = c.held, None
+        c.result(held[0])
+        await _until(lambda: iso._task is None)
+        assert not c.replies and len(c.calls) == 2, (c.replies, len(c.calls))
         # stop() while a transfer waits for its flow control: the task ends, the queue
         # goes, the client's input may go on
         c = StandIn()
@@ -609,7 +740,8 @@ def test_isotp_flow_control_cases():
         assert not c.replies
     asyncio.run(main())
     print("socketcand ISO-TP sending: the WAIT limit, WAIT then CTS (STmin 500 us, our own "
-          "forced STmin), first / consecutive frames refused, stop() mid-transfer  OK")
+          "forced STmin), first / consecutive frames refused or not sent, flow controls "
+          "ahead of the results, stop() mid-transfer  OK")
 
 
 # ---------------------------------------------------------------------------- beacon
@@ -692,6 +824,7 @@ def main():
     test_isotp_service()
     test_isotp_refused_by_bus()
     test_isotp_flow_control_cases()
+    test_isotp_long_transfers()
     test_beacon_edges()
     test_bus_switched_off_under_a_client()
     print("\nPASS: the socketcand service at its edges")

@@ -10,6 +10,8 @@
     what it runs;
   * F, the status flags: error warning, error passive with the transmission stuck,
     bus-off, a data overrun (frames a slow client lost) reported once;
+  * a long burst of commands: F answered without building the bus's whole status, and the
+    event loop has its turn between the parts read;
   * frames queued for a client that the bus did not send (flushed) counted as errors;
     frames for a closed channel not written.
 
@@ -17,12 +19,14 @@ On the simulated bus, sockets on 127.0.0.1. Run: python3 tests/can/test_can_serv
 """
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 import os
 import random
 import sys
 import threading
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
@@ -327,6 +331,59 @@ def test_status_flags():
           "frames the bus flushed counted as errors  OK")
 
 
+def test_burst_of_commands():
+    """64 KiB of F and of frames at once: the event loop goes on in between."""
+    bench = Bench("slc-burst", {"slcan": service(free_port(), tx=True)})
+    try:
+        s = connect(bench.port("slcan"))
+        slcan_cmd(s, b"V", b"V1010\r")
+        client = bench.loop.call(lambda: bench.svc("slcan").clients[0])
+        hub, asked = bench.hub, []
+        real = hub.snapshot
+
+        def snapshot(*args, **kw):
+            asked.append(1)
+            return real(*args, **kw)
+
+        async def turns(burst, answers):
+            """The turns of the event loop until the burst is answered."""
+            done, count, out = asyncio.Event(), 0, [0]
+            send = client.send
+
+            def counted(data):
+                out[0] += 1
+                send(data)
+                if out[0] == answers:
+                    done.set()
+            client.send = counted
+            try:
+                client.reader.feed_data(burst)
+                deadline = time.monotonic() + 60
+                while not done.is_set():
+                    assert time.monotonic() < deadline, (out[0], answers)
+                    count += 1
+                    await asyncio.sleep(0)
+            finally:
+                del client.send
+            return count
+        hub.snapshot = snapshot
+        try:
+            n = 32 * 1024
+            got = bench.loop.run(turns(b"F\r" * n, n), 90)
+            assert not asked, f"the whole status built {len(asked)} times for {n} F"
+            assert got >= 16, f"64 KiB of F: {got} turn(s) of the event loop"
+            n = 64 * 1024 // 6          # (refused: the channel is closed)
+            got = bench.loop.run(turns(b"t1000\r" * n, n), 90)
+            assert got >= 16, f"64 KiB of frames: {got} turn(s) of the event loop"
+        finally:
+            del hub.snapshot
+        s.close()
+    finally:
+        bench.close()
+    print("SLCAN: 64 KiB of commands at once leave the event loop its turns; F does not "
+          "build the bus's status  OK")
+
+
 def test_overrun_flag():
     """A client that reads slower than frames come loses the oldest (its sink is full):
     F reports a data overrun once."""
@@ -368,6 +425,7 @@ def main():
     test_acceptance_filter_model()
     test_commands_and_modes()
     test_status_flags()
+    test_burst_of_commands()
     test_overrun_flag()
     print("\nPASS: the SLCAN service at its edges")
 

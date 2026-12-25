@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Optional
 from xml.sax.saxutils import quoteattr
 
+from ...asyncwait import wait_for
 from ..decode.isotp import CF, FC, FF, SF, FS_CTS, FS_OVFLW, FS_WAIT, IsoTpDecoder, stmin_ns
 from ..frame import (CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK,
                      F_BRS, F_ESI, F_FD, FD_LENGTHS, Frame, TxRequest)
@@ -73,6 +74,8 @@ ISOTP_MAX = 4095         # the longest PDU (12-bit length of a classic first fra
 N_BS_S = 1.0             # a flow control may take this long
 ISOTP_QUEUE = 16         # PDUs that may wait to go out; then the client's input waits too
 WAITS_MAX = 16           # flow control WAITs in a row a transfer takes
+ISOTP_AHEAD = 32         # consecutive frames handed to the hub ahead of their results ...
+ISOTP_AHEAD_NS = 20_000_000   # ... with a gap (STmin): only this much of the transfer (2 at least)
 
 
 class SyntaxProblem(ValueError):
@@ -500,6 +503,21 @@ class SocketcandClient(TcpClient):
         if iso is not None:
             iso.stop()
 
+    def tx_result(self, info: dict[str, Any]) -> None:
+        super().tx_result(info)
+        if self._isotp is not None:
+            self._isotp.on_tx(info)
+
+    def max_age_ns(self) -> int:
+        """How long a frame may wait to be sent (the bus's tx.max_age_ms)."""
+        hub = self.service.hub
+        return max(1, hub.bus.tx.max_age_ms if hub is not None else 1) * 1_000_000
+
+    def rate_limit(self) -> int:
+        """The frames a second the bus takes from this client (tx.rate_limit; 0: any)."""
+        hub = self.service.hub
+        return max(0, hub.bus.tx.rate_limit) if hub is not None else 0
+
     def stopped(self) -> None:
         if self.mode == "bcm":
             self._bcm_clear()
@@ -510,7 +528,12 @@ class SocketcandClient(TcpClient):
 class _IsoTp:
     """One ISO-TP connection of a client (socketcand's isotpmode): PDUs it sends go out as
     single / first + consecutive frames paced by the receiver's flow control (STmin as the
-    gap the hub keeps between frames of the session); frames from the other end are put
+    gap the hub keeps between frames of the session). The consecutive frames are handed to
+    the hub a few at a time, as the results of those before them come (on_tx): a long
+    transfer doesn't wait in the hub past a frame's maximum age, and the wait for a flow
+    control starts when the frame it answers is on the bus. Frames above the bus's rate
+    limit are handed over once it takes them again (_hand_over). A frame that was not sent
+    ends the transfer, with an error for the client. Frames from the other end are put
     together by decode.isotp.IsoTpDecoder, with a flow control from here after each first
     frame and block. At most ISOTP_QUEUE PDUs wait (room()): a client that sends faster
     than the bus takes them is held back by TCP, not kept in memory."""
@@ -532,6 +555,12 @@ class _IsoTp:
         self._room.set()
         self._task: Optional[asyncio.Task[None]] = None
         self._fc: Optional[asyncio.Future[tuple[int, int, int]]] = None
+        self._open: set[int] = set()         # frames of the PDU in the hub, no result yet
+        self._failed = ""                    # why one of them was not sent
+        self._progress = asyncio.Event()
+        # once the rate limit has refused a frame: how many it surely takes, as of when
+        self._tokens: Optional[float] = None
+        self._tokens_t = 0.0
         self._rx_left = 0
         self._rx_cfs = 0
         self._expiry: Optional[asyncio.TimerHandle] = None
@@ -555,9 +584,63 @@ class _IsoTp:
             return frame.ljust(8, bytes([self.txpad]))
         return frame
 
-    def _req(self, frame: bytes, gap_ns: int = 0) -> TxRequest:
+    def _req(self, frame: bytes, gap_ns: int = 0, max_age_ns: int = 0) -> TxRequest:
         frame = self._pad(frame)
-        return TxRequest(0, self.tx_id, 0, len(frame), frame, gap_ns, 0)
+        return TxRequest(0, self.tx_id, 0, len(frame), frame, gap_ns, max_age_ns)
+
+    async def _hand_over(self, reqs: list[TxRequest]) -> str:
+        """Frames of the PDU to the hub, their results awaited (_sent), those above the rate
+        limit as soon as it takes them; "" or why the transfer can't go on."""
+        clock = asyncio.get_running_loop().time
+        while reqs:
+            rate, n = self.client.rate_limit(), len(reqs)
+            if rate and self._tokens is not None:
+                now = clock()
+                self._tokens = min(float(rate), self._tokens + (now - self._tokens_t) * rate)
+                self._tokens_t = now
+                if self._tokens < 1:
+                    await asyncio.sleep((1 - self._tokens) / rate)
+                    if self._failed:
+                        return self._failed
+                    continue
+                n = min(n, int(self._tokens))
+            codes = self.client.submit(reqs[:n], "rate-limit" if rate else "")
+            first = self.client.last_ref - n + 1
+            self._open.update(first + i for i, code in enumerate(codes) if code == "queued")
+            problem = next((code for code in codes if code != "queued"), "")
+            if problem and not (rate and problem == "rate-limit"):
+                return problem
+            taken = codes.index(problem) if problem else n
+            reqs = reqs[taken:]
+            if problem:     # (above the limit: so are all after it)
+                self._tokens, self._tokens_t = 0.0, clock()
+            elif self._tokens is not None:
+                self._tokens -= taken
+        return ""
+
+    def on_tx(self, info: dict[str, Any]) -> None:
+        """The result of a frame this client sent."""
+        ref = info.get("ref")
+        if ref not in self._open:
+            return
+        self._open.discard(ref)
+        if info.get("result") != "sent" and not self._failed:
+            self._failed = f"isotp: a frame was not sent ({info.get('result')})"
+        self._progress.set()
+
+    async def _sent(self, most: int, gap_ns: int = 0) -> str:
+        """Until at most `most` of the frames handed over have no result yet; "" or why the
+        transfer can't go on."""
+        # (longer than any of them may wait in the hub: it may be in the adapter, where
+        # nobody acknowledges it)
+        limit = (self.client.max_age_ns() + (most + 1) * gap_ns) / 1e9 + N_BS_S
+        while len(self._open) > most and not self._failed:
+            self._progress.clear()
+            try:
+                await wait_for(self._progress.wait(), limit)
+            except asyncio.TimeoutError:
+                return "isotp: a frame was not sent in time"
+        return self._failed
 
     async def _send_all(self) -> None:
         try:
@@ -578,22 +661,25 @@ class _IsoTp:
     async def _send_pdu(self, pdu: bytes) -> str:
         room = 8 - len(self.prefix)
         n = len(pdu)
+        self._open.clear()
+        self._failed = ""
         if n <= room - 1:
-            code = self.client.submit([self._req(self.prefix + bytes([n]) + pdu)])[0]
-            return "" if code == "queued" else code
+            return await self._hand_over([self._req(self.prefix + bytes([n]) + pdu)])
         loop = asyncio.get_running_loop()
-        self._fc = loop.create_future()
+        self._fc = loop.create_future()   # (now: the answer may overtake the result)
         head = self.prefix + bytes([0x10 | (n >> 8), n & 0xFF]) + pdu[:room - 2]
-        code = self.client.submit([self._req(head)])[0]
-        if code != "queued":
-            return code
+        problem = await self._hand_over([self._req(head)]) or await self._sent(0)
+        if problem:
+            return problem
         pos, sn, waits = room - 2, 1, 0
         while pos < n:
+            fc = self._fc
             try:
-                status, bs, stmin = await asyncio.wait_for(self._fc, N_BS_S)
+                status, bs, stmin = await wait_for(fc, N_BS_S)
             except asyncio.TimeoutError:
                 return "isotp: no flow control"
-            self._fc = loop.create_future()
+            if self._fc is fc:          # (else a newer one has come already)
+                self._fc = loop.create_future()
             if status == FS_WAIT:
                 waits += 1
                 if waits > WAITS_MAX:
@@ -606,17 +692,24 @@ class _IsoTp:
             waits = 0
             gap = stmin_ns(self.stmin if self.flags & ISOTP_FORCE_TXSTMIN else stmin)
             count = bs or n
-            reqs = []
+            ahead = max(2, min(ISOTP_AHEAD, ISOTP_AHEAD_NS // gap)) if gap else ISOTP_AHEAD
             while pos < n and count:
-                chunk = pdu[pos:pos + room - 1]
-                reqs.append(self._req(self.prefix + bytes([0x20 | sn]) + chunk, gap))
-                pos += len(chunk)
-                sn = (sn + 1) & 0x0F
-                count -= 1
-            codes = self.client.submit(reqs)
-            refused = [c for c in codes if c != "queued"]
-            if refused:
-                return refused[0]
+                reqs: list[TxRequest] = []
+                while pos < n and count and len(self._open) + len(reqs) < ahead:
+                    chunk = pdu[pos:pos + room - 1]
+                    # (the gaps before it are no waiting: its maximum age comes after them)
+                    age = self.client.max_age_ns() + (len(self._open) + len(reqs) + 1) * gap \
+                        if gap else 0
+                    reqs.append(self._req(self.prefix + bytes([0x20 | sn]) + chunk, gap, age))
+                    pos += len(chunk)
+                    sn = (sn + 1) & 0x0F
+                    count -= 1
+                problem = await self._hand_over(reqs) or await self._sent(ahead - 1, gap)
+                if problem:
+                    return problem
+            problem = await self._sent(0, gap * ahead)
+            if problem:
+                return problem
         self._fc = None
         return ""
 
@@ -633,7 +726,9 @@ class _IsoTp:
             return
         kind = body[0] >> 4
         if kind == FC:
-            if len(body) >= 3 and self._fc is not None and not self._fc.done():
+            if len(body) >= 3 and self._fc is not None:
+                if self._fc.done():     # (not looked at yet: the newer one counts)
+                    self._fc = asyncio.get_running_loop().create_future()
                 self._fc.set_result((body[0] & 0x0F, body[1], body[2]))
             return
         if kind not in (SF, FF, CF):

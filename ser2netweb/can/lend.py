@@ -64,6 +64,7 @@ if TYPE_CHECKING:
 TICK_S = 1.0           # how often leases are looked at
 POLL_S = 2.0           # how often an attached lease's usbip_status is read
 RETRY_BIND_S = 10.0    # a listener that could not bind tries again this often
+IMPLICIT_WAIT_S = 15.0 # an attach without a lease waits this long for the bus to stop
 DEFAULT_MINUTES = 60   # a lease asked for without a time (at most lend.max_minutes)
 # (no 0/o, 1/l: read out loud, typed; no i: in a Turkish locale i/I fold to İ/ı)
 LEASE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
@@ -654,7 +655,7 @@ class LendService:
                 await self._end_for_holder(lease)
         for lease in list(self.leases.values()):
             if now >= lease.until:
-                await self._end(lease, "its time is over")
+                await self._end_if(lease, self._time_over)
         attached = [x for x in self.leases.values() if x.state == "attached"]
         if attached and now - self._last_poll >= POLL_S:
             self._last_poll = now
@@ -667,12 +668,29 @@ class LendService:
         for lease in list(self.leases.values()):
             if lease.state != "detached" or lease.detached_at is None:
                 continue
-            bus = self._buses.get(lease.bus)
-            grace = bus.lend.reattach_seconds if bus is not None else 0
-            if now - lease.detached_at >= grace:
-                await self._end(lease, f"its client did not attach it again within {grace} s")
+            if self._not_reattached(lease):
+                await self._end_if(lease, self._not_reattached)
         if self.bind_errors and now - self._last_bind >= RETRY_BIND_S:
             await self._listen()
+
+    def _time_over(self, lease: Lease) -> str:
+        return "its time is over" if self.clock() >= lease.until else ""
+
+    def _not_reattached(self, lease: Lease) -> str:
+        if lease.state != "detached" or lease.detached_at is None:
+            return ""
+        bus = self._buses.get(lease.bus)
+        grace = bus.lend.reattach_seconds if bus is not None else 0
+        if self.clock() - lease.detached_at < grace:
+            return ""
+        return f"its client did not attach it again within {grace} s"
+
+    async def _end_if(self, lease: Lease, reason: Callable[[Lease], str]) -> None:
+        """End `lease` for `reason` under the lending's lock (an extension part-way through
+        finishes first), if it is still the bus's lease and the reason still holds."""
+        async with self._ops_lock():
+            if self.leases.get(lease.bus) is lease and (why := reason(lease)):
+                await self._end(lease, why)
 
     def _editing(self) -> bool:
         """Is a change of the configuration under way (state.edit_config)? Until it is
@@ -921,10 +939,9 @@ class LendService:
                 return ST_NODEV, None
         helper = self.helper()
         if helper is None:
-            with self._lock:
-                lease.state = before
             self._bus_log(lease.bus, f"{ip} could not attach the adapter: the helper is not "
                                      "reachable", warning=True)
+            self._not_attached(lease, before)
             return ST_NA, None
         conn.setblocking(True)  # (as usbipd hands it over)
         try:
@@ -933,9 +950,8 @@ class LendService:
                 peer=ip, seconds=max(1, int(lease.until - now)), lease=lease.id,
                 bus=lease.bus, user=lease.user, name=lease.name)
         except helperclient.HelperError as e:
-            with self._lock:
-                lease.state = before
             self._bus_log(lease.bus, f"{ip} could not attach the adapter: {e}", warning=True)
+            self._not_attached(lease, before)
             return (ST_NODEV if isinstance(e, helperclient.HelperAdapterMissing) else ST_NA), None
         record = reply.get("device")
         if not isinstance(record, dict):
@@ -955,6 +971,26 @@ class LendService:
         self._bus_log(lease.bus, f"attached by {ip}:{port} ({lease.text()})")
         self._audit(lease, "can_lend_attach", f"attached by {ip}:{port}", peer=ip)
         return ST_OK, record
+
+    def _not_attached(self, lease: Lease, before: str) -> None:
+        """An attach failed (a listener's thread): the lease is as before it. One that was
+        made for an attach (require_lease false) and never had one that worked ends: nobody
+        has the adapter, so the bus runs again."""
+        with self._lock:
+            lease.state = before
+            if not lease.implicit or lease.attaches or self._loop is None:
+                return
+        try:
+            asyncio.run_coroutine_threadsafe(self._end_if(lease, self._never_attached),
+                                             self._loop)
+        except RuntimeError:   # (the event loop has closed: a shutdown)
+            pass
+
+    @staticmethod
+    def _never_attached(lease: Lease) -> str:
+        # (another try may be under way by now: it ends the lease if it fails too)
+        return "" if lease.attaches or lease.state != "reserved" else \
+            "its client could not attach the adapter"
 
     def _implicit(self, key: tuple[str, int], ip: str, name: str) -> Optional[Lease]:
         """A bus that lends without a lease (require_lease false): the client at an allowed
@@ -979,17 +1015,23 @@ class LendService:
                           product=str(dev.get("product", "")), since=now,
                           until=now + bus.lend.max_minutes * 60, state="attaching",
                           record=dev.get("record") or {}, implicit=True)
-            future = asyncio.run_coroutine_threadsafe(self._begin_implicit(lease), self._loop)
+            given_up = threading.Event()
+            future = asyncio.run_coroutine_threadsafe(self._begin_implicit(lease, given_up),
+                                                      self._loop)
             try:
-                return lease if future.result(timeout=15) else None
+                return lease if future.result(timeout=IMPLICIT_WAIT_S) else None
             except Exception as e:
                 self.log(f"an attach without a lease failed: {e!r}")
+                # (not cancelled: half-way, that would leave the bus stopped. It doesn't
+                # begin any more, or what it began ends again)
+                given_up.set()
+                self._not_attached(lease, "reserved")
                 return None
         return None
 
-    async def _begin_implicit(self, lease: Lease) -> bool:
+    async def _begin_implicit(self, lease: Lease, given_up: threading.Event) -> bool:
         async with self._ops_lock():
-            if lease.bus in self.leases:
+            if lease.bus in self.leases or given_up.is_set():
                 return False
             await self._begin(lease)
             return True

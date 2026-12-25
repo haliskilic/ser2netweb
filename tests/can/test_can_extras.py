@@ -13,7 +13,7 @@ it, a changed MQTT section or a renamed bus restarts the bridge (an old bridge t
 stop is logged; it is told why it stops - restarted, switched off, the bus's stop - for the
 commands still waiting), changed trace settings start a new trace (an old one that fails to stop is
 logged), the trace turned off ends it; stop() ends every part even when each one's stop
-fails. Pure Python, no sockets. Run: python3 tests/can/test_can_extras.py
+fails, and also when its caller gives up waiting (a slow part holds up none of the others). Pure Python, no sockets. Run: python3 tests/can/test_can_extras.py
 """
 import asyncio
 import contextlib
@@ -21,6 +21,7 @@ import copy
 import logging
 import os
 import sys
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
@@ -88,7 +89,10 @@ class FakeRestBus:
 
 
 class FakeAlerts:
-    def __init__(self, hub, bus, signals=None, emit=None, log=None):
+    reported = []        # what an engine that stops hands over
+
+    def __init__(self, hub, bus, signals=None, emit=None, log=None, raised=()):
+        self.raised = list(raised)
         _maybe_fail("alerts", "init")
         self.bus, self.signals, self.emit = bus, signals, emit
 
@@ -103,6 +107,12 @@ class FakeAlerts:
         return {"enabled": True, "held": 1, "rules": [
             {"id": r.id, "name": r.name, "describe": f"{r.kind} rule", "since": 7.0,
              "active": r.kind == "bus_off"} for r in self.bus.alerts.rules]}
+
+    def hand_over(self):
+        return FakeAlerts.reported
+
+    def end_raised(self, bus):
+        _maybe_fail("alerts", "end_raised")
 
     async def stop(self):
         _maybe_fail("alerts", "stop")
@@ -154,6 +164,8 @@ class FakeObserver:
 
 
 class FakeHub:
+    data_dir = "/srv/can/bus000000001"
+
     def __init__(self):
         self.snaps = 0
 
@@ -250,8 +262,8 @@ def test_start_status_stop():
         FAIL.update({"trace.stop", "restbus.close", "alerts.stop", "mqtt.stop", "signals.stop"})
         EVENTS.clear()
         asyncio.run(ex.stop())
-        assert EVENTS == [("trace", "stop"), ("restbus", "close"), ("alerts", "stop"),
-                          ("mqtt", "stop"), ("signals", "stop")], EVENTS
+        assert sorted(EVENTS) == [("alerts", "stop"), ("mqtt", "stop"), ("restbus", "close"),
+                                  ("signals", "stop"), ("trace", "stop")], EVENTS
         assert FakeBridge.whys[-1] == "", FakeBridge.whys   # (the bus's stop)
         assert (ex.trace, ex.restbus, ex.alerts, ex.mqtt, ex.signals) == (None,) * 5
         assert ex.status_parts() == {}
@@ -260,6 +272,49 @@ def test_start_status_stop():
         assert EVENTS == []
     print("extras: parts started as the settings ask, their status, samples, stop of each "
           "even when it fails  OK")
+
+
+def test_stop_given_up():
+    """CanManager waits for stop() for a bounded time only: every part ends all the same."""
+    async def run():
+        ex, _rec = extras(full_bus())
+        await ex.start()
+        gate, ended = threading.Event(), []
+        broker = asyncio.Event()
+
+        def slow_trace(timeout):
+            gate.wait(20)
+            ended.append("trace")
+
+        async def slow_mqtt(why=""):
+            await broker.wait()
+            ended.append("mqtt")
+        ex.trace.stop, ex.mqtt.stop = slow_trace, slow_mqtt
+        EVENTS.clear()
+        try:
+            await asyncio.wait_for(ex.stop(), 0.3)
+        except asyncio.TimeoutError:
+            pass
+        else:
+            raise AssertionError("stop() did not wait for the trace and MQTT")
+        for _ in range(500):    # (a thread each)
+            if len(EVENTS) == 3:
+                break
+            await asyncio.sleep(0.01)
+        assert sorted(EVENTS) == [("alerts", "stop"), ("restbus", "close"),
+                                  ("signals", "stop")], ("held up by the slow ones", EVENTS)
+        assert ended == [], ended
+        broker.set()
+        gate.set()
+        for _ in range(500):
+            if len(ended) == 2:
+                break
+            await asyncio.sleep(0.01)
+        assert sorted(ended) == ["mqtt", "trace"], ("cut off with the caller's wait", ended)
+    with stand_ins():
+        asyncio.run(run())
+    print("extras: a stop() given up after a time limit still ends every part; a slow one "
+          "holds up no other  OK")
 
 
 def test_nothing_asked():
@@ -308,6 +363,38 @@ def test_start_failures():
         assert started("signals") and started("alerts") and started("trace"), EVENTS
         asyncio.run(ex.stop())
     print("extras: a part that fails to start is logged, the others run  OK")
+
+
+def test_raised_alerts_over_a_restart():
+    """What was reported as raised goes to the engine of the bus's next start, or is
+    reported as over there when the alerts are off by then."""
+    with stand_ins():
+        ex, _rec = extras(full_bus())
+        asyncio.run(ex.start())
+        assert ex.alerts.raised == []
+        FakeAlerts.reported = ["r1's state"]
+        try:
+            asyncio.run(ex.stop())
+            ex, _rec = extras(full_bus())
+            asyncio.run(ex.start())
+            assert ex.alerts.raised == ["r1's state"], "lost with the engine before"
+            asyncio.run(ex.stop())
+        finally:
+            FakeAlerts.reported = []
+        off = full_bus()
+        off.alerts.enabled = False
+        EVENTS.clear()
+        ex, _rec = extras(off)
+        asyncio.run(ex.start())
+        assert ex.alerts is None and [w for p, w in EVENTS if p == "alerts"] == [
+            "init", "end_raised", "stop"], EVENTS
+        asyncio.run(ex.stop())
+        EVENTS.clear()                      # (told once)
+        ex, _rec = extras(off)
+        asyncio.run(ex.start())
+        assert not [w for p, w in EVENTS if p == "alerts"], EVENTS
+        asyncio.run(ex.stop())
+    print("extras: alerts reported as raised go on over a new start of the bus  OK")
 
 
 def test_update():
@@ -367,8 +454,8 @@ def test_update():
         EVENTS.clear()
         asyncio.run(ex.update(new))
         assert (ex.alerts, ex.mqtt, ex.trace) == (None, None, None), vars(ex)
-        assert EVENTS == [("signals", "configure"), ("alerts", "stop"), ("mqtt", "stop"),
-                          ("trace", "stop")], EVENTS
+        assert EVENTS == [("signals", "configure"), ("alerts", "end_raised"),
+                          ("alerts", "stop"), ("mqtt", "stop"), ("trace", "stop")], EVENTS
         assert FakeBridge.whys[-1] == "MQTT was switched off for this CAN bus", FakeBridge.whys
         # ... and on again: started anew
         again = copy.deepcopy(bus)
@@ -386,8 +473,10 @@ def test_update():
 
 def main():
     test_start_status_stop()
+    test_stop_given_up()
     test_nothing_asked()
     test_start_failures()
+    test_raised_alerts_over_a_restart()
     test_update()
     print("\nPASS: CAN bus extras")
 

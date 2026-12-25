@@ -895,7 +895,11 @@ that.
   identifier, a signal above, below, outside, inside, equal to or changing, the error frame
   rate; with delays, hysteresis and a cap per minute. They are logged and sent as the
   notifications *CAN bus alert raised* and *CAN bus alert over* (Settings → Notifications,
-  under *CAN buses*; off until ticked).
+  under *CAN buses*; off until ticked). An alert that was reported ends with a report too: it
+  stays raised while its limits are edited and when the bus starts afresh, and it is reported
+  over when its rule is removed or the alerts are switched off. Switching a bus off or
+  deleting it reports nothing: a bus switched on again goes on with its raised alerts, unless
+  ser2netweb was restarted meanwhile.
 - **MQTT and Sparkplug B** (the form's *MQTT*, needs paho-mqtt): the frames
   (`<base>/frames/<id>` or batched on `<base>/frames`), the decoded signals
   (`<base>/signals/<message>/<signal>`), the bus's state (`<base>/bus`, retained), and with
@@ -904,7 +908,12 @@ that.
   command that names a message (on `<base>/send`, or a DCMD) right after an upload, an attach
   or the bus's start waits up to 10 s for the databases to be read, then goes on as usual;
   the commands that come after it wait behind it and go out in the order they came (500 at
-  most; one more is refused). The MQTT passwords are never in an answer of the API. The
+  most; one more is refused). A frame to send has its `id` and `data` as text and `fd`, `brs`,
+  `rtr` as true or false, as in the REST API; a number is refused. Frames a slow broker
+  connection can't take are dropped, the oldest first, and counted (`frames_dropped`, in the
+  bus's status and in `<base>/bus`). While the broker is away, frames are dropped and counted
+  at QoS 0; at QoS 1 and 2 a limited number is kept for the next connection, and what is
+  beyond it is dropped and counted. The MQTT passwords are never in an answer of the API. The
   connection settings are those of a mapping's MQTT: [MODBUS-MQTT.md](MODBUS-MQTT.md).
 
 ## Recording
