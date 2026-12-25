@@ -27,6 +27,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from tests.config.test_upgrade_from_3_2 import later_key
 from tests.config.test_upgrade_from_3_7 import FETCH_S, _git, child_env, tail, unpack
 
 from ser2netweb.config import AppConfig, ConfigStore
@@ -150,7 +151,9 @@ def test_downgrade(written: dict) -> None:
         assert res.returncode == 0, f"the 3.11.0 child failed: {lines[-1][:300]} — stderr: " \
                                     f"{tail(res.stderr, 'Traceback', 1200)}"
         seen = json.loads(res.stdout.strip().splitlines()[-1])
-        assert seen["unknown"] == ["can_buses[0].tx.burst_ms"], seen["unknown"]
+        others = [k for k in seen["unknown"] if k != "can_buses[0].tx.burst_ms"]
+        assert len(others) == len(seen["unknown"]) - 1 and all(map(later_key, others)), \
+            seen["unknown"]   # (the others: 3.13.0's)
         assert seen["problems"] == [], seen["problems"]
         noted = [n for n in seen["notes"] if "CAN bus" in n]
         assert len(noted) == 1 and "not settings of this version" in noted[0] \

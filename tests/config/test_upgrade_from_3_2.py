@@ -75,24 +75,49 @@ BO_ 291 EngineData: 8 Gateway
 # save writes them, so each "nothing added" check expects exactly these, and an older
 # release reading a newer file notes them as unknown (later_key).
 LATER_DEFAULTS = {"tx": {"burst_ms": 8}}   # in each CAN bus (3.12.0, #291)
+LATER_SETTINGS = {   # in config.json's own sections (3.13.0)
+    "oidc": {"allowed_domains": [], "required_claims": []},
+    "notifications": {"email_method": "smtp", "m365_tenant": "", "m365_client_id": "",
+                      "m365_client_secret": ""},
+}
+LATER_MAPPING = {    # in a section of each mapping (3.13.0)
+    "mqtt": {"ha_discovery": False, "ha_prefix": "homeassistant"},
+}
+LATER_POINT = {      # in each Modbus point (3.13.0)
+    "unit_of_measurement": "", "device_class": "", "state_class": "",
+}
 
 
 def with_later(doc: dict) -> dict:
-    """`doc` with the keys later releases add (LATER_DEFAULTS) at their defaults."""
+    """`doc` with the keys later releases add (LATER_*) at their defaults."""
     out = copy.deepcopy(doc)
-    for bus in out.get("can_buses") or []:
-        for section, keys in LATER_DEFAULTS.items():
-            if isinstance(bus.get(section), dict):
+
+    def add(sections: dict, later: dict) -> None:
+        for section, keys in later.items():
+            if isinstance(sections.get(section), dict):
                 for key, value in keys.items():
-                    bus[section].setdefault(key, value)
+                    sections[section].setdefault(key, copy.deepcopy(value))
+    add(out, LATER_SETTINGS)
+    for bus in out.get("can_buses") or []:
+        add(bus, LATER_DEFAULTS)
+    for m in out.get("mappings") or []:
+        add(m, LATER_MAPPING)
+        for point in (m.get("modbus_poll") or {}).get("points") or []:
+            add({"point": point}, {"point": LATER_POINT})
     return out
 
 
 def later_key(path: str) -> bool:
-    """Whether an unknown key's path ("can_buses[0].tx.burst_ms") is one of LATER_DEFAULTS."""
+    """Whether an unknown key's path ("can_buses[0].tx.burst_ms") is one of LATER_*."""
     head, _, rest = path.partition("].")
     section, _, key = rest.partition(".")
-    return head.startswith("can_buses[") and key in LATER_DEFAULTS.get(section, {})
+    if head.startswith("can_buses["):
+        return key in LATER_DEFAULTS.get(section, {})
+    if head.startswith("mappings["):
+        return key in LATER_MAPPING.get(section, {}) or (
+            section == "modbus_poll" and key.partition("].")[2] in LATER_POINT)
+    section, _, key = path.partition(".")
+    return key in LATER_SETTINGS.get(section, {})
 
 
 def expected_changes(original: dict) -> dict:
