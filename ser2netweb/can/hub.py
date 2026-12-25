@@ -32,7 +32,8 @@ from typing import Any, Callable, Collection, Iterator, Optional, Protocol
 
 from .backend import (AdapterMissing, BackendError, BusSettings, CanBackend, LinkInfo,
                       NotPermitted, NotSupported, RawRx, make_backend)
-from .config import CanBusConfig, ConfigError, allow_ids_ranges, hex_bytes, id_allowed
+from .config import (PERIODIC_MAX, CanBusConfig, ConfigError, allow_ids_ranges, hex_bytes,
+                     id_allowed)
 from .errors import (CAN_ERR_BUSOFF, CAN_ERR_RESTARTED, CLASS_NAMES, counters_fit,
                      reported_state, trusted_counters)
 from .frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_TX, ORIGIN_BUS,
@@ -79,6 +80,8 @@ HAND_OVER_S, READER_HAND_OVER_S = 1.0, 0.2
 # then reports ENETDOWN at once) is looked for again after reopen_s, not at once
 QUICK_FAIL_S = 1.0
 JOB_USER = "periodic"     # the user of the hub's own periodic list
+# periodic frames the clients of a bus may have running together (each: PERIODIC_MAX)
+CLIENT_JOBS_MAX = 1024
 IDENTIFY_S, IDENTIFY_MAX_S = 5, 60   # how long the LED blinks: by default, at most (the helper's)
 
 
@@ -950,6 +953,13 @@ class CanHub:
                 or frame_problem(request.can_id, request.flags, request.length, request.data))
         if code:
             raise HubError(code, f"This frame can't be sent periodically: {code}.")
+        if source is None:   # (the rest-bus simulation has as many as its databases)
+            mine, every = self.sched.job_counts(s.id)
+            if mine >= PERIODIC_MAX or every >= CLIENT_JOBS_MAX:
+                raise HubError("too-many", (
+                    f"At most {PERIODIC_MAX} periodic frames per client."
+                    if mine >= PERIODIC_MAX else
+                    f"At most {CLIENT_JOBS_MAX} periodic frames of all clients of a CAN bus."))
         job_id = self.sched.add_job(s, request, period_ns, count, note=note, source=source)
         if audit:
             self._audit_record(s.user, "can_periodic_add",
@@ -1007,6 +1017,8 @@ class CanHub:
                                    f"{time.strftime('%H:%M:%S', time.localtime(held.until))}.")
             lock = Lock(wanted, user, now + seconds, note[:200], now, peer)
             for kind in wanted:
+                self._unlock_locked(kind)
+            for kind in wanted:
                 self._locks[kind] = lock
         if "tx" in wanted:
             self.sched.refuse_queued("locked", keep_user=user)
@@ -1030,7 +1042,7 @@ class CanHub:
                 held = self._locks.get(kind)
                 if kind in kinds and held is not None and (
                         held.user == user or (force and role == "admin")):
-                    del self._locks[kind]
+                    self._unlock_locked(kind)
                     released.append(kind)
                     holders.add(held.user)
         if released:
@@ -1039,6 +1051,22 @@ class CanHub:
                           holders=sorted(holders), peer=peer)
             self._broadcast("lock", {"action": "release", "kinds": released, "user": user})
         return released
+
+    def _unlock_locked(self, kind: str) -> None:
+        """Takes one kind out of the lock that has it: what stays locked says so alone."""
+        gone = self._locks.pop(kind, None)
+        rest = [k for k, lock in self._locks.items() if lock is gone]
+        if gone is not None and rest:
+            left = dataclasses.replace(gone, kinds=tuple(k for k in LOCK_KINDS if k in rest))
+            for k in rest:
+                self._locks[k] = left
+
+    def share_locks(self, table: dict[str, Lock]) -> None:
+        """Before start(): the locks are kept in `table` (kind -> Lock), which outlives this
+        hub: they hold over a restart of the bus, and a job of the stopped hub that ends a
+        little later still releases its own (CanManager)."""
+        with self._lock:
+            self._locks = table
 
     def locks(self) -> list[Lock]:
         with self._lock:
@@ -1740,9 +1768,9 @@ class CanHub:
     def _expire_locks_locked(self, now: float) -> list[Lock]:
         gone: list[Lock] = []
         for kind in list(self._locks):
-            lock = self._locks[kind]
-            if lock.until <= now:
-                del self._locks[kind]
+            lock = self._locks.get(kind)   # (the table is shared: share_locks())
+            if lock is not None and lock.until <= now:
+                self._locks.pop(kind, None)
                 if not any(x is lock for x in gone):
                     gone.append(lock)
         for lock in gone:   # (whoever noticed it first: the status thread, a status read)

@@ -270,7 +270,8 @@ sent frame is `sent` with its sequence number and time stamps.
 **Locks.** An operator takes the **transmit lock** (only their sessions may send; others'
 waiting frames are refused with `locked`) and/or the **settings lock** (only they may
 change the bit timing), for some minutes and with a note everybody sees (Transmit tab,
-`ser2netweb-can lock`, the REST API). A lock ends by itself at its time; admins may break
+`ser2netweb-can lock`, the REST API). A lock ends by itself at its time, also when the bus is
+restarted meanwhile (a restart of ser2netweb itself ends it); admins may break
 one. The holder is a person: the account of a browser or of a personal access token (they
 share a lock), or `api-token:NAME` for an admin-issued token.
 
@@ -541,7 +542,8 @@ import can
 bus = can.Bus(interface="ser2netweb", channel="lab-can")   # url, token: the variables above
 ```
 
-Filters are applied on the server, `send_periodic()` becomes a periodic job of the server,
+Filters are applied on the server, `send_periodic()` becomes a periodic job of the server
+(at most 256 of a client and 1024 of all clients of a bus; one more is refused, `too-many`),
 `bitrate=` / `fd=` / `timing=` change the bus only when you may and when they differ from
 what it runs (otherwise opening fails with the reason). `state` reads the bus: `PASSIVE`
 means listen only, never *error passive* (`bus.link_state` has the controller's state). A

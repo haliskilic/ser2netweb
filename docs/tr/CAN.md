@@ -278,8 +278,9 @@ katılıyorsa uyarır (reddetmez): adaptör yine de her çerçeveyi onaylar.
 **Kilitler.** Bir operatör, birkaç dakikalığına ve herkesin gördüğü bir notla **gönderme
 kilidini** (yalnızca onun oturumları gönderebilir; diğerlerinin bekleyen çerçeveleri `locked`
 ile reddedilir) ve/veya **ayar kilidini** (bit zamanlamasını yalnızca o değiştirebilir) alır
-(Gönder sekmesi, `ser2netweb-can lock`, REST API). Bir kilit süresi dolunca kendiliğinden
-biter; yöneticiler bir kilidi kırabilir. Kilidin sahibi bir kişidir: bir tarayıcının ya da
+(Gönder sekmesi, `ser2netweb-can lock`, REST API). Bir kilit, hat bu sırada yeniden başlatılsa
+da süresi dolunca kendiliğinden biter (ser2netweb'in kendisi yeniden başlarsa kilit kalkar);
+yöneticiler bir kilidi kırabilir. Kilidin sahibi bir kişidir: bir tarayıcının ya da
 kişisel erişim token'ının hesabı (aynı kilidi paylaşırlar) ya da bir yöneticinin verdiği bir
 token için `api-token:NAME`.
 
@@ -560,7 +561,9 @@ import can
 bus = can.Bus(interface="ser2netweb", channel="lab-can")   # url, token: yukarıdaki değişkenler
 ```
 
-Süzgeçler sunucuda uygulanır, `send_periodic()` sunucunun periyodik bir işi olur, `bitrate=`
+Süzgeçler sunucuda uygulanır, `send_periodic()` sunucunun periyodik bir işi olur (bir istemci
+için en fazla 256, bir hattın bütün istemcileri için 1024; fazlası `too-many` ile reddedilir),
+`bitrate=`
 / `fd=` / `timing=` hattı yalnızca buna yetkiniz varsa ve çalıştırdığından farklıysa
 değiştirir (yoksa açma nedeniyle başarısız olur). `state` hattı okur: `PASSIVE` sadece
 dinleme demektir, asla *hata pasif* değil (`bus.link_state` denetleyicinin durumunu verir).
