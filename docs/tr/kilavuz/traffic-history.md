@@ -265,8 +265,13 @@ okuyarak gösterir:
   bir indirme sürer). Yolda bozulan bir indirme — değiştirilmiş, kesilmiş, sahibi olan düğüm
   yarıda hata vermiş — bozuk biter (tarayıcı başarısız olduğunu gösterir), asla tamamlanmış bir
   dosya olarak değil. Bir düğüm üzerinden aynı anda en çok 8 indirme geçer, bunların en çok
-  3'ü bir kullanıcının ya da token'ın (sonra `429`). İki düğümün denetim kaydında da yer alır
+  3'ü bir kullanıcının ya da token'ın (sonra `429`); diğer düğümlerin hatlarının zincir
+  denetimleri de bu yerleri kullanır. İki düğümün denetim kaydında da yer alır
   (buradaki `history_export` düğümü adlandırır).
+- **Bir cluster düğümünün hattını okumak** (oturumları ve olayları) için kullanıcı ya da token
+  başına aynı anda 2 yer vardır; cluster düğümlerine geçmişleri için giden tüm isteklerin
+  toplam 6 yeri vardır, böylece cluster'ın geri kalanını bekletmezler. Birkaç saniye içinde yer
+  bulamayan bir okuma `429` yanıtını verir: birazdan yeniden deneyin.
 - **3.6.0 öncesi bir düğümün** okunacak geçmişi yoktur: hattının sayfası ve Tüm geçmiş
   *Geçmiş için <düğüm> üzerinde 3.6 gerekir* der (REST: `501 old_node`).
 
