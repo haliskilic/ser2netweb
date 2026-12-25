@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.12.1**. CI is green across Linux + Windows × Python 3.10–3.15.
+> Current release: **v3.13.0**. CI is green across Linux + Windows × Python 3.10–3.15.
 
 ## Shipped
 
@@ -458,6 +458,19 @@
   pages.
 - **Documentation** checked against the code, in English and Turkish.
 - **Notices:** e-mail through Microsoft 365 with a password; `ser2netweb-can` 0.1.1.
+
+### v3.13.0 — AI assistants, tools for working on a board, Modbus with several masters, Home Assistant
+- **AI assistants (MCP):** reading tools for the lines, their status and the traffic history at
+  `/mcp`, off by default.
+- **Console and REST API 1.14.0:** the device's last output when a console opens; DTR / RTS with
+  named line actions; BREAK lengths and SysRq keys; marks in the traffic history; one call that
+  sends bytes and answers with the device's reply.
+- **Modbus gateway:** a pause for silent units, requests that go first, masters that speak RTU
+  over TCP, answers from memory, statistics per unit; the echo of RS-485 adapters taken out of
+  other mappings too.
+- **Integrations:** Home Assistant by MQTT discovery; alert mail through Microsoft 365 without a
+  password; domain and claim rules for single sign-on, whose accounts now belong to one person at
+  the provider.
 
 ## Planned
 

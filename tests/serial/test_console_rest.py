@@ -253,7 +253,7 @@ def _checks(a, devices, ports):
     # ---- /info, OpenAPI
     st, h, text = a.call("GET", "/api/v1/info", headers=op.headers)
     info = json.loads(text)
-    assert info["api"] == "1.13.0" and "console-sequences" in info["features"], info
+    assert info["api"] == "1.14.0" and "console-sequences" in info["features"], info
     st, h, text = a.call("GET", "/api/v1/openapi.json", headers=op.headers)
     spec = json.loads(text)
     assert "/console/run" in spec["paths"] and "ConsoleJob" in spec["components"]["schemas"]

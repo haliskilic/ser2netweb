@@ -50,6 +50,7 @@ Each release's row applies also when you skip it (3.5 to 3.12: every row from 3.
 
 | Release | What its first start changes |
 |---|---|
+| 3.13.0 | nothing in the data; consoles open with the device's last output, viewers' too (`options.console_replay_kb`: `0` turns it off, [Console](console.md)); each single sign-on account is bound to its person at the provider at the next sign-in ([Single sign-on](../SSO.md)) |
 | 3.12.1 | nothing in the data; a note names saved console commands and sequences with doubled braces, which are now sent as typed ([Console](console.md)) |
 | 3.12.0 | nothing in the data; every CAN bus on an adapter that confirms each frame sends with *Burst for a lone sender* at 8 ms (`tx.burst_ms`, written at the next save of `config.json`): `0` keeps the earlier scheduling ([CAN bus](../CAN.md)) |
 | 3.11.0 | nothing in the configuration or the data |
@@ -77,7 +78,7 @@ version:
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/info
-# {"version": "3.12.1", "api": "1.13.0", "features": ["warnings", "changed", …], "preview": ["bootloader-env", "bootloader-board"], …}
+# {"version": "3.13.0", "api": "1.14.0", "features": ["warnings", "changed", …], "preview": ["bootloader-env", "bootloader-board"], …}
 ```
 
 | Release | REST API | Features it added |
@@ -91,7 +92,8 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/info
 | 3.6.x, 3.7.x | 1.10.0 | `traffic-history`, `history-replay`, `history-archive`, `history-fleet`, `change-history`, `content-alerts`, `console-sequences`, `bootloader-env` (preview) |
 | 3.8.0 | 1.11.0 | `bootloader-board` (preview) |
 | 3.9.0 to 3.11.0 | 1.12.0 | `change-history-bootloader`, `import-bootloader`, `config-keep` |
-| 3.12.0 | 1.13.0 | `can-send-batch` |
+| 3.12.x | 1.13.0 | `can-send-batch` |
+| 3.13.0 | 1.14.0 | `exchange`, `lines`, `break`, `console-replay`, `history-marks`, `mcp`, `mqtt-ha-discovery`, `local-echo`, `modbus-holdoff`, `modbus-urgent`, `modbus-rtu-clients`, `modbus-cache`, `modbus-stats` |
 
 ### Measured: a 3.6.1 client against 3.10.0
 
