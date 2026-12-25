@@ -4,8 +4,9 @@ a stand-in for its vendor's driver: what the adapter is really told.
   * PCAN (PcanBus on a stand-in PCANBasic): bit rates python-can has no preset for (it would
     open the adapter at 500 kbit/s) go as register values of the right rate; CAN FD opens,
     with the segments given as adapter arguments left alone;
-  * SLCAN (slcanBus on a loop:// port): the CAN FD data bit rate reaches the adapter and the
-    bus takes CAN FD frames; a data bit rate it has no command for runs classic CAN, said;
+  * SLCAN (slcanBus on a loop:// port): the CAN FD bit rates (those the segments give, where
+    there are any) reach the adapter and the bus takes CAN FD
+    frames; a data bit rate it has no command for runs classic CAN, said;
   * Vector (VectorBus on a stand-in XL driver) and IXXAT: an adapter picked from the list
     opens that device, a serial number no interface can use is said;
   * gs_usb (GsUsbBus on a stand-in gs_usb package): a sent frame is shown once; an unplugged
@@ -173,6 +174,32 @@ def test_slcan_fd():
         assert "S6" in written and "fd" in info.caps, (info.caps, written)
         assert ["sample point" in w for w in info.detail["warnings"]] == [True], info.detail
         b.close()
+        # a time quantum and segments: the bit rate is what they give, not the field's
+        nom250 = {"tq": 100, "prop_seg": 17, "phase_seg1": 14, "phase_seg2": 8}
+        nom500 = {"tq": 13, "prop_seg": 79, "phase_seg1": 48, "phase_seg2": 32}   # (12.5 ns)
+        data2 = {"data_tq": 25, "data_prop_seg": 7, "data_phase_seg1": 7, "data_phase_seg2": 5}
+        data5 = {"data_tq": 13, "data_prop_seg": 5, "data_phase_seg1": 6, "data_phase_seg2": 4}
+        for segments, field, data_field, want in (
+                ({**nom250, **data2}, 500_000, 2_000_000, ("S5", "Y2")),
+                ({**nom250, **data5}, 500_000, 2_000_000, ("S5", "Y5")),
+                ({**nom500, **data2}, 250_000, 4_000_000, ("S6", "Y2")),
+                ({**nom250, **data2}, 0, 0, ("S5", "Y2")),
+                (nom250, 500_000, 5_000_000, ("S5", "Y5")),
+                (data5, 500_000, 2_000_000, ("S6", "Y5"))):
+            for args in ({}, {"f_clock": 80_000_000}):
+                b, info = opened(args, fd=True, bitrate=field, data_bitrate=data_field, **segments)
+                rates = tuple(w for w in written if w[0] in "SY")
+                assert rates == want, (rates, want, segments, args)
+                assert "fd" in info.caps and len(info.detail["warnings"]) == 1, info.detail
+                b.close()
+        # ... also where the data bit rate they give has no command (4 Mbit/s: classic CAN)
+        data4 = {"data_tq": 25, "data_prop_seg": 3, "data_phase_seg1": 3, "data_phase_seg2": 3}
+        for args in ({}, {"f_clock": 80_000_000}):
+            b, info = opened(args, fd=True, **nom250, **data4)
+            assert "S5" in written and "fd" not in info.caps, (info.caps, written)
+            assert any("classic CAN" in w and "4000000" in w for w in info.detail["warnings"]), \
+                info.detail
+            b.close()
         b, info = opened(fd=True, data_bitrate=4_000_000)
         assert "fd" not in info.caps and "S6" in written, (info.caps, written)
         assert any("classic CAN" in w and "4000000" in w for w in info.detail["warnings"]), \

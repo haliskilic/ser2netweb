@@ -372,20 +372,24 @@ def kvaser_classic_quanta(bitrate: int, sample_point: float, sjw: int,
     return best[1]
 
 
-def kvaser_segments_bitrate(s: BusSettings, f_clock: int = 0) -> int:
-    """The bit rate the segments of the nominal phase make: with tq as given, or, where that
-    is a quantum rounded to whole ns, with the exact one of the adapter's clock. Raises
-    NotSupported when it is no whole number."""
-    quanta = 1 + s.prop_seg + s.phase_seg1 + s.phase_seg2
-    if (10**9) % (s.tq * quanta) == 0:
-        return 10**9 // (s.tq * quanta)
+def quanta_bitrate(tq: int, quanta: int, f_clock: int = 0) -> int:
+    """The bit rate of a bit of `quanta` time quanta: with tq as given, or, where that is a
+    quantum rounded to whole ns, with the exact one of the adapter's clock (80 MHz when not
+    given). Raises NotSupported when it is no whole number."""
+    if (10**9) % (tq * quanta) == 0:
+        return 10**9 // (tq * quanta)
     clock = f_clock or KVASER_FD_CLOCK
-    if (s.tq * clock) % 10**9:
+    if (tq * clock) % 10**9:
         with contextlib.suppress(NotSupported):
-            rate, rest = divmod(clock, _brp(s.tq, clock) * quanta)
+            rate, rest = divmod(clock, _brp(tq, clock) * quanta)
             if not rest:
                 return rate
-    raise NotSupported(f"A bit of {quanta} quanta of {s.tq} ns is not a whole bit rate.")
+    raise NotSupported(f"A bit of {quanta} quanta of {tq} ns is not a whole bit rate.")
+
+
+def kvaser_segments_bitrate(s: BusSettings, f_clock: int = 0) -> int:
+    """The bit rate the segments of the nominal phase make (quanta_bitrate)."""
+    return quanta_bitrate(s.tq, 1 + s.prop_seg + s.phase_seg1 + s.phase_seg2, f_clock)
 
 
 def kvaser_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0) -> dict[str, Any]:
@@ -425,14 +429,27 @@ def kvaser_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0) -> dict[str
     return {"fd": True, "timing": bit_timing(s, can, f_clock or KVASER_FD_CLOCK)}
 
 
-def slcan_fd_timing(s: BusSettings, can: Any) -> Any:
+def slcan_fd_rates(s: BusSettings, f_clock: int = 0) -> tuple[int, int]:
+    """The nominal and the data bit rate the settings ask an SLCAN adapter for: what the
+    segments give for a phase that has them (CanBusConfig.validate checks that rate), else
+    the bit rate itself. Raises NotSupported when segments give no whole bit rate."""
+    nominal, data = s.bitrate, s.data_bitrate
+    if s.tq:
+        nominal = quanta_bitrate(s.tq, 1 + s.prop_seg + s.phase_seg1 + s.phase_seg2, f_clock)
+    if s.data_tq:
+        data = quanta_bitrate(s.data_tq, 1 + s.data_prop_seg + s.data_phase_seg1
+                              + s.data_phase_seg2, f_clock)
+    return nominal, data
+
+
+def slcan_fd_timing(bitrate: int, data_bitrate: int, can: Any) -> Any:
     """A BitTimingFd that makes both bit rates exactly: python-can's slcan looks them up in
     its table of commands and takes nothing else from it, so the clock and the segments are
     only the ones that give whole numbers."""
-    clock = 8 * math.lcm(s.bitrate, s.data_bitrate)
-    return can.BitTimingFd(f_clock=clock, nom_brp=1, nom_tseg1=clock // s.bitrate - 2,
+    clock = 8 * math.lcm(bitrate, data_bitrate)
+    return can.BitTimingFd(f_clock=clock, nom_brp=1, nom_tseg1=clock // bitrate - 2,
                            nom_tseg2=1, nom_sjw=1, data_brp=1,
-                           data_tseg1=clock // s.data_bitrate - 2, data_tseg2=1, data_sjw=1)
+                           data_tseg1=clock // data_bitrate - 2, data_tseg2=1, data_sjw=1)
 
 
 def generic_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0,
@@ -442,15 +459,22 @@ def generic_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0,
     go to them (as `timing`) only with the clock given as the adapter argument f_clock.
     PCAN gets a `timing` for its known clock where python-can would set up something else
     from the bit rates alone (a bit rate without a preset, CAN FD), and SLCAN with CAN FD
-    one for the bit rates (slcan_fd_timing)."""
+    one for the bit rates (slcan_fd_rates, slcan_fd_timing), none for a data bit rate it has
+    no command for: that opens as classic CAN."""
     kw: dict[str, Any] = {"bitrate": s.bitrate}
     if s.fd:
         kw.update(fd=True, data_bitrate=s.data_bitrate)
     custom = custom_timing(s)
-    if interface == "slcan" and s.fd and s.data_bitrate in SLCAN_DATA_RATES:
-        kw["timing"] = slcan_fd_timing(s, can)
-        return kw, ["The sample point, jump width and segments are not used: with CAN FD, "
-                    "python-can sets only the bit rates of an SLCAN adapter."] if custom else []
+    if interface == "slcan" and s.fd:
+        nominal, data = slcan_fd_rates(s, f_clock)
+        kw.update(bitrate=nominal, data_bitrate=data)
+        rates = f"the bit rate, {nominal} bit/s"
+        if data in SLCAN_DATA_RATES:
+            kw["timing"] = slcan_fd_timing(nominal, data, can)
+            rates += f", and the data bit rate, {data} bit/s"
+        return kw, [f"The adapter is told only {rates}: its sample point, jump width and "
+                    "segments can't be set through python-can's slcan with CAN FD."
+                    ] if custom else []
     clock = 0
     if interface == "pcan" and (s.fd or s.bitrate not in PCAN_RATES):
         clock = PCAN_FD_CLOCK if s.fd else PCAN_CLOCK
@@ -1861,7 +1885,7 @@ class PythonCanBackend:
             raise _open_error(e, self.interface) from None
         if s.fd and not self._slcan_fd and \
                 getattr(bus, "protocol", None) == can.CanProtocol.CAN_20:
-            why = (f"has no command for a data bit rate of {s.data_bitrate} bit/s (only "
+            why = (f"has no command for a data bit rate of {kw['data_bitrate']} bit/s (only "
                    f"{' and '.join(str(n) for n in SLCAN_DATA_RATES)})"
                    if self.interface == "slcan" and self.manage else "opened it without CAN FD")
             self._warnings.append(f"The bus runs classic CAN, no CAN FD frame can be sent: "
