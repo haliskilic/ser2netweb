@@ -72,7 +72,7 @@ class VirtualApi:
 
     def channel_info(self, channel: int) -> Dict[str, Any]:
         return {"name": f"Kvaser Virtual CAN Driver, channel {channel + 1}",
-                "virtual": self.virtual}
+                "virtual": self.virtual, "on_card": channel}
 
     def open(self, channel: int, settings: Dict[str, Any]) -> Any:
         import can
@@ -160,6 +160,36 @@ class KvaserBridge(unittest.TestCase):
         self.assertEqual(self.api.opened[1]["bitrate"], 250000)
         self.srv.inject(0x55, b"\x05")
         self.assertEqual(self.recv().arbitration_id, 0x55)
+
+    def test_a_restarted_bus_with_other_settings(self) -> None:
+        # the web form's Save restarts the bus: no `settings` event, a new connection
+        self.srv.settings.update(bitrate=125000, data_bitrate=1000000)
+        self.srv.restart()
+        until(lambda: len(self.api.opened) == 2, what="the channel opened again")
+        self.assertEqual((self.api.opened[1]["bitrate"], self.api.opened[1]["data_bitrate"]),
+                         (125000, 1000000))
+
+    def test_a_long_burst_is_read_whole(self) -> None:
+        from ser2netweb_can.bridge_kvaser import KvaserVirtualPort
+        can = self.can
+        port = KvaserVirtualPort(0, self.api)
+        port.open({"bitrate": 500000})
+        try:
+            for i in range(1000):
+                self.canking.send(can.Message(arbitration_id=0x100, data=i.to_bytes(2, "big"),
+                                              is_extended_id=False))
+            got = [f for _ in range(5) for f in port.read(0.1)]
+        finally:
+            port.close()
+        self.assertEqual([int.from_bytes(f.data, "big") for f in got], list(range(1000)))
+
+    def test_one_bridge_per_device(self) -> None:
+        from ser2netweb_can.bridge_kvaser import KvaserVirtualPort
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR) as other:
+            # (channel 1 of the same device: one virtual bus with channel 0)
+            second = Bridge(other, KvaserVirtualPort(1, self.api))
+            with self.assertRaises(BridgeError):
+                second.start()
 
     async def _set_bitrate(self, bitrate: int = 250000) -> None:
         self.srv._apply_settings({"bitrate": bitrate})

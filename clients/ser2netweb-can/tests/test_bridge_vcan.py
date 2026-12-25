@@ -5,12 +5,14 @@ command. Needs vcan0 and vcan1 with the CAN FD MTU (the test network namespace h
 skips without, unless SER2NETWEB_VCAN_TESTS=1."""
 from __future__ import annotations
 
+import errno
 import os
 import signal
 import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from typing import Any, List, Optional
@@ -19,6 +21,8 @@ from fakeserver import ADMIN, OPERATOR, FakeServer
 from support import PACKAGE_ROOT, skip, until
 
 from ser2netweb_can import SyncCanClient, outgoing
+from ser2netweb_can import bridge_vcan
+from ser2netweb_can.attachlock import AttachLock
 from ser2netweb_can.bridge import Bridge, BridgeError
 from ser2netweb_can.bridge_vcan import CAN_RAW_ERR_FILTER, CAN_RAW_FD_FRAMES, SOL_CAN_RAW, VcanPort
 from ser2netweb_can.frames import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_ERR_MASK, CAN_RTR_FLAG, F_BRS,
@@ -77,6 +81,48 @@ class VcanName(unittest.TestCase):
 
     def test_a_name_is_kept(self) -> None:
         self.assertEqual(VcanPort("vcan0").name, "vcan0")
+
+    def test_an_interface_that_is_down_is_refused(self) -> None:
+        need_vcan(self, "vcan0")
+        saved, bridge_vcan.interface_up = bridge_vcan.interface_up, lambda name: False
+        try:
+            with self.assertRaises(BridgeError) as e:
+                VcanPort("vcan0").open({})
+        finally:
+            bridge_vcan.interface_up = saved
+        self.assertIn("ip link set vcan0 up", str(e.exception))
+
+
+class OneBridge(unittest.TestCase):
+    def test_the_lock(self) -> None:
+        if not sys.platform.startswith(("linux", "win")):
+            skip(self, "the attach lock is for Linux and Windows")
+        name = f"test{os.getpid()}"
+        first, second = AttachLock(name), AttachLock(name)
+        self.assertTrue(first.acquire())
+        self.assertFalse(second.acquire())
+        second.release()                     # (it holds nothing)
+        self.assertFalse(second.acquire())
+        first.release()
+        self.assertTrue(second.acquire())
+        second.release()
+
+
+class SetDown:
+    """A CAN socket whose interface was set down: reading fails once with ENETDOWN."""
+
+    def __init__(self, sock: Any) -> None:
+        self.sock = sock
+        self.fail = threading.Event()
+
+    def recvmsg(self, *args: Any) -> Any:
+        if self.fail.is_set():
+            self.fail.clear()
+            raise OSError(errno.ENETDOWN, "Network is down")
+        return self.sock.recvmsg(*args)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.sock, name)
 
 
 class VcanBridge(unittest.TestCase):
@@ -155,7 +201,7 @@ class VcanBridge(unittest.TestCase):
 
     def test_gaps_go_along(self) -> None:
         # (a busy computer may sleep much longer than asked: no upper bound that tight)
-        self.bridge.max_gap_us = 30_000_000
+        self.bridge.pacer.max_gap_us = 30_000_000
         for i in range(3):
             write_classic(self.sock, 0x100 + i, b"")
             time.sleep(0.03)
@@ -164,10 +210,110 @@ class VcanBridge(unittest.TestCase):
         self.assertEqual(gaps[0], 0)
         for g in gaps[1:]:
             self.assertTrue(25_000 <= g < 30_000_000, gaps)
-        self.bridge.max_gap_us = 1                    # gaps above the limit are not carried
+        self.bridge.pacer.max_gap_us = 1              # gaps above the limit are not carried
         write_classic(self.sock, 0x200, b"")
         until(lambda: len(self.srv.sent) == 4, what="the fourth frame")
         self.assertEqual(self.srv.sent[3][2].gap_us, 0)
+
+    def test_a_burst_is_read_whole(self) -> None:
+        # far more frames at once than the socket's buffer holds (some hundred)
+        write = [CLASSIC.pack(0x123, 2, 0, 0, 0, struct.pack(">H", i)) for i in range(1500)]
+        for raw in write:
+            self.sock.send(raw)
+        until(lambda: self.bridge.stats["from_local"] + self.bridge.stats["local_lost"] >= 1500,
+              30, "the burst")
+        self.assertEqual(self.bridge.stats["local_lost"], 0)
+        until(lambda: len(self.srv.sent) == 1500, 30, "the burst at the server")
+        self.assertEqual([r.data for _s, _u, r in self.srv.sent],
+                         [struct.pack(">H", i) for i in range(1500)])
+
+    def test_what_the_kernel_drops_is_counted(self) -> None:
+        port = VcanPort("vcan1")
+        port._drain = lambda sock: None             # type: ignore[method-assign]
+        port.open({})
+        sock = raw_socket("vcan1")
+        try:
+            port._sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            for _ in range(200):
+                write_classic(sock, 0x1, b"")
+            port._drain_burst(port._sock)
+            got = len(port.read(0)) + len(port.read(0))
+            self.assertGreater(port.lost, 0)
+            self.assertEqual(got + port.lost, 200)
+        finally:
+            sock.close()
+            port.close()
+
+    def test_an_interface_set_down_and_up_again(self) -> None:
+        port = VcanPort("vcan1")
+        up = [True]
+        saved = bridge_vcan.interface_up, bridge_vcan.interface_mtu
+        bridge_vcan.interface_up = lambda name: up[0]
+        bridge_vcan.interface_mtu = lambda name: 16     # (classic CAN at first)
+        real, made = socket.socket, []
+
+        def make(*args: Any) -> Any:
+            made.append(SetDown(real(*args)))
+            return made[-1]
+
+        sock = raw_socket("vcan1")
+        bridge_vcan.socket.socket = make                # type: ignore[assignment,misc]
+        try:
+            port.open({})
+            bridge_vcan.socket.socket = real            # type: ignore[misc]
+            self.assertFalse(port.fd_ok)
+            with self.assertLogs("ser2netweb_can", "WARNING") as logs:
+                up[0] = False
+                made[0].fail.set()
+                write_classic(sock, 0x1, b"")
+                until(lambda: logs.output, what="the warning")
+                bridge_vcan.interface_mtu = lambda name: 72
+                up[0] = True
+                until(lambda: port.fd_ok, what="CAN FD after the new MTU")
+            write_fd(sock, 0x2, bytes(12))
+            got: list = []
+            until(lambda: got.extend(port.read(0.2)) or any(f.can_id == 2 for f in got),
+                  what="a frame after it")
+        finally:
+            bridge_vcan.socket.socket = real            # type: ignore[misc]
+            bridge_vcan.interface_up, bridge_vcan.interface_mtu = saved
+            sock.close()
+            port.close()
+
+    def test_a_second_bridge_to_the_same_interface_is_refused(self) -> None:
+        with SyncCanClient(self.srv.url, "lab-can", ADMIN) as other:
+            second = Bridge(other, VcanPort("vcan0"))
+            with self.assertRaises(BridgeError) as e:
+                second.start()
+            self.assertIn("already attaches bus lab-can to vcan0", str(e.exception))
+            # another interface, or another bus on this one, is fine; so is vcan0 once free
+            for bus, interface in (("b0c4a9e1f2d3", "vcan1"), ("other0000000", "vcan0")):
+                other.client.bus_id = bus
+                third = Bridge(other, VcanPort(interface))
+                third.start()
+                third.stop()
+            other.client.bus_id = "b0c4a9e1f2d3"
+            self.bridge.stop()
+            second.start()
+            second.stop()
+
+    def test_the_servers_own_interface_is_refused(self) -> None:
+        # the server's adapter is vcan0 itself: a frame has the kernel's one time stamp both
+        # as the server hands it out and as it is read here
+        self.sock.setsockopt(socket.SOL_SOCKET, bridge_vcan.SO_TIMESTAMPNS, 1)
+        writer = raw_socket("vcan0")
+        self.addCleanup(writer.close)
+        write_classic(writer, 0x111, b"\x01")
+        _raw, ancillary, _f, _a = self.sock.recvmsg(72, 64)
+        until(lambda: self.srv.sent, what="the frame at the server")
+
+        async def seen_by_the_server() -> None:
+            f = self.srv._frame(0x111, b"\x01", F_TX, -1, None)
+            self.srv._broadcast([f._replace(ts=bridge_vcan._stamp(ancillary))])
+
+        self.srv.call(seen_by_the_server())
+        self.assertTrue(self.bridge.wait(10), "the bridge goes on")
+        self.assertIn("the server uses vcan0 itself", self.bridge.error or "")
 
     def test_other_client_reaches_vcan(self) -> None:
         with SyncCanClient(self.srv.url, "lab-can", ADMIN) as other:
