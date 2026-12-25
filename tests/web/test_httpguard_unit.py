@@ -10,6 +10,7 @@ through a real server):
     yet is not timed out (the server holds the body up, not the client);
   * a refused request's body that is no valid body while it is drained (Connection:
     close): the connection closes at once, not at the deadline;
+  * with both connection limits 0, closed WebSocket connections are still let go of;
   * shutting down ends the TLS handshakes still in progress, and a handshake that ends
     after the shutdown began gets no service.
 
@@ -308,10 +309,38 @@ def test_shutdown_ends_tls_handshakes(folder: str) -> None:
           "is not served  OK")
 
 
+def test_closed_websockets_forgotten() -> None:
+    """A connection that became a WebSocket isn't taken out by its protocol: without limits
+    (both 0), where nothing counts the connections, the closed ones go now and then."""
+    admin = types.SimpleNamespace(max_connections=0, max_connections_per_ip=0,
+                                  request_timeout_s=10)
+    guard = httpguard.AdminGuard(admin, print)
+
+    class Transport:
+        closed = False
+
+        def get_extra_info(self, name, default=None):
+            return ("127.0.0.1", 50000) if name == "peername" else default
+
+        def is_closing(self):
+            return self.closed
+
+    open_one = Transport()
+    assert guard.admit(open_one)
+    for _ in range(500):
+        t = Transport()
+        assert guard.admit(t)
+        t.closed = True
+    held = guard.connections._members   # (len() of the pool itself drops the closed ones)
+    assert len(held) < 100 and open_one in held, f"{len(held)} transports held"
+    print("no connection limits: closed WebSocket connections are let go of  OK")
+
+
 def main() -> None:
     folder = tempfile.mkdtemp(prefix="s2n-guard-")
     try:
         test_listen_addresses()
+        test_closed_websockets_forgotten()
         if need("cryptography", what="test certificates: ssl_context, TLS handshakes"):
             test_ssl_context_options(folder)
             test_shutdown_ends_tls_handshakes(folder)
