@@ -72,6 +72,7 @@ VAL_ 768 Lever 0 "P" 1 "R" 2 "N" 3 "D" 13 "reserved" 14 "reserved" 15 "SNA" ;
 VAL_ 768 Lamp 0 "Off" 1 "On" ;
 VAL_ 769 Rpm 65535 "SNA" 65534 "Error" ;
 VAL_ 769 Temp 255 "SNA" ;
+VAL_ 1025 Torque 254 "SNA" 255 "SNA" ;
 '''
 
 
@@ -528,14 +529,18 @@ async def turkish_words(w):
 
 # ------------------------------------------------------------ can-record.js
 def frames_put(w, tid, n, ident, step_us=100):
-    """n frames of `ident` into a timeline, as it keeps them."""
+    """n frames of `ident` into a timeline, as it keeps them (not through its pending ones,
+    which belong to its own thread)."""
     from ser2netweb.can.frame import Frame
     from ser2netweb.can.timeline import Item
     line = w.app.state.can.records.job(tid)
-    now, base = time.time_ns() - 2_000_000_000 - n * step_us * 1000, line._seq
-    line._place([Item(now + i * step_us * 1000, f"can:{BUS}", "frame", "rx",
-                      Frame(base + i + 1, now + i * step_us * 1000, 0, ident, 0, 1, bytes([i % 256]), 0), b"", "")
-                 for i in range(n)], False)
+    now = time.time_ns() - 2_000_000_000 - n * step_us * 1000
+    with line._lock:
+        for i in range(n):
+            ts, line._seq = now + i * step_us * 1000, line._seq + 1
+            frame = Frame(line._seq, ts, 0, ident, 0, 1, bytes([i % 256]), 0)
+            line._final.append((line._seq, Item(ts, f"can:{BUS}", "frame", "rx", frame, b"", ""), False))
+            line._bytes += line.ITEM_BYTES
     return line
 
 
@@ -552,10 +557,12 @@ async def can_timeline(w):
         const k = r.lastChild.textContent.split(' ')[0]; n[k] = (n[k] || 0) + 1; }); return n; }"""
     hold = asyncio.Event()
     hold.set()
-    asked = []
+    asked, arriving = [], 0
 
     async def items(req, path):
         asked.append(path)
+        if arriving and a in path:      # (a few new ones between two answers)
+            frames_put(w, a, arriving, 0x333)
         st, body = await w.call("GET", path)
         if a in path:
             await hold.wait()
@@ -579,16 +586,21 @@ async def can_timeline(w):
     assert await page.evaluate(by_id) == {"222": 40}, await page.evaluate(by_id)
     # a timeline that keeps many items opens at its newest
     line = frames_put(w, a, 30000, 0x333)
-    await page.evaluate(show, a)
+    opened, arriving = line._seq, 3
     n = len(asked)
-    assert await w.until("() => document.querySelectorAll('[data-tl-rows] tr').length === 2000", ms=8000), await page.evaluate(by_id)
-    seen = [int(re.search(r"after=(\d+)", p).group(1)) for p in asked[n - 1:] if a in p]
-    assert max(seen) >= line._seq - 2000, seen
+    await page.evaluate(show, a)
+    assert await w.until("() => document.querySelectorAll('[data-tl-rows] tr').length === 2000"), await page.evaluate(by_id)
+    seen = [int(re.search(r"after=(\d+)", p).group(1)) for p in asked[n:] if a in p]
+    assert min(x for x in seen if x) >= opened - 2000, seen
+    arriving = 0
+    assert await w.wait(lambda: f"after={line._seq}&" in asked[-1]), (line._seq, asked[-1])   # (all fetched)
+    assert await page.locator("[data-tl-rows] tr.tl-lost").count() == 0, "items left out while it was opened"
+    assert await page.evaluate(by_id) == {"333": 2000}, await page.evaluate(by_id)
     # and stays there when more come than it fetches
     frames_put(w, a, 9000, 0x444)
     frames_put(w, a, 1, 0x555)
-    assert await w.until("() => /^555/.test((document.querySelector('[data-tl-rows] tr:last-child td:last-child') || {}).textContent)",
-                         ms=8000), await page.evaluate(by_id)
+    assert await w.until("() => /^555/.test((document.querySelector('[data-tl-rows] tr:last-child td:last-child') || {}).textContent)"), \
+        await page.evaluate(by_id)
     skipped = await page.locator("[data-tl-rows] tr.tl-lost").all_text_contents()
     assert len(skipped) == 1 and "8001 items not shown here" in skipped[0], skipped
     end = "() => { const s = document.querySelector('[data-tl-scroll]'); return s.scrollHeight - s.scrollTop - s.clientHeight < 5; }"
@@ -793,7 +805,12 @@ async def can_signals(w):
     await pick.select_option("Sna")
     await page.fill("[data-sig=Speed]", "1500")
     assert (data := await send()) == "FFDC0500", data
-    await page.fill("[data-sig=Torque]", "101")
+    # two raw values with one name above the maximum (0.4 * 254 and 0.4 * 255, of 0..100)
+    for raw in (254, 255):
+        await page.locator("[data-sig=Torque]").select_option(label=f"SNA ({raw})")
+        assert (data := await send()) == f"{raw:X}DC0500", data
+    await page.locator("[data-sig=Torque]").select_option(label="a number")
+    await page.fill("[data-sig-number=Torque]", "101")
     n = w.count("POST", "/signals/send")
     await page.click("#sig-send-go")
     await page.wait_for_timeout(300)
