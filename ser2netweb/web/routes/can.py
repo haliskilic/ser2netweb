@@ -653,6 +653,12 @@ class CanCalls:
         return hub.open_session(c.kind, c.user, c.role, c.ip, c.rank >= ROLE_RANK["operator"],
                                 sink, want_errors=False, want_frames=False)
 
+    @staticmethod
+    def _starter(request: Request, c: Caller) -> Any:
+        """Who starts a job, as the console's jobs keep it (Job.starter)."""
+        from .console_seq import who_of_session, who_of_token
+        return who_of_token(request) if c.rest else who_of_session(request)
+
     async def _apply(self) -> list[str]:
         """Bring the hubs in line with the configuration; what failed to start."""
         done = await self.state.can.apply(self.state.config.can_buses)

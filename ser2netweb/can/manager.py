@@ -799,6 +799,10 @@ class CanManager:
     async def _watch_loop(self) -> None:
         while True:
             await asyncio.sleep(WATCH_S)
+            try:
+                self._watch_starters()
+            except Exception as e:  # never ends the watch
+                self.log(f"ERROR: looking at who started the CAN jobs failed: {e!r}")
             for bid, hub in list(self._hubs.items()):
                 reopen = getattr(hub, "reopen", None)
                 if reopen is None:
@@ -809,6 +813,21 @@ class CanManager:
                 except Exception as e:  # never ends the watch
                     self.log(f"[{self._names.get(bid, bid)}] ERROR: opening its adapter "
                              f"again failed: {e!r}")
+
+    def _watch_starters(self) -> None:
+        """A job that sends frames ends once whoever started it may not any more (the token
+        revoked, the account deleted or below operator), as the console's jobs do."""
+        lock = getattr(self.state, "config_lock", None)
+        if lock is not None and lock.locked():   # (a change that may still be rolled back)
+            return
+        for job in self.jobs.jobs():
+            who = job.starter
+            if who is None or job.finished or not job.transmits or \
+                    self.state.sequences.may_still_write(who):
+                continue
+            job.revoke(f"{who.label} may not transmit any more.")
+            self.log(f"[{self._names.get(job.hub.bus.id, job.hub.bus.id)}] CAN job {job.id} "
+                     f"({job.kind}) ended: {who.label} may not transmit any more")
 
     async def _observe_loop(self) -> None:
         while True:

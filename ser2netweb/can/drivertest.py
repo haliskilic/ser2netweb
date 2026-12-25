@@ -1784,8 +1784,8 @@ def compare(expected: list[Expected], received: list[Frame], *, t0_ns: int = 0,
                 missing.append(i)
         pairs.sort()
     if from_first:
-        t0_ns = next((received[j].ts - round(expected[i].t_ms * 1e6) for i, j in pairs
-                      if expected[i].t_ms is not None), t0_ns)
+        t0_ns = next((received[j].ts - round(t * 1e6) for i, j in pairs
+                      if (t := expected[i].t_ms) is not None), t0_ns)
     different: list[dict[str, Any]] = []
     different_count = timing_count = 0
     on_time: list[dict[str, Any]] = []

@@ -24,6 +24,7 @@ Calls the web app in this process (no socket). Run: python3 tests/can/test_can_s
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import os
 import sys
@@ -212,6 +213,78 @@ def test_messages_and_controls(lab: Lab):
           "bus-off; a failed send's tx event with its detail  OK")
 
 
+def test_numbers_no_float_holds(lab: Lab):
+    async def run():
+        sock, task = await opened(lab)
+        frame = {"id": "123", "data": "01"}
+        for period in (float("inf"), float("nan"), 10 ** 400, -1):
+            r = await control(sock, "periodic_add", frame=frame, period_ms=period)
+            assert r["ok"] is False and r["error"] == "bad-request", (period, r)
+        r = await control(sock, "lock", kinds=["tx"], seconds=float("nan"))
+        assert r["error"] == "bad-request" and "a number above 0" in r["detail"], r
+        r = await control(sock, "lock", kinds=["tx"], seconds=10 ** 400)
+        assert r["ok"] is True, "as long as the bus allows"
+        assert (await control(sock, "unlock", kinds=["tx"]))["ok"] is True
+        sock.put(b"")
+        await ended(sock, task)
+    lab.run(run())
+    print("streams: a period or lock time no float holds is a bad request  OK")
+
+
+def test_replaced_by_its_next_connection(lab: Lab):
+    async def run():
+        frame = {"id": "123", "data": "01"}
+        old, old_task = await opened(lab)
+        assert (await control(old, "subscribe", client="abc"))["ok"]
+        other, other_task = await opened(lab)
+        assert (await control(other, "subscribe", client="xyz"))["ok"]
+        for s in (old, other):
+            assert (await control(s, "periodic_add", frame=frame, period_ms=1000))["ok"]
+        new, new_task = await opened(lab)
+        assert (await control(new, "subscribe", client="abc"))["ok"]
+        mine = other.events("hello")[0]["session"]
+        assert [j["session"] for j in lab.hub(LAB).periodic_list()] == [mine], "its jobs went"
+        await until(lambda: old_task.done(), what="the old stream's end")
+        assert old.events("closed")[0]["reason"] == "replaced" and not other_task.done()
+        assert (await control(new, "subscribe", client="abc"))["ok"], "itself: nothing ends"
+        assert (await control(new, "subscribe", client=7))["error"] == "bad-request"
+        for s, t in ((other, other_task), (new, new_task)):
+            s.put(b"")
+            await ended(s, t)
+    lab.run(run())
+    print("streams: a client's next connection ends the one before, nobody else's  OK")
+
+
+def test_answers_not_taken(lab: Lab):
+    """A client that sends without taking the answers is not read meanwhile."""
+    async def run():
+        sock, task = await opened(lab)
+        free = asyncio.Event()
+        real = sock.send
+
+        async def shut(message):
+            await free.wait()
+            await real(message)
+        sock.send = shut
+        batch = stream.encode_send([stream.WireRequest(i + 1, 0x123, 0, 1, 0, 0, b"\x01")
+                                    for i in range(4000)])
+        session = next(iter(lab.hub(LAB).sessions()))
+        for _ in range(8):
+            sock.put(batch)
+        await asyncio.sleep(0.5)
+        waiting = session.sink.pending_events()
+        assert waiting <= can_stream.ANSWERS_WAITING + 4000 and sock.inbox.qsize() >= 4, (
+            waiting, sock.inbox.qsize())
+        free.set()
+        await until(lambda: sock.inbox.qsize() == 0, 60, "the rest read")
+        assert session.sink.lost_events == 0
+        task.cancel()
+        with contextlib.suppress(BaseException):
+            await task
+    lab.run(run())
+    print("streams: many answers waiting hold the client's next messages back  OK")
+
+
 def test_access_rechecks(lab: Lab):
     saved = can_stream.ACCESS_RECHECK_S
     can_stream.ACCESS_RECHECK_S = 0.05
@@ -338,6 +411,9 @@ def main():
     t0 = time.monotonic()
     with Lab(backend=StreamBackend) as lab:
         test_messages_and_controls(lab)
+        test_numbers_no_float_holds(lab)
+        test_replaced_by_its_next_connection(lab)
+        test_answers_not_taken(lab)
         test_access_rechecks(lab)
         test_failing_connection(lab)
         test_counts_and_helpers(lab)

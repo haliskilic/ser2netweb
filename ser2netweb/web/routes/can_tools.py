@@ -354,10 +354,12 @@ class CanToolCalls(CanCalls):
         if hub is None:
             return _stopped(c)
         registry = self.state.can.jobs
+        starter = self._starter(request, c)
 
         def start() -> dict[str, Any]:
             job = make_job(kind, hub, params, user=c.user, role=c.role, peer=c.ip,
                            audit=self.state.can.job_audit(bus.id))
+            job.starter = starter
             return registry.add(job).status()
 
         try:

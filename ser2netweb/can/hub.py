@@ -246,6 +246,9 @@ class LoopSink:
         with self._mutex:
             return self._frames
 
+    def pending_events(self) -> int:
+        return len(self._events)
+
     def _pop(self) -> Optional[tuple[Any, ...]]:
         frames, events = self._untold
         if frames or events:

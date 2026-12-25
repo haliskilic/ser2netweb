@@ -144,6 +144,10 @@ class FakeTrace:
     def __init__(self, hub, bus, folder, log=None, busy=None):
         _maybe_fail("trace", "init")
         self.bus, self.folder, self.busy = bus, folder, busy
+        self.before = None
+
+    def follow(self, before):
+        self.before = before
 
     def start(self):
         _maybe_fail("trace", "start")

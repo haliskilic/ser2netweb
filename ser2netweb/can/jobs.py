@@ -399,6 +399,10 @@ class Job:
         self._locked_config = False
         self._restore: Optional[BusSettings] = None
         self._config_session: Any = None
+        # who started it, for CanManager's look whether they may still transmit
+        # (sequences.jobs.Who; None: not looked at)
+        self.starter: Any = None
+        self._revoked = ""
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> Job:
@@ -427,6 +431,11 @@ class Job:
         self._stop.set()
         for port in list(self._ports):
             port.wake()
+
+    def revoke(self, why: str) -> None:
+        """Ends the job with an error: whoever started it may not transmit any more."""
+        self._revoked = why
+        self.cancel()
 
     def wait(self, timeout: Optional[float] = None) -> bool:
         """True once the job has finished."""
@@ -577,6 +586,8 @@ class Job:
         except Exception:
             LOG.exception("CAN job %s (%s): cleaning up failed", self.id, self.kind)
         with self._lock:
+            if self._revoked and error is None:
+                state, error = "error", {"code": "not-allowed", "detail": self._revoked}
             if error is None:
                 for port in self._ports:
                     if port.closed:

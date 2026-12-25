@@ -1669,6 +1669,7 @@ class ContinuousTrace(_Recording):
                            on_new_file=self._new_file, names=TRACE_FILES_NAMED)
         self._setup(hub, files, FrameFilter(), log, f"trace of {bus.label()}")
         self.recording = True
+        self.stop_seq = 0        # the bus's last frame when it was told to stop
         self.ended = threading.Event()
         self._halt = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -1688,8 +1689,14 @@ class ContinuousTrace(_Recording):
                           f" or {self.files.rotate_s / 60:g} min" if self.files.rotate_s else "")
         return self
 
+    def follow(self, before: ContinuousTrace) -> None:
+        """Goes on after the last frame of the bus's trace `before`, which was told to stop
+        (other settings): what came since is taken from the ring. Before start()."""
+        self._last_seq = before._last_seq if before.ended.is_set() else before.stop_seq
+
     def stop(self, timeout: float = 2.0) -> bool:
         """Writes what is queued, closes the file; False when that took longer."""
+        self.stop_seq = int(getattr(self.rec_hub, "last_seq", lambda: 0)())
         self._command("stop")
         t = self._thread
         if t is not None:
@@ -1954,6 +1961,9 @@ class RecordManager:
     a bus runs beside its hub (extras.BusExtras)."""
 
     KEEP_TIMELINES = 16
+    KEEP_TIMELINES_S = 24 * 3600.0       # an ended timeline's items are kept this long
+    TIMELINES_PER_USER = 4               # running at once
+    TIMELINES_RUNNING = 16
 
     def __init__(self, can: CanManager) -> None:
         self.can = can
@@ -2053,10 +2063,11 @@ class RecordManager:
             if job.log is not None:
                 job.log.warning("CAN %s: %s", job.what, text)
         # (every match of a stop text counts: the one before the start says nothing about
-        # the one after it)
+        # the one after it; one text that starts and ends it says both once, though it comes
+        # twice in a row, as a command and its echo do)
         return SerialTrigger(supervisor, self.loop, trigger,
                              lambda detail, ts: job.fire("serial", detail, role=role, ts=ts),
-                             holdoff_s=1.0 if role == "start" else 0.0,
+                             holdoff_s=0.0 if role == "stop" else 1.0,
                              on_notice=notice, joins=joins)
 
     def export(self, bus_id: str, spec: ExportSpec | dict[str, Any], *, user: str,
@@ -2231,15 +2242,34 @@ class RecordManager:
         job = Timeline(spec, hubs, supervisor, self.loop, user=user, role=role, peer=peer,
                        records=self)
         with self._lock:
+            self._prune_timelines_locked()
+            running = [t for t in self.timelines.values() if not t.finished]
+            mine = sum(1 for t in running if t.user == user)
+            if mine >= self.TIMELINES_PER_USER or len(running) >= self.TIMELINES_RUNNING:
+                raise JobError("busy", (
+                    f"{mine} timelines of {user} run already" if mine >= self.TIMELINES_PER_USER
+                    else f"{len(running)} timelines run already") + ": end one first.")
             ended = [t for t in self.timelines.values() if t.finished]
             for old in ended[:max(0, len(ended) - self.KEEP_TIMELINES + 1)]:
                 del self.timelines[old.id]
             self.timelines[job.id] = job
-        return job.start()
+        try:
+            return job.start()
+        except BaseException:
+            with self._lock:    # (it never ran: it takes no place)
+                self.timelines.pop(job.id, None)
+            raise
+
+    def _prune_timelines_locked(self) -> None:
+        now = time.time()
+        for t in [t for t in self.timelines.values()
+                  if t.finished and now - t.ended > self.KEEP_TIMELINES_S]:
+            del self.timelines[t.id]
 
     def timeline_jobs(self) -> list[Any]:
         """The timelines kept (running, and the last ones that ended)."""
         with self._lock:
+            self._prune_timelines_locked()
             return list(self.timelines.values())
 
     def job(self, job_id: str) -> Any:

@@ -149,6 +149,8 @@ class BusExtras:
             from .record import ContinuousTrace
             self.trace = ContinuousTrace(self.hub, self.bus, self.traces_dir, log=self.log,
                                          busy=self.busy_files)
+            if trace is not None:   # (what comes between the two is taken from the ring)
+                self.trace.follow(trace)
             self.trace.start()
         except Exception as e:
             self.trace = None

@@ -601,6 +601,62 @@ def test_rule_captures_are_bounded():
     print("a rule names its newest 20 captures and counts the refused ones  OK")
 
 
+def test_running_timelines_are_limited():
+    with Env() as env:
+        r = env.records
+        mine = [env.timeline({"buses": [LAB]}) for _ in range(r.TIMELINES_PER_USER)]
+        try:
+            env.timeline({"buses": [LAB]})
+            raise AssertionError("one too many")
+        except JobError as e:
+            assert e.code == "busy" and "4 timelines of op" in e.detail, e.detail
+        for n in range(r.TIMELINES_RUNNING - len(mine)):
+            r.timeline({"buses": [LAB]}, user=f"u{n}", role="operator")
+        try:
+            r.timeline({"buses": [LAB]}, user="late", role="operator")
+            raise AssertionError("one too many in all")
+        except JobError as e:
+            assert e.code == "busy" and "16 timelines run" in e.detail, e.detail
+        mine[0].stop("op")
+        assert mine[0].wait(5)
+        env.timeline({"buses": [LAB]})
+        # an ended one is kept for a day
+        assert mine[0] in r.timeline_jobs()
+        mine[0].ended -= r.KEEP_TIMELINES_S + 1
+        assert mine[0] not in r.timeline_jobs()
+    print("timelines: some may run at once, per user and in all; an ended one expires  OK")
+
+
+def test_one_text_and_its_echo():
+    with Env() as env:
+        cap = env.capture({"start": _serial("reboot", direction="both"),
+                           "stop": _serial("reboot", direction="both")})
+        env.runner.feed(b"reboot\n", TO_DEVICE)
+        env.runner.feed(b"reboot\r\n")
+        _wait(lambda: _result(cap)["phase"] == "recording")
+        time.sleep(0.3)
+        assert not cap.finished, "its echo ended the capture"
+    print("one text that starts and ends a capture: its echo does not end it  OK")
+
+
+def test_trace_with_other_settings():
+    """What comes between the trace of the old settings and the new one is in the new one."""
+    with Env() as env:
+        folder = os.path.join(env.dir, "trace")
+        old = rec.ContinuousTrace(env.bus, env.bus.bus, folder).start()
+        env.bus.add([env.bus.make(0x100, b"\x01")])
+        _wait(lambda: old.written == 1)
+        assert old.stop(5)
+        env.bus.add([env.bus.make(0x101, b"\x02")])
+        new = rec.ContinuousTrace(env.bus, env.bus.bus, folder)
+        new.follow(old)
+        new.start()
+        env.bus.add([env.bus.make(0x102, b"\x03")])
+        _wait(lambda: new.written == 2, what=f"{new.written} written")
+        assert new.stop(5) and new.recovered == 1 and not new.lost
+    print("the continuous trace with other settings goes on where the old one ended  OK")
+
+
 def test_items_of_a_long_timeline():
     tl = Timeline(TimelineSpec.from_dict({"buses": [LAB], "max_items": 200_000,
                                           "max_mb": 100}), {}, None, None, user="op")
@@ -673,6 +729,9 @@ def main():
     test_export_while_the_adapter_is_away()
     test_rule_captures_are_bounded()
     test_items_of_a_long_timeline()
+    test_running_timelines_are_limited()
+    test_one_text_and_its_echo()
+    test_trace_with_other_settings()
     test_finished_jobs_let_go_of_the_hub()
     print("\nPASS: CAN capture triggers")
 

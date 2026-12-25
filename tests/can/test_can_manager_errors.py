@@ -33,6 +33,7 @@ import logging
 import os
 import sys
 import time
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests.can.test_can_manager import Env, StubHub, bus
@@ -42,6 +43,7 @@ from ser2netweb.can import manager as can_manager
 from ser2netweb.can import services as can_services
 from ser2netweb.can.lend import LendError
 from ser2netweb.can.manager import CAN_DIR_MARK, CanApplied, _adapter_entry, _ToAllLog
+from ser2netweb.config import ApiToken
 
 
 def _until(env: Env, predicate, timeout: float = 10.0, what: str = "") -> None:
@@ -320,6 +322,30 @@ def test_lend_history_health_fail():
           "the bus starts and the diagnosis answers  OK")
 
 
+def test_starter_of_a_job():
+    """A job that sends ends once whoever started it may not transmit any more."""
+    env = Env({"can_buses": [bus("a", "lab")]})
+    try:
+        env.apply()
+        can, revoked = env.state.can, []
+
+        def job(who, transmits=True, finished=False):
+            return SimpleNamespace(id="t1", kind="replay", starter=who, transmits=transmits,
+                                   finished=finished, hub=can.hub("a"), revoke=revoked.append)
+        gone = SimpleNamespace(label="api-token:robot", token="", account="", user="x")
+        jobs = [job(gone), job(None), job(gone, transmits=False), job(gone, finished=True)]
+        can.jobs.jobs = lambda bus_id=None: jobs
+        can._watch_starters()
+        assert revoked == ["api-token:robot may not transmit any more."], revoked
+        env.state.config.api_tokens.append(ApiToken(name="robot", role="operator", sha256="0" * 64))
+        can._watch_starters()
+        assert len(revoked) == 1, "it may again"
+    finally:
+        del can.jobs.jobs
+        env.close()
+    print("a job that sends ends with its starter's right to transmit  OK")
+
+
 def test_logs_that_fail():
     env = Env({"can_buses": [bus("a", "lab")]})
     try:
@@ -581,6 +607,7 @@ def main():
     test_services_fail()
     test_lend_history_health_fail()
     test_logs_that_fail()
+    test_starter_of_a_job()
     test_lend_end_and_leftovers()
     test_services_after_a_lease()
     test_lease_that_ended_before_it_began()

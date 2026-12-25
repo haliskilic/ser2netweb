@@ -205,6 +205,18 @@ def test_life():
           "audit / history / clean-up raising are logged  OK")
 
 
+def test_revoked():
+    hub = FakeHub()
+    job = Scripted(hub, lambda j: j.sleep(30), user="ann", role="operator")
+    job.start()
+    job.revoke("ann may not transmit any more.")
+    assert job.wait(WAIT)
+    st = job.status()
+    assert st["state"] == "error" and st["error"] == {
+        "code": "not-allowed", "detail": "ann may not transmit any more."}, st
+    print("a job revoked ends with the reason  OK")
+
+
 def test_settings_lock_and_restore():
     hub = FakeHub()
     hub.lock = "bob"
@@ -502,6 +514,7 @@ def main():
     test_params()
     test_port_inbox_and_frame_time()
     test_life()
+    test_revoked()
     test_settings_lock_and_restore()
     test_registry()
     test_scan_fd_errors_and_cancel()

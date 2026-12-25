@@ -129,6 +129,40 @@ def test_roundtrip_pcapng():
     print("pcapng reads back every frame with ns time stamps, sequence numbers, buses  OK")
 
 
+def test_blf_being_written():
+    """A copy of a BLF file still open reads back, with its times; a file object without
+    seekable() (SpooledTemporaryFile before Python 3.11) can be written too."""
+    if not need("can", what="BLF files (python-can)"):
+        return
+    frames = [expected("blf", bus, f, i + 1)[1] for i, (bus, f) in enumerate(golden_records())]
+    out = io.BytesIO()
+    with F.open_writer("blf", out) as w:
+        w.write(frames[:3])
+        w.flush()
+        got = [r.frame.ts for r in F.open_reader(io.BytesIO(out.getvalue()), "blf")]
+        assert len(got) == 3 and got[0] // 10**9 == frames[0].ts // 10**9, got
+        size = len(out.getvalue())
+        w.write(frames[3:])
+        w.flush()
+        assert len(out.getvalue()) == size, "again only after FLUSH_EVERY_S"
+        w._flushed -= 60
+        w.flush()
+        assert len(list(F.open_reader(io.BytesIO(out.getvalue()), "blf"))) == len(frames)
+    assert len(list(F.open_reader(io.BytesIO(out.getvalue()), "blf"))) == len(frames)
+
+    class Spooled:
+        def __init__(self):
+            self.f = io.BytesIO()
+            self.write, self.seek, self.tell = self.f.write, self.f.seek, self.f.tell
+            self.flush, self.read = self.f.flush, self.f.read
+    spool = Spooled()
+    with F.open_writer("blf", spool) as w:
+        w.write(frames)
+    got = [r.frame.ts for r in F.open_reader(io.BytesIO(spool.f.getvalue()), "blf")]
+    assert len(got) == len(frames) and got[0] // 10**9 == frames[0].ts // 10**9
+    print("BLF: readable while it is written, also into a file without seekable()  OK")
+
+
 def test_roundtrip_blf():
     if not need("can", what="BLF files (python-can)"):
         try:
@@ -784,6 +818,7 @@ def main():
     test_roundtrip_text_formats()
     test_roundtrip_pcapng()
     test_roundtrip_blf()
+    test_blf_being_written()
     test_streaming_writer_and_rotation()
     test_exact_time_stamps()
     test_golden_files()
