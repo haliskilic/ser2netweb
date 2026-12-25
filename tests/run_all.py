@@ -557,7 +557,7 @@ DURATIONS = {
     "modbus/test_modbus_mqtt_broker.py": 36, "web/test_account_recovery.py": 34,
     "web/test_ui_markup.py": 34, "config/test_config_reload.py": 32,
     "web/test_ui_controls.py": 100, "web/test_ui_pages.py": 90,
-    "web/test_ui_controls.py": 100, "web/test_ui_scripts.py": 200,
+    "web/test_ui_scripts.py": 200,
     "web/test_external_accounts.py": 31, "serial/test_serial_compat.py": 29,
     "can/test_can_pythoncan.py": 29, "updates/test_fleet_tokens.py": 27,
     "web/test_session_revocation.py": 27, "config/test_change_history.py": 26,
