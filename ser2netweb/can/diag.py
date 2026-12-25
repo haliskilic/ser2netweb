@@ -22,20 +22,24 @@ import os
 import platform
 import re
 import sys
+import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, Callable, Optional
 
+from .. import clockwatch
 from ..i18n import _, ngettext
+from .backend import BusSettings
 from .errors import (CAN_ERR_ACK, CAN_ERR_CRTL, CAN_ERR_CRTL_RX_OVERFLOW, CAN_ERR_PROT,
                      CAN_ERR_PROT_BIT, CAN_ERR_PROT_BIT0, CAN_ERR_PROT_BIT1,
                      CAN_ERR_PROT_FORM, CAN_ERR_PROT_LOC_ACK, CAN_ERR_PROT_LOC_ACK_DEL,
                      CAN_ERR_PROT_LOC_RES0, CAN_ERR_PROT_LOC_RES1, CAN_ERR_PROT_STUFF)
-from .frame import CAN_ERR_FLAG, Frame, fmt_id
+from .frame import CAN_ERR_FLAG, F_BRS, F_FD, Frame, fmt_id, frame_bits
 
 SEVERITIES = ("error", "warning", "info")
 _RANK = {s: i for i, s in enumerate(SEVERITIES)}
+ARPHRD_CAN = "280"            # a CAN interface's type in /sys/class/net/<name>
 RECENT_FRAMES = 5000          # the ring's last frames diagnose() looks at for error frames
 
 # Kvaser USB devices: product id -> (name, first Linux release whose kvaser_usb has it)
@@ -47,8 +51,9 @@ KVASER_PRODUCTS: dict[str, tuple[str, tuple[int, int]]] = {
 LINUXCAN_MODULES = ("mhydra", "leaf", "usbcanII", "kvcommon", "kvvirtualcan", "pcican",
                     "pcicanII", "pciefd", "mhydra_usb")
 KERNEL_MODULES = ("can", "can_raw", "can_dev", "kvaser_usb")
-MODPROBE_DIRS = ("/etc/modprobe.d", "/run/modprobe.d", "/usr/lib/modprobe.d",
-                 "/lib/modprobe.d", "/usr/local/lib/modprobe.d")
+# (in modprobe's order: a file hides the ones of the same name in the folders after it)
+MODPROBE_DIRS = ("/etc/modprobe.d", "/run/modprobe.d", "/usr/local/lib/modprobe.d",
+                 "/usr/lib/modprobe.d", "/lib/modprobe.d")
 
 
 @dataclass
@@ -72,6 +77,9 @@ def finding(code: str, severity: str, title: str, explanation: str,
 
 
 # ---------------------------------------------------------------------------- history
+OVERRUN_COUNTERS = ("rx_over_errors", "rx_fifo_errors", "overruns")   # in the link's detail
+
+
 @dataclass
 class Sample:
     """What one snapshot of the hub says, for the rules that look at a trend."""
@@ -91,6 +99,19 @@ class Sample:
     failed: int = 0
     stuck: bool = False
     driver_bus_offs: Optional[int] = None   # the driver's own count (Linux: can_device_stats)
+    since: Optional[float] = None    # when the hub started
+    acked: bool = False              # tx counts frames another node acknowledged
+    fault_frames: int = 0            # error frames of the commonest class of bus errors
+    state_frames: int = 0            # error frames about the controller (at most this many)
+    overruns: Optional[int] = None   # the driver's receive overruns (since it has the adapter)
+    lost: dict[int, int] = field(default_factory=dict)   # session id -> its rx_lost
+
+    @property
+    def faults(self) -> int:
+        """The error frames that tell of a bus error (at least this many), not only of a
+        change of the controller's state: "error active again" or "restarted", which a
+        driver also sends when the interface starts, is no fault of the bus."""
+        return max(self.fault_frames, self.errors - self.state_frames)
 
     @staticmethod
     def of(snap: dict[str, Any], t: float) -> Sample:
@@ -98,54 +119,127 @@ class Sample:
         totals = snap.get("totals") or {}
         classes = totals.get("error_classes") or {}
         tx = snap.get("tx") or {}
+        settings = snap.get("settings") or {}
+        run = settings.get("actual") or settings.get("wanted") or {}
+        detail = link.get("detail") or {}
+        overruns = [int(detail[k] or 0) for k in OVERRUN_COUNTERS if k in detail]
         return Sample(t, str(snap.get("state", "")), str(link.get("state", "")),
                       link.get("tec"), link.get("rec"), link.get("restarts"),
                       int(totals.get("rx") or 0), int(totals.get("tx") or 0),
                       int(totals.get("errors") or 0), int(totals.get("dropped") or 0),
                       int(classes.get("bus-off") or 0), int(classes.get("no-ack") or 0),
                       int(tx.get("expired") or 0), int(tx.get("failed") or 0),
-                      bool(tx.get("stuck")), (link.get("detail") or {}).get("bus_off"))
+                      bool(tx.get("stuck")), detail.get("bus_off"), snap.get("since"),
+                      tx.get("confirms") is True and not run.get("loopback")
+                      and not run.get("presume_ack"),
+                      max(int(classes.get(k) or 0) for k in ("bus-error", "protocol", "no-ack")),
+                      sum(int(classes.get(k) or 0) for k in ("controller", "restarted")),
+                      sum(overruns) if overruns else None,
+                      {int(x.get("id") or 0): int(x["rx_lost"])
+                       for x in snap.get("sessions") or [] if x.get("rx_lost")})
 
-    def since_restart(self, new: Sample) -> bool:
-        """Whether `new` comes from a hub that started afresh (its counters went back)."""
+    def went_back(self, new: Sample) -> bool:
+        """Whether the counters of `new` are behind these: it comes from a hub that started
+        afresh, or was read before this one."""
         return new.rx < self.rx or new.errors < self.errors or new.tx < self.tx
 
 
+def _own(history: list[Sample]) -> int:
+    """This adapter's frames that another node acknowledged, over these samples."""
+    return sum(b.tx - a.tx for a, b in zip(history, history[1:], strict=False)
+               if a.acked and b.acked and b.tx > a.tx)
+
+
+def _new_overruns(history: list[Sample]) -> int:
+    """The receive overruns the driver counted over these samples (its count runs since the
+    adapter was plugged in, and starts at 0 again with the next one)."""
+    counts = [s.overruns for s in history if s.overruns is not None]
+    return sum(max(0, b - a) for a, b in zip(counts, counts[1:], strict=False))
+
+
+RETURNS_S = 600.0        # how long an identifier's return is remembered
+LOOK_GAP_S = 1.0         # a look() keeps its sample when the newest one is this old
+
+
 class BusObserver:
-    """A short history of one hub (sample() about once a second, or at every diagnose()):
-    counters over time, and the identifiers that went silent and came back."""
+    """A short history of one hub: counters over time, and the identifiers that went silent
+    and came back. sample() about once a second from one place; look() at every diagnosis,
+    from any thread. Times are of a clock that no step of the system clock changes."""
 
     def __init__(self, keep_s: float = 300.0, max_samples: int = 900) -> None:
         self.keep_s = keep_s
         self.samples: deque[Sample] = deque(maxlen=max_samples)
         self.silent_since: dict[int, float] = {}
-        self.returns: dict[int, int] = {}      # can_id -> silences it came back from
-        self.last_return: dict[int, float] = {}
+        # can_id -> when it came back from a silence, in the last RETURNS_S
+        self.returned: dict[int, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    @property
+    def returns(self) -> dict[int, int]:
+        """can_id -> the silences it came back from lately."""
+        with self._lock:
+            return {can_id: len(times) for can_id, times in self.returned.items()}
 
     def sample(self, snap: dict[str, Any], ids: Optional[list[dict[str, Any]]] = None,
                now: Optional[float] = None) -> Sample:
-        t = time.time() if now is None else now
-        s = Sample.of(snap, t)
-        if self.samples and self.samples[-1].since_restart(s):
+        with self._lock:
+            t = clockwatch.steady() if now is None else now
+            s = Sample.of(snap, t)
+            self._keep(s)
+            for row in ids or []:
+                can_id = int(row.get("can_id", 0))
+                if (row.get("tx") or 0) >= row.get("count", 0):
+                    continue   # (its own frames: they pause with this adapter, no node left)
+                if row.get("timeout"):
+                    self.silent_since.setdefault(can_id, t)
+                elif can_id in self.silent_since:
+                    del self.silent_since[can_id]
+                    self.returned.setdefault(can_id, deque(maxlen=1000)).append(t)
+            self._forget_returns(t)
+            return s
+
+    def look(self, snap: dict[str, Any], seconds: float, now: Optional[float] = None
+             ) -> tuple[list[Sample], list[Sample], dict[int, int]]:
+        """For one diagnosis: the samples of the last `seconds` with this snapshot as the
+        newest, the ones before them (up to the first of those), and the returns. The
+        snapshot is kept only when the newest sample is old enough: many pages that poll
+        leave the history as long as it is."""
+        with self._lock:
+            t = clockwatch.steady() if now is None else now
+            s = Sample.of(snap, t)
+            newest = self.samples[-1] if self.samples else None
+            if newest is None or t - newest.t >= LOOK_GAP_S:
+                self._keep(s)
+                samples = list(self.samples)
+            else:
+                samples = list(self.samples)
+                if not newest.went_back(s):
+                    samples.append(s)
+            self._forget_returns(t)
+            history = [x for x in samples if t - x.t <= seconds]
+            earlier = [x for x in samples if history and x.t <= history[0].t]
+            return history, earlier, {i: len(times) for i, times in self.returned.items()}
+
+    def _keep(self, s: Sample) -> None:
+        if self.samples and self.samples[-1].went_back(s):
+            if s.since is not None and s.since == self.samples[-1].since:
+                return               # read before the newest one, by another thread
             self.samples.clear()     # the hub started afresh: counters from 0
         self.samples.append(s)
-        while self.samples and t - self.samples[0].t > self.keep_s:
+        while self.samples and s.t - self.samples[0].t > self.keep_s:
             self.samples.popleft()
-        for row in ids or []:
-            can_id = int(row.get("can_id", 0))
-            if (row.get("tx") or 0) >= row.get("count", 0):
-                continue      # (its own frames: they pause with this adapter, no node left)
-            if row.get("timeout"):
-                self.silent_since.setdefault(can_id, t)
-            elif can_id in self.silent_since:
-                del self.silent_since[can_id]
-                self.returns[can_id] = self.returns.get(can_id, 0) + 1
-                self.last_return[can_id] = t
-        return s
+
+    def _forget_returns(self, t: float) -> None:
+        for can_id, times in list(self.returned.items()):
+            while times and t - times[0] > RETURNS_S:
+                times.popleft()
+            if not times:
+                del self.returned[can_id]
 
     def window(self, seconds: float, now: Optional[float] = None) -> list[Sample]:
-        t = time.time() if now is None else now
-        return [s for s in self.samples if t - s.t <= seconds]
+        t = clockwatch.steady() if now is None else now
+        with self._lock:
+            return [s for s in self.samples if t - s.t <= seconds]
 
 
 # ---------------------------------------------------------------------------- inputs
@@ -157,15 +251,17 @@ class DiagInput:
     history: list[Sample] = field(default_factory=list)     # oldest first
     returns: dict[int, int] = field(default_factory=dict)   # BusObserver.returns
     health: Optional[dict[str, Any]] = None
-    now: float = 0.0
+    now: float = 0.0                 # time.time()
     limits: Thresholds = field(default_factory=Thresholds)
     # the minutes before the window (up to the window's first sample), oldest first
     earlier: list[Sample] = field(default_factory=list)
+    steady: Optional[float] = None   # now on the samples' clock (None: the same as `now`)
+    down: str = ""                   # the bus's network interface, when it is there but down
 
 
 def diagnose(hub: Any, observer: Optional[BusObserver] = None, *,
-             health: Optional[dict[str, Any]] = None,
-             limits: Optional[Thresholds] = None) -> list[dict[str, Any]]:
+             health: Optional[dict[str, Any]] = None, limits: Optional[Thresholds] = None,
+             sysfs: str = "/sys") -> list[dict[str, Any]]:
     """The findings about a running hub, worst first (see analyse()). Cheap enough to
     call on every status poll; with an observer the trend rules see the last minutes."""
     snap = hub.snapshot()
@@ -173,22 +269,43 @@ def diagnose(hub: Any, observer: Optional[BusObserver] = None, *,
     ring = snap.get("ring") or {}
     last = int(ring.get("last_seq") or 0)
     recent = hub.recent(max(0, last - RECENT_FRAMES), RECENT_FRAMES) if last else []
-    errors = [f for f in recent if f.can_id & CAN_ERR_FLAG]
-    now = time.time()
+    now, steady = time.time(), clockwatch.steady()
+    lim = limits or Thresholds()
+    # (a quiet bus's last frames may be hours old, those before a step of the clock back are
+    # ahead of it)
+    oldest, newest = (now - lim.window_s) * 1e9, (now + 5) * 1e9
+    errors = [f for f in recent if f.can_id & CAN_ERR_FLAG and oldest <= f.ts <= newest]
     history: list[Sample] = []
     earlier: list[Sample] = []
     returns: dict[int, int] = {}
-    lim = limits or Thresholds()
     if observer is not None:
-        observer.sample(snap, ids, now)
-        history = observer.window(lim.window_s, now)
-        if history:
-            earlier = [s for s in observer.samples if s.t <= history[0].t]
-        returns = dict(observer.returns)
-    return analyse(DiagInput(snap, ids, errors, history, returns, health, now, lim, earlier))
+        history, earlier, returns = observer.look(snap, lim.window_s, steady)
+    return analyse(DiagInput(snap, ids, errors, history, returns, health, now, lim, earlier,
+                             steady, _down_interface(snap, sysfs)))
+
+
+def _down_interface(snap: dict[str, Any], sysfs: str = "/sys") -> str:
+    """The CAN network interface that a bus without its adapter was told about, when it is
+    there and only down ("": it is not, or this is no SocketCAN adapter)."""
+    if snap.get("state") != "adapter-missing":
+        return ""
+    name = str((snap.get("adapter") or {}).get("name") or "")
+    # (the error names it: a bus bound to a serial number may be about another adapter now)
+    if not name or "/" in name or name not in str(snap.get("error") or "").replace(
+            ".", " ").split():
+        return ""
+    folder = os.path.join(sysfs, "class", "net", name)
+    try:
+        flags = int(_read(os.path.join(folder, "flags")), 16)
+    except ValueError:
+        return ""
+    return name if _read(os.path.join(folder, "type")) == ARPHRD_CAN and not flags & 1 else ""
 
 
 # ---------------------------------------------------------------------------- the rules
+OWN_NOW_S = 3.0
+
+
 class _Facts:
     """What the rules read, worked out once."""
 
@@ -225,7 +342,19 @@ class _Facts:
             return (getattr(h[-1], attr) - getattr(h[0], attr)) if len(h) >= 2 else total
 
         self.rx = delta("rx", int(self.totals.get("rx") or 0))
-        self.errors = delta("errors", int(self.totals.get("errors") or 0))
+        latest = h[-1] if h else Sample.of(snap, 0.0)
+        # this adapter's frames that another node acknowledged: valid frames like received
+        # ones; `own_now`: in the last seconds
+        self.own = _own(h) if len(h) >= 2 else (latest.tx if latest.acked else 0)
+        self.own_now = _own([x for x in h if h[-1].t - x.t <= OWN_NOW_S])
+        self.valid = self.rx + self.own
+        # the error frames that tell of a bus error; all of them while the adapter's state
+        # says that there are some (with bus error reporting off only the state is told)
+        self.error_frames = delta("errors", int(self.totals.get("errors") or 0))
+        self.errors = delta("faults", latest.faults)
+        if self.lstate in ("error-warning", "error-passive"):
+            self.errors = max(self.errors, self.error_frames)
+        self.overruns = _new_overruns(h)
         self.dropped = delta("dropped", int(self.totals.get("dropped") or 0))
         self.bus_offs = delta("bus_off", int(self.classes.get("bus-off") or 0))
         self.no_acks = delta("no_ack", int(self.classes.get("no-ack") or 0))
@@ -303,7 +432,13 @@ def analyse(inp: DiagInput) -> list[dict[str, Any]]:
     f = _Facts(inp)
     out: list[dict[str, Any]] = []
     health = list((inp.health or {}).get("findings") or [])
-    if f.state in ("adapter-missing", "error", "lent"):
+    if inp.down:
+        out.append(_interface_down(f, inp.down))
+        return _sorted(out + health)
+    if f.state == "lent":
+        out.append(_lent(f))
+        return _sorted(out + health)
+    if f.state in ("adapter-missing", "error"):
         out.append(_adapter_missing(f, health))
         return _sorted(out + health)
     if f.state in ("stopped", "starting"):
@@ -313,7 +448,7 @@ def analyse(inp: DiagInput) -> list[dict[str, Any]]:
                            _("The adapter is being opened; ask again in a moment.")))
         return _sorted(out + health)
     if not f.link.get("up", True) and f.name and f.lstate != "bus-off":
-        out.append(_interface_down(f))
+        out.append(_interface_down(f, f.name))
         return _sorted(out + health)
     done: set[str] = set()
     for rule in (_bus_off, _no_ack, _no_valid_frames, _repeats_unacked, _bitrate_mismatch,
@@ -326,7 +461,9 @@ def analyse(inp: DiagInput) -> list[dict[str, Any]]:
         if item is not None:
             out.append(item)
             done.add(item["code"])
-    return _sorted(out + health)
+    # the bus runs, so what the computer lacks for some adapter does not stop this one: told
+    # at the end, for information
+    return _sorted(out) + [{**x, "severity": "info"} for x in health]
 
 
 def _sorted(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -335,6 +472,16 @@ def _sorted(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _adapter_missing(f: _Facts, health: list[dict[str, Any]]) -> dict[str, Any]:
     evidence = [f.snap.get("error") or ""] if f.snap.get("error") else []
+    if f.state == "error":      # (it may well be there: a wrong name, a driver's refusal)
+        return finding("adapter-missing", "error", _("The adapter could not be opened"),
+                       _("The bus's adapter can't be opened, so nothing is received or sent."),
+                       evidence,
+                       [_("Check the adapter settings of this bus: the backend, the channel or "
+                          "interface name, the serial number."),
+                        _("See the health report's findings below: the computer's CAN side "
+                          "has problems.") if health else
+                        _("Run the health report: it checks the driver, the kernel and the "
+                          "USB adapters.")])
     tips = [_("Plug the adapter in (ser2netweb looks for it again every 2 seconds)."),
             _("Bind the bus to the adapter's serial number, so a renumbered interface (can1 "
               "instead of can0) is found again.")]
@@ -349,15 +496,25 @@ def _adapter_missing(f: _Facts, health: list[dict[str, Any]]) -> dict[str, Any]:
                    evidence, tips)
 
 
-def _interface_down(f: _Facts) -> dict[str, Any]:
+def _lent(f: _Facts) -> dict[str, Any]:
+    lease = (f.snap.get("lend") or {}).get("lease") or {}
+    return finding("adapter-lent", "info", _("The adapter is lent out"),
+                   _("The bus's adapter is lent to another computer over USB/IP, so nothing is "
+                     "received or sent here. The bus goes on by itself once the lease ends."),
+                   [_("Lent to {0} ({1}) until {2}.").format(
+                       lease.get("user") or "?", lease.get("client") or "?",
+                       lease.get("until_text") or "?")] if lease else [])
+
+
+def _interface_down(f: _Facts, name: str) -> dict[str, Any]:
     tips = []
     if f.settings.get("manage"):
         tips.append(_("Let ser2netweb set the interface up: that needs the ser2netweb "
                       "helper (or ser2netweb running with CAP_NET_ADMIN)."))
     tips.append(_("Or set it up by hand: ip link set {0} up type can bitrate {1}").format(
-        f.name, f.bitrate or 500000))
+        name, f.bitrate or 500000))
     return finding("interface-down", "warning", _("The interface is down"),
-                   _("The interface {0} is down: nothing is received or sent.").format(f.name),
+                   _("The interface {0} is down: nothing is received or sent.").format(name),
                    [str(f.settings["warning"])] if f.settings.get("warning") else [], tips)
 
 
@@ -401,6 +558,8 @@ def _bus_off(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
 def _no_ack(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
     stuck = bool(f.tx.get("stuck"))
     passive_tx = f.lstate == "error-passive" and (f.tec or 0) >= 128 and (f.rec or 0) < 128
+    if f.own_now > 0:    # (its frames are acknowledged: one that waits a moment is no proof)
+        return None
     if not ((stuck and (f.ack_seen or passive_tx or f.rx == 0)) or (f.ack_seen and passive_tx)):
         return None
     if "bus-off" in done or "bus-off-loop" in done:
@@ -462,25 +621,38 @@ def _no_valid_frames(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
            "analyzer attached)."), _wiring()])
 
 
-REPEAT_MAX_MS = 3.0      # a frame that comes this often, back to back, is being repeated
+REPEAT_MAX_FRAMES = 2.0  # a frame that comes within this many times its own length repeats
 REPEAT_MIN_COUNT = 200
+
+
+def _frame_ms(f: _Facts, row: dict[str, Any]) -> float:
+    """How long a frame of this identifier takes on the bus (0: the bit rate is unknown)."""
+    if not f.bitrate:
+        return 0.0
+    flags = (F_FD if row.get("fd") else 0) | (F_BRS if row.get("brs") else 0)
+    length = row.get("len")
+    if length is None:
+        length = len(row.get("data") or "") // 2
+    nominal, data = frame_bits(int(row.get("can_id") or 0), flags, int(length))
+    run = f.actual or f.wanted
+    return 1000.0 * (nominal / f.bitrate + data / (run.get("data_bitrate") or f.bitrate))
 
 
 def _repeats_unacked(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
     """A listening adapter sees one node's frame back to back: nobody acknowledges it, and
-    the node, error passive, repeats it with error flags that disturb no receiver."""
+    the node, error passive, repeats it with error flags that disturb no receiver. A frame
+    of another node meanwhile tells that this one would acknowledge."""
     if not f.listen_only:
         return None
-    rows = [r for r in f.inp.ids
-            if r.get("count", 0) >= REPEAT_MIN_COUNT and not r.get("tx")
-            and r.get("period_avg_ms") and r["period_avg_ms"] <= REPEAT_MAX_MS
+    rows = [r for r in f.inp.ids if (r.get("tx") or 0) < r.get("count", 0)
             and (r.get("age_ms") or 0) < 1000]
-    if not rows:
+    if len(rows) != 1 or rows[0].get("count", 0) < REPEAT_MIN_COUNT or \
+            not rows[0].get("period_avg_ms") or \
+            rows[0]["period_avg_ms"] > REPEAT_MAX_FRAMES * _frame_ms(f, rows[0]):
         return None
-    rows.sort(key=lambda r: r["period_avg_ms"])
     evidence = [_("{0}: every {1:.2f} ms ({2:.0f} per second), data {3}.").format(
         r.get("id"), r["period_avg_ms"], 1000.0 / r["period_avg_ms"], r.get("data") or "-")
-        for r in rows[:4]]
+        for r in rows]
     return finding(
         "repeats-unacked", "warning", _("One frame repeats back to back: nobody "
                                         "acknowledges it"),
@@ -495,7 +667,7 @@ def _repeats_unacked(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
 
 
 def _bitrate_mismatch(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
-    if f.listen_only or f.rx > 0 or f.errors < 1:
+    if f.listen_only or f.valid > 0 or f.errors < 1:
         return None
     rising = f.rec_rise >= 8 or (f.rec or 0) >= 96 or float(f.rates.get("err_fps") or 0) >= 1
     if not rising and f.errors < 10:
@@ -578,9 +750,9 @@ def _errors_only_s(history: list[Sample]) -> float:
     best = 0.0
     start: Optional[float] = None
     for a, b in zip(history, history[1:], strict=False):
-        if b.rx != a.rx:
+        if b.rx != a.rx or (a.acked and b.acked and b.tx != a.tx):
             start = None
-        elif b.errors > a.errors:
+        elif b.faults > a.faults:
             start = a.t if start is None else start
             best = max(best, b.t - start)
     return best
@@ -591,9 +763,9 @@ ERRORS_ONLY_S = 5.0      # a stretch this long of error frames only is no margin
 
 def _bus_errors(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
     lim = f.inp.limits
-    if f.rx <= 0 or f.errors < lim.min_errors or done & {"bitrate-mismatch", "bus-off-loop"}:
+    if f.valid <= 0 or f.errors < lim.min_errors or done & {"bitrate-mismatch", "bus-off-loop"}:
         return None
-    ratio = f.errors / (f.rx + f.errors)
+    ratio = f.errors / (f.valid + f.errors)
     if ratio < lim.error_ratio:
         return None
     stretch = _errors_only_s(f.inp.history)
@@ -609,13 +781,18 @@ def _bus_errors(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
         "bus-errors", "warning", _("Bus errors between valid frames"), explanation,
         [ngettext("{0} error frame and {1} valid frames {2}.",
                   "{0} error frames and {1} valid frames {2}.", f.errors).format(
-            f.errors, f.rx, f.period())],
+            f.errors, f.valid, f.period())],
         [_("Give every node a sample point in the same range (75 % to 87.5 % is usual) and "
            "a synchronisation jump width (SJW) of a few quanta."),
          _("Check the nodes' clocks: an internal RC oscillator is often too inaccurate for "
            "CAN; a bit rate 1 to 2 % off breaks long frames first."),
          _("Check the cable: termination at the two ends only, short stubs, twisted pair, "
            "a common ground.")], ratio=round(ratio, 4))
+
+
+# the highest transmit error counter that missing acknowledgements alone give: they add 8 as
+# long as the node is not error passive (ISO 11898-1)
+NO_ACK_TEC_MAX = 135
 
 
 def _error_passive(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
@@ -639,6 +816,16 @@ def _error_passive(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
               "point far off, the wiring). It is error active again once its own frames "
               "go through and it receives good ones."), evidence,
             [_("Make sure another node takes part in the bus and acknowledges."),
+             _scan_hint(), _wiring()])
+    if tec >= rec and (tec > NO_ACK_TEC_MAX or f.own_now > 0):
+        return finding(
+            "error-passive", "warning", _("Error passive: this adapter's frames are destroyed"),
+            _("The transmit error counter is {0}: frames of this adapter end in errors on the "
+              "bus. A missing acknowledgement alone does not raise it above {1}; above 255 the "
+              "adapter goes bus-off.").format(tec, NO_ACK_TEC_MAX),
+            [_("Transmit error counter {0}, receive error counter {1}.").format(tec, rec)],
+            [_("Make sure every node runs the same bit rate and a similar sample point; "
+               "a node that sends at another bit rate goes bus-off over and over."),
              _scan_hint(), _wiring()])
     if tec >= rec:
         return finding(
@@ -694,14 +881,14 @@ def _classic_on_fd(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
 
 
 def _rx_loss_adapter(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
-    over = sum(int(f.detail.get(k) or 0) for k in ("rx_over_errors", "rx_fifo_errors",
-                                                    "overruns"))
+    over = f.overruns
     if not over and not f.rx_overflow:
         return None
     evidence = []
     if over:
-        evidence.append(ngettext("The driver counts {0} receive overrun.",
-                                 "The driver counts {0} receive overruns.", over).format(over))
+        evidence.append(ngettext("The driver counted {0} receive overrun {1}.",
+                                 "The driver counted {0} receive overruns {1}.", over).format(
+            over, f.period()))
     if f.rx_overflow:
         evidence.append(ngettext("{0} error frame reports a controller receive overflow.",
                                  "{0} error frames report a controller receive overflow.",
@@ -735,14 +922,20 @@ def _rx_loss_host(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
 
 
 def _rx_loss_client(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
-    slow = [s for s in f.snap.get("sessions") or [] if (s.get("rx_lost") or 0) > 0]
+    h = f.inp.history
+    before = h[0].lost if len(h) >= 2 else {}   # (a client that came later lost all of it since)
+    slow = []
+    for s in f.snap.get("sessions") or []:
+        lost = int(s.get("rx_lost") or 0) - before.get(int(s.get("id") or 0), 0)
+        if lost > 0:
+            slow.append((lost, s))
     if not slow:
         return None
-    slow.sort(key=lambda s: -(s.get("rx_lost") or 0))
+    slow.sort(key=lambda x: -x[0])
     evidence = [ngettext("{0} {1} ({2}): {3} frame dropped.",
-                         "{0} {1} ({2}): {3} frames dropped.", int(s.get("rx_lost") or 0)).format(
-        s.get("kind", "?"), s.get("user", "?"), s.get("peer") or "-", s.get("rx_lost"))
-        for s in slow[:5]]
+                         "{0} {1} ({2}): {3} frames dropped.", lost).format(
+        s.get("kind", "?"), s.get("user", "?"), s.get("peer") or "-", lost)
+        for lost, s in slow[:5]]
     return finding(
         "rx-loss-client", "warning", _("A client could not keep up"),
         _("ser2netweb received the frames, but a client did not take them fast enough, so "
@@ -750,7 +943,7 @@ def _rx_loss_client(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
         evidence,
         [_("Give that client filters, or a faster network link."),
          _("For a complete record, use the recording on the server.")],
-        sessions=[s.get("id") for s in slow])
+        sessions=[s.get("id") for _lost, s in slow])
 
 
 def _tx_expired(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
@@ -844,12 +1037,46 @@ def _node_vanishes(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
         ids=[fmt_id(can_id) for can_id, _n in shown])
 
 
+# the settings that settings_differ() compares, by the names ip link has for them
+_SETTING_NAMES = {
+    "bitrate": "bitrate", "sample_point": "sample-point", "sjw": "sjw", "fd": "fd",
+    "fd_non_iso": "fd-non-iso", "data_bitrate": "dbitrate",
+    "data_sample_point": "dsample-point", "data_sjw": "dsjw", "listen_only": "listen-only",
+    "one_shot": "one-shot", "restart_ms": "restart-ms", "berr_reporting": "berr-reporting",
+    "cc_len8_dlc": "cc-len8-dlc", "loopback": "loopback", "presume_ack": "presume-ack",
+    "triple_sampling": "triple-sampling", "tdc_mode": "tdc-mode", "tdcv": "tdcv",
+    "tdco": "tdco", "tdcf": "tdcf"}
+
+
+def _differences(wanted: dict[str, Any], actual: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """(name, wanted, what the adapter has) of each setting that differs, as
+    hub.settings_differ() compares them."""
+    from .hub import settings_differ
+    known = {x.name for x in fields(BusSettings)}
+    if not actual or not wanted:
+        return []
+    has = BusSettings(**{k: v for k, v in actual.items() if k in known})
+
+    def text(v: Any) -> str:
+        if isinstance(v, bool):
+            return _("on") if v else _("off")
+        return f"{100 * v:.1f} %" if isinstance(v, float) else str(v) or "-"
+
+    out = []
+    for key, name in _SETTING_NAMES.items():
+        if key in wanted and settings_differ(replace(has, **{key: wanted[key]}), has):
+            out.append((name, text(wanted[key]), text(getattr(has, key))))
+    return out
+
+
 def _settings_differ(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
     warning = f.settings.get("warning") or ""
     if not f.settings.get("manage") or not (f.settings.get("differs") or warning):
         return None
     evidence = [_("Wanted: {0}.").format(_short(f.wanted)),
                 _("The adapter runs: {0}.").format(_short(f.actual))]
+    evidence += [_("Differs: {0} (wanted {1}, the adapter has {2}).").format(*x)
+                 for x in _differences(f.wanted, f.actual)]
     if warning:
         evidence.append(warning)
     evidence += [str(w) for w in (f.detail.get("warnings") or [])][:3]
@@ -875,7 +1102,7 @@ def _settings_differ(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
 
 
 def _berr_off(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
-    if f.berr or not ((f.tec or 0) or (f.rec or 0)) or f.errors:
+    if f.berr or not ((f.tec or 0) or (f.rec or 0)) or f.error_frames:
         return None
     return finding(
         "berr-reporting-off", "info", _("Bus errors are not reported"),
@@ -923,14 +1150,14 @@ def _earlier_trouble(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
         bus_offs = last.driver_bus_offs - first.driver_bus_offs
     else:
         bus_offs = last.bus_off - first.bus_off
-    errors = last.errors - first.errors
+    errors = last.faults - first.faults
     stretch = _errors_only_s(h)
     if bus_offs <= 0 and errors < f.inp.limits.min_errors and stretch < ERRORS_ONLY_S:
         return None
     seen = h + list(f.inp.history)
     ended = max((b.t for a, b in zip(seen, seen[1:], strict=False)
-                 if b.errors > a.errors or b.bus_off > a.bus_off), default=last.t)
-    ago = max(0.0, (f.inp.now or time.time()) - ended)
+                 if b.faults > a.faults or b.bus_off > a.bus_off), default=last.t)
+    ago = max(0.0, (f.inp.now if f.inp.steady is None else f.inp.steady) - ended)
     evidence = []
     if bus_offs > 0:
         evidence.append(ngettext("{0} bus-off.", "{0} bus-offs.", bus_offs).format(bus_offs))
@@ -991,10 +1218,16 @@ def _module_files(modules_dir: str, release: str) -> tuple[str, str]:
 def blacklist_entries(dirs: tuple[str, ...] = MODPROBE_DIRS,
                       names: tuple[str, ...] = KERNEL_MODULES) -> list[dict[str, Any]]:
     """`blacklist <module>` and `install <module> /bin/false` lines for the CAN modules
-    in the modprobe configuration."""
+    in the modprobe configuration: each file once (/lib is often a link to /usr/lib), and
+    not one that a file of the same name in an earlier folder replaces, as modprobe reads
+    them."""
     out = []
+    read: set[str] = set()
     for d in dirs:
         for path in sorted(glob.glob(os.path.join(d, "*.conf"))):
+            if os.path.basename(path) in read:
+                continue
+            read.add(os.path.basename(path))
             try:
                 with open(path, encoding="utf-8", errors="replace") as fh:
                     lines = fh.read().splitlines()

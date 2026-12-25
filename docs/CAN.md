@@ -374,7 +374,8 @@ ip -details link show can0                                    # what the adapter
 ```
 
 Then give the bus the same settings in its form (bit rate, FD, listen only or take part,
-restart time, bus-error reporting), or untick **Set the adapter's bit timing and modes**:
+restart time, bus-error reporting: the form has it on, `ip link` off unless
+`berr-reporting on` is given), or untick **Set the adapter's bit timing and modes**:
 otherwise the bus page says that the adapter runs other settings than wanted. Don't use
 networkd and the helper for the same interface. By hand, once:
 `sudo ip link set can0 type can bitrate 500000 restart-ms 100 && sudo ip link set can0 up`.
@@ -887,7 +888,9 @@ that.
 - **Rest-bus simulation** (Simulation tab, `.../restbus`): plays chosen nodes of the
   databases: their messages at their cycle times, values changeable live, counters and
   checksums filled in; one job of the operator who starts it, held back above the bus's
-  load ceiling, refused while the bus can't send. `signals.autostart` starts it with the bus.
+  load ceiling, refused while the bus can't send. `signals.autostart` starts it with the bus, or as soon as
+  the bus can send (transmission switched on, a lock released), unless a person stopped it;
+  other nodes chosen meanwhile start it again.
 - **Alerts** (the form's *Alerts*): bus-off, error passive, a silent bus, a missing
   identifier, a signal above, below, outside, inside, equal to or changing, the error frame
   rate; with delays, hysteresis and a cap per minute. They are logged and sent as the
