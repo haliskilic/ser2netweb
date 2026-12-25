@@ -839,6 +839,7 @@ def test_discovery_faults():
                 said = []
                 assert sc.resolve("x", serial, "", said.append) == want, serial
                 assert len(said) == 1 and "1-1, 1-2" in said[0] and want in said[0], said
+                assert "serial number S1: " in said[0], said
                 assert sc.resolve("can3", serial, "", said.append) == "can3" and len(said) == 1
     print("discovery: no /sys/class/net, no rtnetlink, a link that can't be read; resolving "
           "by serial number and port (an adapter with several channels)  OK")

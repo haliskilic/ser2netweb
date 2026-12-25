@@ -666,8 +666,8 @@ def resolve(channel: str, serial: str = "", usb_path: str = "",
         paths = sorted({a["usb"]["path"] for a in found})
         if len(paths) > 1 and log is not None:
             log(f"The adapters at the USB ports {', '.join(paths)} all have the serial number "
-                f"{serial}: {name}, at {found[0]['usb']['path']}, is used. Give the USB port too "
-                "to choose the adapter.")
+                f"{found[0]['usb']['serial']}: {name}, at {found[0]['usb']['path']}, is used. "
+                "Give the USB port too to choose the adapter.")
         elif channel and len(found) > 1 and log is not None:
             log(f"{channel} is no longer a channel of the adapter with {len(names)} channels "
                 f"({', '.join(sorted(names))}): {name}, its first one, is used. Write "
