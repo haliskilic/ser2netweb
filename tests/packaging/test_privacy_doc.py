@@ -4,8 +4,9 @@ The pages list how long each store keeps data and the settings that keep less, i
 and in Turkish. This checks their numbers against the constants they come from, that the
 settings they name exist under those names in the UI (both languages), and that what they call
 off by default is. The update check is the one thing on by default that sends something: the
-page says so, what it sends (User-Agent, when) and how it is switched off. Change the code
-and this fails until the page says the same.
+page says so, what it sends (User-Agent, when) and how it is switched off. Every folder of
+the data folder that the guide lists is on the pages too, unless it holds nothing about a
+person (NOT_PERSONAL). Change the code and this fails until the page says the same.
 
 Run: python3 tests/packaging/test_privacy_doc.py
 """
@@ -26,6 +27,10 @@ from ser2netweb.updates import USER_AGENT, service
 
 DOCS = (os.path.join(ROOT, "docs", "PRIVACY.md"), os.path.join(ROOT, "docs", "tr", "PRIVACY.md"))
 MB = 1024 * 1024
+# folders of the data folder (docs/user-guide/configuration.md) without personal data of
+# their own: a CAN bus's databases, certificates, a downloaded release (what it notes of an
+# approval is under "What leaves the host"), a file on its way to a device
+NOT_PERSONAL = {"can", "tls", "updates", "transfers"}
 
 
 def _text() -> tuple[str, str]:
@@ -76,6 +81,29 @@ def test_numbers():
     print("PRIVACY.md: rotation sizes, backups kept, log and trace limits, cookie lifetimes, "
           "the failed sign-in limit and when the update check asks what match the code "
           "(EN + TR)  OK")
+
+
+def test_folders():
+    with open(os.path.join(ROOT, "docs", "user-guide", "configuration.md"), encoding="utf-8") as fh:
+        listed = set(re.findall(r"^- `([a-z]+)/", fh.read(), re.M))
+    assert {"backups", "logs", "traces", "history", "jobs", "bootenv"} <= listed, listed
+    for lang, text in zip(("EN", "TR"), _text()):
+        table = set(re.findall(r"\| `([a-z]+)/", text))
+        assert not (missing := listed - NOT_PERSONAL - table), f"{lang}: no table row for {missing}"
+    from ser2netweb.bootenv.snapshots import KEEP_PER_MAPPING
+    from ser2netweb.sequences.store import BYTES_KEEP, JOBS_KEEP
+    en, tr = _text()
+    assert f"the last {JOBS_KEEP} jobs or {BYTES_KEEP // MB} MB" in en, "the jobs kept (EN)"
+    assert f"son {JOBS_KEEP} iş ya da {BYTES_KEEP // MB} MB" in tr, "the jobs kept (TR)"
+    assert f"the last {KEEP_PER_MAPPING} per mapping" in en, "the snapshots kept (EN)"
+    assert f"eşleme başına son {KEEP_PER_MAPPING}" in tr, "the snapshots kept (TR)"
+    for text, access, erasing, after in ((en, "## Access requests", "## Erasing", "## For your"),
+                                         (tr, "## Erişim talepleri", "## Silme", "## Kayıtlarınız")):
+        a, b, c = (text.index(h) for h in (access, erasing, after))
+        for folder in ("`jobs/", "`bootenv/"):
+            assert folder in text[a:b] and folder in text[b:c], f"{folder}: {access}, {erasing}"
+    print("PRIVACY.md: every folder with personal data, how much of the jobs and snapshots is "
+          "kept, and both in the access and erasing steps (EN + TR)  OK")
 
 
 def test_settings_named():
@@ -142,6 +170,7 @@ def test_off_by_default():
 
 def main():
     test_numbers()
+    test_folders()
     test_settings_named()
     test_off_by_default()
     print("\nPASS: docs/PRIVACY.md and docs/tr/PRIVACY.md match the code")
