@@ -36,7 +36,8 @@ _TRANSCRIPT = re.compile(r"(\d{13}-[0-9a-f]{16})\.transcript\.gz")
 _RUNNING = re.compile(r"running-([0-9a-f]{16})\.json")
 
 
-# of a bootloader job's result.bootenv: the environments, in the job's own status only
+# of a bootloader job's result.bootenv: the environments, not in the polled job list (they are in
+# the job's own status and in a bulk run's)
 _ENV_PARTS = ("vars", "plan", "probe", "diff", "diff_planned")
 
 

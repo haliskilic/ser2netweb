@@ -195,14 +195,13 @@ class Bulk:
     def ended(self, job: Job) -> None:
         for i, j in enumerate(self.jobs):
             if j is job:
-                self.jobs[i] = summary_of(job.status(steps=False))
+                self.jobs[i] = job.status(steps=False)
 
     def running_jobs(self) -> list[Job]:
         return [j for j in self.jobs if isinstance(j, Job) and j.running]
 
     def status(self) -> dict[str, Any]:
-        rows = [summary_of(j.status(steps=False)) if isinstance(j, Job) else j
-                for j in self.jobs]
+        rows = [j.status(steps=False) if isinstance(j, Job) else j for j in self.jobs]
         counts: dict[str, int] = {}
         for r in rows:
             counts[r["state"]] = counts.get(r["state"], 0) + 1
