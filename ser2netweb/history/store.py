@@ -93,7 +93,7 @@ MB = 1024 * 1024
 DROPPED_NOTES = 100   # what a deleted line's manifest keeps of the segments dropped for room
 
 # what the queue carries (the first item of a tuple)
-_REC, _META, _OPEN, _CLOSE, _JSON, _CAN, _CANMIX, _SETTINGS, _BATCH, _OWN = range(10)
+_REC, _META, _OPEN, _CLOSE, _JSON, _CAN, _CANMIX, _SETTINGS, _BATCH, _OWN, _ENDED = range(11)
 _CONTROL = frozenset({_OPEN, _CLOSE, _JSON})   # (counted in the control budget)
 _HELD = frozenset({_OPEN, _CLOSE, _JSON, _OWN})   # (held while paused)
 _DATA_TYPES = frozenset({R.TO_DEVICE, R.FROM_DEVICE, R.PAIR})
@@ -115,6 +115,8 @@ class _Job:
         self.future: concurrent.futures.Future = concurrent.futures.Future()
 
     def run(self, on_error: Optional[Callable[[BaseException], None]] = None) -> None:
+        if not self.future.set_running_or_notify_cancel():
+            return   # (whoever asked stopped waiting: not done; from here on it is)
         try:
             self.future.set_result(self.fn())
         except BaseException as e:  # (for the waiter; a failed write pauses the store too)
@@ -132,6 +134,7 @@ class _Seg(NamedTuple):
     min_ts: Optional[int]
     max_ts: Optional[int]
     body: int = 0        # bytes before its footer (what its chain value covers)
+    known: bool = True   # prev_chain was read (False: the segment could not be)
 
 
 class _Every:
@@ -192,6 +195,7 @@ class HistoryStore:
     #                         behind (a quarter of the line's memory share queued)
     CAN_PIECE = 1024        # frames in one CAN_RX_BATCH record at most
     LOG_EVERY_S = 600.0
+    OPEN_WAIT_S = 2.0       # a start tries segments that can't be opened again this long
     RECORD_COST = 64    # bytes of memory a queued record takes besides its payload
     FRAME_COST = 160    # a queued CAN frame (a can.frame.Frame and its data)
     STEP_MIN_NS = int(clockwatch.STEP_MIN_S * 1e9)
@@ -254,6 +258,10 @@ class HistoryStore:
         self._chain = ZERO_CHAIN          # the chain value of the newest closed segment
         self._next_no = 1                 # the record number of the next record
         self._sessions: dict[int, dict[str, Any]] = {}   # open: sid -> {ts, attrs...}
+        # sessions whose close record had no room (_end_unsaid)
+        self._accepted: set[int] = set()      # open for the callers: their open was queued
+        self._held_opens: set[int] = set()    # their open is among _held, no close yet
+        self._ended: set[int] = set()         # ... and there was no room for the close
         # the segment being written (path None: none; fh None with a path: one left open
         # by a failure, closed with a footer when writing goes on)
         self._fh: Any = None
@@ -327,6 +335,7 @@ class HistoryStore:
         self._clock: Optional[tuple[int, int]] = (w0, r0)
         self._stat: dict[str, Any] = {}
         self._start_records: list[tuple] = []   # what recovery has to say first
+        self._open_by: Optional[float] = None   # (_open_old)
         self._recover()
         self._update_stat()
         self._pool.register(self)
@@ -348,7 +357,9 @@ class HistoryStore:
             sid = self._next_sid
             self._next_sid = sid + 1 if sid < R.SID_LAST else 1
         a = {"kind": kind, "peer": peer, "user": user, "role": role, **attrs}
-        self._put_control((_OPEN, self._stamp(a, ts, mono_ns), sid, a))
+        self._accepted.add(sid)
+        if not self._put_control((_OPEN, self._stamp(a, ts, mono_ns), sid, a)):
+            self._accepted.discard(sid)
         return sid
 
     def close_session(self, sid: int, reason: str = "", *, ts: Optional[int] = None,
@@ -357,7 +368,10 @@ class HistoryStore:
         `ts` / `mono_ns`: when (default now)."""
         if sid.__class__ is int and 0 < sid <= R.SID_LAST and not self._closing:
             a = {"reason": reason, **counters}
-            self._put_control((_CLOSE, self._stamp(a, ts, mono_ns), sid, a))
+            was = sid in self._accepted
+            self._accepted.discard(sid)
+            if not self._put_control((_CLOSE, self._stamp(a, ts, mono_ns), sid, a)) and was:
+                self._put((_ENDED, sid))   # (one at most for each session that was open)
 
     def to_device(self, sid: int, data: bytes, **meta: Any) -> None:
         """Bytes session `sid` sent to the device (0: ser2netweb itself, e.g. a poll;
@@ -746,14 +760,16 @@ class HistoryStore:
         self._kick()
         return job.future
 
-    def _put_control(self, item: Any) -> None:
+    def _put_control(self, item: Any) -> bool:
         """Queue a control record (session, line event, gap): they have a budget of their
-        own (WriterPool.reserve_control); past it one is counted (a GAP "queue-full")."""
+        own (WriterPool.reserve_control); past it one is counted (a GAP "queue-full"), False
+        then."""
         if not self._pool.reserve_control(self):
             with self._lock:
                 _count_out(self._lost, item)
-            return
+            return False
         self._put(item)
+        return True
 
     def _put(self, item: Any) -> None:
         """Queue a record: the writer is woken within COALESCE_S (at once once EAGER_BYTES
@@ -833,6 +849,22 @@ class HistoryStore:
         if self._unclean:
             self._skip_numbers()
 
+    def _open_old(self, path: str) -> Any:
+        """Open a segment at start. One that can't be opened for a moment (Windows: a backup
+        or a scanner has it) is tried again, OPEN_WAIT_S for all of them together: to go on
+        without it would break the hash chain."""
+        while True:
+            try:
+                return open(path, "rb")
+            except OSError as e:
+                now = time.monotonic()
+                if self._open_by is None:
+                    self._open_by = now + self.OPEN_WAIT_S
+                if isinstance(e, FileNotFoundError) or os.path.isdir(path) or \
+                        now >= self._open_by:
+                    raise
+                time.sleep(0.05)
+
     def _read_head(self, path: str):
         try:
             with open(path, "rb") as fh:
@@ -842,9 +874,10 @@ class HistoryStore:
 
     def _closed_segment(self, seq: int, path: str) -> tuple[_Seg, dict[str, Any]]:
         """A segment before the newest: what the store keeps of it, and its footer's meta
-        ({} without one). One without a footer (a failed write) is read through."""
+        (without its block index; {} without one). One without a footer (a failed write) is
+        read through."""
         try:
-            with open(path, "rb") as fh:
+            with self._open_old(path) as fh:
                 size = os.fstat(fh.fileno()).st_size
                 head = parse_header(fh.read(4096))
                 got = split_footer(file_reader(fh), size, head.length)
@@ -855,7 +888,7 @@ class HistoryStore:
                 fh.seek(0)
                 data = fh.read()
         except (OSError, FormatError):
-            return _Seg(seq, path, _size(path), ZERO_CHAIN, None, None), {}
+            return _Seg(seq, path, _size(path), ZERO_CHAIN, None, None, known=False), {}
         blocks, end, _damaged, _why = scan_resync(data, head.length)
         meta = {"next_no": max(b.first_no + b.nrec for b in blocks)} if blocks else {}
         return _Seg(seq, path, size, head.prev_chain,
@@ -875,7 +908,7 @@ class HistoryStore:
         power cut, with no header and no whole block on disk, is begun again in place (its
         number kept, so the chain has no hole: it goes on from the segment before it)."""
         try:
-            with open(path, "rb") as fh:
+            with self._open_old(path) as fh:
                 data = fh.read()
         except OSError as e:
             self._log(f"history {self.key}: segment {seq} can't be read ({e}); a new "
@@ -1180,6 +1213,9 @@ class HistoryStore:
     def _take(self, item: tuple) -> None:
         """One queued item into the block (or, while paused, counted or held)."""
         kind = item[0]
+        if kind == _ENDED:
+            self._end_unsaid(item[1])
+            return
         if self._paused or self._dropping:
             self._miss(item)
             return
@@ -1211,6 +1247,9 @@ class HistoryStore:
             self._add(R.SESSION_OPEN, ts, sid, payload)
             self._sessions[sid] = {"ts": ts, **{k: v for k, v in attrs.items()
                                                 if k != "mono_ns"}}
+            if sid in self._ended:   # (it ended while its open was held)
+                self._ended.discard(sid)
+                self._sessions.pop(sid)
             # (no _next_sid from it: open_session handed it out after _recover set where the
             # ids go on - one above _next_sid is from before the ids went round to 1, and
             # its successor would hand out SID_UNATTRIBUTED or an id given already)
@@ -1486,14 +1525,29 @@ class HistoryStore:
         elif kind in _HELD:
             if len(self._held) < self.HELD_MAX:
                 self._held.append(item)
+                if kind == _OPEN:
+                    self._held_opens.add(item[2])
+                elif kind == _CLOSE:
+                    self._held_opens.discard(item[2])
             else:
                 _count_out(self._missed, item)
+                if kind == _CLOSE:
+                    self._end_unsaid(item[2])
         elif kind == _CAN or kind == _CANMIX:
             self._missed["frames"] += len(item[1])
         elif kind == _BATCH:
             self._missed["bytes"] += sum(len(r[3]) for r in item[1])
         else:
             self._missed["bytes"] += len(item[4])
+
+    def _end_unsaid(self, sid: int) -> None:
+        """A session ended and there was no room for its close record: the next SNAPSHOT no
+        longer lists it, so readers show it ended ("not-recorded"), not open for good."""
+        if self._sessions.pop(sid, None) is not None:
+            self._update_stat()
+        elif sid in self._held_opens:
+            self._held_opens.discard(sid)
+            self._ended.add(sid)
 
     def _control(self, rtype: int, attrs: dict[str, Any], sid: int = 0,
                  ts: Optional[int] = None) -> None:
@@ -1878,7 +1932,8 @@ class HistoryStore:
                 raise OSError(f"the last segment of {self.key} is not dropped")
             before = (self._anchor, self._anchor_seq)
             self._anchor_seq = rest[0].seq if rest else self._seq
-            self._anchor = rest[0].prev_chain if rest else self._seg_prev
+            self._anchor = self._seg_prev if not rest else rest[0].prev_chain \
+                if rest[0].known else self._chain_between(dropped[-1], rest[0])
             try:
                 self._write_manifest()
             except BaseException:
@@ -1889,6 +1944,12 @@ class HistoryStore:
             self._pending += [(seg.path, seg.size) for seg in dropped]
             self._delete_pending()
         return dropped
+
+    def _chain_between(self, before: _Seg, seg: _Seg) -> bytes:
+        """The chain value `seg` follows, which could not be read at start: its header's,
+        else that of the segment `before` it."""
+        head = self._read_head(seg.path)
+        return head.prev_chain if head is not None else _chain_of(before.path)
 
     def _droppable(self) -> Optional[float]:
         """For the pool's make_room: the time of the oldest record of this line's oldest
@@ -2079,6 +2140,7 @@ class HistoryStore:
                 raise
             except Exception as e:   # (one that can't be encoded)
                 self._bad_item(e)
+        self._held_opens.clear()
 
     def _shutdown(self) -> None:
         with self._lock:
@@ -2112,9 +2174,11 @@ class HistoryStore:
                     fh.close()
             self._closing = True
             self._update_stat()
-        self._drain()   # (a job or a record queued as the writer ended)
-        self._pool.unregister(self)
-        self._finished.set()
+        try:
+            self._drain()   # (a job or a record queued as the writer ended)
+        finally:   # (close() waits for it)
+            self._pool.unregister(self)
+            self._finished.set()
 
     def _drain(self) -> None:
         """Empty the queue once the writer ended: a job's future gets None, the memory
@@ -2126,7 +2190,8 @@ class HistoryStore:
             except IndexError:
                 break
             if isinstance(item, _Job):
-                item.future.set_result(None)
+                if item.future.set_running_or_notify_cancel():   # (not given up)
+                    item.future.set_result(None)
             elif isinstance(item, tuple):
                 freed += self._cost(item)
                 control += item[0] in _CONTROL
@@ -2215,7 +2280,7 @@ def drop_dormant(folder: str, keep_one: bool, why: str = "disk-low",
             with open(kept[1][1], "rb") as fh:
                 anchor = parse_header(fh.read(4096)).prev_chain
         except (OSError, FormatError):
-            anchor = ZERO_CHAIN
+            anchor = _chain_of(path)
         anchor_seq = kept[1][0]
     else:
         anchor = _chain_of(path)

@@ -36,6 +36,8 @@ store's open() makes writes fail as a full or failing disk does (ENOSPC, EIO), o
     traffic counted (GAP shutdown), who-did-what written;
   * the folders of lines without a store (dormant_oldest / drop_dormant): leftovers below
     the anchor, damaged headers, a last segment without footer, one that can't be deleted;
+  * a segment that can't be opened for a moment at a start (the chain stays whole), jobs
+    whose caller gave up, sessions whose close record had no room;
   * the writer pool: what the archive's credit says, make_room past lines that give
     nothing or fail, a store whose turn raises, stop() while a store is closing behind a
     disk that hangs (it is let finish once the disk answers).
@@ -59,6 +61,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from ser2netweb import storage
 from ser2netweb.can.frame import Frame
 from ser2netweb.history import records as R
+from ser2netweb.history import pool as pool_module
 from ser2netweb.history import store as store_module
 from ser2netweb.history.pool import WriterPool
 from ser2netweb.history.reader import HistoryReader, verify_path
@@ -1406,6 +1409,154 @@ def test_pool_edges():
           "give nothing or fail and folders that can't; a store whose turn raises  OK")
 
 
+def test_given_up_jobs():
+    """A caller that stops waiting for a job leaves no GAP; close() ends all the same."""
+    d = tmpdir()
+    pool = WriterPool(threads=1)
+    try:
+        f = os.path.join(d, KEY)
+        st = mk(f, pool=pool)
+        began, go = threading.Event(), threading.Event()
+        running = st._job(lambda: (began.set(), go.wait(30)))
+        assert began.wait(30)
+        st.from_device(b"all fine")
+        waiting = st.chain_head()
+        assert waiting.cancel(), "the one that waits is given up"
+        running.cancel()   # (as asyncio.wait_for on wrap_future does)
+        go.set()
+        st.flush().result(60)
+        assert gaps(f) == [], gaps(f)
+        assert running.result(0)[1] is True
+        # one queued as the store ends
+        job, other = store_module._Job(lambda: None), store_module._Job(lambda: None)
+        job.future.cancel()
+        drain = st._drain
+        st._drain = lambda: (st._q.extend([job, other]), drain())
+        assert st.close(30) is True, "close() waited for a job given up"
+        assert other.future.result(0) is None and st not in pool.stores()
+    finally:
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("jobs whose caller gave up: no GAP, and close() ends  OK")
+
+
+def test_session_close_without_room():
+    """A session whose close record had no room is shown ended, not open for good."""
+    class Few(Small):
+        HELD_MAX = 20
+
+    d = tmpdir()
+    pool = WriterPool(threads=1)
+
+    def shown(f: str, sid: int) -> tuple:
+        with HistoryReader(f) as r:
+            s = r.session(sid)
+        return s.get("user"), s["open"], s.get("reason")
+
+    try:
+        for way in ("paused", "held open", "queue"):
+            f = os.path.join(d, way.replace(" ", "-"), KEY)
+            with Disk() as disk:
+                st = mk(f, cls=Few, pool=pool)
+                early = st.open_session("raw", "10.0.0.9:1", "ali", "")
+                stays = st.open_session("raw", "10.0.0.8:1", "can", "")
+                st.flush().result(60)
+                late = 0
+                if way == "queue":
+                    pool.control_line_max = 30
+                    disk.go.clear()
+                    st.from_device(b"x")
+                    st.flush()
+                    assert disk.waiting.wait(30)
+                else:
+                    disk.fail = errno.EIO
+                    st.from_device(b"x")
+                    st.flush()
+                    wait_for(lambda: st.usage()["paused"], what="the pause")
+                    if way == "held open":
+                        late = st.open_session("raw", "10.0.0.7:1", "veli", "")
+                for i in range(60):
+                    st.event("refused", peer=f"10.1.0.{i}")
+                if way != "queue":
+                    idle(st)
+                for sid in filter(None, (early, late)):
+                    st.close_session(sid, "closed")
+                if way == "queue":
+                    disk.go.set()
+                else:
+                    idle(st)
+                    disk.fail = 0
+                wait_for(lambda: not st.usage()["paused"] and not st._q, what="going on")
+                pool.control_line_max = pool_module.CONTROL_LINE_MAX
+                for _ in range(40):   # (the next segment's SNAPSHOT)
+                    st.from_device(os.urandom(500))
+                st.flush().result(60)
+                assert shown(f, early) == ("ali", False, "not-recorded"), (way, shown(f, early))
+                assert shown(f, stays)[:2] == ("can", True), (way, shown(f, stays))
+                if late:
+                    assert shown(f, late) == ("veli", False, "not-recorded"), shown(f, late)
+                assert st.usage()["open_sessions"] == 1, (way, st.usage())
+                st.close()
+            assert shown(f, early)[2] == "not-recorded" and shown(f, stays)[2] == "shutdown"
+    finally:
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("a session whose close had no room (paused, its open held too, the queue's budget "
+          "full) is shown ended  OK")
+
+
+def test_segment_not_opened_at_start():
+    """A segment that can't be opened for a moment at a start: the chain stays whole; one
+    that never can: the start goes on after a time, and an older one's chain value is read
+    when it is needed."""
+    d = tmpdir()
+    left: dict = {}
+
+    def flaky(path, mode="r", *a, **kw):
+        if mode == "rb" and left.get(str(path), 0) > 0:
+            left[str(path)] -= 1
+            raise PermissionError(errno.EACCES, "in use (test)")
+        return builtins.open(path, mode, *a, **kw)
+
+    class Quick(Small):
+        OPEN_WAIT_S = 0.2
+
+    try:
+        for seq in (6, 2):
+            f = os.path.join(d, f"s{seq}")
+            _closed_history(f, n=6)
+            path = dict(list_segments(f))[seq]
+            store_module.open = flaky
+            left[path] = 2
+            st = mk(f)
+            st.from_device(b"goes on")
+            st.flush().result(60)
+            assert left[path] == 0
+            assert verify_path(f)["status"] == "verified", verify_path(f)
+            st.close()
+        # not in time: the oldest is dropped later, and the anchor is right all the same
+        path = dict(list_segments(f))[2]
+        left[path] = 10**6
+        st = mk(f, cls=Quick)
+        left.clear()
+        assert not st._closed[1].known
+        assert st._drop_for_room()
+        st.flush().result(60)
+        assert read_manifest(f)["anchor_seq"] == 2
+        assert verify_path(f)["status"] == "verified", verify_path(f)
+        st.close()
+        # a line without a store
+        f = os.path.join(d, "dormant")
+        _closed_history(f, n=3)
+        left[dict(list_segments(f))[2]] = 1
+        assert drop_dormant(f, True) and verify_path(f)["status"] == "verified", verify_path(f)
+    finally:
+        if "open" in vars(store_module):
+            del store_module.open
+        shutil.rmtree(d, ignore_errors=True)
+    print("a segment that can't be opened for a moment at a start: the chain stays whole  OK")
+
+
 def test_stop_while_a_store_closes():
     class OneAtATime(Small):
         BATCH = 1
@@ -1472,6 +1623,9 @@ def main() -> None:
     test_limit_and_close_edges()
     test_dormant_folders()
     test_pool_edges()
+    test_given_up_jobs()
+    test_session_close_without_room()
+    test_segment_not_opened_at_start()
     test_stop_while_a_store_closes()
     print(f"\nPASS: the traffic history's writer where things misbehave "
           f"({time.monotonic() - started:.1f} s)")
