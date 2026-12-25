@@ -296,7 +296,7 @@
         }
         var d = res.data.database || {};
         CAN.banner(msg, "ok", d.name + ": " +
-          CAN.tn("db_messages", "{0} message", "{0} messages", d.messages, d.messages) + ", " +
+          CAN.tn("db_msgs_n", "{0} message", "{0} messages", d.messages, d.messages) + ", " +
           CAN.tn("sig_total", "{0} signal", "{0} signals", d.signals, d.signals) + ".", (res.data.warnings || []), true);
         input.value = "";
         render(res.data);

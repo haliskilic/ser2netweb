@@ -768,6 +768,30 @@ def check_plot(page, base, bad):
     page.click("[data-theme-toggle]")
 
 
+def check_database_upload(page, base, bad):
+    """The CAN Signals tab: an uploaded database's counts, and its row's labels."""
+    page.goto(f"{base}/can/{BUS}#signals")
+    page.wait_for_selector("#db-send")
+    for n, m, want in ((1, 1, "one.dbc: 1 message, 1 signal."),
+                       (2, 3, "one.dbc: 2 messages, 3 signals.")):
+        db = {"name": "one.dbc", "attached": True, "loaded": True, "messages": n, "signals": m,
+              "format": "dbc", "size": 100, "warnings": []}
+        page.route("**/databases/one.dbc?*", lambda route, _r, d=db: route.fulfill(
+            json={"database": d, "databases": [d], "warnings": []}))
+        page.set_input_files("#db-file", {"name": "one.dbc", "mimeType": "text/plain",
+                                          "buffer": b"x"})
+        page.click("#db-send")
+        if not until(page, "w => document.querySelector('[data-db-msg]').textContent.includes(w)",
+                     10000, want):
+            bad.append("database upload: says " + repr(page.text_content("[data-db-msg]"))
+                       + f", not {want!r}")
+        page.unroute("**/databases/one.dbc?*")
+    labels = page.eval_on_selector_all("[data-dbs-body] td[data-label]",
+                                       "l => l.map(td => td.dataset.label)")
+    if "Messages / signals" not in labels:
+        bad.append(f"database row: labels {labels}")
+
+
 def check_late_answer(page, base, bad):
     """A row action's answer after the table was replaced: htmx sends its afterRequest to the
     removed button alone, so app.js (0b) sends it again on the document."""
@@ -1387,6 +1411,10 @@ def main():
             n = len(bad)
             check_plot(page, srv.base, bad)
             print("signal plot: readout by pointer and keyboard, theme: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_database_upload(page, srv.base, bad)
+            print("CAN database upload: counts of one and more, the row's labels: "
                   + ("OK" if len(bad) == n else "problems"), flush=True)
             n = len(bad)
             check_late_answer(page, srv.base, bad)
