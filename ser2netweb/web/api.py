@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import json
+import re
+import types
 import typing
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -48,6 +51,12 @@ if TYPE_CHECKING:
 API_PREFIX = "/api/v1"
 # the largest body of POST /live-changes/...: two lists of ids
 LIVE_BODY_MAX = 256 * 1024
+# a JSON body larger than this is checked (ApiRequest) in a worker thread: going through a
+# list of tens of thousands of frames takes as long as parsing it
+BODY_CHECK_INLINE = 64 * 1024
+# openapi.json is kept for this many base paths: "/" and the public URL's, which an admin
+# may change now and then
+SPECS_KEPT = 4
 # the values a true/false query parameter may have
 _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "no": False}
 
@@ -83,6 +92,85 @@ def _operator_token(request: Request, state: AppState) -> bool:
     return ROLE_RANK.get(_token_role(request, state), 0) >= ROLE_RANK["operator"]
 
 
+# ---------------------------------------------------------------- the JSON bodies
+class RefusedBody(HTTPException):
+    """A JSON body no call takes (ApiRequest.json): 400 with this error code and detail. An
+    HTTPException, because the handlers let those through (a body over the limit: 413)."""
+
+    def __init__(self, error: str, detail: str) -> None:
+        super().__init__(400, detail)
+        self.error = error
+
+
+# what half a surrogate pair in a body looks like: an escape such as \ud83d (in most bodies
+# with its other half next to it), its bytes in UTF-8, which json.loads takes, or any body
+# in UTF-16 or UTF-32
+_SURROGATE = re.compile(rb"\\u[dD][89a-fA-F]|\xed[\xa0-\xbf]|\x00")
+
+
+def _check_body(raw: bytes, doc: Any) -> None:
+    """Raises RefusedBody for a JSON body (`raw`, parsed: `doc`) that is nested too deeply
+    or has text UTF-8 can't carry (ApiRequest)."""
+    if importer._deeper_than(doc, importer.MAX_DEPTH):
+        raise RefusedBody("invalid_json", f"nested more than {importer.MAX_DEPTH} levels deep")
+    if _SURROGATE.search(raw) and (spot := config.unstorable_text(doc)) is not None:
+        # (as an edit says it: MappingConfig.validate_input)
+        raise RefusedBody("validation", f"{spot} has a character that can't be stored: an "
+                          "unpaired surrogate escape (\\ud800 to \\udfff).")
+
+
+class ApiRequest(Request):
+    """The request every handler of the REST API gets (_api_route). Its json() refuses, before
+    anything is changed, what no handler can finish its work with (RefusedBody):
+      * a body nested more than importer.MAX_DEPTH levels deep: what merges, reads or copies
+        a mapping recurses into its values;
+      * half a surrogate pair (text cut in the middle of an emoji), also in a key: neither
+        config.json, the audit log nor an answer that repeats it can carry it.
+    A body that is no JSON raises ValueError, as Starlette's json() does."""
+
+    async def json(self) -> Any:
+        if not hasattr(self, "_checked"):
+            raw = await self.body()
+            try:
+                doc = json.loads(raw)
+            except RecursionError:   # (deeper than the parser goes)
+                raise RefusedBody("invalid_json", "nested more than "
+                                  f"{importer.MAX_DEPTH} levels deep") from None
+            if len(raw) > BODY_CHECK_INLINE:
+                await asyncio.to_thread(_check_body, raw, doc)
+            else:
+                _check_body(raw, doc)
+            self._checked = doc
+        return self._checked
+
+
+def _api_route(route: Route) -> Route:
+    """`route` as the REST API serves it: its handler gets an ApiRequest, and a body that one
+    refuses is answered here, whatever the handler does with a bad one. Its body limit
+    stays."""
+    handler = route.endpoint
+
+    @functools.wraps(handler)
+    async def endpoint(request: Request) -> Response:
+        try:
+            return await handler(ApiRequest(request.scope, request.receive))
+        except RefusedBody as e:
+            return JSONResponse({"error": e.error, "detail": e.detail}, status_code=400)
+
+    return Route(route.path, endpoint, methods=route.methods,
+                 max_body_size=getattr(route.app, "max_body_size", None))
+
+
+def _sendable(text: str) -> str:
+    """`text` with half a surrogate pair written as its escape (\\ud83d), which UTF-8 can't
+    carry: for what names a key or a text of an imported file."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "backslashreplace").decode("utf-8")
+    return text
+
+
 _NOT_FOUND = {"error": "not_found"}
 # a viewer token's GET of trace files, which the web UI shows operators only too
 _TRACES_FORBIDDEN = {"error": "forbidden", "detail": "trace files hold what is sent to the "
@@ -97,9 +185,12 @@ def _settings_view(mapping: MappingConfig, state: AppState,
     the export. Operator/admin tokens see the real value, so a GET -> PUT round trip
     keeps working for them (a PUT that sends the mask back keeps the stored TLS key
     password). The role is the calling token's (GuardMiddleware puts it on the request)."""
-    view = mapping.to_dict()
-    token = getattr(request.state, "api_token", None) if request is not None else None
-    role = token.role if token is not None else state.config.api_token_role
+    return _masked(mapping.to_dict(), state.config.api_token_role if request is None
+                   else _token_role(request, state))
+
+
+def _masked(view: dict, role: str) -> dict:
+    """A mapping's to_dict() as a token with `role` may see it (_settings_view)."""
     if ROLE_RANK.get(role, 0) < ROLE_RANK["operator"]:
         for section, secret in (("mqtt", "password"), ("mqtt", "client_key_password"),
                                 ("network", "tls_key_password")):
@@ -237,8 +328,25 @@ def live_ids(body: Any, key: str) -> Optional[tuple[str, ...]] | str:
 
 
 def build_api_routes(state: AppState) -> list[Route]:
-    async def list_mappings(request: Request) -> JSONResponse:
-        return JSONResponse({"mappings": [_mapping_view(m, state, request) for m in state.config.mappings]})
+    async def list_mappings(request: Request) -> Response:
+        """GET /mappings: each mapping's _mapping_view. On copies of the lists, off the event
+        loop, as the dashboard's table (common.LiveTable): with 100 mappings it takes 40 ms
+        and more, and every bridge would wait at each poll."""
+        mappings, saved = list(state.config.mappings), list(state.saved.mappings)
+        statuses, role = state.supervisor.all_status(), _token_role(request, state)
+
+        def answer() -> Response:
+            defaults = {m.id: m for m in saved}
+            # (equal: no live change, the usual case, which needs no to_dict() of the default)
+            changes, _gone = ops.mapping_changes(
+                [m for m in mappings if m != defaults.get(m.id)], saved)
+            # one mapping at a time: the JSON encoder keeps the interpreter to itself until
+            # it is done, and all of them would hold up the event loop from here too
+            rows = [JSONResponse({**_masked(m.to_dict(), role), "status": statuses.get(m.id),
+                                  "live_change": changes.get(m.id)}).body for m in mappings]
+            return Response(b'{"mappings":[' + b",".join(rows) + b"]}",
+                            media_type="application/json")
+        return await asyncio.to_thread(answer)
 
     async def get_mapping(request: Request) -> JSONResponse:
         m = state.config.get_mapping(request.path_params["mid"])
@@ -449,8 +557,12 @@ def build_api_routes(state: AppState) -> list[Route]:
 
     # ---------------- live and default settings (ser2netweb/live.py; 1.7.0) ----------------
     async def live_changes(request: Request) -> JSONResponse:
-        """GET /live-changes: what differs from the defaults now (live.LiveChanges)."""
-        return JSONResponse(live.live_changes(state).to_json())
+        """GET /live-changes: what differs from the defaults now (live.LiveChanges). Compared
+        on copies of the lists, off the event loop, as list_mappings()."""
+        now: Any = types.SimpleNamespace(
+            config=live.SavedLayer(list(state.config.mappings), list(state.config.can_buses)),
+            saved=live.SavedLayer(list(state.saved.mappings), list(state.saved.can_buses)))
+        return JSONResponse((await asyncio.to_thread(live.live_changes, now)).to_json())
 
     async def mapping_default(request: Request) -> JSONResponse:
         """GET .../default: the mapping as config.json has it (what the next start runs),
@@ -492,7 +604,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         bids: Optional[tuple[str, ...]] = None
         if raw.strip():
             try:
-                body = json.loads(raw)
+                body = await request.json()
             except ValueError:
                 return JSONResponse({"error": "invalid_json"}, status_code=400)
             if not isinstance(body, dict):
@@ -615,8 +727,11 @@ def build_api_routes(state: AppState) -> list[Route]:
             state.audit(_client_ip(request), "api_trace_delete", detail, user=_caller(request))
         answer = {"id": m.id, "deleted": deleted,
                   "failed": [{"name": n, "detail": why} for n, why in failed]}
+        if name is None or not failed:
+            return JSONResponse(answer)
         # one file that could not be deleted (Windows: it is open for a download)
-        return JSONResponse(answer, status_code=409 if name is not None and failed else 200)
+        return JSONResponse({"error": "conflict", "detail": f"{name} can't be deleted now: "
+                             f"{failed[0][1]}", **answer}, status_code=409)
 
     async def start_capture(request: Request) -> Response:
         """POST .../capture {"minutes": n}: trace the mapping for that long from now (a
@@ -696,7 +811,10 @@ def build_api_routes(state: AppState) -> list[Route]:
             plan = await asyncio.to_thread(importer.parse_mappings_file, raw, "",
                                            state.data_dir)
         except ConfigError as e:
-            return JSONResponse({"error": "invalid_import", "detail": str(e)}, status_code=400)
+            return JSONResponse({"error": "invalid_import", "detail": _sendable(str(e))},
+                                status_code=400)
+        # (they name keys and texts of the file as they are: for the answer and the logs)
+        plan.warnings = [_sendable(w) for w in plan.warnings]
         if _token_role(request, state) != "admin":  # (as creating a CAN bus)
             importer.without_can_buses(plan)
             importer.without_bootloader(plan)  # (as a mapping's bootloader settings)
@@ -716,8 +834,10 @@ def build_api_routes(state: AppState) -> list[Route]:
         try:
             rows, _new, _edit = await ops.import_mappings(state, plan, mode, acting_user(request))
         except ConfigError as e:
-            return JSONResponse({**answer, "error": "validation", "detail": str(e),
-                                 "applied": False}, status_code=400)
+            unwritten = isinstance(e, ConfigWriteError)   # (not the body's fault: _not_saved)
+            return JSONResponse({**answer, "error": "save_failed" if unwritten else "validation",
+                                 "detail": str(e), "applied": False},
+                                status_code=500 if unwritten else 400)
         count = ops.import_counts(rows)
         # as the import form logs it (the REST API is English): the warnings stay on record
         warnings = importer.log_lines(plan)
@@ -795,10 +915,25 @@ def build_api_routes(state: AppState) -> list[Route]:
                                         "scope": auth.token_scope(token),
                                         "scopes": list(auth.token_scopes(token))}})
 
-    async def openapi(request: Request) -> JSONResponse:
-        return JSONResponse(openapi_spec(state.config.admin_ui, proxy.base(request)))
+    specs: dict[str, bytes] = {}   # openapi.json's bytes by the base path it was asked under
+    making_spec = asyncio.Lock()
 
-    return [
+    async def openapi(request: Request) -> Response:
+        """GET /openapi.json, for which nobody needs a token. Nothing but the base path
+        changes the document, so it is made once for each, in a worker thread (it takes 40 ms
+        and more, for which every bridge on the event loop would wait), and kept."""
+        base = proxy.base(request)
+        if base not in specs:
+            async with making_spec:   # (several ask at once: the first makes it for all)
+                if base not in specs:
+                    made = await asyncio.to_thread(
+                        lambda: JSONResponse(openapi_spec(None, base)).body)
+                    if len(specs) >= SPECS_KEPT:
+                        specs.clear()
+                    specs[base] = bytes(made)
+        return Response(specs[base], media_type="application/json")
+
+    routes = [
         Route(f"{API_PREFIX}/health", health, methods=["GET"]),
         Route(f"{API_PREFIX}/openapi.json", openapi, methods=["GET"]),
         Route(f"{API_PREFIX}/info", info, methods=["GET"]),
@@ -859,6 +994,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         # a board's bootloader environment (profiles, pull, apply, variables, bulk)
         *bootenv_routes.api_routes(state),
     ]
+    return [_api_route(r) for r in routes]
 
 
 # ---------------------------------------------------------------------------
@@ -1159,7 +1295,8 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     """The OpenAPI 3.0 description of the REST API, written by hand (Starlette has no
     auto-generation) except for the mapping schemas (mapping_schemas). Every route in
     build_api_routes is in it (tests/test_rest_patch.py checks). `base`: the path prefix
-    the request came under (ser2netweb/web/proxy.py)."""
+    the request came under (ser2netweb/web/proxy.py), the only thing it may depend on: GET
+    /openapi.json makes it once for each."""
     schemas = mapping_schemas()
     schemas.update(can_openapi.schemas(_field_schema))
     schemas.update(can_lend.openapi_schemas())
@@ -1421,9 +1558,13 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     })
     responses = {
         "BadRequest": _json("Error", "The request is not valid: a body that is not a JSON "
-                                     "object (invalid_json), a mapping or an import result "
-                                     "that is not valid or a mapping that can't be started, "
-                                     "e.g. on a serial port another one uses (validation), "
+                                     "object or is nested more than "
+                                     f"{importer.MAX_DEPTH} levels deep (invalid_json), a "
+                                     "mapping or an import result that is not valid, text "
+                                     "with half a surrogate pair (\\ud83d without its other "
+                                     "half, also in a key) or a mapping that can't be "
+                                     "started, e.g. on a serial port another one uses "
+                                     "(validation), "
                                      "an unknown action "
                                      "(unknown_action) or query value (invalid_parameter), a "
                                      "body that is nothing importable (invalid_import)."),
@@ -1645,7 +1786,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "/import": {"post": op(
                 "Import many mappings in one change", ("200", "ImportResult", "imported, or "
                                                        "what a dry run would do"),
-                "BadRequest", "TooLarge", write=True,
+                "BadRequest", "TooLarge", "SaveFailed", write=True,
                 description="The body: a mappings export ({\"mappings\": [...]}, also what "
                             "GET /mappings answers), a whole config.json (only its mappings) "
                             "or a classic ser2net.yaml / ser2net.conf. One save and one "
