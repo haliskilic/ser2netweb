@@ -22,6 +22,7 @@ Needs the optional cryptography package (to make certificates); skipped without 
 Run: python3 tests/test_cert_expiry.py
 """
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -199,7 +200,8 @@ def test_clock_was_ahead(folder):
     """What was said while the clock was wrongly ahead doesn't hold back the real notices."""
     cert, key = pair(folder, "ahead", 60)
     st = State(folder, {"mappings": [tls_mapping("w1", "ahead", cert, key)]})
-    os.remove(os.path.join(folder, certwatch.NOTICES_FILE))
+    with contextlib.suppress(FileNotFoundError):   # (another test's)
+        os.remove(os.path.join(folder, certwatch.NOTICES_FILE))
     end = certinfo.read(cert).not_after
     sent, pending = [], []
 
