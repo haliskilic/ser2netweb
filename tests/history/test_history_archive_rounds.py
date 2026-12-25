@@ -7,7 +7,8 @@ Checked:
     look opens no closed segment, however many lines there are, and plans the same files;
   * a segment the line drops after the file was planned and before it is read: missed, never
     claimed (a text format and the raw archive); numbers an unclean stop skipped are not
-    counted as records dropped;
+    counted as records dropped, also when they are fewer than the store's margin;
+  * a round that ends after close(): no new threads, nothing saved;
   * a segment whose file is gone (missed, said), one that can't be read only as the file is
     made (not sent, made again); a folder that is gone or on a read-only file system;
   * a daily, hourly or segment destination whose time went by while ser2netweb was stopped:
@@ -37,12 +38,13 @@ import sys
 import threading
 import time
 import zipfile
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App
 from tests._optional import need
 
-from ser2netweb.history import reader as hr
+from ser2netweb.history import reader as hr, store as hs
 from ser2netweb.history.archive import crypto, manager as am
 from ser2netweb.history.archive import protocols as am_protocols
 from ser2netweb.history.archive.protocols import FolderDestination, _Reader
@@ -344,6 +346,88 @@ def test_skipped_numbers_of_the_history_before():
             assert "m-gone" not in arch._skips
             assert json.loads(_read(arch.missed_path))["skipped"] == {}
     print("the skipped numbers go with their history: one begun again counts its own  OK")
+
+
+def test_skipped_numbers_named_by_the_mark():
+    """The newest segment can't be opened at a start: the store goes on from the segment
+    before it, so fewer numbers than its margin are free of records; its MARK says so."""
+    real = open
+    with running(config()) as a:
+        arch, history = a.state.archive, a.state.history
+        dest = _add(a, lines=[K1])
+        _traffic(a, K1, 4000)
+        assert _asked(a, dest) is True
+        mark = arch.status(dest.id)["lines"][K1]["no"]
+        folder = os.path.join(history.folder, K1)
+        _run(a, history.close())
+        newest = os.path.join(folder, max(n for n in os.listdir(folder)
+                                          if n.endswith(".s2h")))
+
+        def fails(name, *args, **kw):
+            if str(name) == newest:
+                raise PermissionError(13, "in use", newest)
+            return real(name, *args, **kw)
+
+        with mock.patch.object(hs, "open", fails, create=True), \
+                mock.patch.object(hs.HistoryStore, "OPEN_WAIT_S", 0):
+            _run(a, history.start())
+            _traffic(a, K1, 100, seed=2)
+        infos, _man = arch._look(K1)
+        old = next(i for i in infos if newest.endswith(hs.segment_name(i.seq)))
+        new = next(i for i in infos if i.seq == old.seq + 1)
+        lo, hi = old.blocks[-1].last_no + 1, new.blocks[0].first_no - 1
+        assert 0 < hi - lo + 1 < hs.HistoryStore.NO_MARGIN, (lo, hi)
+        assert _asked(a, dest) is True, arch.status(dest.id)["error"]
+        assert arch._skips[K1]["ranges"] == [[lo, hi]], (arch._skips, lo, hi)
+        assert arch._records(K1, mark + 1, hi + 5) == lo - 1 - mark + 5
+        assert not arch.status(dest.id)["missed"], arch.status(dest.id)
+        # the segment is read once for it, not at each look
+        with mock.patch.object(hr.HistoryReader, "_read", side_effect=AssertionError):
+            assert arch._look(K1)[0] == infos
+    print("the numbers skipped are those the MARK names, also fewer than the margin  OK")
+
+
+def test_round_that_outlasts_the_stop():
+    """A round close() did not wait for: it ends without new threads and saves nothing (the
+    next process may have written archive.json by then)."""
+    for how in ("cancelled", "goes on"):
+        with running(config()) as a, mock.patch.object(am, "CLOSE_S", 0.1):
+            arch = a.state.archive
+            dest = _add(a, lines=[K1])
+            _traffic(a, K1, 20)
+
+            async def go(arch=arch, dest=dest, how=how):
+                began, gate = asyncio.Event(), asyncio.Event()
+
+                async def slow(*_args):
+                    began.set()
+                    try:
+                        await asyncio.sleep(60)
+                    except asyncio.CancelledError:
+                        await gate.wait()
+                        if how == "cancelled":
+                            raise
+
+                with mock.patch.object(arch, "_send_line", slow):
+                    task = asyncio.create_task(arch._run(dest.id, ["asked"]))
+                    arch._workers[dest.id] = task
+                    await asyncio.wait_for(began.wait(), 20)
+                    await arch.close()
+                    assert not task.done() and not arch._pools, how
+                    with open(arch.path, "w", encoding="utf-8") as fh:
+                        fh.write("another's")
+                    arch._missed_changed = True
+                    gate.set()
+                    await asyncio.wait([task], timeout=20)
+                assert task.done(), how
+                assert not arch._pools, (how, arch._pools)
+                assert _read(arch.path) == "another's", how
+                assert not os.path.exists(arch.missed_path), how
+            _run(a, go())
+            os.remove(arch.path)
+            _run(a, arch.start())   # (started again: its threads are there again)
+            assert arch._pools
+    print("a round that ends after the stop makes no threads and saves nothing  OK")
 
 
 def test_segment_unreadable_for_a_moment():
@@ -1054,7 +1138,9 @@ def test_damaged_block_the_last_file_ended_in():
 
 TESTS = [test_look_reads_a_segment_once, test_dropped_before_the_build,
          test_unclean_stop_numbers,
-         test_skipped_numbers_of_the_history_before, test_segment_unreadable_for_a_moment,
+         test_skipped_numbers_of_the_history_before,
+         test_skipped_numbers_named_by_the_mark, test_round_that_outlasts_the_stop,
+         test_segment_unreadable_for_a_moment,
          test_segment_file_gone, test_build_that_cant_read, test_folder_that_is_gone,
          test_read_only_folder, test_overdue_at_the_start,
          test_refused_sidecar_holds_up_nobody,

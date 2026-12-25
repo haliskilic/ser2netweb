@@ -274,8 +274,10 @@ def still_damaged(reader: Any, no: int) -> bool:
 class Segment:
     """What the archive looks at of a segment: its blocks as one that spans them all (the
     first and last record, the smallest and largest time), [] when it has none; steps: the
-    record numbers skipped inside it (first, last: _learn_skips); unread: why reading it
-    failed just now ("" when it did not; wrong bytes are no such failure)."""
+    record numbers skipped inside it (first, last: _learn_skips); skipped: those its
+    "unclean-stop" MARK names, looked for only when its numbers do not go on from the
+    segment before it; unread: why reading it failed just now ("" when it did not; wrong
+    bytes are no such failure)."""
     seq: int
     size: int
     closed: bool
@@ -283,6 +285,7 @@ class Segment:
     blocks: list[BlockRef]
     steps: tuple[tuple[int, int], ...] = ()
     unread: str = ""
+    skipped: Optional[tuple[int, int]] = None
 
 
 def unread(infos: list[Segment], after: Optional[int]) -> Optional[Segment]:
@@ -308,6 +311,7 @@ class LineIndex:
         self._lock = threading.Lock()
         self._infos: dict[int, SegInfo] = {}
         self._steps: dict[int, tuple[tuple[int, int], ...]] = {}
+        self._skipped: dict[int, Optional[tuple[int, int]]] = {}   # (_mark_of)
         self._gen: Any = None
 
     def look(self) -> tuple[list[Segment], Optional[dict[str, Any]]]:
@@ -317,7 +321,7 @@ class LineIndex:
             oldest = man["anchor_seq"] if man is not None else 0
             gen = (man or {}).get("created_ns")
             if gen != self._gen:   # (a history begun again: other files of the same names)
-                self._gen, self._infos = gen, {}
+                self._gen, self._infos, self._skipped = gen, {}, {}
             infos: dict[int, SegInfo] = {}
             for seq, name, size, mtime in reader._src.segments():
                 if seq < oldest:
@@ -328,6 +332,7 @@ class LineIndex:
                             info.closed and (size, mtime) != (info.size, info.mtime)):
                     info = SegInfo(seq, name, size, mtime)   # (new, or not readable then)
                     self._steps.pop(seq, None)
+                    self._skipped.pop(seq, None)
                     self._read(reader, info)
                 elif info.problem or (not info.closed and size > info.size):
                     info.size, info.mtime = size, mtime
@@ -337,10 +342,34 @@ class LineIndex:
                 infos[seq] = info
             self._infos = infos
             self._steps = {seq: v for seq, v in self._steps.items() if seq in infos}
+            self._skipped = {seq: v for seq, v in self._skipped.items() if seq in infos}
+            for seq, info in infos.items():
+                before = infos.get(seq - 1)
+                if before is not None and before.blocks and info.blocks and \
+                        info.blocks[0].first_no > before.blocks[-1].last_no + 1:
+                    self._mark_of(reader, info)
             return [Segment(i.seq, i.size, i.closed, i.header, list(i.blocks),
                             self._steps.get(i.seq, ()),
                             # (reading failed, that may go by; wrong bytes stay wrong)
-                            i.problem if i.io else "") for i in infos.values()], man
+                            i.problem if i.io else "", self._skipped.get(i.seq))
+                    for i in infos.values()], man
+
+    def _mark_of(self, reader: HistoryReader, info: SegInfo) -> None:
+        """The numbers a segment's "unclean-stop" MARK says were skipped, read once (the
+        block index is not kept: read again for it)."""
+        if info.seq in self._skipped:
+            return
+        fresh = SegInfo(info.seq, info.name, info.size, info.mtime)
+        with budget.slot("archive", self.cancel):
+            reader._read(fresh)
+            if fresh.problem:   # (tried again at the next look)
+                return
+            try:
+                skipped = reader.skipped_numbers(fresh)
+            except OSError:
+                return
+        if skipped is not None or fresh.closed:   # (else it may still be written)
+            self._skipped[info.seq] = skipped
 
     def _read(self, reader: HistoryReader, info: SegInfo) -> None:
         info.problem = ""
@@ -1038,10 +1067,14 @@ class ArchiveManager(_Changes):
         self._passphrase_lock = asyncio.Lock()
         self._loaded = False
         self.started = False
+        self._closed = False   # (close() is through: no new pool, nothing saved any more)
 
     # ---------------------------------------------------------------- life
     def pool(self, kind: str) -> ThreadPoolExecutor:
-        """The archive's own threads of `kind` (THREADS), made when first needed."""
+        """The archive's own threads of `kind` (THREADS), made when first needed. After
+        close() there are none: a round that outlasted it ends as one cancelled."""
+        if self._closed:
+            raise asyncio.CancelledError("the archive is closed")
         pool = self._pools.get(kind)
         if pool is None:
             pool = self._pools[kind] = ThreadPoolExecutor(
@@ -1056,6 +1089,7 @@ class ArchiveManager(_Changes):
         return await asyncio.get_running_loop().run_in_executor(self.pool(kind), fn, *args)
 
     async def start(self) -> None:
+        self._closed = False
         self._cancel.clear()
         await self._in("check", self._load)
         self._wake = asyncio.Event()
@@ -1076,6 +1110,7 @@ class ArchiveManager(_Changes):
         self._workers.clear()
         if self._loaded:
             await self._save()
+        self._closed = True   # (a round not waited for: archive.json may be another's now)
         pools, self._pools = self._pools, {}
         for pool in pools.values():   # (a copy still running stops at `_cancel`)
             pool.shutdown(wait=False, cancel_futures=True)
@@ -1227,6 +1262,8 @@ class ArchiveManager(_Changes):
         if not self._missed_changed:
             return
         async with self._save_lock:
+            if self._closed:
+                return
             for key in await self._in("check", self._folders_gone, list(self._skips)):
                 self._skips.pop(key, None)
             self._missed_changed = False
@@ -1291,6 +1328,8 @@ class ArchiveManager(_Changes):
     async def _save_marks(self) -> None:
         """archive.json."""
         async with self._save_lock:
+            if self._closed:
+                return
             text = self._dump()
             try:
                 await self._in("check", self._write, text)
@@ -1531,8 +1570,9 @@ class ArchiveManager(_Changes):
         return last is not None and float(since) < last
 
     def _learn_skips(self, key: str, gen: Any, infos: list) -> None:
-        """After an unclean stop the store goes on NO_MARGIN record numbers further: note
-        such steps, kept once their segment is dropped, so numbers no record had are not
+        """After an unclean stop the store goes on NO_MARGIN record numbers further (from
+        the last it could read: between two segments the step may be smaller, the MARK says
+        which were skipped): note such steps, kept once their segment is dropped, so numbers no record had are not
         counted as records dropped before they were sent. They go with the history they
         belong to ("no", "seg": its newest record then, as a watermark has them: a manifest
         only written again is the same history); numbers above the newest record are not
@@ -1548,7 +1588,13 @@ class ArchiveManager(_Changes):
         kept = [i for i in infos if i.blocks]
         for a, b in zip(kept, kept[1:], strict=False):
             lo, hi = a.blocks[-1].last_no + 1, b.blocks[0].first_no - 1
-            if b.seq == a.seq + 1 and hi - lo + 1 >= HistoryStore.NO_MARGIN:
+            if b.seq != a.seq + 1 or hi < lo:
+                continue
+            named = b.skipped
+            if named is not None and named[0] <= hi and named[1] >= lo:
+                # (its MARK says which; the rest was lost)
+                steps.append([max(lo, named[0]), min(hi, named[1])])
+            elif hi - lo + 1 >= HistoryStore.NO_MARGIN:
                 steps.append([lo, hi])
         found = (ranges + [step for step in steps if step not in ranges])[-100:]
         if not found:
@@ -2116,7 +2162,10 @@ class ArchiveManager(_Changes):
         try:
             await self._send_files(dest, conn, key, reader)
         finally:
-            await self._in("upload", reader.close)
+            if self._closed:   # (no threads any more; a folder's reader holds no file)
+                reader.close()
+            else:
+                await self._in("upload", reader.close)
 
     async def _send_files(self, dest: Any, conn: Any, key: str, reader: HistoryReader) -> None:
         history = self.state.history
