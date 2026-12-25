@@ -89,6 +89,10 @@ ALL_DOWNLOADS = 4         # ... all users together (a download thread each)
 DOWNLOADS_RESERVED = 1    # ... of them only for operators and admins (not History: read)
 USER_LISTS = 1            # session-list downloads of a viewer at a time (their own places:
 ALL_LISTS = 2             # ... never the operators'), all viewers together
+PEER_READS = 6            # requests for cluster nodes' history at a time, USER_READS of them for
+#                           one caller (routes/history_nodes.py): fewer than engine/cluster.py
+#                           has threads for all peer requests (HTTP_WORKERS), so the cluster
+#                           panel and a remote start or stop never wait behind them
 SLOW_RATE = 1024          # a download whose client takes less than this (bytes/s) ...
 SLOW_WINDOW_S = 60.0      # ... for this long (the time spent waiting on it) is broken off
 SLOT_WAIT_S = 3.0         # how long a call waits for a place before it answers 429
@@ -299,7 +303,8 @@ class Work:
     USER_DOWNLOADS downloads at a time, all users together ALL_READS and ALL_DOWNLOADS
     (DOWNLOADS_RESERVED of those only for operators and admins); a viewer's session-list
     downloads have places of their own ("list": USER_LISTS, ALL_LISTS), so viewers never
-    hold the operators' places. A download holds its place until it is sent, so one whose
+    hold the operators' places; so have the requests for other cluster nodes' history
+    ("peer": USER_READS, PEER_READS). A download holds its place until it is sent, so one whose
     client reads slower than SLOW_RATE for SLOW_WINDOW_S is broken off (_Meter). A call
     waits SLOT_WAIT_S for a place, else it answers 429. A newer events page of a user
     on a line ends the older one still running (begin / end): that one answers with what
@@ -311,10 +316,11 @@ class Work:
                       for kind in ("read", "download")}
         self.limits = {"read": (USER_READS, ALL_READS),
                        "download": (USER_DOWNLOADS, ALL_DOWNLOADS),
-                       "list": (USER_LISTS, ALL_LISTS)}
+                       "list": (USER_LISTS, ALL_LISTS),
+                       "peer": (USER_READS, PEER_READS)}
         self._lock = threading.Lock()
         self._held: dict[tuple[str, str], int] = {}
-        self._total = {"read": 0, "download": 0, "list": 0}
+        self._total = dict.fromkeys(self.limits, 0)
         self._running: dict[tuple[str, ...], threading.Event] = {}
         self._flushed: dict[str, float] = {}
         self._heads: dict[str, tuple[float, Any]] = {}
@@ -431,10 +437,17 @@ class Work:
             pool.shutdown(wait=False, cancel_futures=True)
 
 
-def _busy() -> JSONResponse:
-    return JSONResponse({"error": "busy", "detail": _(
+RETRY_AFTER = {"Retry-After": "2"}   # (s; every 429 of these calls has it)
+
+
+def busy_body() -> dict[str, str]:
+    return {"error": "busy", "detail": _(
         "too many traffic history calls run now (yours or everybody's): try again in a "
-        "moment")}, status_code=429, headers={"Retry-After": "2"})
+        "moment")}
+
+
+def _busy() -> JSONResponse:
+    return JSONResponse(busy_body(), status_code=429, headers=RETRY_AFTER)
 
 
 def _dumps(obj: Any) -> bytes:
@@ -920,13 +933,21 @@ class HistoryCalls:
         return Response(body, media_type="application/json")
 
     # ------------------------------------------------------------ downloads, verify
+    async def _format(self, fmt: str, kind: str) -> hx.ExportFormat:
+        """hx.check(); of a format that needs a package in a worker thread: the first look
+        imports it (python-can: a tenth of a second and more, which the event loop - the
+        bridges, every request - would wait for)."""
+        if fmt in hx.FORMATS and hx.FORMATS[fmt].needs:
+            return await self.work.run("read", hx.check, fmt, kind)
+        return hx.check(fmt, kind)
+
     async def export(self, request: Request, who: Who) -> Response:
         key, line = await self._line_or_404(request)
         if line is None:
             return _error(404, "not_found")
         fmt = request.query_params.get("format") or "text"
         try:
-            info = hx.check(fmt, line["kind"])
+            info = await self._format(fmt, line["kind"])
             start, end, flt = filters_of(request)
             gzip = _flag(request, "gzip")
             utc = _flag(request, "utc")
@@ -959,9 +980,10 @@ class HistoryCalls:
                                   **opts, **extra)
 
         head_only = request.method == "HEAD"
-        # (a HEAD a read's place; a viewer's session list a place of the viewers' own; the
-        # place kept for operators and admins only theirs)
-        kind = "read" if head_only else "download" if who.content else "list"
+        # (a viewer's session list a place of the viewers' own; the place kept for operators
+        # and admins only theirs; a HEAD the place its GET needs, given back at once: the
+        # History tab asks it before it leaves for the download, to say a refusal itself)
+        kind = "download" if who.content else "list"
         slot = acting(request, who)
         cpu = cpu_kind(kind, request, who)
         if not await self.work.enter(kind, *slot):
@@ -1080,7 +1102,9 @@ def events_answer(reader: Any, flt: dict[str, Any], start: Optional[int], end: O
         size += len(part)
     sessions = {str(sid): _session_brief(known[sid])
                 for sid in sorted({ev.sid for ev in evs if ev.sid in known})}
-    tail = _dumps({"next": nxt, "complete": complete, "last": page["last"],
+    # (cut here: a client that goes on from "last" must not skip what was read but not given)
+    last = evs[-1].no if len(evs) < len(page["events"]) else page["last"]
+    tail = _dumps({"next": nxt, "complete": complete, "last": last,
                    "cancelled": page["cancelled"], "full": full, "content": content,
                    "sessions": sessions})
     return b'{"events":[' + b",".join(parts) + b"]," + tail[1:]
