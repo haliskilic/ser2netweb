@@ -898,7 +898,9 @@ PC'ye takın.
   `timing-matrix` (sırayla bit zamanlamaları, sonra geri yüklenir; her CAN FD adımında TDC
   sürücüye bırakılır), `latency` (adaptörün saatiyle istekten yanıta; adaptör gönderdiğini
   onaylamıyorsa tahmini), `expect` (bayt bayt beklenen çerçeveler, bir kayıt dosyasının ilk
-  10 000'i de; sonuç bütün farkları sayar, her türün ilk 200'ünü listeler; uyarım yoksa
+  10 000'i de; sonuç `missing`, `different`, `extra` ve `timing` listelerinin her birinde ilk
+  200 kaydı verir, tam sayılar `missing_count`, `different_count`, `extra_count` ve
+  `timing_count` alanlarındadır; uyarım yoksa
   zamanlar tutan ilk çerçeveden sayılır), `responder` (tetiklenen ve
   uzak isteğe verilen yanıtlar), `bitrate-scan`. İstenen sayıya ulaşmadan biten bir
   `canfdtest` ya da `sequence` karar vermez, kaç çerçevenin eksik olduğunu söyler.
@@ -951,7 +953,9 @@ PC'ye takın.
   veritabanları okunana kadar en çok 10 saniye bekler, sonra her zamanki gibi işlenir;
   ondan sonra gelen komutlar onun arkasında bekler ve geldikleri sırayla gönderilir (en çok
   500 komut; fazlası reddedilir). Gönderilecek bir çerçevede REST API'deki gibi `id` ve `data`
-  metin, `fd`, `brs` ve `rtr` ise true ya da false olmalıdır; sayı reddedilir. Yavaş bir broker
+  metin, `fd`, `brs` ve `rtr` ise true ya da false olmalıdır; `id` ya da `data` olarak verilen
+  bir tam sayının rakamları hex okunur (`123`, `0x123` demektir) ve bu, log'a bir kez yazılır.
+  Yavaş bir broker
   bağlantısının yetişemediği çerçeveler, en eskisinden başlanarak atılır ve sayılır (hattın
   durumunda ve `<base>/bus` içinde `frames_dropped`). Broker'a ulaşılamazken çerçeveler QoS
   0'da atılır ve sayılır; QoS 1 ve 2'de sınırlı sayıda çerçeve sonraki bağlantı için
