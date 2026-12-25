@@ -53,11 +53,12 @@ account that uses it, and the traffic history's archive destinations' credential
 (passwords, SSH private keys and their passphrases, S3 secret keys: `history.archive`), and
 the bootloader settings' secrets — a board's autoboot stop string, its Linux login password,
 its reset webhook URLs and header line (`bootenv.boards.<id>.credentials`; a 3.7 profile's
-own, `bootenv.profiles.<name>.credentials`, stay there unused). Of
+own, `bootenv.profiles.<name>.credentials`, stay there unused), and the REST API tokens this
+node uses on the remote nodes of *Fleet updates* (`fleet.nodes[].token`). Of
 the backup passphrase only the public key it gives is kept: nothing on the node decrypts the
 encrypted configuration backups the destinations receive. The authentication key the
 passphrase gives is kept there too (`history.archive.backup_secret.auth`): it seals each
-backup, so whoever reads a destination can't forge one; the passphrase alone decrypts. Local passwords are scrypt hashes; the REST API tokens are stored
+backup, so whoever reads a destination can't forge one; the passphrase alone decrypts. Local passwords are scrypt hashes; this node's own REST API tokens are stored
 only as hashes. `backups/` holds earlier copies of the file (a
 downloaded backup leaves out the session key), and the mappings export (operator role)
 holds the MQTT passwords and the MQTT and TLS key passwords. On the host the data folder is owner-only (POSIX
@@ -69,6 +70,8 @@ an export. Keep them like a password vault. If one leaked:
   chat service), the MQTT broker accounts, the archive destinations' accounts and keys, the PDU's
   webhook URLs and tokens and the boards' Linux passwords — and
   enter the new ones in ser2netweb;
+- on each remote node of *Fleet updates*, revoke the token this node used there (Settings →
+  *REST API token* → *More tokens*), then remove the node here and add it again with a new one;
 - set a new cluster key on every node (Settings → LAN cluster → *Generate a new key and
   save*, with "keep accepting the current one for 7 days" unticked);
 - Settings → Web UI access → *Sign out everyone*: a new session key, so a sign-in made
@@ -146,9 +149,19 @@ güvenlik duvarını tercih edin.
 LDAP bind parolası, OIDC client secret, SMTP parolası, webhook URL'si, her eşlemenin MQTT
 broker parolası ve MQTT istemci anahtarı parolası, TLS anahtar parolaları (bir eşlemenin,
 yönetim arayüzünün), cluster anahtarı (planlı bir anahtar değişikliği sırasında öncekiyle
-birlikte), oturumları imzalayan oturum anahtarı (`secret_key`) ve iki adımlı giriş
-kullanan her hesabın anahtarı. Yerel parolalar scrypt hash'i olarak, REST API token'ları
-yalnızca hash'leri olarak saklanır. `backups/` dosyanın önceki
+birlikte), oturumları imzalayan oturum anahtarı (`secret_key`), iki adımlı giriş
+kullanan her hesabın anahtarı, trafik geçmişinin arşiv hedeflerinin kimlik bilgileri
+(parolalar, SSH özel anahtarları ve onların parolaları, S3 gizli anahtarları:
+`history.archive`), önyükleyici ayarlarının gizli değerleri — bir kartın otomatik açılışı
+durduran metni, Linux oturum açma parolası, sıfırlama webhook'unun URL'leri ve başlık satırı
+(`bootenv.boards.<id>.credentials`; 3.7'deki bir profilin kendi değerleri,
+`bootenv.profiles.<name>.credentials`, orada kullanılmadan kalır) — ve bu düğümün *Filo
+güncellemeleri*'nin uzak düğümlerinde kullandığı REST API token'ları (`fleet.nodes[].token`).
+Yedek parolasının ise yalnızca verdiği açık anahtar saklanır: hedeflere giden şifreli
+yapılandırma yedeklerinin şifresini düğümdeki hiçbir şey çözemez. Parolanın verdiği doğrulama
+anahtarı da orada durur (`history.archive.backup_secret.auth`): her yedeği mühürler, böylece
+bir hedefi okuyabilen biri sahte yedek üretemez; şifreyi yalnızca parola çözer. Yerel parolalar
+scrypt hash'i olarak, bu düğümün kendi REST API token'ları yalnızca hash'leri olarak saklanır. `backups/` dosyanın önceki
 kopyalarını tutar (indirilen bir yedekte oturum anahtarı yoktur), eşleme dışa aktarımı
 (operator rolü) da MQTT ve TLS anahtar parolalarını içerir. Makinede veri klasörü yalnızca
 sahibine açıktır (POSIX `0700`, dosyalar `0600`; Windows: sahip, SYSTEM ve Administrators),
@@ -157,7 +170,11 @@ bir disk ya da VM imajı, indirilen bir yedek, bir dışa aktarım. Bunları bir
 gibi koruyun. Biri sızarsa:
 - üçüncü taraf kimlik bilgilerini verildikleri yerde değiştirin — LDAP servis hesabının
   parolası, OIDC client secret, SMTP parolası, webhook URL'si (sohbet servisinden yenisi),
-  MQTT broker hesapları — ve yenilerini ser2netweb'e girin;
+  MQTT broker hesapları, arşiv hedeflerinin hesapları ve anahtarları, PDU'nun webhook
+  URL'leri ve token'ları, kartların Linux parolaları — ve yenilerini ser2netweb'e girin;
+- *Filo güncellemeleri*'nin her uzak düğümünde bu düğümün orada kullandığı token'ı iptal edin
+  (Ayarlar → *REST API token'ı* → *Diğer token'lar*), sonra düğümü burada kaldırıp yeni bir
+  token'la yeniden ekleyin;
 - her düğümde yeni bir cluster anahtarı ayarlayın (Ayarlar → LAN cluster → *Yeni anahtar
   üret ve kaydet*; "mevcut anahtarı 7 gün daha kabul et" kutusu işaretsiz);
 - Ayarlar → Web arayüzü erişimi → *Herkesin oturumunu kapat*: yeni bir oturum anahtarı

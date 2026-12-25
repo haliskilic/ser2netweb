@@ -371,7 +371,8 @@ container'dan yapılamaz. CAN hatlarıyla ilgili diğer her şey:
   parolasını korumak için onu yedekleyin. `config.json` ve `backups/` gizli bilgileri düz
   metin olarak tutar (LDAP, OIDC, SMTP ve MQTT parolaları, MQTT istemci ve TLS anahtar
   parolaları, webhook URL'si,
-  cluster anahtarı, oturum anahtarı ve iki adımlı giriş anahtarları; bkz. rehberin
+  cluster anahtarı, oturum anahtarı ve iki adımlı giriş anahtarları, arşiv hedeflerinin ve
+  kartların kimlik bilgileri, uzak düğümlerin token'ları; bkz. rehberin
   [*Yapılandırma & durum dosyaları*](kilavuz/configuration.md) sayfası); bu yüzden `/data`'nın
   kopyasını bir parola kasası gibi koruyun. `/data` yazılabilir olmalıdır: `config.json`'u
   tek başına değil, dizinin tamamını bağlayın (dosya atomik olarak değiştirilir, tek dosyalık

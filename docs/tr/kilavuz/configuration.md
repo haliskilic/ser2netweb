@@ -192,8 +192,10 @@ parolasını, webhook URL'sini (çoğu zaman içinde bir token vardır), her eş
 parolasını ve MQTT istemci anahtarı parolasını, TLS anahtar parolalarını (bir eşlemenin ve
 yönetim arayüzünün), cluster
 anahtarını (tüm düğümlerin eşlemelerini okumaya ve değiştirmeye yeter) ve oturum anahtarı
-`secret_key`'i (aynı dosyadaki hesaplarla birlikte geçerli bir oturum üretmeye yeter) ve
-iki adımlı giriş kullanan her hesabın anahtarını ve *Filo güncellemeleri*'nin uzak
+`secret_key`'i (aynı dosyadaki hesaplarla birlikte geçerli bir oturum üretmeye yeter),
+iki adımlı giriş kullanan her hesabın anahtarını, trafik geçmişinin arşiv hedeflerinin kimlik
+bilgilerini (`history.archive`), kartların otomatik açılışı durduran metinlerini, Linux
+parolalarını ve sıfırlama webhook'larını (`bootenv.boards.<id>.credentials`) ve *Filo güncellemeleri*'nin uzak
 düğümlerinin REST API token'larını (`fleet.nodes[].token`: bu düğüm onları gönderir) açık
 metin olarak tutar. Yerel parolalar scrypt hash'i, bu düğümün kendi REST API token'ları da
 yalnızca hash'leri olarak saklanır. `backups/` aynı dosyanın önceki kopyalarını tutar (indirilen bir yedekte oturum

@@ -182,7 +182,9 @@ MQTT broker password and MQTT client key password, the TLS key passwords (a mapp
 the admin UI's), the cluster
 key (enough to read and change the mappings of every node) and the session key `secret_key`
 (with the accounts in the same file, enough to make a valid sign-in), and the two-factor
-sign-in key of each account that uses it, and the REST API tokens of the remote nodes of
+sign-in key of each account that uses it, the credentials of the traffic history's archive
+destinations (`history.archive`), the boards' autoboot stop strings, Linux passwords and reset
+webhooks (`bootenv.boards.<id>.credentials`), and the REST API tokens of the remote nodes of
 *Fleet updates* (`fleet.nodes[].token`: this node sends them). Local passwords are kept as
 scrypt hashes and this node's own REST API tokens only as hashes. `backups/` holds earlier copies
 of the same file (a downloaded backup leaves out the session key), and the mappings export
