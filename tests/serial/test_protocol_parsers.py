@@ -498,11 +498,8 @@ def test_pump_yields_when_nothing_is_written():
 
 
 async def _endless_subnegotiation():
-    import socket
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
+    from tests._server import free_port
+    port = free_port()
     logs = []
     m = MappingConfig.from_dict({
         "name": "tn", "serial": {"port": "/dev/does-not-exist"},

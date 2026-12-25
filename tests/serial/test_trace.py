@@ -41,7 +41,6 @@ import io
 import json
 import os
 import shutil
-import socket
 import sys
 import tempfile
 import threading
@@ -53,19 +52,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 from collections import namedtuple
 from unittest import mock
 
+from tests._server import free_port
 from ser2netweb import storage
 from ser2netweb.config import AppConfig, ConfigError, MappingConfig, MappingOptions, trace_file_name
 from ser2netweb.engine.bridge import MappingRunner, RunnerStatus, Tracer, trace_path
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "..", "fixtures", "config-2.7.1.json")
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 def test_names():

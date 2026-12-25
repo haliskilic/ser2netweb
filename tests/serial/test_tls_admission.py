@@ -30,19 +30,12 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from tests._server import free_port
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine import modbus, netguard
 from ser2netweb.engine.supervisor import make_runner
 
 MISSING_PORT = "COM250" if sys.platform == "win32" else "/dev/ser2net-test-missing"
-
-
-def free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 def make_cert(d: str):

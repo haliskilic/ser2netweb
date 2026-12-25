@@ -24,7 +24,6 @@ Run: python3 tests/test_rfc2217.py
 import asyncio
 import os
 import shutil
-import socket
 import sys
 import tempfile
 import termios
@@ -34,18 +33,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 import serial
 
+from tests._server import free_port
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine.supervisor import Supervisor
 
 IAC, SB, SE = 255, 250, 240
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 class Device:

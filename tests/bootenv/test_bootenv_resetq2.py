@@ -30,6 +30,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from tests._server import free_port
 from tests._uboot_sim import UBootSim
 from tests.bootenv.test_bootenv_resetq import PROFILE, Pdu, add, assign, two_step, wait_until
 from tests.bootenv.test_bootenv_sim import Rig
@@ -348,10 +349,7 @@ def test_third_review():
             logs: list[str] = []
             real_log = r.state.log
             r.state.log = lambda text, *a, **k: (logs.append(text), real_log(text, *a, **k))
-            dead = socket.socket()
-            dead.bind(("127.0.0.1", 0))
-            port = dead.getsockname()[1]
-            dead.close()   # (nothing listens: refused)
+            port = free_port()   # (nothing listens: refused)
             for mid, tries in (("m4a", 10_000), ("m4b", "3x")):
                 keep(mid, "pair", f"http://127.0.0.1:{port}/on/{mid}")
                 bootenv.power.store.update(mid, lambda old, t=tries: {**old, "tries": t})

@@ -26,6 +26,7 @@ Checked:
     only those);
   * no test listens on a fixed port in 1024-65535 (free_port() / free_udp_port() / port 0
     instead), unless a "# fixed port: <why>" comment says why (fixed_ports below);
+  * no test file picks a free port by itself: _server's helpers claim it (own_port_pickers);
   * tests/flake_hunt.py (the weekly flake hunt): every round runs whatever the ones before
     did, the failing rounds' logs are kept (the passing ones removed), the summary (stdout
     and $GITHUB_STEP_SUMMARY) names the files that failed in each round and a round that
@@ -535,6 +536,43 @@ def test_skips_are_seen():
     print("every skipped part is said in a line run_all sees (SKIP first)  OK")
 
 
+def own_port_pickers(src: str) -> list[str]:
+    """Functions of ``src`` that bind port 0, let it go and return the number."""
+    out = []
+    for f in ast.walk(ast.parse(src)):
+        if not isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        calls = {n.func.attr: n for n in ast.walk(f)
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+        bind = calls.get("bind")
+        any_port = (bind is not None and bind.args and isinstance(bind.args[0], ast.Tuple)
+                    and len(bind.args[0].elts) >= 2
+                    and isinstance(bind.args[0].elts[1], ast.Constant)
+                    and bind.args[0].elts[1].value == 0)
+        lets_go = "close" in calls or any(isinstance(n, ast.With) for n in ast.walk(f))
+        returns = any(isinstance(n, ast.Return) and n.value is not None for n in ast.walk(f))
+        if any_port and lets_go and returns and "getsockname" in calls and "listen" not in calls:
+            out.append(f"{f.name} (line {f.lineno})")
+    return out
+
+
+def test_ports_come_from_the_shared_helpers():
+    """A port a file picks by itself is not claimed: under run_all -j another file can be
+    given the same one before it is bound."""
+    found = []
+    for name, full in _py_files():
+        # (not the scripts run by themselves: tests/*_smoke.py)
+        if os.path.basename(name).startswith(("test_", "_")) and name != "_server.py":
+            with open(full, encoding="utf-8") as fh:
+                found += [f"{name}: {what}" for what in own_port_pickers(fh.read())]
+    assert not found, ("a port picked without a claim; use _server.free_port() / "
+                       f"free_udp_port(): {found}")
+    with open(os.path.join(HERE, "_server.py"), encoding="utf-8") as fh:
+        seen = [what.split()[0] for what in own_port_pickers(fh.read())]
+    assert seen == ["free_port", "free_udp_port"], seen   # (the check finds such functions)
+    print("free ports come from _server's helpers, which claim them  OK")
+
+
 # What makes a test function one that listens: it starts mappings, a server or a process
 # (which may listen) itself.
 _STARTS = re.compile(r"\b(apply_mapping|Server|Popen|create_subprocess_exec|start_server|"
@@ -830,6 +868,7 @@ if __name__ == "__main__":
     test_no_unread_server_pipes()
     test_skips_are_seen()
     test_no_fixed_listening_ports()
+    test_ports_come_from_the_shared_helpers()
     test_flake_hunt()
     test_coverage_helper_limits()
     print("\nPASS: the test harness (run_all, shared helpers)")

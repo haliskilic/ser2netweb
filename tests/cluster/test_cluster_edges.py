@@ -50,6 +50,7 @@ import urllib.parse
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from tests._server import free_port
 from ser2netweb.config import AppConfig, ClusterSettings
 from ser2netweb.engine import cluster as cluster_mod
 from ser2netweb.engine.cluster import (AUTH_HEADER, FRAME_DATA, FRAME_END, FRAME_HEAD, KEY_HEADER,
@@ -251,7 +252,7 @@ def test_open_stream():
 
     peer = Peer(signed(ok))
     plain = Peer(lambda p, req: (200, {AUTH_HEADER: "v2"}, b'{"rows": 1}'))
-    down_port = _closed_port()
+    down_port = free_port()
     d = node(peers=[f"127.0.0.1:{peer.port}", f"127.0.0.1:{plain.port}", "bad host:80",
                     f"127.0.0.1:{down_port}"])
     t, t_plain, t_bad, t_down = d.all_targets()
@@ -321,12 +322,6 @@ def test_open_stream():
           "nothing; a shut-down pool and a cluster turned off send nothing  OK")
 
 
-def _closed_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def test_download_peer():
     data = os.urandom(200_000)
     mode = {"now": "ok"}
@@ -346,7 +341,7 @@ def test_download_peer():
         raise AssertionError(m)
 
     peer = Peer(answer)
-    down_port = _closed_port()
+    down_port = free_port()
     d = node(peers=[f"127.0.0.1:{peer.port}", "bad host:80", f"127.0.0.1:{down_port}"])
     t, t_bad, t_down = d.all_targets()
     d.handle_datagram(beacon(id="old0001", ip="10.0.0.5", port=8080), ("10.0.0.5", 41750))

@@ -13,24 +13,16 @@ Runs on Windows and Linux. Run: python3 tests/test_conn_timers.py
 """
 import asyncio
 import os
-import socket
 import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from tests._server import free_port
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine.bridge import MappingRunner
 from ser2netweb.engine.modbus_gateway import ModbusGatewayRunner
-
-
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 def _mapping(port=0, network=None, options=None) -> MappingConfig:
@@ -72,7 +64,7 @@ def _disconnect_lines(logs):
 
 
 async def test_idle_timeout_raw():
-    port = _free_port()
+    port = free_port()
     logs = []
     runner = MappingRunner(_mapping(port, options={"idle_timeout_s": 1}), logger=logs.append)
     await runner.start()
@@ -90,7 +82,7 @@ async def test_idle_timeout_raw():
 
 
 async def test_max_connection_time_raw():
-    port = _free_port()
+    port = free_port()
     logs = []
     runner = MappingRunner(_mapping(port, options={"max_connection_time_s": 2, "idle_timeout_s": 60}),
                            logger=logs.append)
@@ -237,7 +229,7 @@ async def test_connect_timeout_excludes_dns():
 async def test_modbus_gateway_idle_and_max_time():
     for options, expect in (({"idle_timeout_s": 1}, "idle timeout"),
                             ({"max_connection_time_s": 1}, "max connection time")):
-        port = _free_port()
+        port = free_port()
         logs = []
         gw = ModbusGatewayRunner(_mapping(port, network={"protocol": "modbus"}, options=options),
                                  logger=logs.append)
@@ -254,7 +246,7 @@ async def test_modbus_gateway_idle_and_max_time():
 
 
 async def test_kick_reason_logged():
-    port = _free_port()
+    port = free_port()
     logs = []
     runner = MappingRunner(_mapping(port, network={"max_connections": 1, "kick_old_user": True}),
                            logger=logs.append)

@@ -29,6 +29,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from tests._server import free_port
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine import bridge, modbus_gateway, netguard, supervisor
 from ser2netweb.engine.bridge import MappingRunner, RunnerStatus
@@ -222,24 +223,16 @@ async def test_ensure_running():
           "started again; a stopped one is not stopped again  OK")
 
 
-def _free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
 async def test_real_runner_stopped_while_listening_starts():
     """stop() while start() waits for its listener: the listener is closed afterwards."""
     # (the gateway would start its MQTT client right after the listener: paho is optional,
     # so nothing may reach it here)
-    gateway_extra = {"mqtt": {"enabled": True, "host": "127.0.0.1", "port": _free_port()},
+    gateway_extra = {"mqtt": {"enabled": True, "host": "127.0.0.1", "port": free_port()},
                      "modbus_poll": {"points": [{"name": "t", "unit": 1, "address": 0}]}}
     for make, cfg, extra in (
             (MappingRunner, {"protocol": "raw"}, {}),
             (ModbusGatewayRunner, {"protocol": "modbus"}, gateway_extra)):
-        port = _free_port()
+        port = free_port()
         m = MappingConfig.from_dict({
             "name": "half-started", "enabled": True,
             "serial": {"port": "/dev/s2n-turns-missing"},

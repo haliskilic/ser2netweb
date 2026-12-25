@@ -77,7 +77,7 @@ sys.path.insert(0, ROOT)
 from ser2netweb import __version__, envvars, standalone
 from ser2netweb.web.auth import hash_password
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from tests._server import ui_cookie
+from tests._server import free_port, ui_cookie
 
 _BIN = envvars.get("SER2NETWEB_STANDALONE_BIN")
 BIN = os.path.abspath(_BIN) if _BIN else ""
@@ -373,18 +373,6 @@ def test_unpacked_dir_kept():
 
 
 # ---------------------------------------------------------------- helpers
-def free_ports(n):
-    """``n`` distinct free ports (held together while they are picked)."""
-    socks = [socket.socket() for _ in range(n)]
-    try:
-        for s in socks:
-            s.bind(("127.0.0.1", 0))
-        return [s.getsockname()[1] for s in socks]
-    finally:
-        for s in socks:
-            s.close()
-
-
 def wait_port(port, timeout):
     end = time.time() + timeout
     while time.time() < end:
@@ -936,7 +924,7 @@ def test_binary():
 
         # the ports picked just before the start: the runs above take a while, and a port
         # freed that long is anyone's
-        ui, raw, mqtt, baud = free_ports(4)
+        ui, raw, mqtt, baud = [free_port() for _ in range(4)]
         write_config(data, ui, raw, provider.issuer, mqtt, pty, baud)
         run.start(data)
         if not wait_port(ui, 90):

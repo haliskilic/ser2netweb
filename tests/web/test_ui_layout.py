@@ -112,6 +112,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests import _form_cases as form_cases
 from tests._formsubmit import browser_post
+from tests._server import free_port
 
 from ser2netweb import envvars
 from ser2netweb.web.auth import hash_password
@@ -246,14 +247,6 @@ def row_click(row, name):
         return
     row.locator("[data-menu-toggle]").first.click()
     row.get_by_role("menuitem", name=name, exact=True).first.click()
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 def wait_port(port, timeout=20):

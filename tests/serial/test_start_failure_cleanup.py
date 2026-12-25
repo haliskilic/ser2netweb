@@ -10,23 +10,15 @@ Run: python3 tests/test_start_failure_cleanup.py
 """
 import asyncio
 import os
-import socket
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from tests._server import free_port
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine import serial_io
 from ser2netweb.engine.bridge import MappingRunner
-
-
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 async def test_failed_start_cleans_serial_task():
@@ -34,7 +26,7 @@ async def test_failed_start_cleans_serial_task():
         "name": "bad-tls", "enabled": True,
         "serial": {"port": "/dev/does-not-exist", "baudrate": 115200},
         "network": {"mode": "server", "protocol": "raw",
-                    "bind_ip": "127.0.0.1", "port": _free_port(),
+                    "bind_ip": "127.0.0.1", "port": free_port(),
                     "tls": True, "tls_cert": "/no/such/cert.pem", "tls_key": "/no/such/key.pem"},
     })
     runner = MappingRunner(m, logger=lambda _msg: None)
@@ -70,7 +62,7 @@ async def test_missing_device_reported_at_start():
         "name": "no-dev", "enabled": True,
         "serial": {"port": "/dev/does-not-exist", "baudrate": 115200},
         "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1",
-                    "port": _free_port()},
+                    "port": free_port()},
     })
     runner = MappingRunner(m, logger=lambda _msg: None)
     real_open, serial_io.open_serial = serial_io.open_serial, missing

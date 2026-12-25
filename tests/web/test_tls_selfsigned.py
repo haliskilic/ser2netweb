@@ -53,7 +53,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._clock import WallClock
 from tests._optional import need
-from tests._server import ui_cookie
+from tests._server import free_port, ui_cookie
 
 from ser2netweb import clock, config, runtime
 from ser2netweb.web import certinfo, selfsigned
@@ -160,14 +160,6 @@ def test_fallbacks_without_cryptography():
     finally:
         del sys.modules["cryptography"]
         sys.modules.update(saved)
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 def wait_port(port, timeout=20):

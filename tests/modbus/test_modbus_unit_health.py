@@ -36,7 +36,6 @@ again once they read; a NaN reading is null; text values are unchanged.
 Run: python3 tests/test_modbus_unit_health.py
 """
 import asyncio
-import socket
 import struct
 import time
 from contextlib import suppress
@@ -44,7 +43,7 @@ from contextlib import suppress
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from tests._server import ROOT  # noqa: F401  (sys.path setup)
+from tests._server import free_port
 
 from ser2netweb import notify
 from ser2netweb.config import MappingConfig
@@ -58,14 +57,6 @@ SILENT_UNITS: set = set()
 SILENT_ADDRS: set = set()    # (unit, address) the slave ignores
 EXCEPTIONS: dict = {}        # (unit, address) -> exception code
 SEEN: list = []              # (unit, pdu) of every request
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 async def fake_slave(reader, writer):

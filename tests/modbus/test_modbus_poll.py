@@ -8,7 +8,6 @@ Run: python3 tests/test_modbus_poll.py
 """
 import asyncio
 import os
-import socket
 import struct
 import sys
 from contextlib import suppress
@@ -16,18 +15,11 @@ from contextlib import suppress
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from tests._server import free_port
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine import modbus
 from ser2netweb.engine.modbus_gateway import ModbusGatewayRunner
 from ser2netweb.engine.mqtt_pub import MqttPublisher
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 class FakeMqtt:

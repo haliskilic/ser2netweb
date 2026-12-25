@@ -34,6 +34,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App, cookies
 from tests._device import FakeDevice, _fast_pause
+from tests._server import free_port
 from tests.serial.test_console_xmodem import Receiver
 
 from ser2netweb.engine import serial_io, serial_link
@@ -163,19 +164,6 @@ class Client:
             return st, text
 
 
-def free_ports(n):
-    import socket
-    out, socks = [], []
-    for _ in range(n):
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        out.append(s.getsockname()[1])
-        socks.append(s)
-    for s in socks:
-        s.close()
-    return out
-
-
 SEQ = {"kind": "sequence", "name": "Set IP", "echo": True,
        "params": [{"name": "ip", "kind": "ipv4"}, {"name": "tag", "default": "lab"}],
        "steps": [{"type": "send", "text": ""}, {"type": "wait", "text": "=> ", "timeout_s": 3},
@@ -227,7 +215,7 @@ def test_console_rest():
     for attempt in range(3):
         devices = {f"/dev/{A}": PromptDevice(), f"/dev/{B}": PromptDevice(),
                    f"/dev/{RO}": PromptDevice(), f"/dev/{X}": ReceiverDevice()}
-        ports = free_ports(5)
+        ports = [free_port() for _ in range(5)]
 
         async def open_any(settings, devices=devices):
             dev = devices.get(settings.port)
