@@ -233,8 +233,8 @@ class _HttpHandler(http.server.BaseHTTPRequestHandler):
 
     def reply(self, status: int, body: bytes = b"", headers: dict | None = None) -> None:
         self.send_response(status)
-        for k, v in (headers or {}).items():
-            self.send_header(k, v)
+        for k, v in (headers or {}).items():   # (a value may hold what the request sent)
+            self.send_header(k, str(v).replace("\r", "").replace("\n", ""))
         if "Content-Length" not in (headers or {}):
             self.send_header("Content-Length", str(len(body)))
         self.end_headers()

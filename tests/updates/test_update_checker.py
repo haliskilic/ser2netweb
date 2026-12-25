@@ -465,11 +465,13 @@ def test_newer_during_a_download():
                     if broken:   # (this download's bytes are not the manifest's)
                         gh.releases[f"v{PATCH}"]["files"] = {
                             **files, T.wheel(PATCH): b"x" * len(good)}
+                        # (the right ones again the moment it ended: the next try comes
+                        # at once, a look every now and then would be too late for it)
+                        c._work.add_done_callback(
+                            lambda _t: gh.releases[f"v{PATCH}"].update(files=files))
                     work = c._work
                     gh.go.set()
-                    if broken:
-                        await until(work.done, "the first download ended")
-                        gh.releases[f"v{PATCH}"]["files"] = files
+                    await until(work.done, "the first download ended")
                     await until(lambda: (c.staged() or {}).get("version") == release,
                                 f"{release} is downloaded after the first one ended "
                                 f"({'failed' if broken else 'staged'})", 8)

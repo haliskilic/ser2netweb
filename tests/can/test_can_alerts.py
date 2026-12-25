@@ -493,8 +493,10 @@ def test_notification_path():
     assert re.search(r"'can_alert': _\(", page) and re.search(r"'can_alert_cleared': _\(", page)
 
     async def run():
-        state = SimpleNamespace(config=SimpleNamespace(notifications=NotificationSettings(
-            enabled=True, events=["can_alert"], webhook_url="https://example.invalid/x")))
+        said = []
+        state = SimpleNamespace(log=said.append, config=SimpleNamespace(
+            notifications=NotificationSettings(enabled=True, events=["can_alert"],
+                                               webhook_url="https://example.invalid/x")))
         n = notify.Notifier(state)
         rules = [{"id": "busoff000001", "kind": "bus_off", "repeat_s": 0}]
         hub, clock, eng, _sent = _engine(rules)
@@ -518,6 +520,7 @@ def test_notification_path():
         while not n._queue.empty():
             queued.append(n._queue.get_nowait())
         assert queued == [("can_alert", "lab-can", "bus-off: bus-off (TEC 256, REC 0)")], queued
+        assert not said, said
         texts = [r.getMessage() for r in records]
         assert texts == ["CAN bus lab-can: alert raised: bus-off: bus-off (TEC 256, REC 0)",
                          "CAN bus lab-can: alert cleared: bus-off: over (error-active "

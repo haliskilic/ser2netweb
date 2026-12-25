@@ -673,9 +673,11 @@ class Streaming(unittest.TestCase):
             self.srv.deaf_to = c.client.session
             until(lambda: c.stats["reconnects"] == 1, what="the new connection")
             self.assertEqual(results[0].result, "disconnected")
+            # (a new connection is counted before its subscribe goes out)
+            until(lambda: sum(op == "subscribe" for _s, op, _d in self.srv.controls) >= 2,
+                  what="the new connection's subscribe")
             subs = [d for _s, op, d in self.srv.controls if op == "subscribe"]
             self.assertEqual(len({d["client"] for d in subs}), 1, "one name at every connection")
-            self.assertGreaterEqual(len(subs), 2)
             self.srv.tx_silent = False
             self.assertTrue(c.send([outgoing(2, b"")])[0].ok)
             self.assertEqual([r.can_id for _s, _u, r in self.srv.sent], [1, 2])

@@ -107,6 +107,12 @@ async def _raw(a: App, method: str, headers: dict, raw: bytes):
     return out["status"], json.loads(out["body"])
 
 
+def _holds(doc, path):
+    """Whether a text of `doc` has `path` (as JSON writes both: a Windows path's backslashes
+    are doubled there)."""
+    return json.dumps(path)[1:-1] in json.dumps(doc)
+
+
 def test_api_and_pages():
     with tempfile.TemporaryDirectory() as tmp:
         folder = _mirror(tmp, MINOR)
@@ -129,7 +135,7 @@ def test_api_and_pages():
             assert st == 200 and again["checked"] is False, "at most once a minute"
             st, out = _api(a, "GET", "viewer")
             assert out["state"] == "available" and out["how"]["label"], out
-            assert folder not in json.dumps(out), "no folder path for any token"
+            assert not _holds(out, folder), "no folder path for any token"
             # nor where this installation is (the commands are whole for an admin token)
             root = os.path.dirname(layout.PACKAGE_DIR)
             for kind in (layout.PIP, layout.SOURCE, layout.STANDALONE):
@@ -140,10 +146,9 @@ def test_api_and_pages():
                 finally:
                     howto.howto = real
                 for place in (root, sys.executable):
-                    assert place not in json.dumps(how["viewer"], ensure_ascii=False), how
+                    assert not _holds(how["viewer"], place), how
                 assert how["viewer"]["kind"] == kind and any(
-                    p in json.dumps(how["admin"], ensure_ascii=False)
-                    for p in (root, sys.executable)), how
+                    _holds(how["admin"], p) for p in (root, sys.executable)), how
             assert any(r["action"] == "update_check" and r["user"] == "api-token:admin"
                        for r in a.state.read_audit())
             st, _h, info = a.call("GET", "/api/v1/info",

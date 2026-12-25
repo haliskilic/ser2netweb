@@ -522,44 +522,44 @@ def test_checker_quiet_weeks():
     """No release for a fortnight, then one is found while the early-ring node is away: the
     main ring waits for it. Also for a node that was marked early meanwhile."""
     with FakeGitHub() as gh:
-        async def scenario(known):
-            with tempfile.TemporaryDirectory() as tmp:
-                gh.publish(PATCH if known else OLD)
-                peers = Peers()
-                peers.add("e1", "test-bench", ring="early" if known else "main")
-                st = make_state(tmp, peers)
-                fake = Fake()
-                with installer(fake):
-                    c = checker(st, gh)
-                    await found(c)
+        async def scenario(known, tmp):
+            gh.publish(PATCH if known else OLD)
+            peers = Peers()
+            peers.add("e1", "test-bench", ring="early" if known else "main")
+            st = make_state(tmp, peers)
+            fake = Fake()
+            with installer(fake):
+                c = checker(st, gh)
+                await found(c)
+                await c._auto()
+                assert auto_ring(c) == (["test-bench"] if known else []), auto_ring(c)
+                # ... that release is gone (withdrawn); weeks without another one: the
+                # loop's passes and its daily checks
+                gh.publish(OLD)
+                peers.set("e1")
+                for day in range(1, 15):
+                    c.clock.t = NOW + day * DAY
+                    await c.check()
+                    await c._ring_look(check=True)   # (as the loop does after it)
                     await c._auto()
-                    assert auto_ring(c) == (["test-bench"] if known else []), auto_ring(c)
-                    # ... that release is gone (withdrawn); weeks without another one: the
-                    # loop's passes and its daily checks
-                    gh.publish(OLD)
-                    peers.set("e1")
-                    for day in range(1, 15):
-                        c.clock.t = NOW + day * DAY
-                        await c.check()
-                        await c._ring_look(check=True)   # (as the loop does after it)
-                        await c._auto()
-                        if day == 2:
-                            peers.set("e1", online=False)   # (switched off since)
-                    gh.publish(PATCH)
-                    c.clock.t += 3600
-                    await found(c)
-                    await c._auto()
-                    await c.wait_installing()
-                    a = c.auto_status()
-                    assert a["state"] == "waiting-ring" and not fake.calls, \
-                        (a["state"], a["ring"]["why"])
-                    assert a["ring"]["waiting_for"] == ["test-bench"], a["ring"]
-                    await c.stop()
+                    if day == 2:
+                        peers.set("e1", online=False)   # (switched off since)
+                gh.publish(PATCH)
+                c.clock.t += 3600
+                await found(c)
+                await c._auto()
+                await c.wait_installing()
+                a = c.auto_status()
+                assert a["state"] == "waiting-ring" and not fake.calls, \
+                    (a["state"], a["ring"]["why"])
+                assert a["ring"]["waiting_for"] == ["test-bench"], a["ring"]
+                await c.stop()
 
         def auto_ring(c):
             return c.auto_status()["ring"]["waiting_for"]
-        asyncio.run(scenario(True))
-        asyncio.run(scenario(False))
+        for known in (True, False):   # (the folder goes after asyncio.run(): it waits for the
+            with tempfile.TemporaryDirectory() as tmp:   # relay's thread, stop() does not)
+                asyncio.run(scenario(known, tmp))
 
         async def loop(tmp):   # (the loop's own check, nothing offered)
             peers = Peers()
