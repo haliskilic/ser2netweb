@@ -39,8 +39,13 @@ dosyaları, süreli kayıtlar ve CAN kayıtlarıyla yan yana çalışır.
   hattın en yenisi kalır (canlı olarak silinmiş bir hattınki de, silme kaydedilene kadar);
   all.log ilk silmeyi, sonra en fazla dakikada bir satırı yazar. Başka bir programın
   doldurduğu disk de aynı şekilde ele alınır: geçmiş ortak tabana yazmak yerine kendi en eski
-  segmentlerini siler ve bir hat ancak geçmişten silinecek bir şey kalmadığında duraklar (bir
-  boşluk kaydı ne kadarının eksik olduğunu söyler).
+  segmentlerini siler ve bir hat ancak geçmişten silinecek bir şey kalmadığında ya da silmek
+  yer açmadığında duraklar (bir boşluk kaydı ne kadarının eksik olduğunu söyler). Bazı dosya
+  sistemleri (btrfs, ZFS) silinen bir dosyanın yerini ancak saniyeler sonra gösterir: bu yer o
+  arada boş sayılır, böylece gerekenden fazlası silinmez. Bir dakika sonra hâlâ görünmüyorsa
+  (dosya sistemi anlık görüntüleri dosyaları tutuyordur) başka segment silinmez, all.log bunu
+  yazar ve hatlar diskte daha çok boş yer olunca devam eder; her saat bir segment daha
+  denenir.
 - **Özet zinciri:** her segment kendinden öncekinin üzerine bir SHA-256 zincir değeri taşır
   ve her saat her hattın zincir başı satırları da kendi aralarında bir özet zinciri olan
   `data/history/anchors.log` dosyasına, en yeni satırının özeti denetim kaydına yazılır

@@ -40,7 +40,12 @@ timed captures and CAN recordings, which stay as they are.
   says the first deletion and then at most one line a minute. A disk another program filled
   is handled the same way: the history deletes its own oldest segments rather than write
   into the shared floor, and a line pauses (a gap record says how much is missing) only when
-  nothing of the history is left to delete.
+  nothing of the history is left to delete, or when deleting frees nothing. Some file systems
+  (btrfs, ZFS) show the space of a deleted file only seconds later: it counts as free
+  meanwhile, so no more is deleted than is needed. Where it has not shown after a minute
+  (file-system snapshots still hold the files), no more segments are deleted, all.log says
+  so, and the lines go on once the disk has more free space; one more segment is tried every
+  hour.
 - **Hash chain:** each segment carries a SHA-256 chain value over the one before it, and
   every hour each line's chain head goes into `data/history/anchors.log`, whose lines are a
   hash chain of their own; the audit log keeps the hash of its newest line

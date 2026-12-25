@@ -1951,6 +1951,11 @@ class HistoryStore:
         head = self._read_head(seg.path)
         return head.prev_chain if head is not None else _chain_of(before.path)
 
+    def _oldest_size(self) -> int:
+        """For the pool's make_room: the bytes _drop_for_room() deletes."""
+        with self._segs:
+            return self._closed[0].size if self._closed else 0
+
     def _droppable(self) -> Optional[float]:
         """For the pool's make_room: the time of the oldest record of this line's oldest
         segment when it may be dropped (the line keeps one segment), else None."""
@@ -2250,6 +2255,12 @@ def dormant_oldest(folder: str, keep_one: bool) -> Optional[float]:
         return float("-inf")
     ts = meta_int(got[0].meta, "min_ts") if got is not None else head.created_ns
     return float(ts if ts is not None else head.created_ns)
+
+
+def dormant_size(folder: str) -> int:
+    """The bytes of what drop_dormant() deletes."""
+    _man, kept, left = _kept_segments(folder)
+    return sum(_size(path) for _seq, path in left or kept[:1])
 
 
 def drop_dormant(folder: str, keep_one: bool, why: str = "disk-low",

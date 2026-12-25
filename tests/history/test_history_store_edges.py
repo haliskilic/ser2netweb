@@ -38,7 +38,8 @@ store's open() makes writes fail as a full or failing disk does (ENOSPC, EIO), o
     the anchor, damaged headers, a last segment without footer, one that can't be deleted;
   * a segment that can't be opened for a moment at a start (the chain stays whole), jobs
     whose caller gave up, sessions whose close record had no room;
-  * the writer pool: what the archive's credit says, make_room past lines that give
+  * the writer pool: what the archive's credit says, make_room where a delete shows late or
+    never in the free space, the first deletion after a boot logged, make_room past lines that give
     nothing or fail, a store whose turn raises, stop() while a store is closing behind a
     disk that hangs (it is let finish once the disk answers).
 
@@ -1333,6 +1334,9 @@ class _Fake:
         self.folder, self.key, self.ts, self.give = folder, key, ts, give
         self.asked = 0
 
+    def _oldest_size(self):
+        return 1000
+
     def _droppable(self):
         return self.ts
 
@@ -1407,6 +1411,105 @@ def test_pool_edges():
         shutil.rmtree(d, ignore_errors=True)
     print("the pool: the archive's credit (text, a failing one: 0); make_room past lines that "
           "give nothing or fail and folders that can't; a store whose turn raises  OK")
+
+
+class LateDisk:
+    """storage.space() of a disk that needs `need` bytes, and shows what is deleted from
+    `folder` only `late_s` after (None: never, as where a snapshot holds the files)."""
+    TOTAL = 40 << 30
+
+    def __init__(self, folder: str, need: int, late_s) -> None:
+        self.folder, self.late_s = folder, late_s
+        self.free0 = storage.history_resume(self.TOTAL) - need
+        self.more = 0
+        self.seen: list = [(time.monotonic(), self.used())]
+
+    def used(self) -> int:
+        return sum(os.path.getsize(p) for name in os.listdir(self.folder)
+                   for _s, p in list_segments(os.path.join(self.folder, name)))
+
+    def __call__(self, _path):
+        now = time.monotonic()
+        self.seen.append((now, self.used()))
+        shown = self.seen[0][1] if self.late_s is None else \
+            next(u for t, u in reversed(self.seen) if t <= now - self.late_s or
+                 t == self.seen[0][0])
+        return self.free0 + self.more + self.seen[0][1] - shown, self.TOTAL
+
+
+def test_room_that_shows_late():
+    """make_room deletes what is needed, not on and on, where a delete shows late in the free
+    space; where it never shows it stops and says so, and goes on once there is more."""
+    d = tmpdir()
+    logs: list = []
+    folders = [os.path.join(d, f"m-l{i}") for i in range(4)]
+    real = storage.space
+    try:
+        for f in folders:
+            _closed_history(f, n=6)
+        sizes = [os.path.getsize(p) for f in folders for _s, p in list_segments(f)]
+        assert len(sizes) == 24, len(sizes)
+        need = sum(sizes) // len(sizes) * 5
+
+        def left() -> int:
+            return sum(len(list_segments(f)) for f in folders)
+
+        def new_pool() -> WriterPool:
+            pool = WriterPool(threads=1, log=logs.append)
+            pool.dormant = lambda: [(f, True) for f in folders]
+            return pool
+
+        # seconds late: about what is needed goes, also when asked again meanwhile
+        pool = new_pool()
+        storage.space = disk = LateDisk(d, need, 0.5)
+        for _ in range(3):
+            assert pool.make_room(d) is True
+        assert 24 - 7 <= left() <= 24 - 4, left()
+        now = left()
+        wait_for(lambda: disk(d)[0] >= storage.history_resume(disk.TOTAL), what="it to show")
+        assert pool.make_room(d) is True and left() == now
+        # never: the needed bytes once, then no more
+        pool, was = new_pool(), left()
+        storage.space = disk = LateDisk(d, need, None)
+        assert pool.make_room(d) is True
+        gone = was - left()
+        assert 4 <= gone <= 7, gone
+        for entry in pool._unshown:   # (FREED_SHOWS_S is over)
+            entry[0] = time.monotonic()
+        for _ in range(5):
+            assert pool.make_room(d) is False
+        assert was - left() == gone, (was, left(), gone)
+        assert sum("freed no space" in m for m in logs) == 1, logs
+        # one more is tried after a time ...
+        pool._stuck = (time.monotonic() - 1, pool._stuck[1])
+        ok = pool.make_room(d)
+        assert ok is False and was - left() == gone + 1, (ok, was, left(), gone, logs)
+        # ... and all is as before once there is more free space
+        disk.more = 2 * need
+        assert pool.make_room(d) is True and was - left() == gone + 1
+        pool.stop()
+    finally:
+        storage.space = real
+        shutil.rmtree(d, ignore_errors=True)
+    print("room for the disk's floor: what is needed goes where deletes show late, no more "
+          "where they never do  OK")
+
+
+def test_first_drop_after_a_boot_is_logged():
+    logs: list = []
+    pool = WriterPool(threads=1, log=logs.append)
+    real = pool_module.time
+    try:
+        class Booted:   # (time.monotonic() counts from the boot on Linux)
+            monotonic = staticmethod(lambda: 20.0)
+
+        pool_module.time = Booted
+        pool.note_drop("m-a1", 1)
+        pool.note_drop("m-a1", 2)
+    finally:
+        pool_module.time = real
+    assert len(logs) == 1 and "segment 1 deleted" in logs[0], logs
+    print("the first segment deleted for room is logged, also right after a boot  OK")
 
 
 def test_given_up_jobs():
@@ -1623,6 +1726,8 @@ def main() -> None:
     test_limit_and_close_edges()
     test_dormant_folders()
     test_pool_edges()
+    test_room_that_shows_late()
+    test_first_drop_after_a_boot_is_logged()
     test_given_up_jobs()
     test_session_close_without_room()
     test_segment_not_opened_at_start()

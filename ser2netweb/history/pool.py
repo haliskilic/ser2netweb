@@ -25,9 +25,13 @@ for what waits to be written, and the free space of the disk.
     keeps at least one segment; the line gets a MARK record "disk-low") until there is
     storage.history_resume() free again, and only a line that finds nothing left to delete
     pauses. The log says the first deletion of a run and then at most one line a minute
-    (DROP_LOG_S) with how many more. The folders of lines without a store (`dormant`: deleted lines, which need keep
-    nothing, and lines whose history is off) take part in the same oldest-first order;
-    their manifest notes what was dropped and when.
+    (DROP_LOG_S) with how many more. The folders of lines without a store (`dormant`:
+    deleted lines, which need keep nothing, and lines whose history is off) take part in the
+    same oldest-first order; their manifest notes what was dropped and when. Some file
+    systems show a deleted file's space only seconds later (btrfs, ZFS: with their next
+    commit), so what was deleted counts as free until it shows, FREED_SHOWS_S at most. Where
+    it never does (snapshots hold the files), deleting more would free nothing either: the
+    lines pause until there is more free space, and one segment is tried every STUCK_TRY_S.
 
 Every HistoryStore uses default_pool() unless it is given one (HistoryManager makes its
 own, closed with it).
@@ -59,6 +63,8 @@ LINE_MAX = 16 * MB
 CONTROL_MAX = 100_000
 CONTROL_LINE_MAX = 20_000
 DROP_LOG_S = 60.0     # segments deleted for room: at most one log line this often
+FREED_SHOWS_S = 60.0  # a deleted segment counts as free this long, until the disk says so
+STUCK_TRY_S = 3600.0  # deleting freed nothing: one more segment is tried this often
 
 
 class WriterPool:
@@ -97,8 +103,16 @@ class WriterPool:
         # the bytes the archive's files being made hold (counted as free: they go once
         # sent): () -> int
         self.credit: Optional[Callable[[], int]] = None
-        self._drops_said = 0.0                 # time.monotonic() of the last drop logged
+        # time.monotonic() of the last drop logged (none yet: that clock may begin at 0)
+        self._drops_said = float("-inf")
         self._drops_unsaid: dict[str, int] = {}   # line -> segments deleted since
+        # what make_room deleted that the disk does not show as free yet (under room_lock):
+        # [time.monotonic() to stop waiting at, its bytes, those not shown yet]
+        self._unshown: list[list[float]] = []
+        self._free_seen = 0                    # the free space it saw last
+        self._stuck: Optional[tuple[float, int]] = None   # deleting freed nothing: until
+        #                                                   when, the free space then
+        self._trying = False                   # ... one segment is tried again
 
     # ---------------------------------------------------------------- stores
     def register(self, store: "HistoryStore") -> None:
@@ -276,20 +290,60 @@ class WriterPool:
                      + ", ".join(f"{k} {n}" for k, n in sorted(unsaid.items())) + ")"
                      if more else ""))
 
+    def _still_to_show(self, free: int) -> int:
+        """The bytes make_room deleted that `free`, the free space now, does not hold yet
+        (room_lock held). Those that did not show in time are given up; when that is most
+        of them, deleting frees nothing here (_stuck)."""
+        now = time.monotonic()
+        more, self._free_seen = free - self._free_seen, free
+        for entry in self._unshown:
+            shown = min(max(0, more), entry[2])
+            entry[2] -= shown
+            more -= int(shown)
+        late = [e for e in self._unshown if e[0] <= now]
+        self._unshown = [e for e in self._unshown if e[0] > now and e[2] > 0]
+        if late and sum(e[2] for e in late) > sum(e[1] for e in late) / 2:
+            self._stuck, self._trying = (now + STUCK_TRY_S, free), False
+            self._unshown = []   # (what went right after them will not show either)
+            self._log("history: the segments deleted for room freed no space on the disk "
+                      "(file-system snapshots, or another program took it): no more are "
+                      "deleted until there is more free space")
+        return int(sum(e[2] for e in self._unshown))
+
+    def _is_stuck(self, free: int) -> bool:
+        """Is there no use in deleting now (room_lock held)?"""
+        if self._stuck is not None:
+            until, had = self._stuck
+            if free <= had + MB and time.monotonic() < until:
+                return True
+            self._trying = free <= had + MB   # (more free space: as usual again)
+            self._stuck = None
+        if not self._unshown:
+            return False
+        return self._trying
+
     def make_room(self, folder: str) -> bool:
         """Delete the oldest closed segments of all lines until the disk `folder` is on
         has storage.history_resume() free again (each line keeps at least one segment; the
-        archive's files being made count as free): True once it has, False when nothing
-        more can be deleted. Blocking."""
-        from .store import dormant_oldest, drop_dormant
+        archive's files being made count as free, and what was deleted until the disk shows
+        it): True once it has, False when nothing more can be deleted, or deleting frees
+        nothing. Blocking."""
+        from .store import dormant_oldest, dormant_size, drop_dormant
         with self.room_lock:
             skip: set[Any] = set()
             while True:
+                found = storage.space(folder)
+                if found is None:
+                    return True
+                unshown = self._still_to_show(found[0])
                 try:
-                    storage.check_history_space(folder, resuming=True, credit=self.held())
+                    storage.check_history_space(folder, resuming=True,
+                                                credit=self.held() + unshown)
                     return True
                 except storage.LowSpace:
                     pass
+                if self._is_stuck(found[0]):
+                    return False
                 victim: Any = None
                 oldest: Optional[float] = None
                 stores = self.stores()
@@ -310,12 +364,17 @@ class WriterPool:
                     return False
                 try:
                     if isinstance(victim, tuple):
+                        size = dormant_size(victim[0])
                         if not drop_dormant(*victim):
                             skip.add(victim[0])
-                        else:
-                            self.note_drop(os.path.basename(victim[0]), "(dormant)")
-                    elif not victim._drop_for_room():
-                        skip.add(id(victim))
+                            continue
+                        self.note_drop(os.path.basename(victim[0]), "(dormant)")
+                    else:
+                        size = victim._oldest_size()
+                        if not victim._drop_for_room():
+                            skip.add(id(victim))
+                            continue
+                    self._unshown.append([time.monotonic() + FREED_SHOWS_S, size, size])
                 except OSError as e:
                     self._log(f"history: no room made in {victim if isinstance(victim, tuple) else victim.key}: {e}")
                     skip.add(victim[0] if isinstance(victim, tuple) else id(victim))
