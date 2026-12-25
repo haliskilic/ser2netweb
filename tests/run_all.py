@@ -269,6 +269,7 @@ PORTABLE = [
     "serial/test_protocol_parsers.py",
     "serial/test_protocol_commands.py",   # telnet / RFC 2217 BREAK, answers and command order
     "serial/test_console_lines.py",       # DTR / RTS by hand, line actions, the line step
+    "serial/test_exchange.py",            # REST: bytes to the device and its answer in one call
     "serial/test_console_break.py",       # the web console's BREAK; POSIX PTYs, skips on Windows
     "serial/test_device_unavailable.py",  # disconnect_without_device (stand-in port, loopback)
     "mqtt/test_serial_mqtt.py",         # MQTT line ends, <topic>/tx writes, the poll string

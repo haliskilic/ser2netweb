@@ -114,6 +114,7 @@ VIEW_RECORDS = 50
 # A request to the REST API refused for its token (none, a wrong or an expired one): one
 # api_auth_failed record per address in API_AUTH_REPEAT_S seconds, at most
 # FAILED_LOGIN_RECORDS in FAILED_LOGIN_WINDOW_S (its all.log line: REFUSED_LOG_S).
+EXCHANGE_REPEAT_S = 600  # POST .../exchange: one record per token and mapping in this long
 API_AUTH_REPEAT_S = 60
 # A request refused before it reached a handler (CSRF, no session, a bad API token, a
 # console WebSocket without a session or from another site): one all.log line per
@@ -791,6 +792,10 @@ class AppState:
         self.console_writes = BoundedRecords(self.audit, VIEW_RECORDS, FAILED_LOGIN_WINDOW_S,
                                              "console_close",
                                              "console sessions that wrote to a device")
+        # questions a script asks a device over REST, one a second say (api_exchange)
+        self.exchange_records = RepeatRecords(
+            self.audit, VIEW_RECORDS, FAILED_LOGIN_WINDOW_S, EXCHANGE_REPEAT_S,
+            "api_exchange", "REST exchanges with devices")
         self.api_auth_failures = RepeatRecords(
             self.audit, FAILED_LOGIN_RECORDS, FAILED_LOGIN_WINDOW_S, API_AUTH_REPEAT_S,
             "api_auth_failed", "refused REST API requests")
@@ -1735,7 +1740,8 @@ class AppState:
                     await task
         self._maint_task = self._requests_task = None
         self.failed_logins.flush()  # failed sign-ins counted but not recorded yet
-        for records in (self.view_records, self.console_writes, self.api_auth_failures):
+        for records in (self.view_records, self.console_writes, self.exchange_records,
+                        self.api_auth_failures):
             records.flush()
         await self.rollout.stop_task()   # (rollout.json says where it was)
         await self.archive.close()       # (an upload under way ends here; its watermark stays)

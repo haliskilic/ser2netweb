@@ -501,6 +501,39 @@ letter or a digit; nothing asks before `b` or `c`), and answers with its `job` o
 `job`, which `POST /console/jobs/<job id>/stop` ends. Refusals: 409 `unsupported`, `busy`, `port`
 (not open, or it can't send one), 429 `limit` ([BREAK and SysRq](console.md#break-and-sysrq)).
 
+**One question, one answer** (3.13.0, feature `exchange`; an operator or admin token): `POST
+/api/v1/mappings/<id>/exchange` sends bytes to the device and answers with what came back. What to
+send is `text` (in the mapping's console encoding, followed by `eol`: `cr` unless `lf`, `crlf` or
+`none` is given), `hex` or `base64` (at most 64 KB; `eol` only when given). `until` says what ends the
+answer, whichever comes first: `gap_ms` (the device was quiet that long after its last byte; 1 to
+10000; `{"gap_ms": 100}` when `until` is left out), `delimiter` (these bytes, with `\r \n \t
+\xHH`; part of the answer), `length` (bytes) or `regex`. `timeout_s` (5; at most 60) and `max_bytes`
+(65536 at most) bound it in every case.
+```bash
+P=http://HOST:8080/api/v1/mappings; H="Authorization: Bearer $TOKEN"
+# read a scale: the answer ends with CR LF
+curl -H "$H" -d '{"text":"W","until":{"delimiter":"\r\n"}}' $P/<scale>/exchange
+# {"reply":{"hex":"20 20 31 …","base64":"ICAxMi…","text":"  12.40 kg\r\n"},"bytes":12,"ended":"delimiter","ms":38,"more":0}
+# switch a projector on (the commands differ by maker: see its manual)
+curl -H "$H" -d '{"text":"PWR ON","until":{"regex":"OK|ERR"},"timeout_s":10}' $P/<projector>/exchange
+# ask a UPS for its status line
+curl -H "$H" -d '{"text":"Q1","until":{"delimiter":"\r"},"timeout_s":2}' $P/<ups>/exchange
+```
+The answer is `200` with `reply` (`text`, `hex`, `base64`), `bytes`, `ended` (`delimiter`, `length`,
+`regex`, `gap`, `max` or `timeout`: it began and did not end in time), `ms`, and `more`: how many
+bytes came right after the end, which are not in it. `504` `no_reply`: the device sent nothing. `409`
+`unsupported` (`reason` as below; not for a Modbus gateway), `busy` (`job`: a sequence or a transfer
+holds the port) or `port` (not open, or it takes nothing); `429` `limit`. Worth knowing:
+
+- The call holds the port alone while it waits: what other clients and consoles send meanwhile is
+  discarded, as during a sequence. A script that asks often gets in the way of a console user.
+- Calls on one mapping take turns, each for its `timeout_s` at most (then `409` `busy`).
+- The answer begins when the bytes are handed to the port: a device that echoes puts the question
+  into it, and one that speaks by itself its own text.
+- A `gap_ms` below about 20 is not reliable with USB adapters and on Windows.
+- No job is kept. The line's history has a session in the token's name, and the audit log an
+  `api_exchange` record per token and mapping, every 10 minutes at most, with a count.
+
 **Console commands, sequences and file transfers** (API 1.10.0, feature
 `console-sequences`; [the user side](console.md)): an operator or admin
 token (a viewer token gets 403, reading too). `GET /api/v1/console/library?mapping=<id>`

@@ -212,6 +212,7 @@ ROUTES = {
     ("GET", "/api/v1/mappings/{mid}/lines"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/mappings/{mid}/lines"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/break"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/mappings/{mid}/exchange"): (TOKEN_WRITE, NONE),
     # ---- routes/updates.py: the update check (a check asks the sources: admins) and the
     # installation of the release it found ----
     ("GET", "/api/v1/updates"): (TOKEN_READ, NONE),

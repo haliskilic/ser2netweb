@@ -335,6 +335,8 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   diziler; sunucuda bir ya da birçok eşlemede, her birinin kendi değerleriyle (tablo ya da
   CSV) çalışır, çalışırken portu tek başına tutar, döküm tutar; XMODEM / YMODEM ile dosya
   gönderme; hepsi REST API'de de ([ayrıntı](console.md)).
+- **Tek REST çağrısıyla soru ve yanıt** (3.13.0): cihaza baytlar gider, tam yanıtı döner; bir
+  ayırıcı, uzunluk, desen ya da duraklama yanıtı bitirir ([REST API](rest-api.md)).
 - **BREAK süresi, tekrarlama ve SysRq** (3.13.0): istenen sürede BREAK, cihaz açılırken her
   saniye bir BREAK ve Linux SysRq tuşları; konsoldan ve REST ile
   ([ayrıntı](console.md#break-ve-sysrq)).

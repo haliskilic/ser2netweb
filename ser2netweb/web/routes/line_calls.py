@@ -2,6 +2,7 @@
 
   GET  /lines     DTR and RTS as they stand (any token)
   POST /break     a serial BREAK of a chosen length, repeated, or with a Linux SysRq key
+  POST /exchange  bytes to the device and its answer in one call (sequences/exchange.py)
   POST /lines     switch them, play a pulse, a named line action or a pattern
                   (linesteps.py), and with capture_s answer what the device sent then
 
@@ -20,11 +21,17 @@ from typing import TYPE_CHECKING, Any, Optional, TypeVar
 from starlette.responses import JSONResponse, Response
 
 from ... import asyncwait, linesteps
-from ...config import BREAK_RANGE_MS, MappingConfig, console_encoding, line_action
+from ...config import (BREAK_RANGE_MS, MappingConfig, console_encoding, line_action,
+                       poll_bytes)
 from ...engine.bridge import LineRefused, MappingRunner
 from ...linesteps import LineStep
+from ...sequences import exchange as ex
+from ...sequences.engine import LinkError
 from ...sequences.jobs import BREAK_REPEAT_MAX_S, JobRefused, is_sysrq
-from ...sequences.port import PORT_OPEN_WAIT_S, unsupported_code
+from ...sequences.model import LINE_ENDINGS, hex_bytes
+from ...sequences.port import PORT_OPEN_WAIT_S, Busy, Gone, unsupported_code
+from ...sequences.regexwork import POOL as REGEX_POOL
+from ...sequences.regexwork import RegexInvalid, RegexTimeout, RegexUnavailable
 from .common import acting_user
 from .console_seq import _error, _json, who_of_token
 
@@ -292,6 +299,114 @@ class LineCalls:
             return await send()
 
 
+    # ---------------- a question and its answer
+    @staticmethod
+    def _question(body: dict[str, Any], encoding: str) -> tuple[bytes, ex.Until, float, int]:
+        """(the bytes to send, what ends the answer, timeout, max_bytes); ValueError."""
+        if unknown := sorted(set(body) - {"text", "hex", "base64", "eol", "until", "timeout_s",
+                                          "max_bytes"}):
+            raise ValueError(f"unknown fields: {', '.join(unknown)}")
+        forms = [k for k in ("text", "hex", "base64") if body.get(k) is not None]
+        if len(forms) != 1 or not isinstance(body[forms[0]], str):
+            raise ValueError("give one of text, hex and base64 (a string)")
+        eol = body.get("eol")
+        if eol is not None and eol not in LINE_ENDINGS:
+            raise ValueError(f"eol must be one of {', '.join(LINE_ENDINGS)}")
+        given = body[forms[0]]
+        if forms == ["text"]:
+            try:
+                data = given.encode(encoding)
+            except UnicodeEncodeError as e:
+                raise ValueError(f"text: {given[e.start:e.end]!r} can't be sent in the encoding "
+                                 f"{encoding}") from None
+            data += LINE_ENDINGS[eol or "cr"]
+        else:
+            try:
+                data = (hex_bytes(given) if forms == ["hex"]
+                        else base64.b64decode(given, validate=True))
+            except ValueError as e:
+                raise ValueError(f"{forms[0]}: {e}") from None
+            data += LINE_ENDINGS[eol or "none"]
+        if not 1 <= len(data) <= ex.SEND_MAX:
+            raise ValueError(f"1 to {ex.SEND_MAX} bytes can be sent, not {len(data)}")
+        until = body.get("until")
+        if until is None:
+            until = {"gap_ms": ex.GAP_DEFAULT_MS}
+        if not isinstance(until, dict) or not until or set(until) - {
+                "gap_ms", "delimiter", "length", "regex"}:
+            raise ValueError("until takes one or more of gap_ms, delimiter, length and regex")
+        max_bytes = int(number(body, "max_bytes", 1, ex.REPLY_MAX, ex.REPLY_MAX))
+        delimiter, regex = until.get("delimiter"), until.get("regex")
+        raw = b""
+        if delimiter is not None:
+            try:
+                raw = poll_bytes(delimiter) if isinstance(delimiter, str) else b""
+            except ValueError:
+                raise ValueError(r"delimiter can have only \r \n \t \\ or \xHH after a "
+                                 "backslash") from None
+            if not 1 <= len(raw) <= ex.DELIMITER_MAX:
+                raise ValueError(f"delimiter must be 1 to {ex.DELIMITER_MAX} bytes")
+        if regex is not None and not (isinstance(regex, str)
+                                      and 1 <= len(regex) <= ex.REGEX_MAX):
+            raise ValueError(f"regex must be 1 to {ex.REGEX_MAX} characters")
+        return data, ex.Until(
+            gap_ms=number(until, "gap_ms", *ex.GAP_RANGE_MS, 0), delimiter=raw,
+            length=int(number(until, "length", 1, max_bytes, 0)), regex=regex or ""
+        ), number(body, "timeout_s", *ex.TIMEOUT_RANGE_S, ex.TIMEOUT_DEFAULT_S), max_bytes
+
+    async def exchange_post(self, request: Request) -> Response:
+        body, bad = await _json(request)
+        if bad is not None:
+            return bad
+        mapping, runner, bad = self._target(request)
+        if bad is not None or mapping is None:
+            return bad or _error(404, "not_found")
+        encoding = console_encoding(mapping.options)
+        try:
+            data, until, timeout, max_bytes = self._question(body, encoding)
+            if until.regex:
+                await REGEX_POOL.compile(until.regex)
+        except ValueError as e:
+            return _error(400, "validation", str(e))
+        except (RegexInvalid, RegexTimeout) as e:
+            return _error(400, "validation", f"regex: {e}")
+        except RegexUnavailable as e:
+            return _error(503, "unavailable", f"the regex worker {e}")
+        if self.waiting >= CALLS_MAX:
+            return _error(429, "limit", f"{CALLS_MAX} calls wait for a device already")
+        who = who_of_token(request)
+        try:
+            with self._counted():
+                got = await while_connected(request, ex.exchange(
+                    runner, data, until, timeout, max_bytes, who, encoding))
+        except Hung:
+            return _error(499, "client_closed")
+        except ex.NoTurn:
+            return _error(409, "busy", "other exchanges kept this mapping's port busy for "
+                                       f"{timeout:g} s")
+        except Busy as e:
+            held = runner.writer_hold
+            return busy(held) if held is not None else _error(
+                409, "busy", f"{e} holds the serial port")
+        except (Gone, LinkError) as e:
+            port = isinstance(e, LinkError) and e.reason in ("port", "busy")
+            return _error(409, e.reason, str(e)) if port and isinstance(e, LinkError) \
+                else _error(409, "unsupported", str(e), reason="stopped")
+        except (RegexTimeout, RegexInvalid) as e:
+            return _error(400, "validation", f"regex: too slow on the device's answer, or not "
+                                             f"valid ({e})")
+        except RegexUnavailable as e:
+            return _error(503, "unavailable", f"the regex worker {e}")
+        # (who writes to the device: the first, then every EXCHANGE_REPEAT_S with a count)
+        self.state.exchange_records.note(who.ip, who.label, "api_exchange", mapping.name,
+                                         key=(who.label, who.ip, mapping.id))
+        if not got.data:
+            return _error(504, "no_reply", f"the device sent nothing within {timeout:g} s",
+                          ms=got.ms)
+        return JSONResponse({"reply": reply_view(got.data, encoding), "bytes": len(got.data),
+                             "ended": got.ended, "ms": got.ms, "more": got.more})
+
+
 def busy(held: Any) -> Response:
     """409 busy: the job that holds the port."""
     return _error(409, "busy", f"{held.label} holds the serial port",
@@ -310,6 +425,7 @@ CALLS: tuple[tuple[str, str, str], ...] = (
     ("GET", "/lines", "lines_get"),
     ("POST", "/lines", "lines_post"),
     ("POST", "/break", "break_post"),
+    ("POST", "/exchange", "exchange_post"),
 )
 
 
@@ -333,6 +449,38 @@ def openapi_schemas() -> dict[str, Any]:
         "bytes": {"type": "integer"},
         "dropped": {"type": "integer", "description": "bytes past the first 64 KB"}}}
     return {
+        "Exchange": {"type": "object", "description": "text, hex or base64: what to send",
+                     "properties": {
+            "text": {"type": "string", "description": "in the mapping's console_encoding"},
+            "hex": {"type": "string", "example": "02 30 31 03"},
+            "base64": {"type": "string"},
+            "eol": {"type": "string", "enum": list(LINE_ENDINGS),
+                    "description": "sent after it (default: cr for text, else none)"},
+            "until": {"type": "object", "description": "what ends the answer, whichever comes "
+                                                       "first (default gap_ms 100)",
+                      "properties": {
+                "gap_ms": {"type": "number", "minimum": ex.GAP_RANGE_MS[0],
+                           "maximum": ex.GAP_RANGE_MS[1],
+                           "description": "the device quiet this long after its last byte"},
+                "delimiter": {"type": "string", "example": "\\r\\n",
+                              "description": "these bytes (\\r \\n \\t \\\\ \\xHH), part of "
+                                             "the answer"},
+                "length": {"type": "integer", "minimum": 1, "description": "bytes"},
+                "regex": {"type": "string", "maxLength": ex.REGEX_MAX}}},
+            "timeout_s": {"type": "number", "minimum": ex.TIMEOUT_RANGE_S[0],
+                          "maximum": ex.TIMEOUT_RANGE_S[1], "default": ex.TIMEOUT_DEFAULT_S},
+            "max_bytes": {"type": "integer", "minimum": 1, "maximum": ex.REPLY_MAX,
+                          "default": ex.REPLY_MAX}}},
+        "ExchangeReply": {"type": "object", "properties": {
+            "reply": {"type": "object", "properties": {
+                "hex": {"type": "string"}, "base64": {"type": "string"},
+                "text": {"type": "string"}}},
+            "bytes": {"type": "integer"},
+            "ended": {"type": "string", "enum": ["delimiter", "length", "regex", "gap", "max",
+                                                 "timeout"]},
+            "ms": {"type": "integer", "description": "from sending to the end"},
+            "more": {"type": "integer", "description": "bytes that came right after the end "
+                                                       "(not in the reply)"}}},
         "Break": {"type": "object", "properties": {
             "ms": {"type": "integer", "minimum": BREAK_RANGE_MS[0], "maximum": BREAK_RANGE_MS[1],
                    "description": "its length (default: the mapping's options.break_ms)"},
@@ -376,7 +524,17 @@ def openapi_paths(op: Any) -> dict[str, Any]:
     def body(schema: str) -> dict[str, Any]:
         return {"required": True, "content": {"application/json": {
             "schema": {"$ref": f"#/components/schemas/{schema}"}}}}
-    return {
+    exchange = op("Send bytes to the device and get its answer",
+                  ("200", "ExchangeReply", "what the device sent (ended timeout: it began and "
+                                           "did not end in time)"),
+                  "BadRequest", "NotFound", "Conflict", write=True, body=body("Exchange"),
+                  description="The call holds the port alone while it waits (what other "
+                              "clients send meanwhile is discarded); calls on one mapping take "
+                              "turns. 409: unsupported (`reason`), busy (`job`), port; 429 "
+                              "limit; 504 no_reply. API feature `exchange`.")
+    exchange["responses"]["504"] = {"$ref": "#/components/responses/NoReply"}
+    paths = {
+        "/mappings/{mid}/exchange": {"parameters": [mid], "post": exchange},
         "/mappings/{mid}/break": {
             "parameters": [mid],
             "post": op("Send a serial BREAK, also repeated or with a Linux SysRq key",
@@ -404,3 +562,6 @@ def openapi_paths(op: Any) -> dict[str, Any]:
                                    "(a connected RFC 2217 client sets them); 404 no_action. "
                                    "429 limit. API feature `lines`.")},
     }
+    for path in paths.values():
+        path["post"]["responses"]["429"] = {"$ref": "#/components/responses/TooManyCalls"}
+    return paths

@@ -534,6 +534,41 @@ ve 202 ile `job`'u yanıtlar; `POST /console/jobs/<iş id>/stop` onu bitirir. Re
 `unsupported`, `busy`, `port` (açık değil ya da gönderemiyor), 429 `limit` ([BREAK ve
 SysRq](console.md#break-ve-sysrq)).
 
+**Bir soru, bir yanıt** (3.13.0, özellik `exchange`; operatör ya da admin token'ı): `POST
+/api/v1/mappings/<id>/exchange` cihaza bayt gönderir ve gelenlerle yanıt verir. Gönderilecek şey
+`text` (eşlemenin konsol kodlamasıyla, ardından `eol`: `lf`, `crlf` ya da `none` verilmedikçe
+`cr`), `hex` ya da `base64` olur (en çok 64 KB; bunlarda `eol` yalnızca verilirse eklenir). Yanıtı
+neyin bitireceğini `until` söyler, hangisi önce gelirse: `gap_ms` (cihaz son baytından sonra bu kadar
+sustu; 1 ile 10000; `until` verilmezse `{"gap_ms": 100}`), `delimiter` (bu baytlar, `\r \n \t
+\xHH` ile; yanıta dâhildir), `length` (bayt) ya da `regex`. `timeout_s` (5; en çok 60) ve
+`max_bytes` (en çok 65536) her durumda sınırdır.
+```bash
+P=http://HOST:8080/api/v1/mappings; H="Authorization: Bearer $TOKEN"
+# teraziyi oku: yanıt CR LF ile biter
+curl -H "$H" -d '{"text":"W","until":{"delimiter":"\r\n"}}' $P/<terazi>/exchange
+# {"reply":{"hex":"20 20 31 …","base64":"ICAxMi…","text":"  12.40 kg\r\n"},"bytes":12,"ended":"delimiter","ms":38,"more":0}
+# projektörü aç (RS-232 komutları üreticiye göre değişir: kılavuzuna bakın)
+curl -H "$H" -d '{"text":"PWR ON","until":{"regex":"OK|ERR"},"timeout_s":10}' $P/<projektör>/exchange
+# UPS'e durum satırını sor
+curl -H "$H" -d '{"text":"Q1","until":{"delimiter":"\r"},"timeout_s":2}' $P/<ups>/exchange
+```
+Yanıt `200`'dür: `reply` (`text`, `hex`, `base64`), `bytes`, `ended` (`delimiter`, `length`, `regex`,
+`gap`, `max` ya da `timeout`: başladı ama süresinde bitmedi), `ms` ve `more`: bitişin hemen
+ardından gelen, yanıtta olmayan bayt sayısı. `504` `no_reply`: cihaz hiçbir şey göndermedi. `409`
+`unsupported` (`reason` aşağıdaki gibi; Modbus gateway'de çalışmaz), `busy` (`job`: portu bir dizi
+ya da aktarım tutuyor) ya da `port` (açık değil ya da hiçbir şey almıyor); `429` `limit`. Bilinmesi
+gerekenler:
+
+- Çağrı beklerken portu tek başına tutar: o sırada diğer istemcilerin ve konsolların gönderdikleri,
+  bir dizide olduğu gibi, atılır. Sık soran bir betik konsol kullanan birini engeller.
+- Aynı eşlemedeki çağrılar sırayla çalışır; her biri en çok kendi `timeout_s` süresi kadar bekler
+  (sonra `409` `busy`).
+- Yanıt, baytlar porta verildiği anda başlar: yankı yapan bir cihaz soruyu, kendiliğinden yazan bir
+  cihaz da kendi metnini yanıta katar.
+- Yaklaşık 20'nin altındaki bir `gap_ms`, USB adaptörlerinde ve Windows'ta güvenilir değildir.
+- İş saklanmaz. Hattın geçmişinde token'ın adıyla bir oturum, denetim kaydında token ve eşleme
+  başına en çok 10 dakikada bir, sayısıyla birlikte bir `api_exchange` kaydı olur.
+
 **Konsol komutları, diziler ve dosya aktarımları** (API 1.10.0, özellik `console-sequences`;
 [kullanıcı tarafı](console.md)): operator ya da admin token'ı gerekir (viewer
 token'ı okurken de 403 alır). `GET /api/v1/console/library?mapping=<kimlik>` ortak öğeleri, o

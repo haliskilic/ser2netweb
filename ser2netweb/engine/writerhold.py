@@ -35,10 +35,13 @@ class WriterHold:
     """Who holds the port (`label`, for the log and the other writers' refusals; `job`:
     the id of the job, when one does) and what the others sent meanwhile, by source."""
 
-    __slots__ = ("label", "job", "since", "discarded", "counts", "total", "written", "noted")
+    __slots__ = ("label", "job", "since", "discarded", "counts", "total", "written", "noted",
+                 "quiet")
 
-    def __init__(self, label: str, job: str = "") -> None:
+    def __init__(self, label: str, job: str = "", quiet: bool = False) -> None:
         self.label = label
+        self.quiet = quiet      # (a hold of moments, many a minute: logged only when it
+        #                          discarded something)
         self.job = job
         self.since = time.time()
         self.discarded: dict[str, int] = {}              # source -> bytes

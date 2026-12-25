@@ -325,6 +325,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   parameters, run on the server on one mapping or many at once with their own values (a
   table or CSV), alone on the port while they run, with transcripts; XMODEM / YMODEM file
   sending; all of it in the REST API too ([more](console.md)).
+- **One REST call for a question and its answer** (3.13.0): bytes to the device and exactly what it
+  answered, ended by a delimiter, a length, a pattern or a pause ([REST API](rest-api.md)).
 - **BREAK length, repeat and SysRq** (3.13.0): a BREAK of a chosen length, one every second while
   a device starts, and Linux SysRq keys, from the console and over REST
   ([more](console.md#break-and-sysrq)).

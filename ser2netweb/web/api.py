@@ -1648,6 +1648,8 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                           "(setup_incomplete)."),
         "PreconditionFailed": _json("Error", "If-Match names another revision of the mapping "
                                              "(precondition_failed): GET it again."),
+        "NoReply": _json("Error", "The device sent nothing in time (no_reply)."),
+        "TooManyCalls": _json("Error", "Too many calls wait for a device now (limit)."),
         "LiveConflict": _json("Error", "The live settings can't be saved as default, or put "
                                        "back to default, alone (conflict): the result would "
                                        "clash with another mapping's or CAN bus's version "

@@ -1705,8 +1705,9 @@ class MappingRunner:
         if self._hold is not None:
             return self._hold
         self._hold = hold
-        self._log(f"{hold.label} holds the serial port: what other clients send for the "
-                  "device is discarded until it ends")
+        if not hold.quiet:
+            self._log(f"{hold.label} holds the serial port: what other clients send for the "
+                      "device is discarded until it ends")
         return None
 
     def release_writers(self, hold: WriterHold) -> None:
@@ -1716,9 +1717,10 @@ class MappingRunner:
         if self._hold is not hold:
             return
         self._hold = None
-        self._log(f"{hold.label} released the serial port"
-                  + (f" ({hold.total} bytes from other writers were discarded)"
-                     if hold.total else ""))
+        if hold.total or not hold.quiet:
+            self._log(f"{hold.label} released the serial port"
+                      + (f" ({hold.total} bytes from other writers were discarded)"
+                         if hold.total else ""))
         deferred, self._deferred = list(self._deferred.items()), {}
         if deferred:
             self._later(self._run_deferred(hold, deferred))

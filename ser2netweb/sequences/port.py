@@ -225,21 +225,22 @@ class Attached:
 async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
                  encoding: str = "utf-8", job: str = "", who: Any = None,
                  meta: Optional[dict[str, Any]] = None, start: Optional[dict[str, Any]] = None,
-                 keep_session: bool = False) -> AsyncIterator[Attached]:
+                 keep_session: bool = False, quiet: bool = False) -> AsyncIterator[Attached]:
     """The runner's port for a job (module docstring). Raises Busy when another job
     holds it, Gone when the runner stopped (nothing would feed or close its inbox). An
     exclusive job first waits for what the previous hold left to do (runner.deferred_done:
     its last bytes out, a leaving client's line settings put back). `who`: the job's
     session in the line's traffic history (`meta`: more of its attributes; `start`: the
     details of its job-start event, first in it), closed here unless `keep_session` (the
-    caller closes it, with the job's end: jobs.py)."""
+    caller closes it, with the job's end: jobs.py). `quiet`: a hold of moments (exchange.py):
+    in the log and as a hold-end event only when it discarded something."""
     if runner.status.state == "stopped":
         raise Gone("the mapping stopped or restarted")
     if exclusive:
         await runner.deferred_done()
         if runner.status.state == "stopped":
             raise Gone("the mapping stopped or restarted")
-    hold = WriterHold(label, job) if exclusive else None
+    hold = WriterHold(label, job, quiet) if exclusive else None
     if hold is not None:
         other = runner.hold_writers(hold)
         if other is not None:
@@ -253,7 +254,7 @@ async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
     runner.add_monitor(mon)
     if session is not None and start is not None:
         link.event("job-start", **start)
-    if hold is not None:
+    if hold is not None and not quiet:
         link.event("hold-start", job=job, label=label)
     try:
         yield Attached(link, inbox, hold, session)
@@ -262,8 +263,9 @@ async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
         if hold is not None:
             runner.release_writers(hold)
             report = hold.report()   # (who sent what meanwhile: discarded or refused)
-            link.event("hold-end", job=job, label=label, discarded=report["bytes"],
-                       sources=report["sources"])
+            if report["sources"] or not quiet:
+                link.event("hold-end", job=job, label=label, discarded=report["bytes"],
+                           sources=report["sources"])
         if session is not None and not keep_session:
             session.close("job ended")
 
