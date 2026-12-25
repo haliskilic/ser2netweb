@@ -84,6 +84,33 @@ def test_library_limits():
     print("library records: own not twice, long cut, 64 keys then one shared limit  OK")
 
 
+def test_old_messages_make_room():
+    """The keys whose time is over don't take part in the 64 any more."""
+    class Later:
+        now = 1000.0
+
+        def monotonic(self):
+            return self.now
+
+    lg, out = _logger("t.libs.old")
+    h = logsetup.LibraryLogHandler(lg)
+    real, clock = logsetup.time, Later()
+    logsetup.time = clock
+    try:
+        for i in range(logsetup.LIBRARY_KEYS_MAX + 6):
+            h.handle(_record("can", f"Invalid Frame: {i}"))
+            h.handle(_record("can", f"Invalid Frame: {i}"))
+        clock.now += logsetup.LIBRARY_REPEAT_S + 1
+        out.lines.clear()
+        for i in range(4):
+            h.handle(_record("uvicorn.error", f"new problem {i}", level=logging.ERROR))
+        assert out.lines == [f"ERROR: uvicorn.error: new problem {i}" for i in range(4)], out.lines
+        assert len(h._next) == 4 and set(h._held) <= set(h._next), (len(h._next), h._held)
+    finally:
+        logsetup.time = real
+    print("library records: messages whose minute is over make room for new ones  OK")
+
+
 def test_unwritable_library_record_is_lost_quietly():
     lg, out = _logger("t.libs.bad")
     h = logsetup.LibraryLogHandler(lg)
@@ -168,6 +195,7 @@ def test_close_with_a_full_queue_and_a_stuck_console():
 
 def main():
     test_library_limits()
+    test_old_messages_make_room()
     test_unwritable_library_record_is_lost_quietly()
     test_console_queue_counts_unpreparable_records()
     test_close_with_a_full_queue_and_a_stuck_console()

@@ -21,16 +21,22 @@ from __future__ import annotations
 
 import collections
 import datetime
+import functools
+import logging
 import os
 import re
 import select
 import socket
 import ssl
+import sys
 import threading
 import time
-from typing import Any, Callable, Optional
+import urllib.parse
+from typing import Any, Callable, Iterable, Optional
 
-from .config import SYSLOG_FACILITIES, SyslogSettings
+from . import logsetup
+from .config import ROLES, SYSLOG_FACILITIES, SyslogSettings
+from .engine import sockopts
 from .engine import tls as engine_tls
 from .explain import explain
 from .i18n import _
@@ -59,6 +65,10 @@ BACKOFF_INITIAL_S = 1.0
 BACKOFF_MAX_S = 30.0
 ERROR_LOG_S = 60.0
 STOP_DRAIN_S = 3.0
+# TCP keepalive of the connection to the collector (idle, interval, count): one that a
+# firewall forgot, or whose other end lost its power, is given up after about two minutes
+# instead of taking records for a quarter of an hour
+KEEPALIVE = (60, 10, 6)
 
 _ALERT_ERR = frozenset({
     "start_failed", "history_broken", "update_failed", "board_power_off", "can_alert",
@@ -76,13 +86,32 @@ _AUDIT_IDENTITY_ACTIONS = frozenset({
     "totp_failed", "first_run_setup", "password_change", "password_change_failed",
     "sessions_signout_others", "user_create", "user_role", "user_delete",
     "user_signout", "user_password_set", "user_totp_reset", "user_expired",
-    "config_backup_account_remove",
+    "config_backup_account_remove", "ldap_login_denied", "oidc_login_denied",
+    "access_token_revoke",
 })
 _LOGIN_USER_RE = re.compile(r"""\buser\s+(?:'[^']*'|"[^"]*")""")
 _CONTENT_LOG_RE = re.compile(r"(content rule .+?\bmatched\b[^:]*):\s*.*$")
 _SYSTEM_IDENTITY_RE = re.compile(
     r"^((?:login|logout|failed login|oidc|ldap|totp|password|user\s+\w+)[^:]*):\s*.*$",
     re.IGNORECASE,
+)
+NAME_LEFT_OUT = "(name left out)"
+_QUOTED = r"""(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
+# Where the log lines and audit details name an account, for the names the configuration does
+# not know (any more): a directory's user who was refused, another node's user, an account
+# just deleted. Those it knows are left out wherever they stand (_known_names).
+_NAME_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(rf"\b((?:login|sign-in)s? (?:denied |refused )?(?:for|under)|two-factor code for"
+                rf"|enrolment refused for|sign-out of|password hash of"
+                rf"|access token {_QUOTED} of|bound as|user|account)\s+{_QUOTED}", re.I),
+     rf"\1 {NAME_LEFT_OUT}"),
+    (re.compile(rf"^((?:\w+: )?){_QUOTED}(?= signed out\b)"), rf"\1{NAME_LEFT_OUT}"),
+    (re.compile(r"(cluster-peer:[^/\s]*/)[^,;()]*[^,;()\s]"), rf"\1{NAME_LEFT_OUT}"),
+    (re.compile(r"[^\s()]+(?= \(token:)"), NAME_LEFT_OUT),
+    (re.compile(r"\(((?:approved |asked |given back )?by) (?!\(|an? |the |auto\b|cluster-peer)[^()]*[^()\s]"),
+     rf"(\1 {NAME_LEFT_OUT}"),
+    (re.compile(r"\blent to .+? from "), f"lent to {NAME_LEFT_OUT} from "),
+    (re.compile(r"(/settings/users/)[^/\s]+"), rf"\1{NAME_LEFT_OUT}"),
 )
 # Matches bracketed IPv6, IPv4-mapped IPv6, IPv4 (optional :port), and unbracketed IPv6
 # (including 8-group IPv6:port). Non-IP matches (such as HH:MM:SS) pass through unchanged
@@ -183,13 +212,47 @@ def _mask_ips_in_text(text: str) -> str:
     return _IP_TOKEN_RE.sub(lambda m: mask_address(m.group(0)), text)
 
 
-def _mask_alert_detail(event: str, detail: str, extra: Optional[dict[str, Any]]) -> str:
+@functools.lru_cache(maxsize=16)
+def _known_names(names: frozenset[str]) -> tuple[Optional[re.Pattern[str]],
+                                                 Optional[re.Pattern[str]]]:
+    """What finds the account names `names` as whole words, in any letter case (also as
+    repr() or a URL writes them): (anywhere, only where an account is named). The second is
+    for names that are ordinary words of these lines: a role ("admin UI", "role: viewer"), a
+    number, one or two letters."""
+    anywhere, placed = set(), set()
+    for name in names:
+        plain = name.lower() not in ROLES and len(name) > 2 and not name.isdigit()
+        (anywhere if plain else placed).update(
+            re.escape(form) for form in (name, repr(name)[1:-1], urllib.parse.quote(name)))
+
+    def any_of(forms: set[str]) -> str:
+        return "(?:" + "|".join(sorted(forms, key=lambda f: (-len(f), f))) + ")"
+    start, end = r"(?<![\w.@-])", r"(?![\w@-]|\.\w)"
+    return (re.compile(start + any_of(anywhere) + end, re.I) if anywhere else None,
+            re.compile(rf"(\b(?:by|for|of|under|fleet:|rollout [\w-]+:) ['\"]?|^)"
+                       rf"{any_of(placed)}{end}(?! UI\b)(?=['\"]?(?:$|[\s;:,)]))", re.I)
+            if placed else None)
+
+
+def _mask_names(text: str, names: Iterable[str] = ()) -> str:
+    """`text` without account names: those in `names`, and any other where the product's
+    lines name one (_NAME_PATTERNS)."""
+    text = _LOGIN_USER_RE.sub(f"user {NAME_LEFT_OUT}", text)
+    for pattern, left in _NAME_PATTERNS:
+        text = pattern.sub(left, text)
+    anywhere, placed = _known_names(frozenset(names))
+    if anywhere is not None:
+        text = anywhere.sub(NAME_LEFT_OUT, text)
+    if placed is not None:
+        text = placed.sub(rf"\1{NAME_LEFT_OUT}", text)
+    return text
+
+
+def _mask_alert_detail(event: str, detail: str, extra: Optional[dict[str, Any]],
+                       names: Iterable[str] = ()) -> str:
     """Strip personal data from an alert detail when syslog.mask_personal_data is set."""
     if event in CLIENT_EVENTS:
         return mask_address(detail)
-    if event == "login_failed":
-        masked = _LOGIN_USER_RE.sub("user (name left out)", detail)
-        return _mask_ips_in_text(masked)
     if event == "content_match":
         if extra:
             rule = str(extra.get("rule") or "")
@@ -197,15 +260,15 @@ def _mask_alert_detail(event: str, detail: str, extra: Optional[dict[str, Any]])
             parts = [p for p in (f"rule {rule!r}" if rule else "", direction) if p]
             return "content rule matched" + (f" ({', '.join(parts)})" if parts else "")
         return "content rule matched"
-    return _mask_ips_in_text(_LOGIN_USER_RE.sub("user (name left out)", detail))
+    return _mask_ips_in_text(_mask_names(detail, names))
 
 
-def _mask_system_text(message: str) -> str:
-    """Strip traffic excerpts, account identifiers, and full IPs from system log lines."""
+def _mask_system_text(message: str, names: Iterable[str] = ()) -> str:
+    """Strip traffic excerpts, account names (`names`: those the configuration knows), and
+    full IPs from system log lines."""
     text = _CONTENT_LOG_RE.sub(r"\1: (excerpt omitted)", message)
     text = _SYSTEM_IDENTITY_RE.sub(r"\1: (personal data omitted)", text)
-    text = _LOGIN_USER_RE.sub("user (name left out)", text)
-    return _mask_ips_in_text(text)
+    return _mask_ips_in_text(_mask_names(text, names))
 
 
 def _audit_severity(action: str) -> int:
@@ -222,8 +285,16 @@ def _alert_severity(event: str) -> int:
     return SEVERITY_INFO
 
 
+# "[<mapping or CAN bus>] ERROR: ...": the name in front of a mapping's or a bus's line (it
+# may hold a "]" itself)
+_NAMED_LEVEL_RE = re.compile(r"\[(?:[^\]]*\] (?=(?:ERROR|WARNING)[: ])|.*?\] (?=(?:ERROR|WARNING):))")
+
+
 def _system_severity(msg: str) -> int:
     upper = msg.lstrip()
+    if upper.startswith("[") and not _CONTENT_LOG_RE.search(upper):   # (its excerpt is traffic)
+        named = _NAMED_LEVEL_RE.match(upper)
+        upper = upper[named.end():] if named else upper
     if upper.startswith(("ERROR:", "ERROR ")):
         return SEVERITY_ERR
     if upper.startswith(("WARNING:", "WARNING ")):
@@ -276,6 +347,10 @@ def _open_stream(
     host = settings.host.strip()
     sock = socket.create_connection((host, int(settings.port)), timeout=connect_timeout)
     try:
+        try:
+            sockopts.enable_keepalive(sock, *KEEPALIVE)
+        except (OSError, ValueError, TypeError, OverflowError):
+            pass   # (a system that refuses it: without)
         if settings.transport == "tls":
             ctx = build_tls_context(settings)
             sock = ctx.wrap_socket(sock, server_hostname=host)
@@ -286,10 +361,26 @@ def _open_stream(
         raise
 
 
+def _ready(sock: socket.socket) -> tuple[bool, bool]:
+    """(readable, exceptional condition) of a socket now, without waiting: with poll() where
+    there is one, since select() refuses descriptors from 1024 on."""
+    if sys.platform == "win32" or not hasattr(select, "poll"):
+        readable, _w, errored = select.select([sock], [], [sock], 0.0)
+        return bool(readable), bool(errored)
+    poller = select.poll()
+    poller.register(sock, select.POLLIN | select.POLLPRI)
+    events = 0
+    for _fd, events in poller.poll(0):
+        if events & select.POLLNVAL:
+            raise OSError("the socket is closed")
+    return (bool(events & (select.POLLIN | select.POLLHUP | select.POLLERR)),
+            bool(events & select.POLLPRI))
+
+
 def _stream_socket_alive(sock: socket.socket) -> bool:
     """Detect half-closed idle TCP/TLS sockets before sending to avoid silent first-frame loss."""
     try:
-        readable, _, errored = select.select([sock], [], [sock], 0.0)
+        readable, errored = _ready(sock)
     except (OSError, ValueError):
         return False
     if errored:
@@ -307,7 +398,7 @@ def _stream_socket_alive(sock: socket.socket) -> bool:
                 except ssl.SSLWantReadError:
                     # Consumed a post-handshake control record (e.g. TLS 1.3 NewSessionTicket);
                     # re-check readiness in case close_notify / FIN sits right behind it.
-                    r, _, err = select.select([sock], [], [sock], 0.0)
+                    r, err = _ready(sock)
                     if err:
                         return False
                     if not r:
@@ -382,12 +473,19 @@ class SyslogForwarder:
         instance_id_fn: Callable[[], str] = lambda: "",
         on_error: Optional[Callable[[str], None]] = None,
         max_queue: int = MAX_QUEUE,
+        names_fn: Callable[[], Iterable[str]] = tuple,
     ) -> None:
         self._settings_fn = settings_fn
         self._hostname_fn = hostname_fn
         self._instance_id_fn = instance_id_fn
         self._on_error = on_error
         self._max_queue = max(1, int(max_queue))
+        # the account names mask_personal_data leaves out (the notifier sets it at its start:
+        # notify.account_names), and every one it gave in this run: a line about an account
+        # just deleted still names it
+        self.names_fn = names_fn
+        self._names: frozenset[str] = frozenset()
+        self._forward: Optional[logsetup.ForwardHandler] = None
 
         self._cond = threading.Condition()
         self._queue: collections.deque[bytes] = collections.deque()
@@ -418,6 +516,27 @@ class SyslogForwarder:
             self._run_id += 1
             if self._cfg().enabled:
                 self._ensure_thread_locked()
+        # the lines of all.log that do not come through AppState.log()
+        self._stop_forwarding()
+        logger = logging.getLogger("ser2net")
+        self._forward = logsetup.ForwardHandler(
+            logger, lambda line, level: self.emit_system(line, level=level))
+        logger.addHandler(self._forward)
+
+    def _stop_forwarding(self) -> None:
+        handler, self._forward = self._forward, None
+        if handler is not None:
+            logging.getLogger("ser2net").removeHandler(handler)
+
+    def _known(self) -> frozenset[str]:
+        """The account names to leave out."""
+        try:
+            names = frozenset(self.names_fn())
+        except Exception:   # (a configuration being replaced: those known before)
+            return self._names
+        if not names <= self._names:
+            self._names |= names
+        return self._names
 
     def _ensure_thread_locked(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -446,6 +565,7 @@ class SyslogForwarder:
 
     def stop(self, timeout: float = STOP_DRAIN_S) -> None:
         """Drain queued messages up to ``timeout`` seconds and stop the worker thread."""
+        self._stop_forwarding()
         with self._cond:
             self._stopping = True
             self._started = False
@@ -506,12 +626,10 @@ class SyslogForwarder:
         ip = mask_address(actor_ip) if cfg.mask_personal_data else actor_ip
         who = "" if cfg.mask_personal_data else user
         if cfg.mask_personal_data and detail:
-            if action in _AUDIT_IDENTITY_ACTIONS:
+            if action.removeprefix("api_") in _AUDIT_IDENTITY_ACTIONS:
                 msg_detail = "(personal data omitted)"
             else:
-                msg_detail = _mask_ips_in_text(
-                    _LOGIN_USER_RE.sub("user (name left out)", detail)
-                )
+                msg_detail = _mask_ips_in_text(_mask_names(detail, self._known()))
         else:
             msg_detail = detail
         sd: dict[str, Any] = {
@@ -547,7 +665,8 @@ class SyslogForwarder:
         cfg = self._cfg()
         if not cfg.enabled or "alerts" not in cfg.streams or not cfg.host.strip():
             return False
-        msg_detail = _mask_alert_detail(event, detail, extra) if cfg.mask_personal_data else detail
+        msg_detail = (_mask_alert_detail(event, detail, extra, self._known())
+                      if cfg.mask_personal_data else detail)
         sd: dict[str, Any] = {
             "stream": "alerts",
             "event": event,
@@ -573,15 +692,18 @@ class SyslogForwarder:
         )
         return self._enqueue(payload)
 
-    def emit_system(self, message: str) -> bool:
-        """Queue one service log line if Syslog is enabled and the 'system' stream is active."""
+    def emit_system(self, message: str, level: int = logging.INFO) -> bool:
+        """Queue one service log line if Syslog is enabled and the 'system' stream is active.
+        Its severity is what the line says (ERROR: / WARNING:), at least that of `level`."""
         cfg = self._cfg()
         if not cfg.enabled or "system" not in cfg.streams or not cfg.host.strip():
             return False
-        text = _mask_system_text(message) if cfg.mask_personal_data else message
+        text = _mask_system_text(message, self._known()) if cfg.mask_personal_data else message
+        least = (SEVERITY_ERR if level >= logging.ERROR else
+                 SEVERITY_WARNING if level >= logging.WARNING else SEVERITY_INFO)
         payload = format_rfc5424(
             facility=cfg.facility,
-            severity=_system_severity(message),
+            severity=min(_system_severity(message), least),
             hostname=self._hostname_fn(),
             app_name=cfg.app_name or "ser2netweb",
             msgid="system",
@@ -737,9 +859,14 @@ class SyslogForwarder:
                 if stopping:
                     return
                 if not stale:
+                    # (each new message wakes the wait: it goes on until its time is over,
+                    # but for a new configuration, a stop or another run)
+                    until = time.monotonic() + backoff
                     with self._cond:
-                        if self._gen == gen and not self._stopping and self._run_id == run_id:
-                            self._cond.wait(timeout=backoff)
+                        while (self._gen == gen and not self._stopping
+                               and self._run_id == run_id and self._cfg().enabled
+                               and (left := until - time.monotonic()) > 0):
+                            self._cond.wait(timeout=left)
                     backoff = min(backoff * 2.0, BACKOFF_MAX_S)
         finally:
             close_sock()

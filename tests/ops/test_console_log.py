@@ -12,6 +12,7 @@ Checks (no sockets, no server):
 
 Run: python3 tests/test_console_log.py
 """
+import contextlib
 import io
 import logging
 import os
@@ -130,6 +131,32 @@ def test_console_blocked():
     print("close: queued lines written; a stuck console doesn't hang it  OK")
 
 
+def test_console_encoding():
+    """A character the console's encoding does not have is written as its escape."""
+    saved = sys.stdout
+    for encoding in ("cp1252", "ascii", "utf-8"):
+        d = tempfile.mkdtemp(prefix="s2n_console_")
+        raw, err = io.BytesIO(), io.StringIO()
+        try:
+            sys.stdout = io.TextIOWrapper(raw, encoding=encoding, write_through=True)
+            with contextlib.redirect_stderr(err):
+                lg = AppState._setup_logging(os.path.join(d, "all.log"))
+                lg.info("Settings → Web UI")
+                logsetup.close_console(lg)
+            text = raw.getvalue().decode(encoding)
+            want = "Settings → Web UI" if encoding == "utf-8" else "Settings \\u2192 Web UI"
+            assert want in text and err.getvalue() == "", (encoding, text, err.getvalue()[:200])
+        finally:
+            sys.stdout = saved
+            lg = logging.getLogger("ser2net")
+            logsetup.close_console(lg)
+            for hd in list(lg.handlers):
+                hd.close()
+            lg.handlers.clear()
+            shutil.rmtree(d, ignore_errors=True)
+    print("a console without the character: its escape, not a missing line  OK")
+
+
 def test_app_state_logger():
     d = tempfile.mkdtemp(prefix="s2n_console_")
     saved = sys.stdout
@@ -172,6 +199,7 @@ def test_app_state_logger():
 def main():
     test_console_takes_it()
     test_console_blocked()
+    test_console_encoding()
     test_app_state_logger()
     print("\nPASS: console log off the event loop")
 
