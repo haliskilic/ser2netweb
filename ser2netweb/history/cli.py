@@ -7,7 +7,8 @@ it runs before any dependency is loaded, also beside a running ser2netweb).
 
 `verify` checks the hash chain of a line's history folder (data/history/<key>), of every line in
 data/history, or of a raw archive (.zip) downloaded from a History tab: exit status 0 when
-it is intact, 1 when it is broken (which segment, and why), 2 when it can't be read. With
+it is intact, 1 when it is broken (which segment, and why), 2 when it can't be read or holds
+no traffic history (another folder, another .zip). With
 --anchor (a chain head as anchors.log or the file next to an upload has it) the line must
 still hold what that head covered: the newest segments removed or cut are found too, and
 so is a line whose files are all gone. data/history is checked against the newest head of
@@ -17,8 +18,8 @@ folder removed whole is found as well.
 `export` writes a line's history (its folder, or a raw archive) in one of the download
 formats (export.FORMATS: text, csv, jsonl, pcapng, candump, asc, trc, blf, raw,
 sessions-csv, sessions-json) to a file or the standard output: exit status 0, 2 when it
-can't be read (also in the middle: a block that is damaged; the file is then deleted) or
-the format or a filter is no such thing.
+can't be read (also in the middle: a block that is damaged; the file it began is then
+deleted, one that was there before stays) or the format or a filter is no such thing.
 """
 from __future__ import annotations
 
@@ -26,14 +27,16 @@ import argparse
 import contextlib
 import json
 import os
+import stat
 import sys
 import zipfile
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from . import export
+from .export import line_kind
 from .reader import (HistoryReader, anchors_log, parse_anchor, parse_anchors_digest,
                      verify_path)
-from .segment import MANIFEST, list_segments
+from .segment import MANIFEST, list_segments, while_busy
 
 ANCHORS = "anchors.log"
 
@@ -47,7 +50,37 @@ def _lines(folder: str) -> list[str]:
     except OSError:
         return []
     return [os.path.join(folder, n) for n in names
-            if n[:2] in ("m-", "c-") and os.path.isdir(os.path.join(folder, n))]
+            if n[:2] in ("m-", "c-") and _is_dir(os.path.join(folder, n))]
+
+
+def _is_dir(path: str) -> bool:
+    """os.path.isdir(), also for one that may not be looked at (reading it says why)."""
+    try:
+        return stat.S_ISDIR(os.stat(path).st_mode)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _check_folder(folder: str) -> None:
+    """Raise OSError for a folder that is there but can't be read (it would look empty)."""
+    try:
+        if MANIFEST in os.listdir(folder):
+            while_busy(open, os.path.join(folder, MANIFEST), "rb").close()
+    except FileNotFoundError:
+        pass   # (gone: what a chain head says of it decides)
+
+
+def _holds_nothing(path: str) -> bool:
+    """Is there neither a manifest nor a segment in a folder or .zip (no line's history)?"""
+    if os.path.isdir(path):
+        return not _is_line(path)
+    with HistoryReader(path) as reader:
+        return reader.manifest() is None and not reader._src.segments()
+
+
+NO_HISTORY = "it holds no traffic history"
 
 
 def _size(n: int) -> str:
@@ -130,7 +163,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     "a raw archive (.zip). It finds segments changed, removed or put in "
                     "from elsewhere, also in the middle; it is no protection against "
                     "whoever can rewrite the whole folder (root). Exit status: 0 intact, "
-                    "1 broken, 2 unreadable.")
+                    "1 broken, 2 unreadable or no traffic history.")
     v.add_argument("path", help="a line's history folder, data/history, or a .zip")
     v.add_argument("--anchor", metavar="TEXT",
                    help="a chain head to check against, as data/history/anchors.log or the "
@@ -186,6 +219,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             os.path.dirname(os.path.abspath(path)))):   # (a line folder gone is checked)
         print(f"ser2netweb history: {path}: no such file or folder", file=sys.stderr)
         return 2
+    try:
+        if os.path.isdir(path):
+            _check_folder(path)
+    except OSError as e:
+        print(f"ser2netweb history: {path}: can't be read: {e}", file=sys.stderr)
+        return 2
     jobs: list[tuple[str, Optional[dict[str, Any]]]] = []
     notes: list[str] = []
     anchors_broken = False
@@ -199,10 +238,20 @@ def main(argv: Optional[list[str]] = None) -> int:
             heads, notes, anchors_broken = _anchors(path)
             keys = {os.path.basename(p) for p in _lines(path)} | set(heads)
             jobs = [(os.path.join(path, k), heads.get(k)) for k in sorted(keys)]
+            if not jobs and not line_kind(os.path.basename(os.path.abspath(path))) and \
+                    not os.path.exists(os.path.join(path, ANCHORS)):
+                print(f"ser2netweb history: {path}: {NO_HISTORY} (a line's folder "
+                      "data/history/<key>, data/history itself or a raw archive .zip)",
+                      file=sys.stderr)
+                return 2
     jobs = jobs or [(path, anchor)]
     results = []
     for one, head in jobs:
         try:
+            if os.path.isdir(one):
+                _check_folder(one)
+            elif head is None and _holds_nothing(one):
+                raise ValueError(NO_HISTORY)
             results.append((one, verify_path(one, head)))
         except Exception as e:  # (an archive that is none, damaged, encrypted, too large)
             print(f"ser2netweb history: {one}: can't be read: {type(e).__name__}: {e}",
@@ -218,6 +267,57 @@ def main(argv: Optional[list[str]] = None) -> int:
     for note in notes:
         print(note, file=sys.stderr if args.json else sys.stdout)
     return 0 if all(r["ok"] for _p, r in results) and not anchors_broken else 1
+
+
+def _check_output(path: str, output: str) -> None:
+    """Raise ValueError for an output that is the history read, or lies in its folder."""
+    if os.path.exists(output) and os.path.samefile(path, output):
+        raise ValueError("the output is the history itself")
+    if os.path.isdir(path):
+        folder = os.path.normcase(os.path.realpath(path))
+        target = os.path.normcase(os.path.realpath(output))
+        if target.startswith(os.path.join(folder, "")):
+            raise ValueError("the output is in the history's own folder")
+
+
+def _write(output: str, pieces: Iterable[bytes]) -> None:
+    """The pieces into the file `output`. It is made beside it and takes its place once it
+    is whole: when the export fails there is no file that looks whole and is not, and one
+    that was there before stays. What is no regular file (/dev/stdout, a pipe) is written
+    to as it is, and never removed."""
+    target = os.path.realpath(output)   # (a link stays one)
+    try:
+        old: Optional[os.stat_result] = os.stat(output)
+    except FileNotFoundError:
+        old = None
+    if old is not None and (not stat.S_ISREG(old.st_mode)
+                            or output.startswith(("/dev/std", "/dev/fd/", "/proc/"))):
+        with open(output, "wb") as fh:
+            for piece in pieces:
+                fh.write(piece)
+        return
+    part = f"{target}.{os.getpid()}.part"
+    try:
+        fh = open(part, "xb")
+    except OSError:   # (no other file can be made there, or its name would be too long)
+        part = ""
+        fh = open(target, "wb")
+    try:
+        with fh:
+            for piece in pieces:
+                fh.write(piece)
+        if part:
+            if old is not None:
+                with contextlib.suppress(OSError):
+                    os.chmod(part, stat.S_IMODE(old.st_mode))
+            os.replace(part, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            if part or old is None:
+                os.remove(part or target)
+            else:
+                os.truncate(target, 0)
+        raise
 
 
 def _export(args: argparse.Namespace) -> int:
@@ -237,25 +337,25 @@ def _export(args: argparse.Namespace) -> int:
                    "types": [t for t in args.type.split(",") if t.strip()] if args.type
                    else None, "text": args.text, "hex": args.hex, "can_id": can_id,
                    "can_mask": can_mask}
+        if os.path.isdir(path):
+            _check_folder(path)
+        if _holds_nothing(path):
+            raise ValueError(f"{NO_HISTORY} (a line's folder data/history/<key>, or a raw "
+                             "archive .zip)")
+        if args.output:
+            _check_output(path, args.output)
         with HistoryReader(path) as reader:
             pieces = export.iter_export(reader, args.format, start, end, filters, args.gzip,
                                         modbus=args.modbus, content=args.content,
                                         encoding=args.encoding, utc=args.utc)
             if args.output:
-                try:
-                    with open(args.output, "wb") as fh:
-                        for piece in pieces:
-                            fh.write(piece)
-                except BaseException:   # (no file that looks whole and is not)
-                    with contextlib.suppress(OSError):
-                        os.remove(args.output)
-                    raise
+                _write(args.output, pieces)
             else:
                 out = sys.stdout.buffer
                 for piece in pieces:
                     out.write(piece)
                 out.flush()
-    except (OSError, zipfile.BadZipFile, ValueError, export.FormatUnavailable,
+    except (OSError, EOFError, zipfile.BadZipFile, ValueError, export.FormatUnavailable,
             export.ExportError) as e:
         print(f"ser2netweb history: {path}: {e}", file=sys.stderr)
         return 2

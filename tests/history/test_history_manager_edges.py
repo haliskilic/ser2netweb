@@ -28,7 +28,8 @@ Checked:
     while its lent place is taken waits for a place again (or gives up, cancelled);
   * the command line: verify against a chain head whose segment was dropped since, a tail
     being written (a note), export to the standard output with a CAN id and mask, line
-    folders of a folder that is one or is gone, python -m ser2netweb.history.cli.
+    folders of a folder that is one or is gone, python -m ser2netweb.history.cli; paths that
+    can't be read or hold no history (exit status 2); export -o: a file that was there stays.
 
 Run: python3 tests/history/test_history_manager_edges.py
 """
@@ -64,7 +65,7 @@ from ser2netweb.history import manager as manager_module
 from ser2netweb.history import records as R
 from ser2netweb.history.manager import HistoryManager, Line, bus_key, mapping_key
 from ser2netweb.history.reader import HistoryReader, anchor_text, verify_path
-from ser2netweb.history.segment import list_segments, read_manifest
+from ser2netweb.history.segment import ZERO_CHAIN, list_segments, read_manifest, write_manifest
 from ser2netweb.history.store import HistoryStore
 from ser2netweb.state import AppState
 
@@ -812,6 +813,99 @@ def test_cli_edges():
           "CAN id to the standard output, python -m ser2netweb.history.cli  OK")
 
 
+def test_cli_paths_without_a_history():
+    """`history verify` / `export` of what can't be read or holds no history: exit status 2,
+    never "empty"."""
+    d = tempfile.mkdtemp(prefix="s2n_hist_clip_")
+    try:
+        hist = os.path.join(d, "history")
+        key = data.build_mapping(hist)
+        other = os.path.join(d, "other.zip")
+        with zipfile.ZipFile(other, "w") as zf:
+            zf.writestr("readme.txt", "x")
+        for path in (d, other):
+            for args in (("verify", path), ("export", path, "-f", "csv")):
+                rc, text = _cli(*args)
+                assert rc == 2 and "holds no traffic history" in text, (args, rc, text)
+        assert _cli("export", hist, "-f", "csv")[0] == 2   # (all lines: which one?)
+        assert _cli("verify", hist)[0] == 0
+        # a line whose oldest segments were all dropped is still "empty"
+        empty = os.path.join(d, "e", key)
+        os.makedirs(empty)
+        write_manifest(empty, {"key": key, "label": "x", "kind": "mapping",
+                               "anchor": ZERO_CHAIN.hex(), "anchor_seq": 1})
+        rc, text = _cli("verify", empty)
+        assert rc == 0 and "empty" in text, (rc, text)
+        if os.name != "posix" or os.geteuid() == 0:
+            print("SKIP: folders that can't be read (POSIX permissions, not root)")
+            return
+        line = os.path.join(hist, key)
+        for shut, args in ((line, ("verify", line)), (line, ("verify", hist)),
+                           (hist, ("verify", hist)), (line, ("export", line, "-f", "text")),
+                           (hist, ("verify", line))):
+            os.chmod(shut, 0)
+            try:
+                rc, text = _cli(*args)
+            finally:
+                os.chmod(shut, 0o700)
+            assert rc == 2 and "empty" not in text, (args[0], rc, text)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("CLI: a folder that can't be read, another folder or .zip: exit status 2  OK")
+
+
+def test_cli_output_file():
+    """`history export -o`: the history itself is refused, a file that was there stays when
+    the export fails, what is no regular file is never removed."""
+    d = tempfile.mkdtemp(prefix="s2n_hist_clio_")
+    try:
+        key = data.build_many(d, n=1200)
+        folder = os.path.join(d, key)
+        zpath, kept = os.path.join(d, "plc.zip"), os.path.join(d, "kept.log")
+        assert _cli("export", folder, "-f", "raw", "-o", zpath)[0] == 0
+        with open(zpath, "rb") as fh:
+            blob = fh.read()
+        with open(kept, "wb") as fh:
+            fh.write(b"earlier")
+
+        def content(path: str) -> bytes:
+            with open(path, "rb") as fh:
+                return fh.read()
+
+        rc, text = _cli("export", zpath, "-f", "text", "-o", zpath)
+        assert rc == 2 and "the output is the history itself" in text, (rc, text)
+        assert content(zpath) == blob
+        seg = list_segments(folder)[0][1]
+        for target in (seg, os.path.join(folder, "new.log")):
+            rc, text = _cli("export", folder, "-f", "text", "-o", target)
+            assert rc == 2 and "own folder" in text and not target.endswith("new.log") or \
+                not os.path.exists(target), (rc, text)
+        assert _cli("verify", folder)[0] == 0
+        rc, text = _cli("export", zpath, "-f", "raw", "-o", kept)
+        assert rc == 2 and content(kept) == b"earlier", (rc, text)
+        whole = _cli("export", zpath, "-f", "jsonl", "-o", kept)
+        assert whole[0] == 0 and len(content(kept).splitlines()) > 1200, whole
+        # a damaged block on the way
+        with open(kept, "wb") as fh:
+            fh.write(b"earlier")
+        with open(seg, "r+b") as fh:
+            fh.seek(os.path.getsize(seg) // 2)
+            byte = fh.read(1)
+            fh.seek(-1, os.SEEK_CUR)
+            fh.write(bytes([byte[0] ^ 0xFF]))
+        assert _cli("export", folder, "-f", "text", "-o", kept)[0] == 2
+        assert content(kept) == b"earlier"
+        assert sorted(os.listdir(d)) == sorted(["kept.log", key, "plc.zip"]), os.listdir(d)
+        if os.name == "posix":
+            link = os.path.join(d, "null")
+            os.symlink("/dev/null", link)
+            assert _cli("export", folder, "-f", "text", "-o", link)[0] == 2
+            assert os.path.islink(link), "a link to /dev/null was removed"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("CLI: export -o never deletes or cuts a file it did not make  OK")
+
+
 def main() -> None:
     t0 = time.monotonic()
     test_line_forwards_can_and_batches()
@@ -823,6 +917,8 @@ def main() -> None:
     test_dormant_folders_and_removal()
     test_budget_edges()
     test_cli_edges()
+    test_cli_paths_without_a_history()
+    test_cli_output_file()
     print(f"all history manager / budget / CLI edge tests passed in "
           f"{time.monotonic() - t0:.1f} s")
 
