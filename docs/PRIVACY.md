@@ -33,7 +33,7 @@ it is encrypted: use full-disk encryption where the host needs it.
 | `logs/can/<bus id>.log` | a CAN bus's events: starts and stops, its services' clients connecting and leaving (IP address and port), lending (the account and address it was lent to), errors | trimmed as a mapping's log; those of a bus that is gone are deleted at the next start | viewers and up (the bus page's Log tab, since 3.8.0) |
 | `traces/<id>-<name>` | with a mapping's trace on (off by default), or during a timed recording an operator starts in its History → Trace files tab (`traces/<id>-capture.log`): the traffic itself, whatever the device and its clients send — also what is typed at a device's prompt | 10 MB × 3 old files by default (`trace_max_mb`, `trace_keep`); with a period under Settings → *Retention* (off by default), deleted that many days after their last write; deleted with the mapping, or by an operator in its History → Trace files tab; those of a mapping an import or a restore removed until the next start | operators and up (list, download and delete, audited) |
 | `history/<line>/` | the traffic history of every mapping and CAN bus (on by default, since 3.6.0): each session's client address and port, account or token name, role, TLS client certificate's subject, when it began and ended; the line's events with who caused them; and the traffic itself, as it was — what the device sent and what its clients sent to it, also passwords typed at a device's prompt (nothing is redacted), CAN frames | up to its size per line (100 MB by default; Settings → *Traffic history*): the oldest records go first; a deleted mapping's or bus's until an admin deletes it | viewers and up: sessions (with addresses and user names) and line events; operators and up: the traffic (view, search and download, every download audited); admins delete |
-| `jobs/` | the console's finished jobs (commands, sequences, file transfers, a board's bootloader jobs; since 3.6.0): who started each (account or token name, role, IP address), when, on which mapping, with which parameter values, its result, and a transcript of what was sent to the device and what it answered, also passwords (nothing is masked) | the last 500 jobs or 200 MB, the oldest go first, however old they are: *Retention* does not apply, and deleting the account or the mapping leaves them | operators and up: the console's *Jobs* (every job, with its transcript) and the REST API |
+| `jobs/` | the console's finished jobs (commands, sequences, file transfers, a board's bootloader jobs; since 3.6.0): who started each (account or token name, role, IP address), when, on which mapping, with which parameter values, its result, and a transcript of what was sent to the device and what it answered, also passwords a command or a sequence sent (not masked; a bootloader job shows the board's stop string and Linux password as `******`) | the last 500 jobs or 200 MB, the oldest go first, however old they are: *Retention* does not apply, and deleting the account or the mapping leaves them | operators and up: the console's *Jobs* (every job, with its transcript) and the REST API |
 | `bootenv/<mapping id>/` | the bootloader environments read from a mapping's board: who had each read (account or token name) and when, the board's serial number and MAC address, its variables as they were | the last 100 per mapping, *Retention* does not apply; a mapping's go at the first start after it was deleted | operators and up: the console's bootloader pane → *Snapshots*; admins delete them there |
 | in memory only | sign-in attempt counters (IP address, name), ended sessions, last sign-in per account (read from `audit.log`), when each REST API token was last used, the last two-factor code accepted and the wrong codes per account | until their time window ends or ser2netweb stops | — |
 
@@ -86,9 +86,10 @@ itself.
   `config.json` (then `ser2netweb --reload`); off, nothing at all is sent.
   `ser2netweb --check-update` checks once when you run it, also while it is off. The
   optional *New ser2netweb release* notification goes out like any other (below).
-- **Installing an update** (only when an admin clicks *Install*, calls
-  `POST /api/v1/updates/install` or runs `ser2netweb --update`; with *Mode*: *Download* the
-  download alone already when a release is found): this installation's file of the release
+- **Installing an update** (when an admin clicks *Install*, calls
+  `POST /api/v1/updates/install` or runs `ser2netweb --update`; with *Mode*: *Download* or
+  *Automatic* the download alone already when a release is found, and *Automatic* installs a
+  patch release, or one an admin approved, by itself in the maintenance window): this installation's file of the release
   is fetched from `github.com`, and GitHub's API is asked for the attestation of that file.
   Both requests name the file, so GitHub then also sees which kind of installation asks (the
   Windows exe, the Linux binary for its CPU, the Python wheel); still no version, no id and
@@ -101,7 +102,7 @@ itself.
   a release that could not be verified, is in the audit log; the approval is also in
   `updates/staged/` in the data folder until the update has ended.
 - **Updates through the LAN cluster** (only with the LAN cluster on): a node whose *Mode*
-  is *Download* relays the release it verified to the other nodes. It downloads, as for
+  is *Download* or *Automatic* relays the release it verified to the other nodes. It downloads, as for
   itself, the files the other nodes' installations take and asks GitHub for their
   attestations, so GitHub then also sees which kinds of installation are behind this
   address; it keeps them in `updates/relay/` in the data folder (only the newest release).

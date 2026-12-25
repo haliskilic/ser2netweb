@@ -7,7 +7,7 @@
 # receive buffer for ser2netweb's CAN socket. Optional, and off until you enable it; without
 # it ser2netweb only reads an interface's settings (set them with systemd-networkd:
 # packaging/can/80-can.network, or with ip link). To use it:
-#   sudo cp /opt/ser2netweb/systemd/ser2netweb-helper.service /etc/systemd/system/
+#   sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb-helper.service /etc/systemd/system/
 #   sudo install -d -m 0755 /etc/ser2netweb
 #   sudo install -m 0644 /opt/ser2netweb/packaging/can/helper.json /etc/ser2netweb/
 #   sudoedit /etc/ser2netweb/helper.json   # the interfaces (or USB serial numbers) it may set up

@@ -613,7 +613,8 @@ onları `pyproject.toml`'dan çıkarır ve lisans metinlerini kendisi kurar.
 ### FreeBSD ports
 
 - **Dosyalar:** `net/ser2netweb` (`Makefile`: `USES=python`, `USE_PYTHON=autoplist noflavors
-  pep517`, `USE_GITHUB`, ports ağacından bağımlılıklar, seçenek olarak ekler, hepsi açık;
+  pep517`, `USE_GITHUB`, ports ağacından bağımlılıklar, seçenek olarak ekler (varsayılan
+  olarak yalnızca MQTT açık);
   `distinfo`, `pkg-descr`, rc.d betiği `files/ser2netweb.in` (daemon(8), `reload`
   ser2netweb'e SIGHUP gönderir, web arayüzünün adresi için `ser2netweb_env`),
   `files/pkg-message.in`) ve port'un ports ağacının `UIDs` ve `GIDs` dosyalarında gerektirdiği

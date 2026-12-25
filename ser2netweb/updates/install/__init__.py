@@ -230,13 +230,16 @@ def new_result(request_id: str, version: str, problems: list[str]) -> dict[str, 
             "problems": [str(p)[:500] for p in problems[:20]], "checked_at": time.time()}
 
 
-def new_outcome(request: dict[str, Any], state: str, detail: str = "") -> dict[str, Any]:
-    """outcome.json: how the installer's work on `request` ended (one of OUTCOMES)."""
+def new_outcome(request: dict[str, Any], state: str, detail: str = "",
+                retry: bool = False) -> dict[str, Any]:
+    """outcome.json: how the installer's work on `request` ended (one of OUTCOMES).
+    `retry` (FAILED only; left out when false): nothing changed, for a reason that passes
+    (a source could not be asked), so the version is no failed one."""
     if state not in OUTCOMES:
         raise ValueError(state)
     return {"format": FORMAT, "id": request.get("id", ""), "from": request.get("from", ""),
             "to": request.get("version", ""), "state": state, "detail": str(detail)[:1000],
-            "finished_at": time.time()}
+            "finished_at": time.time(), **({"retry": True} if retry else {})}
 
 
 def valid_request(data: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:

@@ -593,7 +593,8 @@ asyncssh 2.24.2 and bcrypt 5.1.0, and no smbprotocol; MacPorts has ldap3 2.9.1, 
 ### FreeBSD ports
 
 - **Files:** `net/ser2netweb` (`Makefile`: `USES=python`, `USE_PYTHON=autoplist noflavors
-  pep517`, `USE_GITHUB`, the dependencies from the ports tree, the extras as options, all on;
+  pep517`, `USE_GITHUB`, the dependencies from the ports tree, the extras as options (MQTT on
+  by default);
   `distinfo`, `pkg-descr`, the rc.d script `files/ser2netweb.in` (daemon(8), `reload` sends
   SIGHUP to ser2netweb, `ser2netweb_env` for the web UI's address), `files/pkg-message.in`),
   and the lines the port needs in the ports tree's `UIDs` and `GIDs` (`packaging/freebsd/UIDs`,

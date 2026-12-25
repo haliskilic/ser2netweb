@@ -50,7 +50,7 @@ from ..engine.cluster import peer_addr
 from . import fleetnet
 from . import howto as _howto
 from .fleetnet import NodeError
-from .rollout import CAP, PEER_PATH, REMOTE, offers, read_updates
+from .rollout import AUDIT_MAX, CAP, PEER_PATH, REMOTE, names_in, offers, read_updates
 from .service import InstallRefused
 from .version import parse
 
@@ -112,6 +112,13 @@ def _askable(url: str) -> str:
     except NodeError as e:
         raise FleetRefused("invalid", str(e)) from None
     return url
+
+
+def token_problem(token: str) -> str:
+    """Why this can't be a node's REST API token ("" when it can), in English."""
+    if not token or len(token) > 512 or any(not 33 <= ord(c) <= 126 for c in token):
+        return "the node's REST API token is needed (printable characters, no spaces)"
+    return ""
 
 
 def addr_of(url: str) -> str:
@@ -211,12 +218,15 @@ class Fleet:
 
     async def _call(self, node: Any, method: str, path: str,
                     body: Optional[dict] = None, limit: int = fleetnet.REPLY_MAX,
-                    headers: Optional[dict[str, str]] = None) -> fleetnet.Reply:
-        """One REST call to a remote node (fleetnet.call, in a worker thread)."""
+                    headers: Optional[dict[str, str]] = None,
+                    wait: Optional[float] = None) -> fleetnet.Reply:
+        """One REST call to a remote node (fleetnet.call, in a worker thread). `wait`: a
+        longer wait for its answer (a check of its sources)."""
+        more = {"wait": wait} if wait is not None else {}
         async with self._limit():
             return await self.offload(fleetnet.call, node.url, method, path, token=node.token,
                                       pin=node.tls_sha256, plain_ok=node.plain_http_trusted,
-                                      body=body, limit=limit, headers=headers)
+                                      body=body, limit=limit, headers=headers, **more)
 
     async def get(self, node: Any, path: str, limit: int = fleetnet.REPLY_MAX,
                   headers: Optional[dict[str, str]] = None,
@@ -412,9 +422,16 @@ class Fleet:
                     "detail": "added monitor only, or its token may not install updates"}
         try:
             if offers(summary_of(seen.get("updates"), can_install=True)) != version:
-                await self._call(node, "POST", "/api/v1/updates", {})
+                await self._call(node, "POST", "/api/v1/updates", {},
+                                 wait=fleetnet.CHECK_S)
+            body = {"version": version, "force": force}
+            # (as a cluster node's: live changes not saved as default don't hold it up)
             r = await self._call(node, "POST", "/api/v1/updates/install",
-                                 {"version": version, "force": force})
+                                 {**body, "drop_live": True}, wait=fleetnet.DEADLINE_S)
+            if r.status == 400 and "drop_live" in str(_obj(r.data).get("detail")):
+                # (a node before 3.12.1 does not know it)
+                r = await self._call(node, "POST", "/api/v1/updates/install", body,
+                                     wait=fleetnet.DEADLINE_S)
         except NodeError:
             return None
         data = r.data if isinstance(r.data, dict) else {}
@@ -437,7 +454,8 @@ class Fleet:
         remote nodes; each a rollout row (Rollout.survey) with what the page shows."""
         rows = await self.state.rollout.survey(fresh=fresh, remote=True)
         now = self.clock()
-        ids ={r["id"]: r for r in rows if not r.get("remote")}
+        # (a node whose id is not known is no other one's)
+        ids = {r["id"]: r for r in rows if not r.get("remote") and r["id"]}
         out = []
         for r in rows:
             view = dict(r)
@@ -657,13 +675,15 @@ class Fleet:
             await one(r)
         d["state"], d["ended_at"] = "done", self.clock()
         if action != "refresh":
-            tally = ", ".join(f"{n['name']}: {n['state']}" + (
-                f" ({n['detail'][:80]})" if n["state"] != "ok" and n["detail"] else "")
-                for n in d["nodes"])
             audit = getattr(self.state, "audit", None)
             if audit is not None:
-                audit(ip, f"fleet_{action}", (f"{version}: " if version else "") + tally[:1500],
-                      user=by)
+                head = ", ".join(filter(None, [
+                    version, "forced" if force and action == "install" else ""]))
+                head += ": " if head else ""
+                audit(ip, f"fleet_{action}", head + names_in(
+                    [f"{n['name']}: {n['state']}" + (
+                        f" ({n['detail'][:80]})" if n["state"] != "ok" and n["detail"] else "")
+                     for n in d["nodes"]], AUDIT_MAX - len(head)), user=by)
 
     async def _one(self, action: str, row: dict[str, Any], version: str, force: bool,
                    by: str, ip: str, action_id: str) -> tuple[str, str]:
@@ -773,13 +793,15 @@ class Fleet:
             return "skipped", "removed meanwhile"
         try:
             if action == "check":
-                r = await self._call(node, "POST", "/api/v1/updates", {})
+                r = await self._call(node, "POST", "/api/v1/updates", {},
+                                     wait=fleetnet.CHECK_S)
             elif action == "approve":
                 r = await self._call(node, "POST", "/api/v1/updates/approve",
                                      {"version": version})
             else:
                 r = await self._call(node, "POST", "/api/v1/updates/install",
-                                     {"version": version, "force": force})
+                                     {"version": version, "force": force},
+                                     wait=fleetnet.DEADLINE_S)
         except NodeError as e:
             return "failed", f"{e.code}: {e}"
         self._seen.pop(node.id, None)   # (the page asks it again)
@@ -928,10 +950,8 @@ class Fleet:
         url = _askable(fleet_url(url))
         name = " ".join(str(name or "").split())[:FLEET_NAME_MAX]
         token = str(token or "").strip()
-        if not token or len(token) > 512 or any(c.isspace() or ord(c) < 33 or ord(c) > 126
-                                                for c in token):
-            raise FleetRefused("invalid", "the node's REST API token is needed (printable "
-                               "characters, no spaces)")
+        if problem := token_problem(token):
+            raise FleetRefused("invalid", problem)
         if any(n.url == url for n in self.nodes):
             raise FleetRefused("exists", f"{url} is a remote node already")
         if len(self.nodes) >= FLEET_NODES_MAX:

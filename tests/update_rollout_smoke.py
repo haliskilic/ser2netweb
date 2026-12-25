@@ -7,7 +7,7 @@ machine.
     sudo python3 tests/update_rollout_smoke.py <build A> <next build>
 
 Two nodes of one LAN cluster on 127.0.0.1 (no discovery, no broadcast): build A installed
-with systemd/ser2netweb-install.sh (the node, under systemd with root's updater), and build
+with packaging/systemd/ser2netweb-install.sh (the node, under systemd with root's updater), and build
 A run by hand with a data folder of its own (the coordinator, its manual peer the node).
 GitHub is the stand-in of tests/_fake_github.py: root's trust file names it for the
 updater, and the node's own update check is pointed at it from inside the binary by a

@@ -128,7 +128,8 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   (kesinti ilk kopuştan sayılır ve bağlantı 10 sn boyunca, ya da daha kısaysa noktalarının
   en uzun `safe_after_s` süresi boyunca, ayakta kalınca biter; istemciyi kabul edip yeniden düşüren bir
   broker baştan sona yok sayılır).
-  Kesinti başına bir kez, yazma kuyruğu üzerinden ve noktanın sınırları içinde yazılır;
+  Kesinti başına bir kez (aradaki kısa bir bağlantıda bir komut noktayı değiştirdiyse bir kez
+  daha), yazma kuyruğu üzerinden ve noktanın sınırları içinde yazılır;
   unit yanıt vermezse 10 sn'de bir yeniden denenir. Loga yazılır, panoda ve durumda
   (`safe`) görünür, işaretlenmişse *Güvenli değerler yazıldı* bildirimi gönderilir; salt
   okunur bir eşleme hiçbir zaman yazmaz. Bu ayarlar yoksa ser2netweb kendiliğinden güvenli

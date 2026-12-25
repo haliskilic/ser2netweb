@@ -21,7 +21,7 @@ with a stand-in for GitHub on 127.0.0.1 and an installer that only notes what it
     moved, does not catch up; one switched on in the window's last minutes, or that slept
     through it, does.
 
-Run: python3 tests/test_update_checker.py
+Run: python3 tests/updates/test_update_checker.py
 """
 import asyncio
 import contextlib

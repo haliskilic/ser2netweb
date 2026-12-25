@@ -1532,7 +1532,7 @@ class AppState:
 
     async def write_config(self, *, validate: bool = True, backup: bool = True) -> bool:
         """Write config.json: disk_config(), the only thing written to it while ser2netweb
-        runs (tests/test_live_settings.py fails on a ConfigStore.save of the live
+        runs (tests/config/test_live_settings.py fails on a ConfigStore.save of the live
         configuration). The atomic write does blocking file I/O plus two fsyncs, so it runs
         off the event loop. validate, backup and the result: ConfigStore.save, which also
         notes what is still accepted while broken (AppConfig.tolerated), here for the live

@@ -46,7 +46,10 @@ check of itself, the rollback), with `auto` as who asked in the audit log (`upda
 It tries once per version and window: an installation that could not be handed over (a
 staged file that changed after it was verified, say: it is downloaded again) is tried again
 in the next window; one
-that was rolled back or failed is not tried again by itself (an admin may install it).
+that was rolled back or failed is not tried again by itself (an admin may install it), nor is one
+an admin went back from by hand. When root's updater could only not ask its sources at that
+moment (no connection, GitHub's limit of requests), nothing failed: the next window tries
+again, a rollout may ask for it, and the main ring does not hold it.
 Settings → *Updates* and the dashboard's banner say what it waits for and from when.
 
 **Approvals.** A minor or major release, and one that this node did not verify itself, waits

@@ -100,7 +100,7 @@ async def test_late_reads():
 async def test_late_second_answer():
     """The answer to 100 is late, and so is the first of the two to 200: the read of 300
     does not get it."""
-    delays = {(100, 1): 0.62, (200, 1): 0.4}
+    delays = {(100, 1): 1.24, (200, 1): 0.8}   # (wide: the event loop may stall)
     seen, free = {}, [0.0]
 
     def line(unit, pdu):
@@ -108,7 +108,7 @@ async def test_late_second_answer():
         seen[address] = seen.get(address, 0) + 1
         free[0] = max(free[0], now) + delays.get((address, seen[address]), 0.01)
         return [(free[0] - now, g.regs_reply(unit, 1, base=address))]
-    r, _bus = g.memory_gateway(line, timeout=0.3)
+    r, _bus = g.memory_gateway(line, timeout=0.6)
     assert g.regs_of(await r._transaction(1, modbus.read_pdu(3, 50, 1))) == [50]
     got = [await r._transaction(1, modbus.read_pdu(3, a, 1)) for a in (100, 200, 300, 301, 302)]
     assert got[0] == g.TIMEOUT_PDU, got

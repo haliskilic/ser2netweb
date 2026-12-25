@@ -485,7 +485,7 @@ stops it, `GET /console/bulks/<id>` and `POST /console/bulks/<id>/stop` do it fo
 run. `GET /console/mappings/<id>/writers` says whether a job can run there, who else writes
 now and which job holds the port. A refusal: 409 `unsupported` (`reason`: `kind`, `modbus`,
 `read_only`, `stopped`) or `busy` (`job`: the id of the job that holds the port), 400
-`validation` (`path`: the part that is wrong; `rows` for a bulk run), 429 `limit`.
+`validation` (`path`: the part that is wrong) or, for a bulk run, `invalid` (`rows`), 429 `limit`.
 ```bash
 # run a saved sequence with its values, and wait up to 60 s for the result
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \

@@ -21,8 +21,10 @@ klasörünü verin:
 - `backups/` — her değişikliğin yazdığı `config.json` ve henüz saklanmamışsa yerini aldığı
   hâli (son 50 ve bunların yanında bir adminin [Değişiklik geçmişi](change-history.md)'nde
   koruduğu en fazla 10 sürüm): en yeni yedek her zaman güncel `config.json`'dur. Bir eşlemeyi başlatmak ya
-  da durdurmak yeni bir yedek eklemez, en yeni yedeği günceller; böylece gerçek
-  değişikliklerin yedekleri listeden itilmez. Saat geri alınsa da yeni yedeğin adı en üstte
+  da durdurmak canlı bir değişikliktir: varsayılan olarak kaydedilene kadar ne
+  `config.json`'u ne de bir yedek yazar. Bir eşlemenin zamanlı yakalamasının başı ve sonu
+  yeni bir yedek eklemez, en yeni yedeği günceller; böylece gerçek değişikliklerin yedekleri
+  listeden itilmez. Saat geri alınsa da yeni yedeğin adı en üstte
   sıralanır (en yeni yedeğin zamanını ve bir sonraki numarayı alır; listede gerçek kayıt
   zamanı da gösterilir). Liste her yedeği hangi
   sürümün yazdığını gösterir. Ayarlar → *Yapılandırma yedekleri*'nden indirilir ya da geri
@@ -196,7 +198,7 @@ klasörünü verin:
 
 **Gizli değerler:** `config.json` LDAP bind parolasını, OIDC client secret'ı, SMTP
 parolasını, webhook URL'sini (çoğu zaman içinde bir token vardır), her eşlemenin MQTT broker
-parolasını ve MQTT istemci anahtarı parolasını, TLS anahtar parolalarını (bir eşlemenin ve
+parolasını ve MQTT istemci anahtarı parolasını, CAN hatlarınınkileri (`can_buses[].mqtt`), TLS anahtar parolalarını (bir eşlemenin ve
 yönetim arayüzünün), cluster
 anahtarını (tüm düğümlerin eşlemelerini okumaya ve değiştirmeye yeter) ve oturum anahtarı
 `secret_key`'i (aynı dosyadaki hesaplarla birlikte geçerli bir oturum üretmeye yeter),
@@ -266,8 +268,8 @@ ve ortam değişkenleri de öyle. Terminalde, terminal kapanınca gelen SIGHUP s
 uygulanan dosya `backups/`'ta, [değişiklik geçmişinin](change-history.md) bir sürümü olarak
 saklanır.
 Yeniden yüklenmeyen bir düzenleme birkaç saniye içinde fark edilir (`all.log`'da bir WARNING,
-Ayarlar'da bir uyarı). Bu arada kaydedilen bir değişiklik — arayüzde, bir başlatma ya da
-durdurma, bir LDAP/OIDC girişi — reddedilmez, ama kullanılan yapılandırmayı yazar: düzenlenen
+Ayarlar'da bir uyarı). Bu arada kaydedilen bir değişiklik — arayüzde, varsayılan olarak
+kaydetme, bir LDAP/OIDC girişi — reddedilmez, ama kullanılan yapılandırmayı yazar: düzenlenen
 dosya önce `backups/`'a alınır; `all.log`, denetim kaydı (`config_outside_edit_replaced`) ve
 Ayarlar o yedeğin adını, geri yükleme bağlantısıyla birlikte verir. (ser2netweb'in çalıştığı
 hesabın okuyamadığı, örneğin root'un koyduğu düzenlenmiş bir dosya

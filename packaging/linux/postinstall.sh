@@ -25,10 +25,14 @@ fi
 
 # /tmp mounted noexec (hardened hosts): the executable unpacks itself on every start and
 # can't load its libraries from there, so a drop-in has each service unpack into its cache
-# directory instead (as ser2netweb-install.sh does). Not where a drop-in sets TMPDIR already.
+# directory instead (as ser2netweb-install.sh does). Not where a drop-in sets TMPDIR already,
+# but in place of that script's own, which goes with its --uninstall.
 unpack_elsewhere() {  # unpack_elsewhere SERVICE
     dir=/etc/systemd/system/$1.service.d
-    if grep -qs '^Environment=.*TMPDIR=' "$dir"/*.conf; then return 0; fi
+    if grep -qs '^Environment=.*TMPDIR=' "$dir"/*.conf \
+        && ! head -n 1 "$dir/tmpdir.conf" 2>/dev/null | grep -q "written by ser2netweb-install"; then
+        return 0
+    fi
     mkdir -p "$dir" || return 1
     printf '%s\n' "# written by the ser2netweb package: /tmp is mounted noexec here, and the executable" \
         "# unpacks itself on every start (into its cache directory instead)" \

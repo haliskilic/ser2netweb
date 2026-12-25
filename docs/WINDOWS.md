@@ -190,8 +190,9 @@ ser2netweb-windows-x64.exe --install-service
   admin-only permissions go along) when that folder doesn't exist yet. A data directory
   anywhere else (a 2.8.0 install's `C:\ser2net\data`, a `--data-dir` of yours) stays where
   it is, and so does `C:\ProgramData\ser2net\` while it also holds the folder of a named
-  service (`C:\ProgramData\ser2net\NAME`): upgrade the named services first (next point),
-  then the default one.
+  service (`C:\ProgramData\ser2net\NAME`). Upgrading such a named service (next point) makes
+  `C:\ProgramData\ser2netweb\`, so beside one the default service's data stays in the old
+  folder in either order; nothing is lost, and the new service uses it there.
 - **Named services** (`--service-name NAME`, *ser2net (NAME)* in the Services list) keep
   their name: run `--install-service --service-name NAME` for each. Each is upgraded in
   place, to `C:\Program Files\ser2netweb\NAME.exe` and, when its data was in

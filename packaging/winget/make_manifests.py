@@ -7,7 +7,7 @@ packaging/winget/manifests/h/haliskilic/ser2netweb/X.Y.Z (or straight into DIR):
 portable ser2netweb-windows-x64.exe (x64; the command ser2netweb) with its SHA-256 from the
 release's SHA256SUMS (or the downloaded file --sums), the en-US locale (the default) and
 tr-TR. .github/workflows/winget.yml makes and submits them for each release;
-`python tools/windows_channels.py validate` checks them against winget's schemas. Standard
+`python tools/release/windows_channels.py validate` checks them against winget's schemas. Standard
 library only; the YAML is written here, in the plain style winget-pkgs uses.
 """
 from __future__ import annotations

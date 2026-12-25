@@ -1874,6 +1874,7 @@ def test_rest_api():
                 assert _raw(a, "admin", b"[1]")[0] == 400 and _raw(a, "admin", b"")[0] == 400
                 for body in ({}, {"version": 5}, {"version": " "}, {"version": MINOR, "force": 1},
                              {"version": MINOR, "approve_unverified": "yes"},
+                             {"version": MINOR, "drop_live": 1},
                              {"version": MINOR, "really": True}):
                     st, out = _api(a, "POST", "admin", body, path)
                     assert st == 400 and out["error"] == "invalid_request", (body, st, out)
@@ -1891,6 +1892,9 @@ def test_rest_api():
                 st, out = _api(a, "POST", "admin", {"version": MINOR}, path)
                 assert st == 409 and out["error"] == "busy" and out["busy"] == [
                     "A mappings import was uploaded and waits to be confirmed (op)."], out
+                # (drop_live, what a rollout sends, is for live changes only)
+                st, out = _api(a, "POST", "admin", {"version": MINOR, "drop_live": True}, path)
+                assert st == 409 and len(out["busy"]) == 1, out
                 assert not fake.calls
                 st, out = _api(a, "POST", "admin", {"version": MINOR, "force": True}, path)
                 assert st == 202 and out["install"]["state"] == "downloading" and \

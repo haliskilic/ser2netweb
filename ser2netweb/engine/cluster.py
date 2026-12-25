@@ -521,6 +521,12 @@ class _Answer:
     reason: str = ""             # a refusal's reason (its JSON "reason")
     peer_id: str = ""            # the peer's node id, from a signed reply
     offset: float | None = None  # the peer's clock minus this node's, from a signed reply
+    unanswered: bool = False     # it was sent, but no (whole) answer came: maybe carried out
+
+
+# what post_peer(late=True) gives for a request that was sent but not answered in time: the
+# peer may have done, or still be doing, what it asked for
+UNANSWERED = {"ok": False, "unanswered": True}
 
 
 class _BeaconProtocol(asyncio.DatagramProtocol):
@@ -1106,14 +1112,17 @@ class ClusterDiscovery:
             self._pool(), self._stream, url, how, write, limit, timeout)
 
     async def post_peer(self, target: dict, path: str, fields, timeout: float = ACTION_S,
-                        actor: str = "", *, signed: bool = False) -> dict | None:
+                        actor: str = "", *, signed: bool = False,
+                        late: bool = False) -> dict | None:
         """POST a form to a key-guarded path of a known peer: its JSON answer — also a
         400 refusal, whose "error" is the peer's own message (e.g. why it can't save
         a mapping) — or None. *actor*: the user acting on this node, sent with this
         node's name (node_label: its instance name, else the host name; ACTOR_FIELD,
         ACTOR_NODE_FIELD) for the peer's audit log. `signed`: as get_peer's - only a
         signed request, and only a reply signed for it counts (a fleet rollout's install
-        request: never the raw key of a node running 2.8.0 or older)."""
+        request: never the raw key of a node running 2.8.0 or older). `late`: UNANSWERED
+        instead of None when the request reached the peer and no whole answer came, so
+        that what became of it is not known."""
         fields = list(fields.items() if isinstance(fields, dict) else fields)
         if actor:
             fields += [(ACTOR_FIELD, actor[:ACTOR_MAX]),
@@ -1121,6 +1130,8 @@ class ClusterDiscovery:
         body = urllib.parse.urlencode(fields).encode()
         status, data = await self._request(target, "POST", path, None, body, timeout,
                                            signed=signed)
+        if status == 0 and data is not None:
+            return dict(data) if late else None
         return data if 200 <= status < 300 or status == 400 else None
 
     def stream_signer(self, auth: PeerAuth) -> StreamSigner | None:
@@ -1263,13 +1274,13 @@ class ClusterDiscovery:
                            timeout: float = ACTION_S, actor: str = "") -> dict | None:
         return await self.post_peer(target, "/api/cluster/control",
                                     {"mapping_id": mapping_id, "action": action}, timeout,
-                                    actor=actor)
+                                    actor=actor, late=True)
 
     async def _request(self, target: dict, method: str, path: str, query: dict | None,
                        body: bytes | None, timeout: float,
                        signed: bool = False, poll: bool = False) -> tuple[int, dict | None]:
         """One key-guarded request: (HTTP status, 0 when nothing usable answered; the
-        reply's JSON object or None). Made only to a discovered or configured peer, at
+        reply's JSON object or None: with the status 0 UNANSWERED when it was sent). Made only to a discovered or configured peer, at
         an address peer_url accepts. Signed, unless the peer runs 2.8.0 or older (see
         _how; with `signed`, such a peer is sent nothing and only a reply signed for the
         request counts); sent again at most a few times when the answer teaches this
@@ -1308,6 +1319,8 @@ class ClusterDiscovery:
                 break
             steps.append(step)
         self._note(t, ans.problem)
+        if ans.unanswered:
+            return 0, UNANSWERED
         if signed and not ans.signed:
             return 0, None
         return ans.status, ans.data
@@ -1504,8 +1517,11 @@ class ClusterDiscovery:
                 status, reply = e.code, (e.headers.get(AUTH_HEADER) if e.headers else None)
                 raw, problem = _read(e)
         except Exception as e:  # no connection, timeout, TLS ...
-            return _Answer(problem=str(getattr(e, "reason", "") or e) or type(e).__name__)
-        ans = _Answer(status=status, problem=problem)
+            # (urllib: a URLError until the request is sent, the error itself after that)
+            return _Answer(problem=str(getattr(e, "reason", "") or e) or type(e).__name__,
+                           unanswered=not isinstance(e, (urllib.error.URLError, ValueError)))
+        ans = _Answer(status=status, problem=problem,
+                      unanswered=raw is None and 200 <= status < 300)
         params = parse_auth(reply)
         ans.v2 = params is not None
         if params and nonce and raw is not None and _TIME.fullmatch(params.get("now", "")) \

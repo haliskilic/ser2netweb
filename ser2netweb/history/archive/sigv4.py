@@ -4,7 +4,7 @@
     headers = sign("PUT", "/bucket/key", {}, {"host": "s3.example.com"}, payload_sha256,
                    access_key, secret_key, "eu-central-1", "s3", amz_date)
 
-Checked against AWS's published examples (tests/test_history_archive.py). For S3 the path
+Checked against AWS's published examples (tests/history/test_history_archive.py). For S3 the path
 is encoded once (uri_encode with "/" kept) and the payload's SHA-256 goes into the
 x-amz-content-sha256 header too.
 """

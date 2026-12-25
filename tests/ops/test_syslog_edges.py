@@ -289,6 +289,7 @@ def test_many_open_files():
 
 
 def test_messages_do_not_shorten_the_pause():
+    # fixed port: the collector is a stand-in, nothing is opened
     s = SyslogSettings(enabled=True, host="collector.example", port=6514, transport="tcp",
                        streams=["system"])
     tries: list[float] = []

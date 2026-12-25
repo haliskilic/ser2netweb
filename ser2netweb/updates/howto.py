@@ -101,6 +101,20 @@ class HowTo:
     def view(self) -> dict:
         return dataclasses.asdict(self)
 
+    def without_paths(self) -> dict:
+        """view() without where this installation is: "…" for its folder or program,
+        "python" for the environment's Python in a command. Other paths (a downloaded
+        ./file, /data in a container) are every installation's."""
+        out = self.view()
+        places = [p for p in (sys.executable, os.path.dirname(layout.PACKAGE_DIR))
+                  if p and len(p) > 1]
+        for path in sorted(places, key=len, reverse=True):
+            for word in (_word(path), path):
+                out["steps"] = [s.replace(word, "…") for s in out["steps"]]
+                out["commands"] = [c.replace(word, "python" if path == sys.executable else "…")
+                                   for c in out["commands"]]
+        return out
+
 
 def _word(path: str, platform: str = sys.platform) -> str:
     """A path as one word of a command line: in quotes when a shell would split it (a

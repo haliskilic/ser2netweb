@@ -516,8 +516,8 @@ kimliği>/stop` onu durdurur, `GET /console/bulks/<kimlik>` ve `POST /console/bu
 toplu çalıştırma için aynısını yapar. `GET /console/mappings/<kimlik>/writers` orada iş
 çalışıp çalışamayacağını, şu an başka kimin yazdığını ve portu hangi işin tuttuğunu söyler.
 Ret: 409 `unsupported` (`reason`: `kind`, `modbus`, `read_only`, `stopped`) ya da `busy`
-(`job`: portu tutan işin kimliği), 400 `validation` (`path`: yanlış olan kısım; toplu
-çalıştırmada `rows`), 429 `limit`.
+(`job`: portu tutan işin kimliği), 400 `validation` (`path`: yanlış olan kısım) ya da
+toplu çalıştırmada `invalid` (`rows`), 429 `limit`.
 ```bash
 # kayıtlı bir diziyi değerleriyle çalıştır, sonucu 60 sn'ye kadar bekle
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \

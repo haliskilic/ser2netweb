@@ -791,6 +791,8 @@ def test_s3_edges():
                 await P.S3Destination(dest()).check()
             except P.UploadError as e:
                 assert str(e) == "the bucket: HTTP 500", e
+            else:
+                raise AssertionError("P.S3Destination: not refused")
             s3.status = None
             # an object's size and the SHA-256 the bucket keeps of it
             d = P.S3Destination(dest(folder="pre"), timeout=10)
@@ -815,6 +817,8 @@ def test_s3_edges():
                 await d.size("a/x.log")
             except P.UploadError as e:
                 assert str(e) == "HEAD: HTTP 500", e   # (a HEAD's answer has no body)
+            else:
+                raise AssertionError("d.size: not refused")
             s3.status = None
             await d.close()
         asyncio.run(main())

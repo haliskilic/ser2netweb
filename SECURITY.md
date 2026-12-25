@@ -46,14 +46,15 @@ untrusted networks prefer TCP with TLS, or a firewall.
 ### Stored secrets
 `config.json` keeps in plain text what ser2netweb has to use itself: the LDAP bind password,
 the OIDC client secret, the SMTP password, the webhook URL, each mapping's MQTT broker
-password and MQTT client key password, the TLS key passwords (a mapping's, the admin UI's),
+password and MQTT client key password and those of the CAN buses, the TLS key passwords (a mapping's, the admin UI's),
 the cluster key (and, during a planned key change, the previous one), the
 session key (`secret_key`) that signs sign-ins, the two-factor sign-in key of each
 account that uses it, and the traffic history's archive destinations' credentials
 (passwords, SSH private keys and their passphrases, S3 secret keys: `history.archive`), and
 the bootloader settings' secrets — a board's autoboot stop string, its Linux login password,
 its reset webhook URLs and header line (`bootenv.boards.<id>.credentials`; a 3.7 profile's
-own, `bootenv.profiles.<name>.credentials`, stay there unused), and the REST API tokens this
+own, `bootenv.profiles.<name>.credentials`, stay there unused; a power-on request not
+answered yet keeps its webhook's in `bootenv/power-on.json`), and the REST API tokens this
 node uses on the remote nodes of *Fleet updates* (`fleet.nodes[].token`). Of
 the backup passphrase only the public key it gives is kept: nothing on the node decrypts the
 encrypted configuration backups the destinations receive. The authentication key the
@@ -147,7 +148,7 @@ güvenlik duvarını tercih edin.
 ### Saklanan gizli değerler
 `config.json`, ser2netweb'in kendisinin kullanması gereken gizli değerleri açık metin tutar:
 LDAP bind parolası, OIDC client secret, SMTP parolası, webhook URL'si, her eşlemenin MQTT
-broker parolası ve MQTT istemci anahtarı parolası, TLS anahtar parolaları (bir eşlemenin,
+broker parolası ve MQTT istemci anahtarı parolası, CAN hatlarınınkiler, TLS anahtar parolaları (bir eşlemenin,
 yönetim arayüzünün), cluster anahtarı (planlı bir anahtar değişikliği sırasında öncekiyle
 birlikte), oturumları imzalayan oturum anahtarı (`secret_key`), iki adımlı giriş
 kullanan her hesabın anahtarı, trafik geçmişinin arşiv hedeflerinin kimlik bilgileri
@@ -155,7 +156,8 @@ kullanan her hesabın anahtarı, trafik geçmişinin arşiv hedeflerinin kimlik 
 `history.archive`), önyükleyici ayarlarının gizli değerleri — bir kartın otomatik açılışı
 durduran metni, Linux oturum açma parolası, sıfırlama webhook'unun URL'leri ve başlık satırı
 (`bootenv.boards.<id>.credentials`; 3.7'deki bir profilin kendi değerleri,
-`bootenv.profiles.<name>.credentials`, orada kullanılmadan kalır) — ve bu düğümün *Filo
+`bootenv.profiles.<name>.credentials`, orada kullanılmadan kalır; henüz yanıtlanmamış bir
+güç açma isteği webhook'ununkileri `bootenv/power-on.json`'da tutar) — ve bu düğümün *Filo
 güncellemeleri*'nin uzak düğümlerinde kullandığı REST API token'ları (`fleet.nodes[].token`).
 Yedek parolasının ise yalnızca verdiği açık anahtar saklanır: hedeflere giden şifreli
 yapılandırma yedeklerinin şifresini düğümdeki hiçbir şey çözemez. Parolanın verdiği doğrulama

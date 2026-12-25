@@ -184,6 +184,10 @@ rpm_build() {
     if grep -Eq '^[^ ]+: E: ' "$OUT/rpmlint.txt"; then
         fail "rpmlint reports errors (exit $code)"
     fi
+    case $code in   # (a finished run: 0, 64 with errors, 66 with too much badness)
+        0|64|66) ;;
+        *) fail "rpmlint did not run to its end (exit $code)" ;;
+    esac
     rpm -qp --requires --recommends "$top"/RPMS/noarch/ser2netweb-*.noarch.rpm
 }
 

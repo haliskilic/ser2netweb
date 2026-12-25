@@ -23,6 +23,7 @@ Run: python3 tests/web/test_login_races.py
 import asyncio
 import hashlib
 import html
+import json
 import os
 import secrets
 import sys
@@ -235,6 +236,57 @@ def test_hash_renewal_at_sign_in() -> None:
           "while the work is busy, never over a password changed meanwhile  OK")
 
 
+def test_password_set_during_the_check() -> None:
+    """Another password set while a check of the old one ran: no session, no token and no
+    change with the old one."""
+    secret = totp.new_secret()
+    names = ("one", "old", "tfa", "code")
+    cfg = {"users": [{"username": "admin", "password_hash": HASH, "role": "admin"},
+                     *({"username": n, "role": "admin", "pwd_version": 5,
+                        "password_hash": legacy_hash(PW) if n == "old" else scrypt_hash(
+                            PW, auth._COST[0], auth._COST[1], auth._COST[2])}
+                       for n in names)]}
+    with App(cfg) as a:
+        start(a)
+        users = a.state.config
+        users.get_user("code").totp_secret = secret
+        real = a.state.password_work.run
+
+        def during(name):
+            async def run(fn, *args):
+                out = await real(fn, *args)
+                if fn is auth.verify_password:   # (--set-password, Settings -> Users)
+                    u = users.get_user(name)
+                    u.password_hash, u.totp_secret = HASH, ""
+                    u.pwd_version += 1
+                return out
+            return mock.patch.object(a.state.password_work, "run", run)
+        for name in ("one", "old", "code"):
+            v = Visitor(a)
+            with during(name):
+                st, _h, _b = v.post("/login", {"username": name, "password": PW})
+            assert st == 401 and "ser2net_session" not in v.jar, (name, st)
+            assert users.get_user(name).password_hash == HASH, "the new password stays"
+        # two-factor sign-in turned on with the old password
+        tfa = Visitor(a).sign_in_as("tfa")
+        enrol = auth.sign_payload(users.secret_key, {"p": "totp-enrol", "u": "tfa",
+                                                     "s": secret}, ttl_seconds=60)
+        with during("tfa"):
+            st, _h, _b = tfa.post("/settings/totp/enable", {
+                "password": PW, "enrol": enrol, "code": totp.code_at(secret, time.time())})
+        assert st == 409 and not users.get_user("tfa").totp_on, st
+        # a token for another node's Fleet updates page
+        users.get_user("one").password_hash = scrypt_hash(PW)
+        with during("one"):
+            st, _h, body = a.call("POST", "/api/v1/fleet/enroll", headers={
+                "Content-Type": "application/json"}, raw_body=json.dumps({
+                    "user": "one", "password": PW, "scope": "fleet-monitor",
+                    "label": "x"}).encode())
+        assert st == 401 and not users.scoped_api_tokens, (st, body)
+    print("a password set while the old one was checked: no session, two-factor change or "
+          "token with the old one  OK")
+
+
 # ---------------------------------------------------------------- sign-out
 def test_sign_out_that_cannot_be_remembered() -> None:
     cfg = {"users": [{"username": "admin", "password_hash": HASH, "role": "admin"}]}
@@ -383,6 +435,7 @@ def main() -> None:
     test_ldap_races()
     test_oidc_login_init_failures()
     test_hash_renewal_at_sign_in()
+    test_password_set_during_the_check()
     test_sign_out_that_cannot_be_remembered()
     test_setup_refusals()
     test_two_factor_turns()

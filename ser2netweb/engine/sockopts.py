@@ -18,7 +18,7 @@ and tears the client down.
     then) is dropped in the same window. Since Linux 5.11 this also drops a live
     client whose receive window stays closed (it stopped reading) that long — the
     bridge would drop such a client anyway once its output queue overflows.
-    Windows' own retransmission limit is far shorter (tests/test_dead_peer.py).
+    Windows' own retransmission limit is far shorter (tests/serial/test_dead_peer.py).
 """
 from __future__ import annotations
 
