@@ -186,6 +186,7 @@ PORTABLE = [
     "config/test_import_bootloader.py",  # export / import carry each mapping's bootloader; 3.7.2 / 3.8.0 importers take it
     "packaging/test_windows_service.py",  # real service part: Windows + SER2NETWEB_SERVICE_TESTS=1 (CI)
     "packaging/test_systemd_units.py",    # systemd/*.service (also ser2netweb@.service): paths, sandbox, verify
+    "packaging/test_docker_entrypoint.py",  # the image's entrypoint with stand-ins: account, group, caps
     "packaging/test_install_script.py",   # systemd/ser2netweb-install.sh, staged under a scratch root
     "packaging/test_install_layout.py",   # default data folder per installation (source, binary, package, pip)
     "packaging/test_layout_edges.py",     # licence folders, snap data dirs, RELOADING=1 without a clock reading

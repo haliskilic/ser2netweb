@@ -10,7 +10,9 @@
 #   * /data owned by someone else (a bind mount of a host user's folder): run as
 #     that uid/gid, so the host files keep their owner. Files in it that only an
 #     image can have written there — owned by root (an image before v2.8) or by
-#     ser2netweb — are handed to that owner first, or the server couldn't read them.
+#     ser2netweb — are handed to that owner first, or the server couldn't read them. A
+#     folder of that user but of root's group (gid 0) gets the image's group 10001 as the
+#     server's instead: the server needs only the owner's rights there.
 # Handing files over is best effort: when it fails (a read-only mount, NFS with
 # root_squash), the start goes on and ser2netweb names the file it can't read. Nothing
 # below a mount point inside /data (a volume or host folder mounted there) is touched,
@@ -23,11 +25,14 @@
 # when both are set) keeps the CAP_NET_BIND_SERVICE capability for the server, so it may
 # listen on ports below 1024 where Docker doesn't allow that to everyone: the host network
 # (in its own network Docker allows them anyway). Only when the container has it to give
-# (Docker's default set does; not with --cap-drop ALL or --cap-drop NET_BIND_SERVICE).
+# (Docker's default set does; not with --cap-drop NET_BIND_SERVICE).
+# Becoming that account takes the capabilities SETUID and SETGID (Docker's default set has
+# them): without them (--cap-drop ALL) the start stops with a line that says what to do.
 # Started as another user (docker run --user ...), it runs as that user unchanged.
 set -eu
 DATA=/data
 MOUNTINFO=/proc/self/mountinfo
+STATUS=/proc/self/status
 SERIAL="/dev/tty[A-Z]* /dev/ttymxc* /dev/rfcomm* /dev/serial/by-id/* /dev/serial/by-path/*"
 run() { exec python /app/ser2netweb.py --no-bootstrap --data-dir "$DATA" "$@"; }
 say() { echo "[ser2netweb] $*"; }
@@ -75,6 +80,19 @@ else
 fi
 uid=$(stat -c %u "$DATA")
 gid=$(stat -c %g "$DATA")
+[ "$uid" = 0 ] || [ "$gid" != 0 ] || {
+    say "$DATA belongs to uid $uid and root's group: the server runs with group 10001 instead of root's"
+    gid=10001
+}
+# CAP_SETGID is bit 6 of the capability sets, CAP_SETUID bit 7
+eff=$(awk '$1 == "CapEff:" { print $2 }' "$STATUS" 2>/dev/null) || eff=""
+if [ -n "$eff" ] && [ $(( 0x$eff >> 6 & 3 )) != 3 ]; then
+    if [ "$uid" = 0 ]; then account=10001:10001; else account=$uid:$gid; fi
+    say "error: this container lacks the capabilities SETUID and SETGID (--cap-drop?), which" \
+        "the start needs to leave root: start it as the server's account (--user $account," \
+        "which must own $DATA), or add them (--cap-add SETUID --cap-add SETGID)" >&2
+    exit 1
+fi
 if [ "$uid" = "0" ]; then
     say "$DATA belongs to root (written by an image before v2.8, which ran as root, or a" \
         "new root-owned folder): handing it to user ser2netweb (uid 10001)"
@@ -127,7 +145,7 @@ low_ports=SER2NETWEB_LOW_PORTS
 [ -n "${SER2NETWEB_LOW_PORTS+set}" ] || low_ports=SER2NET_LOW_PORTS
 if [ "${SER2NETWEB_LOW_PORTS-${SER2NET_LOW_PORTS:-}}" = 1 ]; then
     # CAP_NET_BIND_SERVICE is bit 10 of the capability sets
-    prm=$(awk '$1 == "CapPrm:" { print $2 }' /proc/self/status 2>/dev/null) || prm=""
+    prm=$(awk '$1 == "CapPrm:" { print $2 }' "$STATUS" 2>/dev/null) || prm=""
     if [ -n "$prm" ] && [ $(( 0x$prm >> 10 & 1 )) = 1 ]; then
         caps="--inh-caps=+net_bind_service --ambient-caps=+net_bind_service"
         say "$low_ports=1: the server keeps CAP_NET_BIND_SERVICE (ports below 1024)"
