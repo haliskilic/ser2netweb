@@ -52,14 +52,15 @@ from ...bootenv.profile import (BOARD_OPTIONS, DEFAULT_VOLATILE, METHODS, MODES,
                                 WEBHOOK_MODES, literal, parse_profile, parse_vars,
                                 resolve_values, resolved_vars, view)
 from ...bootenv.service import (KIND, NO_BOOTLOADER, Source, Target, bool_field,
-                                parse_rows_csv, probe_board, probe_profile)
+                                check_patterns, parse_rows_csv, probe_board, probe_profile)
 from ...config import ROLE_RANK, ConfigError
 from ...i18n import _
 from ...sequences.jobs import WAIT_MAX_S, JobRefused, Who
 from ...sequences.model import SequenceError
-from .. import auth
+from .. import auth, proxy
 from .common import Ctx, acting_user, client_ip
-from .console_seq import _error, _invalid, _json, _not_saved, _wait_s, who_of_session
+from .console_seq import (_cut_text, _error, _invalid, _json, _not_saved, _transcript_count,
+                          _wait_s, who_of_session)
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -72,8 +73,18 @@ API = "/api/v1"
 UI = "/api"
 JSON_MAX = 2 * 1024 * 1024
 TEXT_MAX = envtext.TEXT_MAX_BYTES + 64 * 1024
-TRANSCRIPT_TAIL = 200
-RESERVED = ("apply", "factory", "pull", "default", "vars")
+# names of other calls under .../bootenv/: a variable called so is .../bootenv/vars/{name}
+RESERVED = ("apply", "factory", "pull", "default", "dirty", "power-on", "vars")
+# the fields an apply of the mapping's default environment uses; one that carries others
+# (a misspelt "vars", a form's file part of another name) meant something else (_unused)
+DEFAULT_FIELDS = frozenset({
+    "method", "verify", "reboot_verify", "save", "reset", "reset_first", "ack_unsaved",
+    "new_board", "force", "ram_addr", "expect",
+    "default"})   # ("default": true, as a bulk's body asks for it)
+# ... known ones that say nothing when they are empty
+SOURCE_FIELDS = frozenset({"profile", "text", "vars", "values", "mode", "format", "name",
+                           "save_as_profile"})
+BULK_FIELDS = frozenset({"mappings", "targets", "csv"})
 
 Handler = Callable[["Request", Who], Awaitable[Response]]
 
@@ -102,8 +113,52 @@ def _real_admin(who: Who) -> bool:
     return who.role == "admin"
 
 
-def _status_url(who: Who, jid: str) -> str:
-    return f"{API if who.rest else UI}/bootenv/jobs/{jid}"
+def _status_url(request: Request, who: Who, path: str) -> str:
+    """Where a job or bulk run is polled, under the public URL's path."""
+    return proxy.url(request, f"{API if who.rest else UI}/bootenv/{path}")
+
+
+def _unused(fields: dict[str, Any], mode: str = "") -> list[str]:
+    """The names of an apply's fields that applying the default environment would leave
+    unused, silently (`mode`: the one the default environment is applied in)."""
+    out = []
+    for name, value in fields.items():
+        if name in DEFAULT_FIELDS and not (name == "verify" and value not in (
+                "reboot", None, "", False, "false")):
+            continue
+        if name in SOURCE_FIELDS and (value in (None, "", {}) or (name == "mode"
+                                                                   and value == mode)):
+            continue
+        out.append(name)
+    return sorted(out)
+
+
+def _refuse_unused(names: list[str]) -> JSONResponse:
+    shown = ", ".join(n[:80] for n in names[:5])
+    return _error(400, "validation", _(
+        "Without a profile or a text there is no use for: {0}. Name a profile, or give the "
+        "environment as text, vars or a form’s file part named “file”.").format(shown),
+        path=names[0][:80])
+
+
+def _values(raw: Any, path: str) -> dict[str, Any]:
+    if raw is None or raw == "":
+        return {}
+    if not isinstance(raw, dict):
+        raise SequenceError(path, _("must be an object of parameter values"))
+    return dict(raw)
+
+
+def _text_of(content: bytes) -> tuple[str, Optional[Response]]:
+    """An uploaded environment as text. One that is not UTF-8 is refused: its characters
+    would reach the board as replacement characters."""
+    try:
+        return content.decode("utf-8"), None
+    except UnicodeDecodeError as e:
+        line = content.count(b"\n", 0, e.start) + 1
+        return "", _error(400, "validation", _(
+            "The text is not UTF-8 (line {0}): save it as UTF-8 first.").format(line),
+            path="text")
 
 
 def _param_view(x: Any) -> Optional[dict[str, Any]]:
@@ -160,6 +215,10 @@ def form_view(state: AppState, mid: str = "") -> dict[str, Any]:
 
 class _Changed(Exception):
     """A board PUT's revision is not the stored board's (board_put)."""
+
+
+class _Taken(ConfigError):
+    """A new profile's name is another profile's (409)."""
 
 
 class BootenvCalls:
@@ -244,8 +303,9 @@ class BootenvCalls:
             return wait
         ended = await self.state.sequences.wait(job, wait) if wait else not job.running
         status = await self.state.sequences.status_of(job.id) or job.status()
-        return JSONResponse({"job": job.id, "status_url": _status_url(who, job.id),
-                             "status": status}, status_code=200 if ended else 202)
+        url = _status_url(request, who, f"jobs/{job.id}")
+        return JSONResponse({"job": job.id, "status_url": url, "status": status},
+                            status_code=200 if ended else 202)
 
     # ---------------- profiles
     def _profile_view(self, name: str, item: dict[str, Any]) -> dict[str, Any]:
@@ -345,13 +405,14 @@ class BootenvCalls:
             async with self.state.edit_config():
                 profiles = self._section().setdefault("profiles", {})
                 if body_name in profiles:
-                    raise ConfigError(_("There is a profile named “{0}” already.").format(
-                        body_name))
+                    raise _Taken(_("There is a profile named “{0}” already.").format(body_name))
                 if len(profiles) >= PROFILES_MAX:
                     raise ConfigError(_("At most {0} profiles can be kept.").format(PROFILES_MAX))
                 profiles[body_name] = item
+        except _Taken as e:
+            return _error(409, "conflict", str(e))
         except ConfigError as e:
-            return _error(409, "conflict", str(e)) if "already" in str(e) else _not_saved(e)
+            return _not_saved(e)
         self._audit(who, "bootenv_profile_add", f"“{body_name}” ({item['type']}, "
                                                 f"{len(item['vars'])} variables)")
         return JSONResponse({**self._profile_view(body_name, item), "warnings": warnings},
@@ -429,7 +490,12 @@ class BootenvCalls:
         snap = await self._snapshot(sid)
         if snap is None or store is None:
             return self._no(who, "snapshot")
-        await asyncio.to_thread(store.delete, sid)
+        if not await asyncio.to_thread(store.delete, sid):
+            if await self._snapshot(sid) is None:   # (another request deleted it meanwhile)
+                return self._no(who, "snapshot")
+            return _error(500, "save_failed", _("The snapshot could not be deleted: its file "
+                                                "can’t be removed (permissions, or it is in "
+                                                "use)."))
         self._audit(who, "bootenv_snapshot_delete", f"{snap.get('mapping_name')}: "
                                                     f"{snap.get('kind')} {sid}")
         return JSONResponse({"deleted": sid})
@@ -540,10 +606,12 @@ class BootenvCalls:
             return bad
         try:
             d = sect.parse_default(body, self._section())
-            why = self.state.bootenv.type_problem(
-                m.id, sect.profile(self._section(), d["profile"]) or {})
+            item = sect.profile(self._section(), d["profile"]) or {}
+            why = self.state.bootenv.type_problem(m.id, item)
             if why:
                 raise SequenceError("profile", why)
+            # (as an apply checks them: a value it would refuse is not kept)
+            await check_patterns(item, resolve_values(item, d["values"]))
         except SequenceError as e:
             return _invalid(e)
         try:
@@ -709,9 +777,12 @@ class BootenvCalls:
                     if isinstance(part, str):
                         fields[key] = part
                     elif key == "file":
-                        content = await part.read()
-                        text = content.decode("utf-8", "replace")
+                        text, bad = _text_of(await part.read())
+                        if bad is not None:
+                            return {}, None, bad
                         fields.setdefault("name", part.filename or "file")
+                    else:   # (not read: _unused names it)
+                        fields.setdefault(key, part.filename or "file")
             finally:
                 await form.close()
             for key in ("values", "expect"):
@@ -719,26 +790,34 @@ class BootenvCalls:
                     try:
                         fields[key] = json.loads(fields[key])
                     except ValueError:
-                        return {}, None, _error(400, "validation", f"{key}: a JSON object")
+                        fields[key] = False
+                    if not isinstance(fields[key], (dict, type(None))) or _cut_text(fields[key]):
+                        return {}, None, _error(400, "validation", f"{key}: a JSON object",
+                                                path=key)
             vals = {k[7:]: v for k, v in fields.items() if k.startswith("values.")}
+            fields = {k: v for k, v in fields.items() if not k.startswith("values.")}
             if vals:
                 fields["values"] = {**(fields.get("values") or {}), **vals}
             return fields, text, None
+        vals = {k[7:]: v for k, v in q.items() if k.startswith("values.")}
+        fields = {k: v for k, v in q.items() if not k.startswith("values.")}
+        if vals:
+            fields["values"] = vals
         if ctype.startswith("text/plain"):
-            body = await request.body()
-            vals = {k[7:]: v for k, v in q.items() if k.startswith("values.")}
-            fields = {k: v for k, v in q.items() if not k.startswith("values.")}
-            if vals:
-                fields["values"] = vals
-            return fields, body.decode("utf-8", "replace"), None
+            text, bad = _text_of(await request.body())
+            return fields, None if bad is not None else text, bad
         raw = await request.body()
         if not raw.strip():
-            return dict(q), None, None
+            return fields, None, None
         data, bad = await _json(request)
         if bad is not None:
             return {}, None, bad
-        text = data.pop("text", None)
-        return {**q, **data}, text if isinstance(text, str) else None, None
+        text = data.pop("text", None) if isinstance(data.get("text"), str) else None
+        if vals and data.get("values") in (None, ""):
+            data["values"] = vals
+        elif vals and isinstance(data["values"], dict):
+            data["values"] = {**vals, **data["values"]}
+        return {**fields, **data}, text, None
 
     def _source(self, who: Who, mid: str, fields: dict[str, Any], text: Optional[str]
                 ) -> tuple[Optional[Source], Optional[Response]]:
@@ -839,6 +918,8 @@ class BootenvCalls:
         fields["mode"] = "factory"
         if text is None and not fields.get("profile") and not isinstance(fields.get("vars"),
                                                                          dict):
+            if unused := _unused({**fields, "mode": ""}):
+                return _refuse_unused(unused)
             fields["vars"] = {}
             src = Source("file", vars={}, base="", text_name="nothing on top")
             opts, bad = self._opts(who, fields, Source("profile", ""))
@@ -852,8 +933,12 @@ class BootenvCalls:
         src, bad = self._source(who, m.id, fields, text)
         if bad is not None or src is None:
             return bad or _error(400, "validation")
-        if src.kind == "default" and self.state.bootenv.default_of(m.id) is None:
-            return self._no(who, "default")
+        if src.kind == "default":
+            default = self.state.bootenv.default_of(m.id)
+            if unused := _unused(fields, (default or {}).get("mode") or "merge"):
+                return _refuse_unused(unused)
+            if default is None:
+                return self._no(who, "default")
         opts, bad = self._opts(who, fields, src)
         if bad is not None:
             return bad
@@ -861,6 +946,10 @@ class BootenvCalls:
         if save_as:
             if not _real_admin(who):
                 return self._forbidden(who, "config")
+            if src.kind != "file":
+                return _error(400, "validation", _(
+                    "save_as_profile keeps an environment sent as a text, a file or vars: a "
+                    "saved profile is one already."), path="save_as_profile")
             bad2 = await self._save_as(who, str(save_as), src, m.id)
             if bad2 is not None:
                 return bad2
@@ -905,12 +994,16 @@ class BootenvCalls:
             async with self.state.edit_config():
                 profiles = self._section().setdefault("profiles", {})
                 if name in profiles:
-                    raise ConfigError(_("There is a profile named “{0}” already.").format(name))
+                    raise _Taken(_("There is a profile named “{0}” already.").format(name))
+                if len(profiles) >= PROFILES_MAX:
+                    raise ConfigError(_("At most {0} profiles can be kept.").format(PROFILES_MAX))
                 profiles[name] = item
         except SequenceError as e:
             return _invalid(e)
-        except ConfigError as e:
+        except _Taken as e:
             return _error(409, "conflict", str(e))
+        except ConfigError as e:
+            return _not_saved(e)
         self._audit(who, "bootenv_profile_add", f"“{name}” from {src.text_name}")
         return None
 
@@ -983,13 +1076,21 @@ class BootenvCalls:
         wait = _wait_s(request)
         if isinstance(wait, Response):
             return wait
-        text = body.pop("text", None)
+        text = body.pop("text", None) if isinstance(body.get("text"), str) else None
         if body.get("default"):
             src: Optional[Source] = Source("default")
         else:
-            src, bad = self._source(who, "", body, text if isinstance(text, str) else None)
+            src, bad = self._source(who, "", body, text)
             if bad is not None:
                 return bad
+            if src is not None and src.kind == "default":
+                unused = _unused({k: v for k, v in body.items() if k not in BULK_FIELDS}, "merge")
+                targets_ = body.get("targets")
+                if any(isinstance(t, dict) and t.get("values") for t in (
+                        targets_ if isinstance(targets_, list) else [])):
+                    unused.append("targets.values")
+                if unused:
+                    return _refuse_unused(unused)
         if src is None:
             return _error(400, "validation")
         opts, bad = self._opts(who, body, src)
@@ -1011,8 +1112,8 @@ class BootenvCalls:
             await asyncio.gather(*(self.state.sequences.wait(j, wait)
                                    for j in group.running_jobs()))
         status = group.status()
-        return JSONResponse({"bulk": status, "status_url": f"{API if who.rest else UI}"
-                                                           f"/bootenv/bulks/{group.id}"},
+        url = _status_url(request, who, f"bulks/{group.id}")
+        return JSONResponse({"bulk": status, "status_url": url},
                             status_code=200 if status["state"] == "done" else 202)
 
     def _lookup(self, ref: str) -> Optional[str]:
@@ -1046,10 +1147,12 @@ class BootenvCalls:
                 if not isinstance(t, dict) or not isinstance(t.get("mapping"), str):
                     raise SequenceError(f"targets[{i}]", "must be {\"mapping\": id, "
                                                          "\"values\": {...}}")
-                out.append(Target(t["mapping"], dict(t.get("values") or {})))
+                out.append(Target(t["mapping"], _values(t.get("values"),
+                                                        f"targets[{i}].values")))
             return out
         if mappings:
-            return [Target(mid, dict(body.get("values") or {})) for mid in mappings]
+            values = _values(body.get("values"), "values")
+            return [Target(mid, dict(values)) for mid in mappings]
         raise SequenceError("targets", "give targets, csv or mappings")
 
     # ---------------- jobs
@@ -1069,9 +1172,7 @@ class BootenvCalls:
         job = self.state.sequences.get(jid)
         if job is not None and job.kind == KIND and wait:
             await self.state.sequences.wait(job, wait)
-        raw = request.query_params.get("transcript", "")
-        n = int(raw) if raw.isdigit() else (0 if who.rest else TRANSCRIPT_TAIL)
-        status = await self._bootenv_job(jid, min(n, 10000))
+        status = await self._bootenv_job(jid, _transcript_count(request, who))
         if status is None:
             return self._no(who, "job")
         return JSONResponse(status, status_code=200 if status.get("ended") else 202
@@ -1202,6 +1303,8 @@ class BootenvCalls:
         except asyncio.TimeoutError:
             outcome.update({"sent": False, "error": "no answer within 60 s: it is retried in "
                                                     "the background"})
+        except OSError as e:   # (after the timeout, which is one since Python 3.11)
+            return _error(500, "not_saved", f"the power-on store could not be written: {e}")
         self._audit(who, "bootenv_power_on_retry", f"{name}: " + (
             f"answered HTTP {outcome['status']}" if outcome.get("sent") else
             f"not answered ({outcome.get('error', '')})"))
@@ -1263,6 +1366,9 @@ class BootenvCalls:
             return self._no(who, "profile")
         try:
             vals = resolve_values(item, body.get("values"), partial=True)
+            # (only what was given: the form shows the preview while it is filled in)
+            await check_patterns(item, {k: v for k, v in vals.items()
+                                        if (body.get("values") or {}).get(k)})
         except SequenceError as e:
             return _invalid(e)
         return JSONResponse({"profile": name, "values": vals,
@@ -1308,15 +1414,16 @@ CALLS: tuple[tuple[str, str, str, str, int], ...] = (
     ("DELETE", "/mappings/{mid}/bootenv/power-on", "config", "power_on_cancel", 0),
     ("POST", "/mappings/{mid}/bootenv/apply", "operator", "apply", TEXT_MAX),
     ("POST", "/mappings/{mid}/bootenv/factory", "admin", "factory", TEXT_MAX),
-    ("POST", "/mappings/{mid}/bootenv/vars/{name}/read", "operator", "var_read", JSON_MAX),
-    ("PUT", "/mappings/{mid}/bootenv/vars/{name}", "operator", "var_put", JSON_MAX),
-    ("DELETE", "/mappings/{mid}/bootenv/vars/{name}", "operator", "var_delete", JSON_MAX),
+    ("POST", "/mappings/{mid}/bootenv/vars/{name:path}/read", "operator", "var_read",
+     JSON_MAX),
+    ("PUT", "/mappings/{mid}/bootenv/vars/{name:path}", "operator", "var_put", JSON_MAX),
+    ("DELETE", "/mappings/{mid}/bootenv/vars/{name:path}", "operator", "var_delete", JSON_MAX),
 )
 # the REST API's own (the spec's shapes): GET .../bootenv starts a pull (with a bearer
 # token: no cross-site request can make it), .../bootenv/{name} a variable
 API_ONLY: tuple[tuple[str, str, str, str, int], ...] = (
     ("GET", "/mappings/{mid}/bootenv", "operator", "pull", 0),
-    ("GET", "/mappings/{mid}/bootenv/vars/{name}", "operator", "var_get", 0),
+    ("GET", "/mappings/{mid}/bootenv/vars/{name:path}", "operator", "var_get", 0),
     ("GET", "/mappings/{mid}/bootenv/{name}", "operator", "var_get", 0),
     ("PUT", "/mappings/{mid}/bootenv/{name}", "operator", "var_put", JSON_MAX),
     ("DELETE", "/mappings/{mid}/bootenv/{name}", "operator", "var_delete", JSON_MAX),
@@ -1326,8 +1433,8 @@ API_ONLY: tuple[tuple[str, str, str, str, int], ...] = (
 def scope_routes() -> list[tuple[str, str]]:
     """(method, /api/v1 path template) a token with the scope bootenv-apply reaches: these
     calls, but not the admins' profile, default and snapshot edits (auth.SCOPE_PATTERNS)."""
-    return [(method, API + path) for method, path, need, _n, _l in CALLS + API_ONLY
-            if need != "config"]
+    return [(method, API + path.replace(":path}", "}"))
+            for method, path, need, _n, _l in CALLS + API_ONLY if need != "config"]
 
 
 def _allowed(who: Who, need: str) -> bool:
@@ -1378,7 +1485,6 @@ def routes(ctx: Ctx) -> list[Route]:
     """The pages' calls (/api/...) and /bootenv, the Bootloader page's old address."""
     from starlette.routing import Route as PlainRoute
 
-    from .. import proxy
     calls = BootenvCalls(ctx.state)
 
     def wrap(h: Handler, need: str) -> Callable[..., Any]:
@@ -1545,7 +1651,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
         "\"profile\" then names the profile whose profile-only options are used, "
         "\"save_as_profile\" (an admin) keeps it as a profile. With no profile and no text "
         "the mapping's default environment is applied in the mode an admin chose (an "
-        "operator may run it). A profile of the other type than the mapping's board is "
+        "operator may run it); a field that has no use then (a misspelt name, values, another "
+        "mode) is refused (400). A profile of the other type than the mapping's board is "
         "refused (400, path profile). Operators: saved profiles in merge mode; exact, "
         "factory, force, ram_addr and a text need an admin or the scope bootenv-apply. 404 "
         "no such mapping / profile / default environment; 409 busy, unsupported mapping or "
@@ -1790,9 +1897,10 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                       "Conflict", operator=True,
                       parameters=[p("mid"), p("name"), wait_q, profile_q],
                       description="result.bootenv.value (null: not set). A variable named "
-                                  "apply, factory, pull, default or vars: .../bootenv/vars/"
-                                  "{name}. Names are 1-128 letters, digits or _ . : / + @ % "
-                                  ", # - not starting with - or # (else 400, no job)." + who),
+                                  + ", ".join(RESERVED) + ", or one with a / in its name: "
+                                  ".../bootenv/vars/{name}. Names are 1-128 letters, digits "
+                                  "or _ . : / + @ % , # - not starting with - or # (else 400, "
+                                  "no job)." + who),
             "put": op("Set one variable (a job: setenv, read back, saveenv)", started,
                       "BadRequest", "NotFound", "Conflict", write=True,
                       parameters=[p("mid"), p("name"), wait_q, profile_q], body=json_body,
@@ -1817,15 +1925,15 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                            "schema": o()}}},
                        description="The same as GET .../bootenv/vars/{name}." + who)},
         "/mappings/{mid}/bootenv/vars/{name}": {
-            "get": op("Read one variable (also apply, default, ...)", started, "BadRequest",
+            "get": op("Read one variable (also apply, default, dirty, ...)", started, "BadRequest",
                       "NotFound", operator=True,
                       parameters=[p("mid"), p("name"), wait_q, profile_q],
                       description=who.strip()),
-            "put": op("Set one variable (also apply, default, ...)",
+            "put": op("Set one variable (also apply, default, dirty, ...)",
                       started, "BadRequest", "NotFound",
                       write=True, parameters=[p("mid"), p("name"), wait_q, profile_q],
                       body=json_body, description=who.strip()),
-            "delete": op("Delete one variable (also apply, default, ...)",
+            "delete": op("Delete one variable (also apply, default, dirty, ...)",
                          started, "BadRequest", "NotFound", write=True,
                          parameters=[p("mid"), p("name"), wait_q, profile_q],
                          description=who.strip())},

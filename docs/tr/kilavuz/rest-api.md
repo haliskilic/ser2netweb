@@ -518,7 +518,9 @@ fazla 64 MB; `POST /console/transfers/<iş kimliği>/cancel` onu iptal eder.
 `GET/PUT/DELETE /bootenv/profiles/<ad>` (gizli alanlar REDACTED; REDACTED gönderen bir `PUT`
 onları korur; `POST`'ta `"text"` ya da `"from_snapshot"`; yöneticiler). Bir kart: `GET
 /mappings/<id>/bootenv` (ya da `POST .../bootenv/pull`) onu bir anlık görüntüye okur,
-`GET/PUT/DELETE /mappings/<id>/bootenv/<ad>` (ya da `.../bootenv/vars/<ad>`; katı bir ad
+`GET/PUT/DELETE /mappings/<id>/bootenv/<ad>` (ya da `.../bootenv/vars/<ad>`; `apply`, `factory`, `pull`,
+`default`, `vars`, `dirty` ve `power-on` adlarına ve içinde `/` olan adlara yalnızca böyle
+erişilir; katı bir ad
 olmayan ad 400 alır; sayfalar `POST .../vars/<ad>/read` ile okur) tek bir değişken,
 `POST /mappings/<id>/bootenv/apply` bir profil (`{"profile", "values", "mode":
 merge | exact | factory, "method": auto | A | B | C, "verify": "reboot", "save": false,
@@ -528,8 +530,9 @@ eşlemenin kart ayarlarında ayarlanmış birini ister ve bilinmeyen bir `saveen
 `ack_unsaved` olmadan yapılmaz), bir metin —
 `file` ve aynı alanlarla multipart bir form, alanları sorguda olan bir `text/plain` gövde
 ya da JSON'da `"text"` — parametresiz, tam olarak olduğu gibi yazılır (`"profile"` bu durumda yalnızca profile ait
-seçenekleri — yöntem, korunan değişkenler, … — kullanılan profili adlandırır, `"save_as_profile"` onu saklar) — ya da ikisi de yoksa
-eşlemenin varsayılan ortamı; `POST .../bootenv/factory` bir fabrika sıfırlaması.
+seçenekleri — yöntem, korunan değişkenler, … — kullanılan profili adlandırır, `"save_as_profile"` onu saklar; dosya UTF-8'dir) — ya da ikisi de yoksa
+eşlemenin varsayılan ortamı (bu durumda başka bir şey taşıyan istek — yanlış yazılmış bir alan,
+`values`, varsayılan ortamınkinden başka bir `mode` — 400 ile reddedilir, hiçbir şey yazılmaz); `POST .../bootenv/factory` bir fabrika sıfırlaması.
 `GET/PUT/DELETE /mappings/<id>/bootenv/default` varsayılan ortam (`GET`'te son anlık
 görüntüyle farkı, `dirty` ve `power_on_pending` — iki adımlı bir sıfırlamanın henüz
 yanıtlanmamış güç açma isteği; kart ayarları kalır); `GET/PUT /mappings/<id>/bootloader`

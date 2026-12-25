@@ -489,7 +489,8 @@ the body (or a multipart form with `file` parts: several for YMODEM), 64 MB at m
 /bootenv/profiles/<name>` (credentials REDACTED; a `PUT` that sends REDACTED keeps them;
 `POST` with `"text"` or `"from_snapshot"`; admins). A board: `GET
 /mappings/<id>/bootenv` (or `POST .../bootenv/pull`) reads it into a snapshot,
-`GET/PUT/DELETE /mappings/<id>/bootenv/<name>` (also `.../bootenv/vars/<name>`; a name
+`GET/PUT/DELETE /mappings/<id>/bootenv/<name>` (also `.../bootenv/vars/<name>`, the only way for the names
+`apply`, `factory`, `pull`, `default`, `vars`, `dirty` and `power-on` and for one with a `/`; a name
 that is no strict name answers 400; the pages read with `POST .../vars/<name>/read`) one
 variable,
 `POST /mappings/<id>/bootenv/apply` a profile (`{"profile", "values", "mode": merge | exact |
@@ -500,7 +501,9 @@ settings, and none is made after an unknown `saveenv` without `ack_unsaved`), a
 text — a multipart form with
 `file` and the same fields, a `text/plain` body with them in the query, or `"text"` in
 JSON — written exactly as it is, without parameters (`"profile"` then names the profile whose profile-only options — method, protected variables, … — are used,
-`"save_as_profile"` keeps it) — or, with neither, the mapping's default environment;
+`"save_as_profile"` keeps it; a file is UTF-8) — or, with neither, the mapping's default
+environment (a request that then carries something else — a misspelt field, `values`, another
+`mode` than the default environment's — is refused, 400, and nothing is written);
 `POST .../bootenv/factory` a factory reset. `GET/PUT/DELETE /mappings/<id>/bootenv/default`
 the default environment (its difference with the last snapshot, `dirty` and
 `power_on_pending` — a two-step reset's power-on request not answered yet — in `GET`; the

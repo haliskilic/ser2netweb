@@ -84,7 +84,7 @@ def test_spec():
     routes = build_api_routes(types.SimpleNamespace())  # building them reads no state
     public = {"/health", "/openapi.json"}
     for route in routes:
-        rel = route.path[len(API_PREFIX):]
+        rel = route.path[len(API_PREFIX):].replace(":path}", "}")   # (the document has no types)
         assert rel in paths, f"{route.path} is not in openapi.json"
         for method in route.methods - {"HEAD"}:
             o = paths[rel].get(method.lower())
@@ -124,7 +124,7 @@ def test_spec():
                 if code[0] in "45" and code != "413":
                     assert r["$ref"].startswith("#/components/responses/"), (method, rel, code)
     described = {(p, m) for p, item in paths.items() for m in item if m != "parameters"}
-    registered = {(r.path[len(API_PREFIX):], m.lower()) for r in routes for m in r.methods - {"HEAD"}}
+    registered = {(r.path[len(API_PREFIX):].replace(":path}", "}"), m.lower()) for r in routes for m in r.methods - {"HEAD"}}
     assert described == registered, described ^ registered
     for target in set(_refs(spec)):
         section, name = target.split("/")[2:]

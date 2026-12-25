@@ -96,6 +96,7 @@ PORTABLE = [
     "bootenv/test_bootenv_resetq2.py",  # ... the re-review's cases (pinning, ownership, outlets)
     "bootenv/test_bootenv_rest.py",   # bootloader environment: REST, permissions, scope, pages
     "bootenv/test_bootenv_routes.py",  # ... REST refusals, roles, power-on requests, silent jobs
+    "bootenv/test_bootenv_requests.py",  # ... requests that are not quite right, names, addresses
     "bootenv/test_bootenv_validation.py",  # ... every profile check named; seeded fuzz
     "bootenv/test_bootenv_power.py",  # ... power-on records: retries, admins, stops (no server)
     "bootenv/test_bootenv_stores.py",  # ... snapshots and power-on.json on disk, queue details

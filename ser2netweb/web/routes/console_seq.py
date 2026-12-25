@@ -137,7 +137,45 @@ async def _json(request: Request) -> tuple[dict[str, Any], Optional[Response]]:
         return {}, _error(400, "invalid_json")
     if not isinstance(body, dict):
         return {}, _error(400, "invalid_json", "object expected")
+    raw = await request.body()
+    if (b"\\u" in raw or b"\0" in raw or not raw.isascii()) and (cut := _cut_text(body)):
+        return {}, _error(400, "invalid_json", _("{0}: the text holds half of a character "
+                                                 "(an emoji cut in two?)").format(cut[1:]),
+                          path=cut[1:])
     return body, None
+
+
+def _cut_text(body: Any) -> str:
+    """Where a parsed JSON value holds half of a surrogate pair (a client cut a text inside
+    an emoji: it can't be written as UTF-8), as ".vars.a" or ".steps[0].text"; "" when it
+    holds none."""
+    todo: list[tuple[str, Any]] = [("", body)]
+    while todo:
+        path, value = todo.pop()
+        if isinstance(value, str):
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError:
+                return path or "."
+        elif isinstance(value, dict):
+            for k, v in value.items():
+                name = k.encode("utf-8", "replace").decode("utf-8")
+                if name != k:
+                    return f"{path}.{name}"
+                todo.append((f"{path}.{k}", v))
+        elif isinstance(value, list):
+            todo += [(f"{path}[{i}]", v) for i, v in enumerate(value)]
+    return ""
+
+
+def _transcript_count(request: Request, who: Who) -> int:
+    """?transcript=N: how many of the job's last transcript entries its status has (at most
+    10000; none for the REST API and the page's TRANSCRIPT_TAIL without a number)."""
+    raw = request.query_params.get("transcript", "")
+    if not (raw.isascii() and raw.isdigit()):
+        return 0 if who.rest else TRANSCRIPT_TAIL
+    digits = raw.lstrip("0")   # (int() refuses thousands of digits)
+    return 10000 if len(digits) > 5 else min(int(digits or "0"), 10000)
 
 
 class ConsoleCalls:
@@ -520,9 +558,8 @@ class ConsoleCalls:
         job = self._job(request)
         if job is not None and wait:
             await self.state.sequences.wait(job, wait)
-        raw = request.query_params.get("transcript", "")
-        n = int(raw) if raw.isascii() and raw.isdigit() else (0 if who.rest else TRANSCRIPT_TAIL)
-        status = await self.state.sequences.status_of(jid, transcript=min(n, 10000))
+        status = await self.state.sequences.status_of(
+            jid, transcript=_transcript_count(request, who))
         if status is None:
             return self._no_job(who)
         return JSONResponse(status)
