@@ -5,6 +5,7 @@ command. Needs vcan0 and vcan1 with the CAN FD MTU (the test network namespace h
 skips without, unless SER2NETWEB_VCAN_TESTS=1."""
 from __future__ import annotations
 
+import collections
 import errno
 import os
 import signal
@@ -15,18 +16,18 @@ import sys
 import threading
 import time
 import unittest
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional
 
 from fakeserver import ADMIN, OPERATOR, FakeServer
 from support import PACKAGE_ROOT, skip, until
 
 from ser2netweb_can import SyncCanClient, outgoing
-from ser2netweb_can import bridge_vcan
+from ser2netweb_can import bridge_vcan, stream
 from ser2netweb_can.attachlock import AttachLock
 from ser2netweb_can.bridge import Bridge, BridgeError
 from ser2netweb_can.bridge_vcan import CAN_RAW_ERR_FILTER, CAN_RAW_FD_FRAMES, SOL_CAN_RAW, VcanPort
 from ser2netweb_can.frames import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_ERR_MASK, CAN_RTR_FLAG, F_BRS,
-                                   F_FD, F_TX)
+                                   F_FD, F_TX, Frame)
 
 CLASSIC = struct.Struct("=IBBBB8s")
 FD = struct.Struct("=IBBBB64s")
@@ -109,11 +110,19 @@ class OneBridge(unittest.TestCase):
 
 
 class SetDown:
-    """A CAN socket whose interface was set down: reading fails once with ENETDOWN."""
+    """A CAN socket whose interface was set down: reading
+    (or writing) fails once with ENETDOWN."""
 
     def __init__(self, sock: Any) -> None:
         self.sock = sock
         self.fail = threading.Event()
+        self.fail_write = False
+
+    def send(self, raw: bytes) -> int:
+        if self.fail_write:
+            self.fail_write = False
+            raise OSError(errno.ENETDOWN, "Network is down")
+        return self.sock.send(raw)
 
     def recvmsg(self, *args: Any) -> Any:
         if self.fail.is_set():
@@ -123,6 +132,53 @@ class SetDown:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.sock, name)
+
+
+class OnInterface:
+    """Makes a SocketCAN interface the adapter of a fake server's bus: what the server sends
+    is written there, and every frame seen there is one of the bus, with the kernel's time
+    stamp; one the server wrote itself is the echo of a transmission."""
+
+    def __init__(self, srv: FakeServer, name: str) -> None:
+        self.srv = srv
+        self.sock = raw_socket(name)
+        self.sock.setsockopt(SOL_CAN_RAW, bridge_vcan.CAN_RAW_RECV_OWN_MSGS, 1)
+        self.sock.setsockopt(socket.SOL_SOCKET, bridge_vcan.SO_TIMESTAMPNS, 1)
+        self.sock.settimeout(0.2)
+        self.waiting: collections.deque = collections.deque()
+        self.done = threading.Event()
+        srv._on_send = self.on_send                 # type: ignore[method-assign]
+        self.thread = threading.Thread(target=self.read, daemon=True)
+        self.thread.start()
+
+    def on_send(self, s: Any, requests: list) -> None:
+        for r in requests:
+            self.srv.sent.append((s.id, s.user, r))
+            self.waiting.append((s, r))
+            write_classic(self.sock, r.can_id, r.data)
+
+    def read(self) -> None:
+        while not self.done.is_set():
+            try:
+                raw, ancillary, flags, _a = self.sock.recvmsg(72, 64)
+            except socket.timeout:
+                continue
+            can_id, length, _p, _r, _d, data = CLASSIC.unpack(raw)
+            self.srv.call(self.seen(can_id, data[:length], bridge_vcan._stamp(ancillary),
+                                    bool(flags & socket.MSG_CONFIRM)))
+
+    async def seen(self, can_id: int, data: bytes, ts: int, own: bool) -> None:
+        s, r = self.waiting.popleft() if own else (None, None)
+        f = self.srv._frame(can_id, data, F_TX, s.id if own else -1, None)._replace(ts=ts)
+        self.srv._broadcast([f])
+        if own:
+            self.srv._send(s, stream.encode_event("tx", ref=r.ref, result="sent", seq=f.seq,
+                                                  ts=str(ts), hw="0"))
+
+    def close(self) -> None:
+        self.done.set()
+        self.thread.join(5)
+        self.sock.close()
 
 
 class VcanBridge(unittest.TestCase):
@@ -245,6 +301,17 @@ class VcanBridge(unittest.TestCase):
             port.close()
 
     def test_an_interface_set_down_and_up_again(self) -> None:
+        self.set_down_and_up(lambda port, stand_in: stand_in.fail.set())
+
+    def test_a_write_that_finds_the_interface_down(self) -> None:
+        # (the kernel tells a pending error once: to the write, not to the reading thread)
+        def write(port: VcanPort, stand_in: SetDown) -> None:
+            stand_in.fail_write = True
+            self.assertFalse(port.write(Frame(1, 0, 0, 0x5, 0, 1, b"\x01", 0)))
+
+        self.set_down_and_up(write)
+
+    def set_down_and_up(self, notice: Callable[[VcanPort, SetDown], None]) -> None:
         port = VcanPort("vcan1")
         up = [True]
         saved = bridge_vcan.interface_up, bridge_vcan.interface_mtu
@@ -264,7 +331,7 @@ class VcanBridge(unittest.TestCase):
             self.assertFalse(port.fd_ok)
             with self.assertLogs("ser2netweb_can", "WARNING") as logs:
                 up[0] = False
-                made[0].fail.set()
+                notice(port, made[0])
                 write_classic(sock, 0x1, b"")
                 until(lambda: logs.output, what="the warning")
                 bridge_vcan.interface_mtu = lambda name: 72
@@ -298,22 +365,42 @@ class VcanBridge(unittest.TestCase):
             second.stop()
 
     def test_the_servers_own_interface_is_refused(self) -> None:
-        # the server's adapter is vcan0 itself: a frame has the kernel's one time stamp both
-        # as the server hands it out and as it is read here
+        # the server's adapter is vcan0 itself. One frame is enough to go round: the server
+        # does not send the bridge its own frames back, their results tell of the loop
+        adapter = OnInterface(self.srv, "vcan0")
+        self.addCleanup(adapter.close)
+        write_classic(self.sock, 0x111, b"\x01")
+        self.assertTrue(self.bridge.wait(15), "the bridge goes on")
+        self.assertIn("the server uses vcan0 itself", self.bridge.error or "")
+        self.assertEqual(self.bridge.stats["to_local"], 0)
+        self.assertLess(len(self.srv.sent), 200)
+
+    def stamped(self, can_id: int, data: bytes, sent: int) -> int:
+        """Writes a frame to vcan0; its time stamp, once the bridge has handed it on."""
         self.sock.setsockopt(socket.SOL_SOCKET, bridge_vcan.SO_TIMESTAMPNS, 1)
         writer = raw_socket("vcan0")
         self.addCleanup(writer.close)
-        write_classic(writer, 0x111, b"\x01")
+        write_classic(writer, can_id, data)
+        self.sock.settimeout(5)
         _raw, ancillary, _f, _a = self.sock.recvmsg(72, 64)
-        until(lambda: self.srv.sent, what="the frame at the server")
+        until(lambda: len(self.srv.sent) == sent, what="the frame at the server")
+        return bridge_vcan._stamp(ancillary)
 
-        async def seen_by_the_server() -> None:
-            f = self.srv._frame(0x111, b"\x01", F_TX, -1, None)
-            self.srv._broadcast([f._replace(ts=bridge_vcan._stamp(ancillary))])
+    def test_an_equal_time_stamp_alone_is_chance(self) -> None:
+        def from_the_bus(ts: int, can_id: int, data: bytes) -> None:
+            async def go() -> None:
+                self.srv._broadcast([self.srv._frame(can_id, data, 0, 0, None)._replace(ts=ts)])
+            self.srv.call(go())
 
-        self.srv.call(seen_by_the_server())
-        self.assertTrue(self.bridge.wait(10), "the bridge goes on")
-        self.assertIn("the server uses vcan0 itself", self.bridge.error or "")
+        ts = self.stamped(0x111, b"\x01", 1)
+        for _ in range(20):                       # another frame at the same nanosecond
+            from_the_bus(ts, 0x112, b"\x01")
+            from_the_bus(ts, 0x111, b"\x02")
+        until(lambda: self.bridge.stats["to_local"] == 40, what="the frames on vcan0")
+        from_the_bus(ts, 0x111, b"\x01")          # the same one, once
+        self.srv.inject(0x113, b"")
+        until(lambda: self.bridge.stats["to_local"] == 41, what="the frame after it")
+        self.assertTrue(self.bridge.running, self.bridge.error)
 
     def test_other_client_reaches_vcan(self) -> None:
         with SyncCanClient(self.srv.url, "lab-can", ADMIN) as other:

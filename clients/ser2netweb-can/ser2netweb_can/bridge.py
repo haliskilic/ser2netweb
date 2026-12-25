@@ -15,7 +15,7 @@ import collections
 import logging
 import threading
 import time
-from typing import Any, Deque, Dict, List, NamedTuple, Optional, Protocol
+from typing import Any, Deque, Dict, List, NamedTuple, Optional, Protocol, Tuple
 
 from .attachlock import AttachLock
 from .client import SyncCanClient, _settings_of
@@ -23,6 +23,11 @@ from .frames import CAN_ERR_FLAG, F_BRS, F_FD, F_RAW_DLC, Event, Frame, Outgoing
 from .pacing import Pacer
 
 log = logging.getLogger("ser2netweb_can")
+
+LOCAL_KEPT = 256         # of the last local frames, to find them again among the server's
+# this many of them found again within so many seconds: the server uses the same interface
+# (two clocks can show one nanosecond by chance, a frame that goes round comes at once again)
+SAME_FRAMES, SAME_WITHIN_S = 10, 10.0
 
 
 class BridgeError(Exception):
@@ -92,7 +97,9 @@ class Bridge:
         self._settings: Dict[str, Any] = {}
         self._last_note: Dict[str, float] = {}
         self._attach_lock: Optional[AttachLock] = None
-        self._local_ts: Deque[int] = collections.deque(maxlen=256)   # of the last ones read
+        # the last local frames by their kernel time stamp, and when one came from the server
+        self._local: Dict[int, Tuple[int, int, bytes]] = {}
+        self._same: Deque[float] = collections.deque(maxlen=SAME_FRAMES)
 
     # ------------------------------------------------------------------ life cycle
     def start(self) -> None:
@@ -181,14 +188,8 @@ class Bridge:
             if isinstance(item, Frame):
                 if self.client.is_own(item) or item.error and not self.errors:
                     continue
-                if item.ts in self._local_ts:
-                    # (stamped once, to the ns, by one kernel: the server got this frame
-                    # from the very same interface)
-                    self.error = (f"the server uses {self.port.name} itself, as the adapter of "
-                                  f"bus {self.client.bus_name}: every frame would go round "
-                                  "without end. Programs here can use the interface as it is")
-                    self._stop.set()
-                    return
+                if self._from_here(item.ts, (item.can_id, item.length, item.data)):
+                    continue      # (it is on the interface already)
                 if self.port.write(item):
                     self.stats["to_local"] += 1
                 else:
@@ -197,6 +198,25 @@ class Bridge:
                                self.port.name, self.stats["local_dropped"])
             else:
                 self._event(item)
+
+    def _from_here(self, ts: int, content: Optional[Tuple[int, int, bytes]] = None) -> bool:
+        """Whether a frame at the server is one read here (one kernel stamps it once, to the
+        ns, for every program). Ends the bridge when that is so again and again: the server
+        uses the very same interface. content: None for a frame this bridge sent, of which
+        the server tells the time stamp only."""
+        with self._lock:
+            local = self._local.get(ts)
+            if local is None or content is not None and content != local:
+                return False
+            now = time.monotonic()
+            self._same.append(now)
+            if len(self._same) < SAME_FRAMES or now - self._same[0] > SAME_WITHIN_S:
+                return True
+        self.error = (f"the server uses {self.port.name} itself, as the adapter of bus "
+                      f"{self.client.bus_name}: every frame would go round without end. "
+                      "Programs here can use the interface as it is")
+        self._stop.set()
+        return True
 
     def _event(self, ev: Event) -> None:
         if ev.kind == "lost":
@@ -241,7 +261,11 @@ class Bridge:
                            self.port.name, self.port.lost)
             out = []
             if self.port.kernel_stamps:
-                self._local_ts.extend([lf.ts_ns for lf in frames[-256:]])
+                with self._lock:
+                    for lf in frames[-LOCAL_KEPT:]:
+                        self._local[lf.ts_ns] = (lf.can_id, lf.length, lf.data)
+                    while len(self._local) > LOCAL_KEPT:
+                        del self._local[next(iter(self._local))]
             for lf in frames:
                 if lf.can_id & CAN_ERR_FLAG:   # (a CAN adapter can't send error frames)
                     with self._lock:
@@ -265,6 +289,8 @@ class Bridge:
     def _answered(self, r: TxResult) -> None:
         self.pacer.result(r)
         self._result(r)
+        if r.ok:     # (read here again once the server wrote it: the way round a loop takes)
+            self._from_here(r.ts)
 
     def _result(self, r: TxResult) -> None:
         with self._lock:

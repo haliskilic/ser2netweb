@@ -125,6 +125,7 @@ class VcanPort:
         self._queue: Deque[Tuple[bytes, int]] = collections.deque()   # raw frame, time stamp
         self._cond = threading.Condition()
         self._closing = threading.Event()
+        self._down = threading.Event()   # a read or a write found it down
         self._drainer: Optional[threading.Thread] = None
         self._error: Optional[Exception] = None   # why the drainer ended
 
@@ -187,6 +188,8 @@ class VcanPort:
                 ready, _w, _x = select.select([sock], [], [], 0.2)
                 if ready:
                     self._drain_burst(sock)
+                if self._down.is_set():
+                    self._wait_up(sock)
         except Exception as e:
             with self._cond:
                 self._error = e
@@ -197,7 +200,6 @@ class VcanPort:
         that takes it then keeps this one waiting for the interpreter)."""
         got: List[Tuple[bytes, int]] = []
         end = time.monotonic() + BURST_MAX_S
-        down = False
         while True:
             try:
                 raw, ancillary, _flags, _addr = sock.recvmsg(CANFD_MTU, self._space)
@@ -209,7 +211,7 @@ class VcanPort:
             except OSError as e:
                 if e.errno != errno.ENETDOWN:
                     raise
-                down = True     # (reported once; the socket stays bound)
+                self._down.set()     # (reported once; the socket stays bound)
                 break
             got.append((raw, _stamp(ancillary)))
             if not len(got) & 0xFF and time.monotonic() >= end:
@@ -221,8 +223,6 @@ class VcanPort:
                 self.lost += max(0, len(got) - room)
                 self._queue.extend(got[:room])
                 self._cond.notify_all()
-        if down:
-            self._wait_up(sock)
 
     def _count_dropped(self, sock: Any) -> None:
         try:
@@ -241,6 +241,7 @@ class VcanPort:
         while interface_up(self.name) is False:
             if self._closing.wait(0.2):
                 return
+        self._down.clear()
         self._use_fd(sock)
         log.warning("%s is up again%s", self.name, ", with CAN FD" if self.fd_ok else "")
 
@@ -265,7 +266,10 @@ class VcanPort:
         except (BlockingIOError, InterruptedError):
             return False
         except OSError as e:
-            if e.errno in (errno.ENOBUFS, errno.EAGAIN, errno.EINVAL, errno.ENETDOWN):
+            if e.errno == errno.ENETDOWN:
+                self._down.set()     # (told once, here or to the thread that reads)
+                return False
+            if e.errno in (errno.ENOBUFS, errno.EAGAIN, errno.EINVAL):
                 return False
             raise
 
