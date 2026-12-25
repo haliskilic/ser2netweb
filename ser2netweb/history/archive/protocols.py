@@ -237,6 +237,13 @@ def temp_name(path: str, token: str = "", ending: str = ".part") -> str:
         + ending
 
 
+# (the archive's pages show these in their language: web/routes/archive.py, shown_reason)
+FOLDER_GONE = ("the folder {0} that holds the archive is gone: is its disk or share mounted? "
+               "(to begin a new one there, make the folder again)")
+FOLDER_READ_ONLY = ("{0} is read-only for ser2netweb: its disk or share is mounted read-only, or "
+                    "the systemd service may not write there (ReadWritePaths=)")
+
+
 def _creds(dest: Any) -> dict[str, str]:
     c = getattr(dest, "credentials", None) or {}
     return {k: v for k, v in c.items() if isinstance(v, str) and v}
@@ -244,8 +251,12 @@ def _creds(dest: Any) -> dict[str, str]:
 
 def tls_context(ca_file: str = "") -> ssl.SSLContext:
     """A client context that verifies the server's certificate and name (the system's CAs,
-    or `ca_file` for a private CA)."""
+    or `ca_file` for a private CA: any certificate in it is trusted as it is, an issuing CA
+    or the server's own too, on every Python alike, as engine/tls.py does)."""
     ctx = ssl.create_default_context(cafile=ca_file or None)
+    if ca_file:   # (3.13 sets both by default, versions before it neither)
+        ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     return ctx
 
@@ -356,6 +367,7 @@ class Destination:
         # (#228) the folders a folder destination may write into, and where that list is
         # set (config.archive_allowed_folders; None: any)
         self.allowed: tuple[Optional[list[str]], str] = (None, "")
+        self.holds_files = False   # the folder has files of before (ArchiveManager)
 
     async def blocking(self, fn: Any, *args: Any) -> Any:
         """fn(*args) in a thread of `executor`, keeping the caller's context (language)."""
@@ -548,12 +560,42 @@ class FolderDestination(_Blocking):
                               "computer's service account: tick “authenticate as the "
                               "service account” to allow it")
         self._allowed(base)   # (before any folder is made)
+        self._there()
+
+    def _there(self) -> None:
+        """Refuse a folder that had files of the archive and is gone: made again, it would
+        be on the disk under a share that is not mounted, and hidden once it is."""
+        base = self._base()
+        if self.holds_files and not os.path.isdir(base):
+            raise UploadError(FOLDER_GONE.format(base))
+
+    def _read_only(self, path: str) -> bool:
+        """Is the file system of `path` (or of the folder above it that is there) read-only
+        for this process? (also what a systemd unit's ProtectSystem= makes so)"""
+        if sys.platform == "win32":
+            return False
+        while not os.path.isdir(path) and os.path.dirname(path) != path:
+            path = os.path.dirname(path)
+        try:
+            return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+        except OSError:
+            return False
+
+    async def _call(self, fn: Any, *args: Any) -> Any:
+        try:
+            return await super()._call(fn, *args)
+        except UploadError as e:
+            if isinstance(e.__cause__, OSError) and e.__cause__.errno == errno.EROFS:
+                raise UploadError(FOLDER_READ_ONLY.format(self._base())) from e.__cause__
+            raise
 
     def _check_sync(self) -> str:
         base = self._base()
         self._allowed(base)
         os.makedirs(base, exist_ok=True)
         if not os.access(base, os.W_OK):
+            if self._read_only(base):
+                raise UploadError(FOLDER_READ_ONLY.format(base))
             raise UploadError(f"{base}: this computer's account of ser2netweb can't write there")
         if sys.platform == "win32":   # (os.access says yes to every folder there)
             return (f"the folder {base} is there; whether this computer's account of "
@@ -573,6 +615,7 @@ class FolderDestination(_Blocking):
 
         cur = self._base()
         self._allowed(cur)
+        self._there()
         if not os.path.isdir(cur):   # (the folder itself: the admin's choice)
             above = [cur]
             while not os.path.isdir(above[-1]) and os.path.dirname(above[-1]) != above[-1]:

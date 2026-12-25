@@ -339,9 +339,8 @@ class LineIndex:
             self._steps = {seq: v for seq, v in self._steps.items() if seq in infos}
             return [Segment(i.seq, i.size, i.closed, i.header, list(i.blocks),
                             self._steps.get(i.seq, ()),
-                            # (an OSError's text; a FormatError's has no number)
-                            i.problem if i.problem.startswith(("[Errno", "[WinError"))
-                            else "") for i in infos.values()], man
+                            # (reading failed, that may go by; wrong bytes stay wrong)
+                            i.problem if i.io else "") for i in infos.values()], man
 
     def _read(self, reader: HistoryReader, info: SegInfo) -> None:
         info.problem = ""
@@ -410,6 +409,8 @@ class _Range:
         """The cursor the reader starts after: before the block that holds the first record
         of the range (a damaged block is one event numbered by its first record)."""
         for info in self._r.segments():
+            if not info.blocks or info.blocks[-1].last_no <= self.after:
+                continue   # (sent: its block index is not read)
             for b in info.blocks:
                 if b.first_no <= self.after + 1 <= b.last_no:
                     return b.first_no - 1
@@ -550,6 +551,13 @@ def restarted(mark: Optional[dict[str, Any]], gen: Any, infos: list) -> bool:
     return bool(newest) and int(mark["no"]) > newest
 
 
+def _absent(infos: list, first: int, last: int) -> bool:
+    """Is the file of a segment between the segments `first` and `last` not there? (one
+    that is there but damaged is listed, without blocks: its records are passed over when
+    they are read)"""
+    return last - first - 1 > sum(first < i.seq < last for i in infos)
+
+
 def plan(infos: list, mark: Optional[dict[str, Any]], raw: bool,
          limit: int = FILE_SOURCE_MAX) -> Optional[Plan]:
     """The next file of a line whose segments are `infos` (reader.segments()) for a
@@ -565,6 +573,17 @@ def plan(infos: list, mark: Optional[dict[str, Any]], raw: bool,
     if known and first_no > after + 1:
         missed = (after + 1, first_no - 1)
         after = first_no - 1
+    cut = False
+    for a, b in zip(with_blocks, with_blocks[1:], strict=False):
+        lo, hi = a.blocks[-1].last_no + 1, b.blocks[0].first_no - 1
+        if hi < lo or hi <= after or not _absent(infos, a.seq, b.seq):
+            continue
+        if lo <= after + 1:   # (next: missed like those the line dropped)
+            missed = (missed[0] if missed else after + 1, hi)
+            after = hi
+        else:   # (the file ends before them)
+            with_blocks, cut = [i for i in with_blocks if i.seq <= a.seq], True
+            break
     if raw:
         todo = [i for i in with_blocks if i.closed and i.blocks[-1].last_no > after]
         if not todo:
@@ -577,7 +596,7 @@ def plan(infos: list, mark: Optional[dict[str, Any]], raw: bool,
             taken.append(i)
             size += i.size
         return Plan(after, taken[-1].blocks[-1].last_no, missed,
-                    (taken[0].seq, taken[-1].seq), len(taken) < len(todo),
+                    (taken[0].seq, taken[-1].seq), cut or len(taken) < len(todo),
                     min(b.min_ts for i in taken for b in i.blocks),
                     max(b.max_ts for i in taken for b in i.blocks))
     last_no = with_blocks[-1].blocks[-1].last_no
@@ -592,7 +611,7 @@ def plan(infos: list, mark: Optional[dict[str, Any]], raw: bool,
         if size >= limit:
             upto = hi
             break
-    return Plan(after, upto, missed, None, upto < last_no)
+    return Plan(after, upto, missed, None, cut or upto < last_no)
 
 
 def _bare(mark: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -686,14 +705,16 @@ _TEXT_FIELDS = ("name", "protocol", "host", "url", "username", "folder", "bucket
 _BOOL_FIELDS = ("enabled", "plain_trusted", "gzip", "backups", "service_account")
 
 
-def destination_from(data: Any, base: Any = None) -> Any:
+def destination_from(data: Any, base: Any = None, key_confirmed: bool = False) -> Any:
     """A destination from what an edit sent (the REST API's JSON, the form's fields read
     into the same shape) over `base` (the stored one, None for a new one). A secret that is
     left out, "" or REDACTED keeps the stored one — only while the destination stays the
     same (TARGET_FIELDS): when one of them changes, every stored secret must be typed again
     (or removed with null), so it never goes to another server, port, account or folder
-    than the one it was saved for. Raises ConfigError (not an object, a value of the wrong
-    type, a secret to type again); the rest is ArchiveDestination.problem()'s."""
+    than the one it was saved for. An SFTP host key goes with its server: another server has
+    none, unless `key_confirmed` (the admin confirmed this very key for it in the form).
+    Raises ConfigError (not an object, a value of the wrong type, a secret to type again);
+    the rest is ArchiveDestination.problem()'s."""
     import copy
 
     from ...config import (ARCHIVE_SECRETS, REDACTED, ArchiveDestination, new_api_token_id)
@@ -773,7 +794,7 @@ def destination_from(data: Any, base: Any = None) -> Any:
             raise ConfigError(_("The confirmed SSH host key changed: type the password and "
                                 "keys again in the destination’s form (a stored one goes only "
                                 "to the server it was confirmed for)."))
-        if dest.protocol == "sftp" and dest.host_key == base.host_key and (
+        if dest.protocol == "sftp" and dest.host_key == base.host_key and not key_confirmed and (
                 dest.host, dest.port, dest.protocol) != (base.host, base.port, base.protocol):
             # (another server: its key is to be confirmed; the form sends the old one along)
             dest.host_key = ""
@@ -853,7 +874,7 @@ class _Changes:
         self.state.audit(ip, action, detail, user)
 
     async def save_destination(self: Any, data: Any, dest_id: str = "", *, user: str = "",
-                               ip: str = "local") -> Any:
+                               ip: str = "local", key_confirmed: bool = False) -> Any:
         """Add a destination (no dest_id) or change one; written to config.json at once,
         audited (archive_add / archive_change, without secrets). Returns it. Raises
         ConfigError (KeyError for an unknown dest_id)."""
@@ -868,7 +889,7 @@ class _Changes:
         if not dest_id and len(settings.destinations) >= ARCHIVE_DESTINATIONS_MAX:
             raise ConfigError(_("At most {0} archive destinations.").format(
                 ARCHIVE_DESTINATIONS_MAX))
-        dest = destination_from(data, base)
+        dest = destination_from(data, base, key_confirmed)
         if dest.backups and not settings.backup_secret:
             raise ConfigError(_("Configuration backups go to a destination only encrypted: "
                                 "set the backup passphrase first."))
@@ -1746,7 +1767,15 @@ class ArchiveManager(_Changes):
         conn.cancel = _Either(self._cancel, stop) if stop is not None else self._cancel
         conn.executor = self.pool(pool)
         conn.allowed = archive_allowed_folders(self.state.config.history.archive)
+        conn.holds_files = dest.protocol == "folder" and \
+            (self._marks.get(dest.id) or {}).get("folder") == dest.folder
         return conn
+
+    def _note_folder(self, dest: Any) -> None:
+        """A file went to a folder destination: from now on its folder is expected there
+        (FolderDestination._there)."""
+        if dest.protocol == "folder":
+            self._marks_of(dest.id)["folder"] = dest.folder
 
     async def round(self, dest_id: str, reasons: Optional[list[str]] = None) -> bool:
         """Send a destination what it has not got (every line, each on its own, then the
@@ -2241,6 +2270,7 @@ class ArchiveManager(_Changes):
         now = _now()   # ("sent": a file of the line went there; "at" moves without one too)
         m["lines"][key] = {"no": upto, "seq": seq, "gen": gen, "seg": seg, "at": now,
                            "sent": now}
+        self._note_folder(dest)
         st = self._st(dest.id)
         st["files"] = int(st.get("files") or 0) + 1
         st["bytes"] = int(st.get("bytes") or 0) + size
@@ -2538,6 +2568,7 @@ class ArchiveManager(_Changes):
                 "session key): ser2netweb backup decrypt <file>\n"
                 f"# {crypto.key_names(secret)}\n")
         m["backup"] = {"digest": digest, "seq": seq, "at": _now()}
+        self._note_folder(dest)
         self._note_sidecar(dest, path + ".sha256", side, "")
         await self._save()
         await self._put_sidecar(dest, conn, path + ".sha256", side)

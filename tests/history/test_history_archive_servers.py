@@ -143,6 +143,7 @@ class FtpWithHabits(srv._Threaded):
         self.requests, self.held = [], []
         self.idle_s = self.nlst_missing = self.lose_renames = self.timed_out = 0
         self.data_end, self.no_ascii_size = "", False
+        self.session_reuse = False
         self.silent, self.done = None, threading.Event()
         self.server = srv._FtpTcp(("127.0.0.1", 0), _FtpHabits)
         self.server.owner = self

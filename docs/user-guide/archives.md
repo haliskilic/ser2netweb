@@ -25,6 +25,25 @@ circular store keeps it, and off this node. Each destination:
 
 A kind whose package is missing is listed as unavailable, with the command that installs it.
 
+**A folder under the systemd service:** the service may write only in its data folder
+(`ProtectSystem=strict` in the units of the packages, `ser2netweb-install.sh` and the source
+checkout), whatever the account's rights are. Allow the archive's folder with
+`sudo systemctl edit ser2netweb`, these lines, then `sudo systemctl restart ser2netweb`:
+
+```ini
+[Service]
+ReadWritePaths=/mnt/archive
+```
+
+(`ReadWritePaths=-/mnt/archive` lets the service start also while the folder is not there.)
+
+**A share that is not mounted:** once a folder destination has had a file, its folder is
+expected to be there. When it is gone (the NAS was not up yet when this computer started), the
+round fails and says so, instead of writing to this computer's disk under the mount point; the
+lines keep their place and go on once the share is back. For that, name a folder inside the
+share (`/mnt/nas/ser2netweb`), not the mount point itself. To begin a new archive in the same
+place, make the folder again by hand.
+
 **Which folders a folder destination may use** (since 3.6.1): by default any folder the
 account can write. Whoever runs the machine can narrow that to a list of folders (and what
 is inside them), in `config.json` or in the environment, never from the web UI or the REST
