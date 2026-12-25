@@ -53,7 +53,7 @@ def test_exposition():
         "ser2net_something_new 5",
     ], text
     for name, (kind, help_text) in system.METRIC_INFO.items():
-        assert kind in ("gauge", "counter") and help_text and "\n" not in help_text, name
+        assert kind in ("gauge", "counter", "histogram") and help_text and "\n" not in help_text, name
         assert (kind == "counter") == name.endswith("_total") or name == "ser2net_mappings_total", name
 
     class M:

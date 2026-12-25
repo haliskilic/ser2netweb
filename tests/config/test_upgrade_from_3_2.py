@@ -75,22 +75,39 @@ BO_ 291 EngineData: 8 Gateway
 # save writes them, so each "nothing added" check expects exactly these, and an older
 # release reading a newer file notes them as unknown (later_key).
 LATER_DEFAULTS = {"tx": {"burst_ms": 8}}   # in each CAN bus (3.12.0, #291)
+LATER_MAPPING_DEFAULTS = {   # in each mapping, by section (3.13.0)
+    "serial.advanced": {"local_echo": "auto"}, "serial_b.advanced": {"local_echo": "auto"},
+    "options": {"modbus_holdoff_s": 0, "modbus_urgent": "", "modbus_client_framing": "tcp",
+                "modbus_cache_ms": 0}}
 
 
 def with_later(doc: dict) -> dict:
-    """`doc` with the keys later releases add (LATER_DEFAULTS) at their defaults."""
+    """`doc` with the keys later releases add (LATER_DEFAULTS, LATER_MAPPING_DEFAULTS) at their
+    defaults."""
     out = copy.deepcopy(doc)
     for bus in out.get("can_buses") or []:
         for section, keys in LATER_DEFAULTS.items():
             if isinstance(bus.get(section), dict):
                 for key, value in keys.items():
                     bus[section].setdefault(key, value)
+    for mapping in out.get("mappings") or []:
+        for section, keys in LATER_MAPPING_DEFAULTS.items():
+            part = mapping
+            for name in section.split("."):
+                part = part.get(name) if isinstance(part, dict) else None
+            if isinstance(part, dict):
+                for key, value in keys.items():
+                    part.setdefault(key, value)
     return out
 
 
 def later_key(path: str) -> bool:
-    """Whether an unknown key's path ("can_buses[0].tx.burst_ms") is one of LATER_DEFAULTS."""
+    """Whether an unknown key's path ("can_buses[0].tx.burst_ms") is one of LATER_DEFAULTS,
+    or a mapping's ("mappings[0].options.modbus_cache_ms") of LATER_MAPPING_DEFAULTS."""
     head, _, rest = path.partition("].")
+    if head.startswith("mappings["):
+        section, _, key = rest.rpartition(".")
+        return key in LATER_MAPPING_DEFAULTS.get(section, {})
     section, _, key = rest.partition(".")
     return head.startswith("can_buses[") and key in LATER_DEFAULTS.get(section, {})
 
