@@ -11,11 +11,16 @@
     expired frames, bus load, identifiers that stop (one node, the whole bus) or come and
     go, settings that differ (CANlib's init access, the missing helper), berr-reporting
     off, a test mode on (loopback, presume-ack), "works only with the analyzer attached",
-    a missing adapter, a down interface;
+    a missing adapter, a down interface (also one the adapter's errors tell of), an adapter
+    lent out or that could not be opened; own acknowledged frames count as valid ones; a
+    short cycle on a healthy bus is no repeated frame; state changes are no bus errors;
+    losses and returns of long ago are not told; the settings that differ by name; the
+    computer's findings at the end of a running bus's, for information;
     no duplicate findings for one cause, worst first, Turkish texts;
   * the same on the simulated bus: a lone transmitter, a node at another bit rate, this
     adapter at another bit rate than an active node (bus-off loop); on a classic bench a
-    node at another bit rate among valid frames is no CAN FD bus, a CAN FD node is;
+    node at another bit rate among valid frames is no CAN FD bus, a CAN FD node is; the
+    only sender on a marginal cable has bus errors, not another bit rate;
   * the health report on a made-up /sys, /lib/modules and /etc/modprobe.d: a Leaf v3 on
     a kernel older than 6.9, linuxcan's blacklist and drivers, a missing kvaser_usb, CAN
     sockets refused, no helper; Windows without python-can; the log lines.
@@ -36,7 +41,7 @@ from ser2netweb import i18n
 from ser2netweb.can import diag
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.errors import (CAN_ERR_ACK, CAN_ERR_BUSERROR, CAN_ERR_BUSOFF,
-                                   CAN_ERR_CRTL, CAN_ERR_PROT, CAN_ERR_PROT_BIT,
+                                   CAN_ERR_CRTL, CAN_ERR_CRTL_RX_OVERFLOW, CAN_ERR_PROT, CAN_ERR_PROT_BIT,
                                    CAN_ERR_PROT_FORM, CAN_ERR_PROT_LOC_RES0, CAN_ERR_RESTARTED,
                                    counters_fit, error_frame, reported_state,
                                    trusted_counters)
@@ -200,8 +205,18 @@ def test_errors_passive_and_fd():
     s = snap(link={"state": "error-passive", "rec": 130})
     f = run(s)
     assert codes(f) == ["error-passive"] and "receive" in f[0]["title"].lower(), f
-    s = snap(link={"state": "error-passive", "tec": 140})
+    s = snap(link={"state": "error-passive", "tec": 135})
     assert "never goes bus-off" in run(s)[0]["explanation"]
+    # a higher counter does not come from missing acknowledgements (they stop at 135), nor
+    # one while frames of its own are acknowledged
+    s = snap(link={"state": "error-passive", "tec": 200})
+    f = run(s)[0]
+    assert f["code"] == "error-passive" and "are destroyed" in f["title"], f
+    assert not any("acknowledges" in t for t in f["suggestions"]), f["suggestions"]
+    acked = [(999.0 + i, snap(link={"tec": 130}, tx={"confirms": True}, totals={"tx": 500 * i}))
+             for i in range(2)]
+    s = snap(link={"state": "error-passive", "tec": 130}, tx={"confirms": True})
+    assert "are destroyed" in run(s, history=acked)[0]["title"]
     # a Leaf v3 tells the state, not the counters: no "counters 0 / 0"
     s = snap(link={"state": "error-passive", "tec": None, "rec": None},
              tx={"stuck": True, "stuck_since": 999.0, "stuck_frame": {"id": "123"}})
@@ -287,7 +302,7 @@ def test_errors_passive_and_fd():
 
 
 def test_loss_load_ids_settings():
-    h0 = snap(totals={"dropped": 0})
+    h0 = snap(totals={"dropped": 0}, link={"detail": {"rx_over_errors": 0}})
     h1 = snap(totals={"dropped": 50}, link={"detail": {"rx_over_errors": 3, "rcvbuf": 425984}},
               sessions=[{"id": 4, "kind": "web", "user": "ann", "peer": "10.0.0.2:5000",
                          "rx_lost": 120}])
@@ -365,6 +380,19 @@ def test_states_info_and_language():
             health=health)
     assert codes(f) == ["adapter-missing", "kernel-too-old"], codes(f)
     assert f[0]["evidence"] == ["There is no network interface can0."]
+    # an adapter that is there but could not be opened, one that is lent out on purpose
+    f = run(snap(state="error", error="eth0 is no CAN interface."))
+    assert f[0]["title"] == "The adapter could not be opened" and not any(
+        "Plug the adapter in" in t for t in f[0]["suggestions"]), f
+    f = run(snap(state="lent", lend={"lease": {"user": "ann", "client": "10.0.0.7",
+                                              "until_text": "14:30"}}))
+    assert codes(f) == ["adapter-lent"] and f[0]["severity"] == "info", f
+    assert f[0]["evidence"] == ["Lent to ann (10.0.0.7) until 14:30."] and not f[0]["suggestions"]
+    # a running bus: the computer's findings come last, for information (the header shows
+    # the first error or warning)
+    f = run(snap(rates={"load_percent": 75.0}), health=health)
+    assert codes(f)[0] == "bus-load-high" and codes(f)[-1] == "kernel-too-old", codes(f)
+    assert f[-1]["severity"] == "info" and health["findings"][0]["severity"] == "error", f[-1]
     f = run(snap(link={"up": False}))
     assert codes(f) == ["interface-down"] and "ip link set can0 up" in f[0]["suggestions"][-1]
     assert codes(run(snap(state="stopped"))) == ["not-running"]
@@ -389,6 +417,224 @@ def test_states_info_and_language():
     assert all(s in catalog.values() for s in tr[0]["suggestions"][:2])
     print("rules: a healthy bench (the ACK hint only on a bench), adapter missing with the "
           "health findings, interface down, stopped; worst first; Turkish texts  OK")
+
+
+def _confirming(sent, rx=0, errors=0, classes=None, **over):
+    """A bus that takes part, whose adapter confirms its frames."""
+    return snap(totals={"rx": rx, "tx": sent, "errors": errors, "error_classes": classes or {}},
+                **_merge({"tx": {"confirms": True}, "rates": {"rx_fps": 0.0}}, over))
+
+
+def test_own_frames_are_valid_frames():
+    """Every frame of the only sender is acknowledged; an error frame now and then."""
+    hist = [(940.0 + i, _confirming(100 * i, errors=i // 2)) for i in range(61)]
+    now = _confirming(6000, errors=30, rates={"err_fps": 1.0})
+    assert "bitrate-mismatch" not in codes(run(now, history=hist)), codes(run(now, history=hist))
+    hist = [(940.0 + i, _confirming(10 * i, errors=i // 2)) for i in range(61)]
+    f = run(_confirming(600, errors=30, rates={"err_fps": 1.0}), history=hist)
+    assert codes(f)[0] == "bus-errors", codes(f)
+    assert f[0]["evidence"] == ["30 error frames and 600 valid frames in the last 60 seconds."]
+    assert "something is marginal" in f[0]["explanation"], f[0]
+    # one that waits a moment meanwhile is no sign of a missing node
+    waiting = {"stuck": True, "stuck_since": 1000.0, "stuck_frame": {"id": "100"}}
+    f = run(_confirming(600, errors=30, tx=waiting), history=hist)
+    assert "no-ack" not in codes(f), codes(f)
+    # ... the node that acknowledged is gone for 5 s: it is
+    hist = [(940.0 + i, _confirming(10 * min(i, 55))) for i in range(61)]
+    f = run(_confirming(550, tx=waiting), history=hist)
+    assert codes(f)[0] == "no-ack", codes(f)
+    # frames that count as sent without an acknowledgement prove nothing
+    for over in ({"tx": {"confirms": False}}, {"settings": {"actual": {"presume_ack": True}}}):
+        hist = [(940.0 + i, _confirming(10 * i, errors=i // 2, **over)) for i in range(61)]
+        f = run(_confirming(600, errors=30, **over), history=hist)
+        assert "bitrate-mismatch" in codes(f), (over, codes(f))
+    print("rules: own acknowledged frames are valid frames (bus errors, no other bit rate, "
+          "no missing node)  OK")
+
+
+def test_state_changes_are_no_bus_errors():
+    lo = {"settings": {"actual": {"listen_only": True}}}
+    start = {"controller": 1, "restarted": 1}
+    f = run(snap(totals={"rx": 0, "errors": 1, "error_classes": start}, **lo))
+    assert f == [], codes(f)
+    f = run(snap(totals={"rx": 0, "errors": 12, "error_classes": {"controller": 12}}))
+    assert "bitrate-mismatch" not in codes(f), codes(f)
+    f = run(snap(totals={"rx": 0, "errors": 2, "error_classes": {**start, "bus-error": 1}}, **lo))
+    assert codes(f) == ["no-valid-frames"] and f[0]["evidence"][0].startswith("1 error frame "), f
+    # bus error reporting off: only the change to error passive is told, and counts
+    f = run(snap(totals={"rx": 0, "errors": 2, "error_classes": {"controller": 2}},
+                 link={"state": "error-passive", "rec": 128}))
+    assert codes(f)[0] == "bitrate-mismatch", codes(f)
+    print("rules: error frames that only tell a change of the state are no bus errors  OK")
+
+
+def test_repeats_or_a_short_cycle():
+    def look(*rows, bitrate=1_000_000):
+        s = snap(settings={"wanted": {"bitrate": bitrate},
+                           "actual": {"bitrate": bitrate, "listen_only": True}})
+        return codes(run(s, ids=[dict(r, len=8) for r in rows]))
+
+    cyclic = ids_row("181", count=5000, period=1.0)
+    assert look(cyclic, ids_row("281")) == [], "a 1 ms cycle on a healthy bus"
+    assert look(cyclic) == [], "a 1 ms cycle takes 13 % of 1 Mbit/s: not back to back"
+    back = ids_row("181", count=5000, period=0.15)
+    assert look(back) == ["repeats-unacked"]
+    assert look(back, ids_row("281")) == [], "another node sends: it would acknowledge"
+    assert look(back, ids_row("281", age_ms=5000.0)) == ["repeats-unacked"]
+    assert look(ids_row("181", count=5000, period=4.3), bitrate=33_333) == [
+        "repeats-unacked"], "a slow bus: one frame takes 4 ms"
+    print("rules: a frame back to back by its own length on the bus, no short cycle  OK")
+
+
+def test_old_trouble_goes():
+    # an overrun of the driver from before the window; one within it
+    def over(n):
+        return snap(link={"detail": {"rx_over_errors": n}})
+
+    f = run(over(3), history=[(940.0 + i, over(3)) for i in range(61)])
+    assert "rx-loss-adapter" not in codes(f), codes(f)
+    f = run(over(5), history=[(940.0 + i, over(3 if i < 30 else 5)) for i in range(61)])
+    item = next(x for x in f if x["code"] == "rx-loss-adapter")
+    assert item["evidence"] == ["The driver counted 2 receive overruns in the last 60 seconds."]
+    # a client that lost frames once, and one that loses some now
+    def lost(n):
+        return snap(sessions=[{"id": 4, "kind": "web", "user": "ann", "peer": "", "rx_lost": n}])
+
+    f = run(lost(120), history=[(940.0 + i, lost(120)) for i in range(61)])
+    assert "rx-loss-client" not in codes(f), codes(f)
+    f = run(lost(125), history=[(940.0 + i, lost(120 if i < 30 else 125)) for i in range(61)])
+    assert next(x for x in f if x["code"] == "rx-loss-client")["evidence"] == [
+        "web ann (-): 5 frames dropped."], f
+    # identifiers that came back twice, an hour later
+    obs = diag.BusObserver()
+    for i, flag in enumerate([False, True, False, True, False]):
+        obs.sample(snap(), [ids_row("120", timeout=flag)], now=900.0 + i)
+    assert obs.returns == {0x120: 2}
+    obs.sample(snap(), [ids_row("120")], now=4500.0)
+    assert obs.returns == {}, obs.returns
+    print("rules: overruns, a client's losses and returns of long ago are not told  OK")
+
+
+class FakeHub:
+    """A hub that answers with what it is given."""
+
+    def __init__(self, s, frames=(), rows=()):
+        self.s, self.frames, self.rows = s, list(frames), list(rows)
+
+    def snapshot(self):
+        return copy.deepcopy(self.s)
+
+    def ids(self):
+        return list(self.rows)
+
+    def recent(self, after, limit):
+        return self.frames
+
+
+def test_old_error_frames():
+    can_id, data = error_frame(CAN_ERR_CRTL, ctrl=CAN_ERR_CRTL_RX_OVERFLOW)
+    s = snap(ring={"frames": 1, "last_seq": 1})
+    for age, told in ((5 * 3600, False), (-3600, False), (10, True)):
+        frame = Frame(1, int((time.time() - age) * 1e9), 0, can_id, 0, 8, data, 0)
+        assert ("rx-loss-adapter" in codes(diag.diagnose(FakeHub(s, [frame])))) == told, age
+    print("the error frames of the last minute only  OK")
+
+
+def test_overlapping_diagnoses():
+    """Many pages ask at once, each from its own thread: the history stays."""
+    import threading
+    full = {"error_classes": {"bus-off": 2}}         # two bus-offs long ago
+    obs = diag.BusObserver()
+    for i in range(300):
+        obs.sample(snap(since=5.0, totals={"rx": 100 + 10 * i, **full}), now=700.0 + i)
+    # the hub read first is stored last
+    old, new = (snap(since=5.0, totals={"rx": n, **full}) for n in (3200, 3300))
+    obs.sample(new, now=1000.0)
+    obs.sample(old, now=1000.01)
+    assert len(obs.samples) >= 300 and obs.samples[-1].rx == 3300, len(obs.samples)
+    obs.look(new, 60, now=1001.0)
+    history, _earlier, _returns = obs.look(old, 60, now=1001.01)
+    obs.sample(old, now=1001.02)
+    assert len(obs.samples) >= 299 and len(history) > 50, (len(obs.samples), len(history))
+    found = codes(run(new, history=[(x.t, new) for x in history]))
+    assert "bus-off-loop" not in found, found
+    # polls between two samples are not kept: the history is as long as it was
+    for i in range(1000):
+        obs.look(new, 60, now=1001.02 + i / 2000)
+    assert obs.samples[0].t < 710, obs.samples[0].t
+    # a hub that started afresh is a new history
+    obs.sample(snap(since=1002.0, totals={"rx": 1}), now=1003.0)
+    assert len(obs.samples) == 1
+    # from many threads at once
+    hub, errors = FakeHub(snap(since=1002.0, totals={"rx": 1})), []
+
+    def ask():
+        try:
+            for _ in range(300):
+                diag.diagnose(hub, obs)
+                obs.sample(hub.snapshot(), [ids_row("120")])
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=ask) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert not errors, errors[0]
+    print("overlapping diagnoses: no history lost, none taken for a hub started afresh  OK")
+
+
+def test_clock_steps():
+    """The history does not follow a step of the system clock."""
+    obs = diag.BusObserver()
+    real = time.time
+    hub = FakeHub(snap(since=5.0, totals={"error_classes": {"bus-off": 3}}))
+    obs.sample(snap(since=5.0))                            # a clean start, then a fault ...
+    obs.samples[-1].t -= 180.0
+    for ago in (170.0, 0.0):                               # ... 170 s ago
+        obs.sample(hub.snapshot())
+        obs.samples[-1].t -= ago
+    try:
+        for step in (0, -3600, 3600):
+            time.time = lambda step=step: real() + step
+            f = diag.diagnose(hub, obs)
+            assert "bus-off-loop" not in codes(f), (step, codes(f))
+            f = next(x for x in f if x["code"] == "earlier-trouble")
+            assert 165 <= f["data"]["ago_s"] <= 180, (step, f["data"])
+    finally:
+        time.time = real
+    print("the system clock set back or forward: the history's times stay  OK")
+
+
+def test_interface_down():
+    """SocketCAN's error for an interface that is down: it is there."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = os.path.join(tmp, "class", "net", "can7")
+        _write(os.path.join(folder, "type"), "280\n")
+        _write(os.path.join(folder, "flags"), "0x40080\n")
+        hub = FakeHub(snap(state="adapter-missing", adapter={"name": "can7"},
+                           error="The network interface can7 went down."))
+        f = diag.diagnose(hub, sysfs=tmp)
+        assert codes(f) == ["interface-down"], codes(f)
+        assert "ip link set can7 up type can bitrate 500000" in f[0]["suggestions"][-1], f[0]
+        _write(os.path.join(folder, "flags"), "0x40081\n")     # up again: opened in a moment
+        assert codes(diag.diagnose(hub, sysfs=tmp)) == ["adapter-missing"]
+        hub.s["error"] = "No CAN adapter with serial number 27449 is plugged in."
+        _write(os.path.join(folder, "flags"), "0x40080\n")     # (another adapter's can7)
+        assert codes(diag.diagnose(hub, sysfs=tmp)) == ["adapter-missing"]
+    print("an interface that is there but down: how to set it up, not 'plug it in'  OK")
+
+
+def test_settings_that_differ_by_name():
+    s = snap(settings={"differs": True, "actual": {"berr_reporting": False, "restart_ms": 0,
+                                                   "sample_point": 0.8}})
+    f = next(x for x in run(s) if x["code"] == "settings-differ")
+    assert [e for e in f["evidence"] if e.startswith("Differs")] == [
+        "Differs: sample-point (wanted 87.5 %, the adapter has 80.0 %).",
+        "Differs: restart-ms (wanted 100, the adapter has 0).",
+        "Differs: berr-reporting (wanted on, the adapter has off)."], f["evidence"]
+    print("settings that differ: named, with both values  OK")
 
 
 # ---------------------------------------------------------------------------- on the sim
@@ -491,9 +737,28 @@ def test_on_the_simulated_bus():
         peer.close()
         other.close()
         SimBus.discard(name)
+    # this adapter is the only sender, every frame acknowledged, the cable is marginal
+    name = "diag-marginal"
+    hub = _hub(name)
+    dut = SimNode(name, "dut", RATE)
+    s = hub.open_session("api", "ann", "operator", "", True, CollectSink())
+    obs = diag.BusObserver()
+    diag.diagnose(hub, obs)
+    for i in range(12):
+        sent = hub.snapshot()["totals"]["tx"]
+        assert set(hub.submit(s, [TxRequest(i, 0x200, 0, 1, b"\x02", 0, 0)] * 5)) == {"queued"}
+        assert _wait(lambda n=sent: hub.snapshot()["totals"]["tx"] >= n + 5, 5)
+        SimBus.get(name).inject_error(1)
+    assert _wait(lambda: hub.snapshot()["totals"]["errors"] >= 8, 5), hub.snapshot()["totals"]
+    f = diag.diagnose(hub, obs)
+    assert "bus-errors" in codes(f) and "bitrate-mismatch" not in codes(f), codes(f)
+    hub.stop()
+    dut.close()
+    SimBus.discard(name)
     print("on the simulated bus: a lone transmitter (no ACK), a node at another bit rate, "
           "this adapter bus-off over and over; a classic bench with a node at another bit "
-          "rate is no CAN FD bus, one with a CAN FD node is  OK")
+          "rate is no CAN FD bus, one with a CAN FD node is; the only sender on a marginal "
+          "cable has bus errors  OK")
 
 
 # ---------------------------------------------------------------------------- health
@@ -624,6 +889,15 @@ def main():
     test_errors_passive_and_fd()
     test_loss_load_ids_settings()
     test_states_info_and_language()
+    test_own_frames_are_valid_frames()
+    test_state_changes_are_no_bus_errors()
+    test_repeats_or_a_short_cycle()
+    test_old_trouble_goes()
+    test_old_error_frames()
+    test_overlapping_diagnoses()
+    test_clock_steps()
+    test_interface_down()
+    test_settings_that_differ_by_name()
     test_on_the_simulated_bus()
     test_health_report()
     print("\nPASS: CAN diagnosis")
