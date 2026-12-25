@@ -748,7 +748,8 @@ def check_version_resource(exe):
     assert strings.get("ProductName") == "ser2netweb", strings
     assert strings.get("OriginalFilename") == "ser2netweb.exe", strings
     assert strings.get("ProductVersion") == __version__, strings
-    assert strings.get("FileVersion", "").startswith(__version__), strings
+    # (numbers only: a pre-release has its X.Y.Z there)
+    assert strings.get("FileVersion") == __version__.split("-")[0] + ".0", strings
     assert has_icon, "no RT_GROUP_ICON resource (custom icon not embedded)"
     print(f"windows exe: version resource (ProductName={strings['ProductName']}, "
           f"ProductVersion={strings['ProductVersion']}) and an icon  OK")

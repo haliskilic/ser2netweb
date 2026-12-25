@@ -22,9 +22,10 @@ ORIGINAL_FILENAME = "ser2netweb.exe"
 
 
 def version_tuple(version: str) -> tuple[int, int, int, int]:
-    """'2.8.0' -> (2, 8, 0, 0); a trailing non-numeric part (e.g. '2.8.0rc1') is dropped."""
+    """'2.8.0' -> (2, 8, 0, 0); a pre-release's suffix ('2.8.0-rc.1', '2.8.0rc1') is dropped,
+    so its number is never above the release's."""
     parts: list[int] = []
-    for piece in version.split(".")[:4]:
+    for piece in version.split("-", 1)[0].split(".")[:4]:
         digits = ""
         for ch in piece:
             if ch.isdigit():

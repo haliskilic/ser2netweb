@@ -247,7 +247,7 @@ def test_one_release_from_its_tag():
     versions = {target: read_recipe()[0] for target, read_recipe in RECIPES.items()}
     assert len(set(versions.values())) == 1, f"the recipes name different releases: {versions}"
     version = versions["nix"]
-    current = ser2netweb_version()
+    current = ser2netweb_version().split("-")[0]  # (a pre-release's X.Y.Z)
     assert version_tuple(version) <= version_tuple(current), (
         f"the recipes build {version}, newer than ser2netweb/__init__.py's {current}")
     # the tag's tarball, by each distribution's way of naming it
