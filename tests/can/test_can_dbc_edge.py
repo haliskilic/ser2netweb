@@ -403,6 +403,123 @@ def test_values_the_model_would_refuse():
           "2**31 ms left out with their lines (DBC; KCD through cantools); the file loads  OK")
 
 
+VARIANT = """VERSION ""
+
+NS_ :
+{ns}
+BS_:
+
+BU_: ECU GW
+{bu}
+BO_ 256 Short: 8 ECU
+ SG_ F : 0|32@1- (1,0) {range} "" GW
+ SG_ State : 32|8@1+ (1,0) [0|0] "" GW
+
+BO_ 512 Long: 32 ECU
+ SG_ X : 0|8@1+ (1,0) [0|255] "" GW
+
+BO_ 2566844672 CCVS1: 8 ECU
+ SG_ Eng : 0|16@1+ (0.125,0) [0|0] "rpm" GW
+
+{more}
+"""
+
+
+def _variant(more: str = "", **kw: str) -> dict:
+    parts = {"ns": "\tNS_DESC_\n\tCM_", "bu": "", "range": "[0|0]", "more": more, **kw}
+    return parse(VARIANT.format(**parts))
+
+
+def test_dbc_lists_not_indented():
+    """The NS_ symbols at the start of the line are no statements (the messages after them
+    were joined to a CM_ that never ended); the node list may go on in the next lines."""
+    want = _variant()
+    assert [m["name"] for m in want["messages"]] == ["Short", "Long", "CCVS1"]
+    got = _variant(ns="NS_DESC_\nCM_\nBA_DEF_\nBA_\nVAL_\n\nSG_MUL_VAL_\n")
+    assert got == want, ([m["name"] for m in got["messages"]], got["warnings"])
+    for more_nodes in ("\tDIAG  TOOL", "DIAG\nTOOL"):
+        got = _variant(bu=more_nodes)
+        assert got["nodes"] == ["ECU", "GW", "DIAG", "TOOL"] and not got["warnings"], got["nodes"]
+    print("DBC lists: NS_ symbols that are not indented, a node list over several lines  OK")
+
+
+def test_dbc_strings_ending_in_a_backslash():
+    """A string whose last character is a backslash (a path, a Shift-JIS character) ends at its
+    closing quote: the statements after it are read."""
+    rest = ('BA_DEF_ BO_ "GenMsgCycleTime" INT 0 65535;\nBA_ "GenMsgCycleTime" BO_ 256 100;\n'
+            'VAL_ 256 State 0 "Off" 1 "On" ;\nSIG_VALTYPE_ 256 F : 1;\n')
+
+    def check(model: dict, comment: str, choices: dict[str, str]) -> None:
+        m = model["messages"][0]
+        f, state = m["signals"]
+        assert f["float"] and state["choices"] == choices and m["cycle_time"] == 100, \
+            (f["float"], state["choices"], m["cycle_time"], model["warnings"])
+        assert state["comment"] == comment and model["warnings"] == [], \
+            (state["comment"], model["warnings"])
+
+    on = {"0": "Off", "1": "On"}
+    check(_variant('CM_ SG_ 256 State "see \\\\server\\share\\";\n' + rest),
+          "see \\\\server\\share\\", on)
+    check(_variant('CM_ SG_ 256 State "two\nlines\\" ;\n\n' + rest), "two\nlines\\", on)
+    # a quote written \" stays one, also at the end of a line that is not the string's last
+    check(_variant('CM_ SG_ 256 State "a \\"b\\";\nc";\n' + rest), 'a "b";\nc', on)
+    # Shift-JIS: the last byte of this word is 0x5C (it is read as cp1252, but read)
+    word = "\u6a5f\u80fd"
+    text = VARIANT.format(ns="", bu="", range="[0|0]", more='CM_ SG_ 256 State "%";\n' + rest)
+    raw = text.encode().replace(b"%", word.encode("cp932"))
+    assert word.encode("cp932").endswith(b"\\")
+    check(parse(raw), word.encode("cp932").decode("cp1252", "replace"), on)
+    # value names that end in one
+    check(_variant('CM_ SG_ 256 State "c";\n' + rest.replace('"Off"', '"Off\\"')), "c",
+          {"0": "Off\\", "1": "On"})
+    check(_variant('CM_ SG_ 256 State "c";\n' + rest.replace('"Off"', '"Off\\"').replace(
+        '"On"', '"On\\"')), "c", {"0": "Off\\", "1": "On\\"})
+    print("DBC strings: a backslash before the closing quote (comments, Shift-JIS, value "
+          "names) does not swallow what follows  OK")
+
+
+def test_dbc_attribute_forms():
+    """VFrameFormat as a number without its list, a cycle time as a FLOAT, "no range" as
+    0.0, a start value a 32-bit float can't hold."""
+    frame = 'BA_DEF_ BO_ "VFrameFormat" INT 0 15;\n'
+    ids = "BA_ \"VFrameFormat\" BO_ 512 14;\nBA_ \"VFrameFormat\" BO_ 2566844672 3;\n"
+    for text in (frame + ids, ids, frame + ids.replace("14;", "14.0;")):
+        got = {m["name"]: (m["fd"], m["protocol"]) for m in _variant(text)["messages"]}
+        assert got == {"Short": (False, ""), "Long": (True, ""), "CCVS1": (False, "j1939")}, got
+    got = {m["name"]: m["fd"] for m in _variant(frame + 'BA_DEF_DEF_ "VFrameFormat" 14;\n')[
+        "messages"]}
+    assert got["Short"] and got["Long"], ("the default counts", got)
+    assert not any(m["fd"] or m["protocol"] for m in _variant(
+        ids.replace("14;", "99;").replace(" 3;", " 1e999;"))["messages"])
+
+    cycle = 'BA_DEF_ BO_ "GenMsgCycleTime" FLOAT 0 60000;\nBA_DEF_DEF_ "GenMsgCycleTime" 0.0;\n'
+    for given, want in (("100.0", 100), ("20", 20), ("0.4", 1), ("99.6", 100), ('"50"', 50),
+                        ("0.0", None), ("0", None)):
+        model = _variant(cycle + f'BA_ "GenMsgCycleTime" BO_ 256 {given};\n')
+        assert [m["cycle_time"] for m in model["messages"]] == [want, None, None], (given, model)
+        assert model["warnings"] == [], (given, model["warnings"])
+    for given, said in (("-5", "'-5'"), ('"fast"', "'fast'"), ("1e999", "'inf'")):
+        model = _variant(cycle + f'BA_ "GenMsgCycleTime" BO_ 256 {given};\n')
+        assert model["messages"][0]["cycle_time"] is None and model["warnings"][0].endswith(
+            f"message Short has the cycle time {said}, which is no number of ms; left out"), \
+            (given, model["warnings"])
+
+    for text, want in (("[0.0|0.0]", (None, None)), ("[0|0.0]", (None, None)),
+                       ("[0|0.5]", (0, 0.5)), ("[-1|0]", (-1, 0)), ("[5|5]", (5, 5))):
+        sig = _variant(range=text)["messages"][0]["signals"][0]
+        assert (sig["minimum"], sig["maximum"]) == want, (text, sig["minimum"], sig["maximum"])
+
+    model = _variant('SIG_VALTYPE_ 256 F : 1;\nBA_ "GenSigStartValue" SG_ 256 F 1E+40;\n')
+    db = dbc.Database.from_dict(model)
+    assert db.message("Short").signal("F").initial is None
+    assert db.warnings == ["signal F of message Short has the start value 1e+40, which does not "
+                           "fit in a 32-bit float; left out"], db.warnings
+    assert dbc.Database.from_dict(db.to_dict()).warnings == db.warnings, "said once"
+    dbc.encode(db, "Short", {}, strict=False)
+    print("DBC attributes: VFrameFormat as a number, FLOAT cycle times, [0.0|0.0], a start "
+          "value past a 32-bit float  OK")
+
+
 def test_dbc_text_encodings():
     cp = HEADER.encode() + (b'BO_ 100 M: 8 ECU\n SG_ T : 0|8@1+ (1,0) [0|0] "\xb0C" ECU\n'
                             b'CM_ BO_ 100 "M\xfcller";\n')
@@ -410,7 +527,10 @@ def test_dbc_text_encodings():
     assert (m["signals"][0]["unit"], m["comment"]) == ("\u00b0C", "M\u00fcller"), m
     bom = b'\xef\xbb\xbfVERSION "bom"\n\nBU_: ECU\n'      # UTF-8 with its BOM
     assert parse(bom)["version"] == "bom"
-    print("DBC text: UTF-8 with a BOM, else cp1252 (a degree sign, an umlaut)  OK")
+    for codec, mark in (("utf-16-le", b"\xff\xfe"), ("utf-16-be", b"\xfe\xff")):
+        wide = parse(mark + (HEADER + "BO_ 100 M: 8 ECU\n").encode(codec))
+        assert [x["name"] for x in wide["messages"]] == ["M"], (codec, wide["warnings"])
+    print("DBC text: UTF-8 and UTF-16 with a BOM, else cp1252 (a degree sign, an umlaut)  OK")
 
 
 def test_process_and_here_agree():
@@ -670,6 +790,23 @@ def test_model_edges():
           "the limits refused (DbcError); long texts cut  OK")
 
 
+def test_huge_scales_and_doubled_names():
+    big = dbc.SignalDef("Big", 0, 16, scale=1e300)
+    assert dbc.to_physical(big, 3) == 3 * 10 ** 300 or float(dbc.to_physical(big, 3)) == 3e300
+    for scale in (1e300, -1e300, 1e308):     # (past a float: infinite, no huge integer)
+        got = dbc.to_physical(dbc.SignalDef("Big", 0, 64, scale=scale), (1 << 64) - 1)
+        assert isinstance(got, float) and abs(got) == float("inf"), (scale, str(got)[:40])
+    exact = dbc.SignalDef("Exact", 0, 64, scale=10)
+    assert dbc.to_physical(exact, (1 << 64) - 1) == ((1 << 64) - 1) * 10, "integers stay exact"
+    gear = dbc.SignalDef("Gear", 0, 8, scale=2, choices={0: "Reserved", 1: "On", 5: "Reserved"})
+    assert dbc.to_raw(gear, "On") == 1
+    text = raises(dbc.EncodeError, lambda: dbc.to_raw(gear, "Reserved"))
+    assert text == "signal Gear has 2 values named 'Reserved': give the number (0, 10)", text
+    assert dbc.to_raw(gear, 10) == 5 and dbc.to_raw(gear, "Reserved", strict=False) == 0
+    print("values: a scale past a float's range is infinite, a name of several raw values is "
+          "refused  OK")
+
+
 def test_decode_encode_edges():
     db = dbc.load_file(TEST_DBC)
     eng = db.message("Engine")
@@ -876,6 +1013,9 @@ def main():
     test_dbc_reader_skips_warns_and_keeps()
     test_dbc_reader_refuses()
     test_values_the_model_would_refuse()
+    test_dbc_lists_not_indented()
+    test_dbc_strings_ending_in_a_backslash()
+    test_dbc_attribute_forms()
     test_dbc_text_encodings()
     test_process_and_here_agree()
     test_serve_protocol()
@@ -884,6 +1024,7 @@ def main():
     test_memory_watch()
     test_cantools_formats_here()
     test_model_edges()
+    test_huge_scales_and_doubled_names()
     test_decode_encode_edges()
     test_fuzz_dbc()
     test_fuzz_kcd_through_serve()
