@@ -5196,9 +5196,9 @@
   "stopped by {0}": "{0} durdurdu",
   "the largest size is reached": "en büyük boyuta ulaşıldı",
   "the longest time is over": "en uzun süre doldu",
-  "the trigger never came": "tetik hiç gelmedi",
-  "the time after the trigger is over": "tetikten sonraki süre doldu",
-  "the stop trigger": "durdurma tetiği",
+  "the trigger never came": "tetikleyici hiç gelmedi",
+  "the time after the trigger is over": "tetiklemeden sonraki süre doldu",
+  "the stop trigger": "durdurma tetikleyicisi",
   "{0} line of the file could not be read and was left out ({1}).": "Dosyanın {0} satırı okunamadı ve atlandı ({1}).",
   "{0} lines of the file could not be read and were left out ({1}).": "Dosyanın {0} satırı okunamadı ve atlandı ({1})."
 }

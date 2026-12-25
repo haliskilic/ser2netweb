@@ -192,7 +192,8 @@ on, the buttons stay at the bottom of the window (3.11.0).
   bus-off (100 ms; 0: only by hand). *Advanced bit timing*: sample points, SJW (up to 128),
   the time quantum (up to 1 ms) and segments (up to 256 quanta each) of both phases, whose
   bit rate is checked as the bit rate is, one shot (a frame nobody acknowledges is not tried
-  again), *Report every bus error* (berr-reporting), and **Set the adapter's bit timing and
+  again), *Report every bus error* (berr-reporting; an adapter whose driver lacks it, an
+  MCP2515 for one, is set up without it), and **Set the adapter's bit timing and
   modes**: untick it and ser2netweb never changes the adapter, it only reads what it runs
   (`bus.manage`).
 - **Modes for driver tests** (in *Advanced bit timing*): when a CAN driver is under
@@ -612,7 +613,8 @@ without the client: `nc lab-pc PORT | wireshark -k -i -`. Wireshark 5 drops
 
 SavvyCAN's socketcand connection (classic CAN) to the bus's socketcand service: host
 `lab-pc`, port 29536, the bus's name. Or run SavvyCAN on Linux on a vcan from
-`ser2netweb-can attach`.
+`ser2netweb-can attach`. (After a break of its connection, `attach` leaves out the bus's frames
+that are older than a second and counts them; `--replay` writes them all the same.)
 
 ### cannelloni
 
@@ -819,7 +821,8 @@ vanished without detaching is noticed by the connection's keepalive within about
 seconds, and the re-attach time runs from then. The helper keeps an attached lease while
 ser2netweb restarts, and ser2netweb takes it over again (not knowing the token it was taken
 with: an account's lease then follows its account, as a web UI one does); a lease that was
-never attached is lost on a restart.
+never attached is lost on a restart. When the server's clock is set, a lease still lasts the
+minutes it was taken for, and its shown end moves along.
 
 ### Security
 
@@ -874,8 +877,9 @@ that.
   `latency` (request to response on the adapter's clock; an estimate where the adapter
   doesn't confirm what it sends), `expect` (byte-exact expected frames, also the first
   10 000 of a log file; the result counts every difference and lists the first 200 of each
-  kind), `responder` (triggered and remote-request
-  replies), `bitrate-scan`.
+  kind; without a stimulus the times count from the first frame that matches), `responder` (triggered and remote-request
+  replies), `bitrate-scan`. A `canfdtest` or `sequence` that ends before its count is reached
+  gives no verdict and says how many frames are missing.
 
 ![The Bit timing tab: the settings for 500 kbit/s and a 2 Mbit/s CAN FD data phase, with TDC](screenshots/can-06-bit-timing.png)
 
@@ -899,10 +903,12 @@ that.
   checksums filled in; one job of the operator who starts it, held back above the bus's
   load ceiling, refused while the bus can't send. `signals.autostart` starts it with the bus, or as soon as
   the bus can send (transmission switched on, a lock released), unless a person stopped it;
-  other nodes chosen meanwhile start it again.
+  other nodes chosen meanwhile start it again. Values set live last until a person stops the
+  simulation: the next start begins with the start values.
 - **Alerts** (the form's *Alerts*): bus-off, error passive, a silent bus, a missing
   identifier, a signal above, below, outside, inside, equal to or changing, the error frame
-  rate; with delays, hysteresis and a cap per minute. They are logged and sent as the
+  rate; with delays, hysteresis and a cap per minute. A bus-off counts also when the adapter
+  has restarted by itself before anybody looked (not with a delay). They are logged and sent as the
   notifications *CAN bus alert raised* and *CAN bus alert over* (Settings → Notifications,
   under *CAN buses*; off until ticked). An alert that was reported ends with a report too: it
   stays raised while its limits are edited and when the bus starts afresh, and it is reported
@@ -911,7 +917,8 @@ that.
   ser2netweb was restarted meanwhile.
 - **MQTT and Sparkplug B** (the form's *MQTT*, needs paho-mqtt): the frames
   (`<base>/frames/<id>` or batched on `<base>/frames`), the decoded signals
-  (`<base>/signals/<message>/<signal>`), the bus's state (`<base>/bus`, retained), and with
+  (`<base>/signals/<message>/<signal>`, at most once per `signals_ms`: the latest values, of a
+  multiplexed message those of every page; 0: every 50 ms), the bus's state (`<base>/bus`, retained), and with
   *commands* frames to send on `<base>/send` (answered on `<base>/send/result`, through the
   transmit policy); or the bus as a Sparkplug B edge node with one device per message. A
   command that names a message (on `<base>/send`, or a DCMD) right after an upload, an attach
@@ -991,7 +998,9 @@ and deleted when the replay ends), sent at the file's times as the person who st
 through the bus's transmit policy and locks: refused when the bus can't send (not running,
 listen only, transmission off, somebody else's transmit lock), ended when that changes;
 a frame refused on its own (an identifier the bus may not send, the rate limit) is counted
-and skipped; error frames of the file are never sent. Speed 0.01 to 1000, loops (0: until
+and skipped; error frames of the file are never sent, and lines that can't be read are
+counted. It also ends once whoever started it may not transmit any more (the token revoked,
+the account deleted or below operator), as every job that sends does. Speed 0.01 to 1000, loops (0: until
 stopped), from and to (seconds of the file), only some identifiers or all but them, *Send
 under another ID* (`123=456, 18DAF110x=7E0`), only the frames the file has as received or
 as sent, one bus of a file with several, a fixed gap instead of the file's times, or as
@@ -1015,8 +1024,9 @@ database, a serial row the text. *Cross triggers*: a text on a serial console (`
 the frames before it; a CAN frame, error frame or bus state marks the serial side and,
 optionally, writes a note into the mappings' trace files while they are traced. A trigger
 fires at most once per second by default. A timeline keeps its newest 100 000 items or
-16 MB (the oldest go, counted), runs at most a day, and stays readable after it is stopped
-until it is removed (the server keeps the last ended ones); *Save as* exports what it keeps
+16 MB, which about 30 000 CAN frames take (`max_mb`, up to 512; the oldest go, counted), runs
+at most a day, and stays readable after it is stopped until it is removed (the server keeps
+the last ended ones, for a day). One user may have 4 running at once, all together 16. *Save as* exports what it keeps
 (or a time window, one source) as text, CSV or JSON.
 
 **From a PC:** `ser2netweb-can dump` writes a candump log, `ser2netweb-can pcap -o FILE` a
@@ -1069,7 +1079,8 @@ back to the oldest segment the size keeps. What a CAN bus's history has:
   pcapng client, MQTT bridge and job (replays, captures, driver tests) that uses the bus:
   its kind, user (account or token name), role, address and whether it may send, when it
   opened and closed, why, and its frames in and out, refused (by refusal), expired and
-  failed.
+  failed. The audit log has who sent, too: a `can_send` record at once, then one a minute per
+  user and address with the number of frames since.
 - **What happened to the bus**, each with who did it where a person did and the time it
   happened: started and stopped, the adapter open, missing or failing, the bus state (error active, error warning,
   error passive, bus-off) and the controller's restarts after a bus-off, a restart asked for
@@ -1172,7 +1183,9 @@ under `/api/v1/history/c-<bus id>/...`.
   both time stamps, events (results, losses, state, settings, locks), control requests
   (filters, periodic frames, locks, settings, flush, restart), resuming after a reconnect
   from a sequence number (one past the bus's last frame, from before the bus started anew,
-  gets the frames the server keeps and `reset: true`). The messages are defined in
+  gets the frames the server keeps and `reset: true`). A client that gives `subscribe` a name
+  for itself (`client`) ends its own connection before with it, which the server may still take
+  for alive. The messages are defined in
   `ser2netweb/can/stream.py` (the client package has a byte-identical copy). At most 4
   streams per user and bus, 16 per bus, 64 in all.
 - **Metrics** (`/metrics`, only while CAN buses exist): `ser2net_can_buses`,

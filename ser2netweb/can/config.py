@@ -219,7 +219,7 @@ class E2eRule:
     counter_max: int = 0       # it wraps after this raw value (0: the signal's largest)
     checksum: str = ""         # its checksum signal ("" = none)
     method: str = "crc8_sae_j1850"   # CHECKSUM_METHODS (more: signals.register_checksum)
-    data_id: int = -1          # 0..65535: put in front of the data, low byte first (AUTOSAR E2E)
+    data_id: int = -1          # 0..65535: put in front of the data, low byte first
 
 
 @dataclass

@@ -92,7 +92,8 @@ class SignalsError(Exception):
 
 # ---------------------------------------------------------------------------- checksums
 def crc8_autosar(data: bytes, init: int = 0xFF, xor_out: int = 0xFF) -> int:
-    """CRC-8 AUTOSAR ("CRC8H2F": polynomial 0x2F, as AUTOSAR E2E profile 2 uses it)."""
+    """CRC-8 AUTOSAR ("CRC8H2F": polynomial 0x2F). E2E profile 2 uses this polynomial, but puts
+    its data id after the data, one of 16 by the counter: no frame of that profile."""
     crc = init
     for b in data:
         crc ^= b

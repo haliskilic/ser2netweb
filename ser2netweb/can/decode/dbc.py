@@ -550,7 +550,8 @@ def checksum_hook(signal: str, fn: Callable[[bytes], int] | None = None,
 
 
 def crc8_sae_j1850(data: bytes, init: int = 0xFF, xor_out: int = 0xFF) -> int:
-    """CRC-8 SAE J1850 (polynomial 0x1D), as AUTOSAR E2E profile 1 uses it."""
+    """CRC-8 SAE J1850 (polynomial 0x1D, start and final XOR 0xFF). AUTOSAR E2E profile 1 has
+    the polynomial, but not these start and XOR values: not the CRC of that profile."""
     crc = init
     for b in data:
         crc ^= b
