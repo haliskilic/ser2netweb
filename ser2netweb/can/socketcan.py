@@ -18,6 +18,7 @@ The module imports on every platform (the parsers are plain functions); what tou
 kernel raises NotSupported elsewhere."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import errno
 import importlib
@@ -590,14 +591,51 @@ def list_adapters() -> list[dict[str, Any]]:
     return out
 
 
-def resolve(channel: str, serial: str = "", usb_path: str = "") -> str:
+KVASER_VENDOR = "0bfd"
+
+
+def _by_usb(found: list[dict[str, Any]], key: str, wanted: str) -> list[dict[str, Any]]:
+    """The interfaces among `found` whose USB device's `key` (serial, path) is `wanted`; else
+    "wanted" as "...:N", channel N of such a device: its dev_port, counted from 0 as CANlib
+    does (its place in that order where the driver gives them all the same)."""
+    def device(text: str) -> list[dict[str, Any]]:
+        out = [a for a in found if a["usb"][key] == text]
+        if not out and key == "serial" and text.isdigit():
+            # a Kvaser by the serial number alone, as CANlib tells it (Linux: 014244-27449)
+            out = [a for a in found if a["usb"].get("vendor") == KVASER_VENDOR
+                   and a["usb"]["serial"].rpartition("-")[2].isdigit()
+                   and int(a["usb"]["serial"].rpartition("-")[2]) == int(text)]
+            if len({a["usb"]["path"] for a in out}) > 1:
+                return []
+        return out
+
+    out = device(wanted)
+    base, sep, n = wanted.rpartition(":")
+    if out or not sep or not n.isdigit():
+        return out
+    out = sorted(device(base), key=_channel_order)
+    ports = [a["dev_port"] for a in out]
+    if len(set(ports)) < len(ports):
+        ports = list(range(len(out)))
+    return [a for a, port in zip(out, ports, strict=True) if port == int(n)]
+
+
+def _channel_order(a: dict[str, Any]) -> tuple[int, int, str]:
+    return a["dev_port"], a["dev_id"], a["name"]
+
+
+def resolve(channel: str, serial: str = "", usb_path: str = "",
+            log: Optional[Callable[[str], None]] = None) -> str:
     """The interface a bus's adapter is now: by USB serial number or port path when given
-    (Linux numbers can0, can1 ... in the order the adapters appear), else by name.
-    Raises AdapterMissing."""
+    (Linux numbers can0, can1 ... in the order the adapters appear), either with ":N" for
+    channel N of an adapter with several, else by name. `log` is told when several channels
+    fit and none has the name any more. Raises AdapterMissing."""
     if serial or usb_path:
-        found = [a for a in adapters() if a["usb"]
-                 and (not serial or a["usb"]["serial"] == serial)
-                 and (not usb_path or a["usb"]["path"] == usb_path)]
+        found = [a for a in adapters() if a["usb"]]
+        if serial:
+            found = _by_usb(found, "serial", serial)
+        if usb_path:
+            found = _by_usb(found, "path", usb_path)
         if not found:
             what = " and ".join(x for x in (serial and f"serial number {serial}",
                                             usb_path and f"USB port {usb_path}") if x)
@@ -606,14 +644,35 @@ def resolve(channel: str, serial: str = "", usb_path: str = "") -> str:
         if channel in names:
             return channel
         # an adapter with several channels: the first one (dev_port order)
-        found.sort(key=lambda a: (a["dev_port"], a["dev_id"], a["name"]))
-        return str(found[0]["name"])
+        found.sort(key=_channel_order)
+        name = str(found[0]["name"])
+        if channel and len(found) > 1 and log is not None:
+            log(f"{channel} is no longer a channel of the adapter with {len(names)} channels "
+                f"({', '.join(sorted(names))}): {name}, its first one, is used. Write "
+                f"{serial or usb_path}:0, :1 ... as its {'serial number' if serial else 'USB port'} "
+                "to choose the channel whatever its name is.")
+        return name
     if not channel:
         raise AdapterMissing("No CAN interface is named in the bus's adapter settings.")
     if not os.path.exists(os.path.join("/sys/class/net", channel)):
         raise AdapterMissing(f"There is no network interface {channel} (the adapter is "
                              "unplugged, or its driver is not loaded).")
     return channel
+
+
+# what the log was told while opening an interface, and when: an interface that is down is
+# opened every 2 s to look at it, which says the same every time
+_told: dict[str, float] = {}
+TELL_AGAIN_S = 3600.0
+
+
+def _tell_once(log: Callable[[str], None], text: str) -> None:
+    now = time.monotonic()
+    if now - _told.get(text, -TELL_AGAIN_S) >= TELL_AGAIN_S:
+        if len(_told) > 200:
+            _told.clear()
+        _told[text] = now
+        log(text)
 
 
 def _hw_timestamps(sock: socket.socket, name: str) -> Optional[bool]:
@@ -850,7 +909,8 @@ class SocketCanBackend:
         if sys.platform == "win32":
             raise NotSupported("SocketCAN adapters are a Linux feature.")
         a = self._adapter
-        name = resolve(a.channel, a.match.serial, a.match.usb_path)
+        name = resolve(a.channel, a.match.serial, a.match.usb_path,
+                       lambda text: _tell_once(self._log, text))
         if _read(f"/sys/class/net/{name}/type") != str(ARPHRD_CAN):
             raise NotSupported(f"{name} is not a CAN interface.")
         try:
@@ -1011,8 +1071,13 @@ class SocketCanBackend:
             self._netlink(lambda nl: nl.set(newlink_updown(self.index, False)))
             try:
                 self._netlink(lambda nl: nl.set(body))
-            finally:
-                self._netlink(lambda nl: nl.set(newlink_updown(self.index, True)))
+            except OSError:
+                # (up with what it had; one that never had bit timing refuses that too: the
+                # reason to tell is why the settings were refused)
+                with contextlib.suppress(OSError):
+                    self._netlink(lambda nl: nl.set(newlink_updown(self.index, True)))
+                raise
+            self._netlink(lambda nl: nl.set(newlink_updown(self.index, True)))
 
         self._cycling(lambda: self._privileged("Changing the settings of", own,
                                                lambda h: h.configure(self.iface, settings)))
@@ -1049,7 +1114,8 @@ class SocketCanBackend:
                 self._netlink(lambda nl: nl.set(newlink_updown(self.index, False)))
                 self._netlink(lambda nl: nl.set(newlink_updown(self.index, True)))
 
-        self._privileged("Restarting", own, lambda h: h.restart(self.iface))
+        self._cycling(lambda: self._privileged("Restarting", own,
+                                               lambda h: h.restart(self.iface)))
 
     def identify(self, seconds: int) -> None:
         """Blinks the adapter's LED for `seconds` (1..60) through the helper's
@@ -1068,11 +1134,22 @@ class SocketCanBackend:
     def _cycling(self, call: Callable[[], None]) -> None:
         """Runs a down and up of our own (directly or through the helper): the reader's
         ENETDOWN meanwhile, or within OWN_CYCLE_S after it, is not taken for a lost
-        interface."""
+        interface. When the call fails and the interface is down after it, it is: the hub
+        then looks at it again and again, and sets it up once it can."""
         self._own_cycle_until = time.monotonic() + HELPER_WAIT_S + OWN_CYCLE_S
         self._own_cycle_pending = True
         try:
             call()
+        except Exception:
+            try:
+                up = bool(self._link_data().flags & IFF_UP)
+            except Exception:
+                up = False
+            if not up:
+                taken, self._own_cycle_pending = not self._own_cycle_pending, False
+                if taken:       # (the reader passed over its ENETDOWN: told again)
+                    self._pending_error = OSError(errno.ENETDOWN, os.strerror(errno.ENETDOWN))
+            raise
         finally:
             self._own_cycle_until = time.monotonic() + OWN_CYCLE_S
 
@@ -1147,10 +1224,11 @@ class SocketCanBackend:
             try:
                 return int(helper.raise_rcvbuf(sock, RCVBUF_WANTED))
             except Exception as e:
-                self._log(f"the helper could not raise the receive buffer of {name}: {e}")
+                _tell_once(self._log, "the helper could not raise the receive buffer of "
+                                      f"{name}: {e}")
         frames = size // 1000
-        self._log(f"the receive buffer of {name} is {size} bytes (net.core.rmem_max), about "
-                  f"{frames} frames; at 20000 frames/s a pause of the reader longer than "
-                  f"{max(1, frames // 20)} ms loses frames (the helper, or a larger "
-                  "net.core.rmem_max, raises it)")
+        _tell_once(self._log, f"the receive buffer of {name} is {size} bytes "
+                   f"(net.core.rmem_max), about {frames} frames; at 20000 frames/s a pause of "
+                   f"the reader longer than {max(1, frames // 20)} ms loses frames (the "
+                   "helper, or a larger net.core.rmem_max, raises it)")
         return size

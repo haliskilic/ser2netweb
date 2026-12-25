@@ -141,9 +141,12 @@ queues, up to their maximum age, and go once it takes them again.
 
 Other adapters through python-can (PCAN, Vector, IXXAT, gs_usb, SLCAN serial adapters …)
 work on any system python-can supports them on; listen-only works only for interfaces with
-a silent mode of their own (for the others the bus must take part). Among python-can's
-interfaces, only Kvaser's CANlib tells the error state, the error counters and the settings
-it runs. The **simulated bus**
+a silent mode of their own (for the others the bus must take part). A Vector, IXXAT or neoVI
+device picked from the list is opened by its serial number (IXXAT: its hardware ID), so the
+right one of several opens. An SLCAN adapter runs CAN FD with a data bit rate of 2 or
+5 Mbit/s; an interface that opens without CAN FD says so in the log and on the bus's page.
+Among python-can's interfaces, only Kvaser's CANlib tells the error state, the error counters
+and the settings it runs. The **simulated bus**
 (backend `sim`) needs no hardware and follows the CAN rules (arbitration, acknowledgement,
 error counters, bus-off): good for trying the pages and clients.
 
@@ -177,7 +180,11 @@ on, the buttons stay at the bottom of the window (3.11.0).
   the simulated bus); picking one fills the fields. A Linux interface name (`can0`) can
   change when adapters are plugged in another order: the **USB serial number** (or the
   **USB port**, `1-2.3`) finds the same adapter whatever it is called; with two adapters of
-  the same kind, one of these tells them apart.
+  the same kind, one of these tells them apart. For an adapter with several channels add
+  `:N` (`014244-27449:1`, or `1-2.3:1` for the port): channel N, counted from 0. Without it the
+  channel is found by the interface name, and by the first channel once that name belongs to
+  another adapter (the log says so). To lend an adapter whose serial number has `:N`, give its
+  USB port too.
 - **Bit timing.** The bit rate (5 kbit/s to 1 Mbit/s), **Classic CAN** or **CAN FD** with the
   data bit rate (up to 15 Mbit/s; the Leaf v3 goes to 8), and the restart time after
   bus-off (100 ms; 0: only by hand). *Advanced bit timing*: sample points, SJW (up to 128),
