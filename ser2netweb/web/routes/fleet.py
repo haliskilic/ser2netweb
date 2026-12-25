@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 import secrets
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional
@@ -48,9 +49,9 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
-from ... import notify
-from ...config import (API_TOKEN_NAME, API_TOKEN_SCOPES, API_TOKENS_MAX, FLEET_SCOPES,
-                       ConfigError, ScopedToken, new_api_token_id)
+from ... import changes, notify
+from ...config import (API_TOKEN_NAME, API_TOKEN_SCOPES, API_TOKENS_MAX, FLEET_NODES_MAX,
+                       FLEET_SCOPES, ConfigError, ScopedToken, fleet_url_problem, new_api_token_id)
 from ...i18n import _
 from ...updates import fleet as _fleet
 from ...updates import fleetnet
@@ -126,7 +127,28 @@ def refusal_text(e: FleetRefused) -> str:
             "old-scopes": _("This node runs a version before 3.6.0, which makes tokens with "
                             "a fleet scope only: reading its traffic history needs 3.6.0 "
                             "there."),
+            "not-found": _("The node is not on this page any more: refresh the table."),
             }.get(e.code, "") or _("Not done: {0}").format(str(e))
+
+
+def scan_refusal_text(english: str) -> str:
+    """Why a scan was not started (fleetnet.ScanRefused's English text), in the page's
+    language; the text itself when it is not one of these."""
+    for pattern, text in (
+            (r"(.*) is not an address range such as 192\.168\.1\.0/24",
+             _("{0} is not an address range such as 192.168.1.0/24")),
+            (r"(\S+) has (\d+) addresses: a scan covers at most (\d+) \(a /24\)",
+             _("{0} has {1} addresses: a scan covers at most {2} (a /24)")),
+            (r"(\S+) stands for IPv4 addresses .*",
+             _("{0} stands for IPv4 addresses (IPv4-mapped, 6to4, Teredo, NAT64): scan the "
+               "IPv4 range itself")),
+            (r"(\S+) is not a private, link-local or loopback range: .*",
+             _("{0} is not a private, link-local or loopback range: a scan covers this "
+               "site’s own network only")),
+            (r"1 to (\d+) ports of 1\.\.65535", _("1 to {0} ports of 1..65535"))):
+        if m := re.fullmatch(pattern, english, re.S):
+            return text.format(*m.groups())
+    return english
 
 
 def scope_text(token: Optional[dict[str, Any]]) -> str:
@@ -139,6 +161,8 @@ def scope_text(token: Optional[dict[str, Any]]) -> str:
         return names(scopes)
     if token.get("full"):
         return _("a full admin token: it grants more than this page needs")
+    if token.get("role") == "operator":
+        return _("an operator token: monitor only")
     return _("a {0} token: monitor only").format(token.get("role") or "viewer")
 
 
@@ -276,12 +300,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 return results_panel(request, status_code=400, error=_(
                     "Choose the release to roll out, and 1 to {0} nodes at a time.").format(
                         _rollout.BATCH_MAX))
+            from .cluster import rollout_refusal_text, too_many_nodes_text, why_not_text
+
+            if too_many := too_many_nodes_text(keys):
+                return results_panel(request, status_code=400, error=too_many)
             try:
                 await state.rollout.start(version, keys, canary=form.get("canary") or None,
                                           batch=batch, force=force, by=by, ip=ip)
             except RolloutRefused as e:
-                from .cluster import rollout_refusal_text, why_not_text
-
                 why = "; ".join(f"{_name(rows, k)}: {why_not_text(_code(w))}"
                                 for k, w in list(e.nodes.items())[:10])
                 return results_panel(request, status_code=400, error=(
@@ -319,6 +345,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             "history": form.get("history") in ("1", "on"),
             "how": "create" if form.get("how") == "create" else "paste",
             "user": form.get("user", "").strip()[:256]}
+        if problem := fleet_url_problem(values["url"]):
+            return add_form(request, 400, **values, error=_("Not done: {0}").format(problem))
         try:
             probe = await state.fleet.probe(values["url"],
                                             plain_http_trusted=values["plain_http_trusted"])
@@ -342,6 +370,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return add_form(request, 400, **values, step=2, error=refusal_text(
                 FleetRefused("https-only", "https:// only")))
         if values["how"] == "create":
+            # (Fleet.add checks these too, but only once the node has made a token)
+            for code, known in (("exists", probe["url"] in state.fleet.known_urls()),
+                                ("full", len(state.fleet.nodes) >= FLEET_NODES_MAX)):
+                if known:
+                    return add_form(request, 400, **values, step=2, error=refusal_text(
+                        FleetRefused(code, code)))
             # the scopes ticked: the fleet one by "may install updates", History: read
             scopes = ["fleet-update" if values["may_install"] else "fleet-monitor"]
             if values["history"]:
@@ -444,7 +478,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                          ip=client_ip(request))
         except FleetRefused as e:
             text = _("A scan is under way already.") if e.code == "busy" else _(
-                "The scan was not started: {0}").format(str(e))
+                "The scan was not started: {0}").format(scan_refusal_text(str(e)))
             return scan_panel(request, 400, text, cidr, raw)
         return scan_panel(request)
 
@@ -474,7 +508,10 @@ def _name(rows: list[dict[str, Any]], key: str) -> str:
 
 
 def _code(english: str) -> str:
-    """A rollout refusal's English text back to its code (rollout.WHY_NOT)."""
+    """A rollout refusal's English text back to its code (rollout.WHY_NOT; "gone": a node
+    that is not there any more)."""
+    if english == "not a node of this cluster":
+        return "gone"
     return next((c for c, t in _rollout.WHY_NOT.items() if t == english), english)
 
 
@@ -762,6 +799,7 @@ async def _enroll(state: AppState, request: Request) -> Response:
                             status_code=403)
     raw = auth.new_api_token()
     now = time.time()
+    changes.act_as(account.username)   # (the change history's author of what is saved)
     try:
         async with state.edit_config():
             taken = [*state.config.api_tokens, *state.config.scoped_api_tokens]

@@ -494,6 +494,7 @@ def why_not_text(code: str) -> str:
         "not-installable": _("this installation can’t install the update by itself now"),
         "monitor-only": _("it was added monitor only, or its token may not install updates"),
         "twice": _("it is another row’s node (the same node id): choose it once"),
+        "gone": _("it is not one of the nodes any more"),
     }.get(code, code)
 
 
@@ -509,6 +510,13 @@ def rollout_refusal_text(e: RolloutRefused, version: str) -> str:
         return _("Choose one or more nodes.")
     return _("Not every node chosen can take {0} now: see why next to each one.").format(
         version)
+
+
+def too_many_nodes_text(nodes: list[str]) -> str:
+    """Why a rollout doesn't take that many nodes, in the page's language ("" when it does)."""
+    if len(set(nodes)) <= _rollout.NODES_MAX:
+        return ""
+    return _("Choose at most {0} nodes at a time.").format(_rollout.NODES_MAX)
 
 
 def _rollout_row(n: dict[str, Any]) -> dict[str, Any]:
@@ -1193,8 +1201,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         chosen = set(picked.getlist("node")) if picked is not None else {
             r["id"] for r in rows if not r["code"]}
         able = [r for r in rows if not r["code"] and r["id"] in chosen and not r["self"]]
-        canary = (picked.get("canary") if picked is not None else "") or (
-            able[0]["id"] if able else "")
+        canary = picked.get("canary", "") if picked is not None else ""
+        if canary not in chosen:
+            canary = able[0]["id"] if able else ""
         batch = (picked.get("batch") if picked is not None else "") or "1"
         return render(request, "_rollout_form.html", status_code=status_code,
                       versions=versions, version=version, rows=rows, chosen=chosen,
@@ -1238,9 +1247,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return await _rollout_form_page(
                 request, version, picked=form, status_code=400,
                 error=_("Nodes at a time: 1 to {0}.").format(_rollout.BATCH_MAX))
+        nodes = form.getlist("node")
+        if too_many := too_many_nodes_text(nodes):
+            return await _rollout_form_page(request, version, picked=form, status_code=400,
+                                            error=too_many)
+        # (the "First" button of a node that was unticked stays on: then the first one chosen)
+        canary = form.get("canary", "")
         try:
-            await state.rollout.start(version, form.getlist("node"),
-                                      canary=form.get("canary") or None, batch=batch,
+            await state.rollout.start(version, nodes,
+                                      canary=canary if canary in nodes else None, batch=batch,
                                       force=form.get("force") in ("1", "on"),
                                       by=ctx.actor(request), ip=client_ip(request))
         except RolloutRefused as e:
