@@ -26,8 +26,10 @@ bounded length: PATTERN_MAX characters or HEX_MAX bytes), not line by line in Py
 Regular expressions have no such bound, and Python's re has no timeout and holds the GIL
 while it searches: they run in a process of their own (contentworker.py), where one search
 of a line (or window) may take LIMIT_S of processor time; a rule whose searches take longer
-repeatedly is switched off. An edit refuses an expression that doesn't compile or matches an empty text
-(regex_problem: it would match every line), and one whose search takes longer than that on
+repeatedly is switched off. The server's process never compiles or searches a rule's
+expression, only parses it: some take minutes to compile or to search even an empty text,
+and nothing else would run meanwhile. An edit refuses an expression that isn't valid or
+matches an empty text (regex_problem: it would match every line), and one whose search takes longer than that on
 a test text (contentworker.probe); it warns about the shapes known to take time out of
 proportion to the line (regex_warning): a group repeated without bound around another
 unbounded repeat ("(a+)+"), alternatives inside such a repeat that can begin alike
@@ -129,14 +131,78 @@ class _Refused(Exception):
 
 def regex_problem(pattern: str) -> Optional[str]:
     """Why the regular expression `pattern` can't be a rule's (in the UI's language): it
-    doesn't compile, or it matches an empty text. None when it can."""
+    isn't valid, or it matches an empty text. None when it can. Told from the parsed
+    expression: it is not compiled or searched here (see the module docstring)."""
     try:
-        compiled = re.compile(pattern)
-    except (re.error, OverflowError, RecursionError) as e:
+        parser, constants = _sre()
+    except ImportError:  # (the parser moved: the edit's probe, in its process, finds out)
+        return None
+    try:
+        empty = _Empty(parser.parse(pattern), constants).matches()
+    except (re.error, OverflowError, RecursionError, ValueError) as e:
         return _("not a valid regular expression: {0}").format(str(e))
-    if compiled.search("") is not None:
+    except Exception:  # (the parser's internals changed: as above)
+        return None
+    if empty:
         return _("it matches an empty text, so it would match every line")
     return None
+
+
+class _Empty:
+    """Whether a parsed regular expression matches an empty text, without running it; it
+    also raises re.error for what only the compiler refuses (a lookbehind without a fixed
+    width). A group is taken as set once it was passed on the way (a back reference to one
+    that may not have been doesn't match: the rule is taken, and an empty match is never
+    counted)."""
+
+    def __init__(self, parsed: Any, constants: Any) -> None:
+        self.parsed = parsed
+        self.maxcode = int(getattr(constants, "MAXCODE", 1 << 32) or 1 << 32)
+        self.groups: set[int] = set()
+
+    def matches(self) -> bool:
+        return self._all(self.parsed)
+
+    def _all(self, sub: Any) -> bool:
+        out = True
+        for op, av in sub:   # (all of them looked at, for what is not valid)
+            out = self._one(_name(op), av) and out
+        return out
+
+    def _one(self, name: str, av: Any) -> bool:
+        if name in _REPEATS or name == "POSSESSIVE_REPEAT":
+            body = self._all(av[2])
+            return int(av[0]) == 0 or body
+        if name == "SUBPATTERN":
+            body = self._all(av[3])
+            if body and av[0] is not None:
+                self.groups.add(av[0])
+            return body
+        if name == "ATOMIC_GROUP":
+            return self._all(av)
+        if name == "BRANCH":
+            return any([self._all(branch) for branch in av[1]])
+        if name in ("ASSERT", "ASSERT_NOT"):
+            if av[0] < 0:
+                lo, hi = av[1].getwidth()
+                if lo > self.maxcode:
+                    raise re.error("looks too much behind")
+                if lo != hi:
+                    raise re.error("look-behind requires fixed-width pattern")
+            return self._all(av[1]) is (name == "ASSERT")
+        if name == "AT":
+            at = _name(av)
+            return not at.endswith("BOUNDARY") or (at == "AT_NON_BOUNDARY" and _EMPTY_NON_B)
+        if name == "GROUPREF_EXISTS":
+            yes, no = self._all(av[1]), av[2] is None or self._all(av[2])
+            return yes if av[0] in self.groups else no
+        if name.startswith("GROUPREF"):
+            return (av[1] if isinstance(av, tuple) else av) in self.groups
+        return False   # (a character, or a set of them)
+
+
+# \B in an empty text: since Python 3.14
+_EMPTY_NON_B = re.search(r"\B", "") is not None
 
 
 def regex_warning(pattern: str) -> Optional[str]:

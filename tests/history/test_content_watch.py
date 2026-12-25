@@ -10,7 +10,9 @@
     unknown console encoding decodes as UTF-8;
   * contentwatch: a serial-to-serial bridge's directions in a notification's text; a
     monitor fed nothing; a failing check at start and in the periodic checks (logged, the
-    watch runs once it can); at most RULES_MAX rules (the rest logged), the plain logger of
+    watch runs once it can), one mapping's not keeping the others from being watched; a restarted
+    mapping's new runner watched at once; a line that arrives while the thread is held up;
+    a notifier whose queue is full; at most RULES_MAX rules (the rest logged), the plain logger of
     a state without mapping loggers; the content thread survives a mapping whose scan
     fails and stops between mappings when asked; the regular expressions' backlog (over
     it: not searched, counted, logged at most once a minute), a regex job that fails, a job
@@ -44,6 +46,7 @@ from ser2netweb import contentrules, contentwatch, contentworker
 from ser2netweb.config import AppConfig, MappingConfig
 from ser2netweb.contentrules import FROM_DEVICE, SAMPLES, TO_DEVICE, Found, HexMatcher
 from ser2netweb.contentwatch import ContentMatch, ContentWatch
+from ser2netweb.notify import Notifier as Notify
 
 SAME = "two repeats that can take the same characters"
 
@@ -315,15 +318,19 @@ async def start_and_checks():
     m = mapping([{"pattern": "ERR", "min_interval_s": 60}])
     st = FakeState([m])
 
+    asked: list = []
+
     def broken(mid):
+        asked.append(mid)
         raise RuntimeError("no supervisor yet")
     st.supervisor = SimpleNamespace(get_runner=broken)
     cw = ContentWatch(st)
     with mock.patch.object(contentwatch, "CHECK_S", 0.02):
         await cw.start()
         try:
-            assert st.logs[:1] == ["content rules: RuntimeError('no supervisor yet')"], st.logs
-            assert await until(lambda: len(st.logs) >= 3), "the periodic check stopped"
+            assert await until(lambda: len(asked) >= 4), "the periodic check stopped"
+            assert st.logs == ["content rules of 'line': RuntimeError('no supervisor yet')"], \
+                f"logged once: {st.logs}"
             assert not cw._task.done(), "the periodic check task died"
             st.supervisor = SimpleNamespace(get_runner=lambda mid: st.runners.get(mid))
             assert await until(lambda: bool(st.runners[m.id].monitors))
@@ -333,6 +340,102 @@ async def start_and_checks():
         finally:
             await cw.stop()
     assert cw._task is None and not st.runners[m.id].monitors
+
+
+async def one_mapping_fails():
+    """A stored rule that can't be used, or a mapping whose check fails, leaves the other
+    mappings' rules running."""
+    first = mapping([{"match": "regex", "pattern": r"(?a)(?u)x"}], name="first")
+    second = mapping([{"pattern": "PANIC", "min_interval_s": 60}], name="second")
+    st = FakeState([first, second])
+    cw = ContentWatch(st)
+    with mock.patch.object(contentwatch, "CHECK_S", 0.02):
+        await cw.start()
+        try:
+            assert logged(st, "[first] content rule 1 ((?a)(?u)x) is not used: not a valid "
+                              "regular expression"), st.logs
+            real, tries = cw._build, []
+
+            def build(m, *args):
+                if m.name == "first":
+                    tries.append(m.name)
+                    raise RuntimeError("odd rule")
+                return real(m, *args)
+            cw._build = build
+            first.options.content_rules[0].pattern = "x"
+            assert await until(lambda: len(tries) >= 3), "not tried again"
+            st.runners[second.id].send(FROM_DEVICE, b"PANIC\n")
+            assert await until(lambda: logged(st, "[second] content rule 'PANIC' matched")), \
+                st.logs
+        finally:
+            await cw.stop()
+    failed = [ln for ln in st.logs if "odd rule" in ln]
+    assert len(failed) == 1 and "'first'" in failed[0], f"logged once: {failed}"
+
+
+async def runner_replaced():
+    """A mapping restarts and its device speaks right after its port opened: the monitor is
+    on the new runner long before the next check."""
+    m = mapping([{"pattern": "BOOT", "min_interval_s": 60}])
+    st = FakeState([m])
+    cw = ContentWatch(st)
+    with mock.patch.object(contentwatch, "CHECK_S", 30.0):
+        await cw.start()
+        try:
+            for _ in range(3):
+                old = st.runners.pop(m.id)
+                assert len(old.monitors) == 1
+                for mon in list(old.monitors):       # (it stops: it lets go of its monitors)
+                    old.monitors.clear()
+                    mon.close()
+                await asyncio.sleep(0.05)
+                new = st.runners[m.id] = Runner()
+                assert await until(lambda: new.monitors, 10), "not attached before the check"
+            new.send(FROM_DEVICE, b"BOOT\n")
+            assert await until(lambda: logged(st, "content rule 'BOOT' matched")), st.logs
+        finally:
+            await cw.stop()
+
+
+async def busy_thread_no_pause():
+    """The content thread held up while a line arrives: the line's rest waits in the tap, so
+    its beginning is no line that paused."""
+    m = mapping([{"pattern": "status OK", "min_interval_s": 1}])
+    st = FakeState([m])
+    cw = ContentWatch(st)
+    w = built(cw, m)
+    clock, looks = [10 ** 12], []
+    real = cw._batch
+
+    def slow(*args):
+        out = real(*args)
+        clock[0] += int(0.2e9)
+        w.tap.feed_traffic(FROM_DEVICE, b", but degraded\n")
+        clock[0] += int(1.3e9)
+        cw._batch = real
+        return out
+
+    cw._batch = slow
+    cw._match = lambda w, side, segs, chunks: looks.extend(s.text for s in segs) or []
+    with mock.patch.object(contentwatch, "mono_ns", lambda: clock[0]):
+        w.tap.feed_traffic(FROM_DEVICE, b"status OK")
+        cw._scan(w)
+        cw._scan(w)
+        assert looks == ["status OK, but degraded\n"], looks
+        w.tap.feed_traffic(FROM_DEVICE, b"login:")
+        cw._scan(w)
+        clock[0] += int(1.1e9)
+        cw._scan(w)
+        assert looks[1:] == ["login:"], looks       # (a real pause: searched)
+
+
+def test_watch_replaced_and_busy():
+    asyncio.run(one_mapping_fails())
+    asyncio.run(runner_replaced())
+    asyncio.run(busy_thread_no_pause())
+    print("watch: a mapping whose rules fail doesn't stop the others' (logged once); a new "
+          "runner gets the monitor at once; a line that arrives while the thread is held up "
+          "is not taken for a paused one  OK")
 
 
 async def rules_max_and_plain_logger():
@@ -543,6 +646,34 @@ async def given_back():
     assert len(reports) == 2, "the one given back was logged when it was reported first"
 
 
+async def queue_full():
+    """The notifier's queue is full for a while: a waiting match is not tried (each try is a
+    Syslog alert too) until there is room, then it is notified."""
+    m = mapping([{"name": "door", "pattern": "DOOR", "min_interval_s": 1}])
+    st = FakeState([m])
+    st.config.notifications.enabled = True
+    st.config.notifications.events = ["content_match"]
+    alerts: list = []
+    st.syslog = SimpleNamespace(emit_alert=lambda event, **kw: alerts.append(event))
+    st.notifier = notifier = Notify(st)
+    while not notifier._content_queue.full():
+        notifier._content_queue.put_nowait(None)
+    cw = ContentWatch(st)
+    with mock.patch.object(contentwatch, "TICK_S", 0.005):
+        await cw.start()
+        try:
+            st.runners[m.id].send(FROM_DEVICE, b"DOOR\n")
+            assert await until(lambda: len(alerts) >= 1)
+            await asyncio.sleep(0.5)       # (about 100 ticks)
+            assert len(alerts) == 1, f"{len(alerts)} alerts for one match"
+            while not notifier._content_queue.empty():
+                notifier._content_queue.get_nowait()
+            assert await until(lambda: notifier._content_queue.qsize() == 1), "not notified"
+            assert len(alerts) == 2, alerts
+        finally:
+            await cw.stop()
+
+
 async def strike_window():
     m = mapping([{"name": "slow", "match": "regex", "pattern": "S+", "min_interval_s": 1}])
     st = FakeState([m])
@@ -573,6 +704,7 @@ async def strike_window():
 
 def test_notify_and_strikes():
     asyncio.run(given_back())
+    asyncio.run(queue_full())
     asyncio.run(strike_window())
     print("a notification given back waits for its rule's interval from a later one (tokens "
           "for rules gone are dropped); strikes older than STRIKE_WINDOW_S don't count  OK")
@@ -618,7 +750,7 @@ async def write_off():
     assert st.logs == [
         "content rules: rule 1 could not be written as switched off: [Errno 28] No space "
         "left on device; it is off until ser2netweb restarts",
-        "content rules: RuntimeError('supervisor gone')"], st.logs
+        "content rules of 'other': RuntimeError('supervisor gone')"], st.logs
     # stop() waits for a switch-off being written (its default layer too)
     m = mapping([{"name": "slow", "match": "regex", "pattern": "S+"}])
     st = FakeState([m])
@@ -659,6 +791,7 @@ def main() -> None:
     test_regex_warnings()
     test_texts_tap_node_and_calls()
     test_watch_start_and_rules()
+    test_watch_replaced_and_busy()
     test_watch_threads()
     test_notify_and_strikes()
     test_write_off()

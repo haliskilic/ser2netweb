@@ -46,7 +46,9 @@ vardır ([CAN hatları](can.md)).
   düzenli ifade bir aramada en fazla 1024 karakter okur: daha uzun bir satır 512 karakter
   arayla 1024 karakterlik pencerelerde aranır, her pencere satırın çevresindeki birkaç
   karakteri de görür (böylece `\b` ve geriye bakış pencere kenarında da çalışır) ve 512
-  karaktere kadar bir eşleşme satırın her yerinde bulunur. Hex baytlar ham baytlarda
+  karaktere kadar bir eşleşme satırın her yerinde bulunur. Sürüp giden bir eşleşme
+  (`ERROR.*`) başladığı yerde bulunur ve uzandığı yere kadar bir kez sayılır; `$` ve satırın
+  sonuna bakan diğer ifadeler 4096 karaktere kadar olan satırlarda kesindir. Hex baytlar ham baytlarda
   eşleştirilir, her geçişi bir kez. Birkaç okumaya bölünerek gelen bir desen de bulunur.
   Eşleştirme kendi iş parçacığında çalışır ve gelenleri saniyede en fazla on kez okur; metin
   ve hex kuralları her toplu işi Python'un metin aramasının C koduyla arar (uzunluğu sınırlı

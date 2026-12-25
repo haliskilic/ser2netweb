@@ -47,7 +47,9 @@ and network lines](line-history.md)). CAN buses have their own alerts ([CAN buse
   parts as it arrives. A regular expression reads at most 1024 characters per search: a
   longer line is searched in windows of 1024 characters, 512 apart, each seeing a few
   characters of the line around it (so `\b` and a lookbehind work at a window's edge), and
-  a match of up to 512 characters is found anywhere in it. Hex bytes are matched in the raw
+  a match of up to 512 characters is found anywhere in it. One that runs on (`ERROR.*`) is
+  found where it begins and counted once, as far as it goes; `$` and what else needs the
+  line's end are sure in lines of up to 4096 characters. Hex bytes are matched in the raw
   bytes, each occurrence once. A pattern that arrives split over several reads is found all
   the same. The matching runs in a thread of its own and reads what came at most ten times a
   second; text and hex rules search each batch with the C code of Python's string search (in
