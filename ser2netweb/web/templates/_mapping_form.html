@@ -442,6 +442,9 @@
       <label>{{ _("Pause for a unit that doesn’t answer (s)") }}
         <input type="number" name="opt_modbus_holdoff_s" min="0" max="600" value="{{ mapping.options.modbus_holdoff_s }}">
         <span class="hint">{{ _("After three requests without a reply, masters get exception 0x0B for that unit at once for this long, so it doesn’t hold up the others. 0: off.") }}</span></label>
+      <label>{{ _("Requests that go first") }}
+        <select name="opt_modbus_urgent">{% for value, label in [("", _("None: in the order they come")), ("writes", _("Writes")), ("priority-masters", _("Those of high-priority masters")), ("both", _("Both"))] %}<option value="{{ value }}" {% if value == mapping.options.modbus_urgent %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+        <span class="hint">{{ _("They don’t wait behind the reads of other masters and the poll. Writes: from MQTT too. High-priority masters: Clients and access.") }}</span></label>
     </div>
     {% endif %}
     {% endif %}

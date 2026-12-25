@@ -1036,6 +1036,7 @@ _ENUMS = {
     ("SerialAdvanced", "local_echo"): config.LOCAL_ECHO,
     ("NetworkSettings", "mode"): config.NET_MODES,
     ("NetworkSettings", "protocol"): config.PROTOCOLS,
+    ("MappingOptions", "modbus_urgent"): config.MODBUS_URGENT,
     ("MqttSettings", "qos"): (0, 1, 2),
     ("MqttSettings", "payload_format"): config.MQTT_FORMATS,
     ("MqttSettings", "line_end"): config.MQTT_LINE_ENDS,
@@ -1090,6 +1091,10 @@ _NOTES = {
                                             "it get exception 0x0B at once for this many "
                                             "seconds (1-600), then the next one asks it "
                                             "again; 0 = off.",
+    ("MappingOptions", "modbus_urgent"): "Modbus gateway: the requests that go ahead of the "
+                                         "others waiting for the line: writes (whatever is "
+                                         "not a read, MQTT's too), priority-masters (from "
+                                         "priority_client_ips), both; \"\" = none.",
     ("MappingOptions", "pack_gap_ms"): "raw: forward the device's output as one frame once "
                                        "it has sent nothing for this many milliseconds (one "
                                        "datagram per frame over UDP); 0 = off.",
@@ -1393,6 +1398,10 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                 "requests are answered 0x0B at once, else null) and held_requests (how many "
                 "were), and the units that only masters ask and that have answered once, with "
                 "polled false and the state online or held-off.")},
+            "bus": {"type": "object", "additionalProperties": True, "description": (
+                "A Modbus gateway's line while it runs ({}: another mapping): wait_ms and "
+                "wait_max_ms, how long requests waited for their turn in the last minute "
+                "(the median and the longest; null: there were none).")},
             "safe": {"type": "object", "additionalProperties": True, "description": (
                 "A Modbus gateway whose points have a safe value ({}: none): state (ok, "
                 "waiting: the broker or the Sparkplug primary host is away, applied: every "

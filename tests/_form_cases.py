@@ -122,7 +122,7 @@ _OPTIONS = {
     "console_encoding": "iso-8859-9", "rfc2217_signature": "ser2net kitchen sink",
     "poll_string": "P\\r\\n", "poll_interval_s": 0.5, "poll_with_clients": True,
     "pack_gap_ms": 25, "pack_delimiter": "\\r\\x0a", "pack_max_bytes": 1400,
-    "modbus_unit_map": {"255": 1, "0": 2}, "modbus_holdoff_s": 30,
+    "modbus_unit_map": {"255": 1, "0": 2}, "modbus_holdoff_s": 30, "modbus_urgent": "both",
     # (3.6.0; a release before it drops them)
     "content_rules": [
         {"name": "Overheat", "match": "regex", "pattern": "TEMP=(\\d+) ALARM",

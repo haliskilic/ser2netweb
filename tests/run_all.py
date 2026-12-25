@@ -147,6 +147,7 @@ PORTABLE = [
     "modbus/test_modbus_point_reads.py",  # word order, 64-bit, strings, bits, block reads, unit map
     "modbus/test_modbus_poll.py",
     "modbus/test_modbus_unit_health.py",
+    "modbus/test_modbus_urgent.py",      # urgent requests ahead of the others on the line
     "modbus/test_modbus_holdoff.py",     # the pause for a unit that does not answer
     "web/test_ldap.py",
     "web/test_oidc.py",

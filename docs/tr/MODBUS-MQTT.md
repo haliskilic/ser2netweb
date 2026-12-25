@@ -305,6 +305,28 @@ Sınırlar: yalnızca arada bir yanıt veren yavaş bir slave'e de, çalıştı�
 yanıt süresini uzat. Bir master'ın ara verilen bir unit'e yazması denenmeden reddedilir (`0x0B`).
 Geri gelen bir unit ancak ara bitince fark edilir; poll ya da bir MQTT yazması varsa daha erken.
 
+### Öne geçen istekler
+
+İstekler hattı geliş sırasıyla bekler. Birden çok master varsa bir yazma, her birinin bir
+okumasının arkasında kalabilir. *Veri işleme* bölümündeki **Öne geçen istekler**
+(`options.modbus_urgent`) bazılarını bekleyen diğerlerinin önüne alır:
+
+| Değer | Öne geçen |
+|---|---|
+| **Yok** (`""`, varsayılan) | hiçbiri: geliş sırasıyla |
+| **Yazmalar** (`writes`) | okuma olmayan her istek: bir master'ınki, MQTT ya da Sparkplug B yazması, bir darbenin kapatma yazması, güvenli değer (ardından gelen geri okuma değil) |
+| **Yüksek öncelikli master'larınkiler** (`priority-masters`) | **Yüksek öncelikli istemci IP'leri**'nden (`network.priority_client_ips`) gelen master'ların istekleri, okumalar da |
+| **İkisi de** (`both`) | ikisi birden |
+
+Art arda dört öncelikli istekten sonra diğerlerinden birine sıra gelir; böylece poll sürer. Bu
+ayara ihtiyaç olup olmadığını durum gösterir: `bus.wait_ms` ve `bus.wait_max_ms`, son bir
+dakikada isteklerin hattı beklediği sürenin ortancası ve en uzunudur.
+
+Sınırlar: hattaki istek yarıda kesilmez; öncelikli istek de onun bitmesini, yanıt vermeyen bir
+slave'de yanıt süresine kadar bekler (bkz. *Yanıt vermeyen unit'ler*). Yalnızca poll ya da tek
+master varsa bir şey kazandırmaz. İsteklerini tek bağlantıdan art arda gönderen bir master'ın
+yanıtları yine o sırayla gelir.
+
 ## REST API ile bir Modbus ağ geçidi
 
 ```bash

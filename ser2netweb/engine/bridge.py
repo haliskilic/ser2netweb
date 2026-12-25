@@ -864,6 +864,8 @@ class RunnerStatus:
     # None before one), "ts" (when, ms since the epoch), "error" (why the last read failed;
     # "" when it gave the value)}
     points: list[dict] = field(default_factory=list)
+    # a Modbus gateway while it runs: gives what as_dict() shows of its line (as_dict "bus")
+    bus: Optional[Callable[[], dict]] = None
     # the MQTT publisher's connection to its broker while the mapping runs (empty: MQTT
     # off): MqttPublisher.state — "state" (connecting | connected | down | off), "broker",
     # "since", "error", "dropped", "protocol" ("3.1.1" | "5"); MQTT 5 also "reason_code"
@@ -975,6 +977,7 @@ class RunnerStatus:
             "reply_wait_s": _since(self._unanswered_since, now),
             "units": [dict(u) for u in self.units],
             "points": [dict(p) for p in self.points],
+            "bus": self.bus() if self.bus is not None else {},
             "mqtt": dict(self.mqtt),
             "safe": ({**self.safe, "points": [dict(p) for p in self.safe.get("points", ())]}
                      if self.safe else {}),

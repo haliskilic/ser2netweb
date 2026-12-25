@@ -304,6 +304,28 @@ longer response timeout first. A master's write to a paused unit is refused (`0x
 being tried. A paused unit that comes back is noticed only at the end of the pause, or earlier
 by the poll or an MQTT write.
 
+### Requests that go first
+
+Requests wait for the line in the order they came. With several masters a write can so wait
+behind a read of each of them. **Requests that go first** in *Data handling*
+(`options.modbus_urgent`) lets some go ahead of the others that wait:
+
+| Value | Goes first |
+|---|---|
+| **None** (`""`, the default) | nothing: in the order they come |
+| **Writes** (`writes`) | every request that is not a read: a master's, a write from MQTT or Sparkplug B, a pulse's off-write, a safe value (not the read-back after it) |
+| **Those of high-priority masters** (`priority-masters`) | the requests of masters from the **High-priority client IPs** (`network.priority_client_ips`), reads too |
+| **Both** (`both`) | either |
+
+After four such requests in a row one of the others gets its turn, so polling goes on. The
+status shows whether the setting is needed: `bus.wait_ms` and `bus.wait_max_ms` are the median
+and the longest time a request waited for the line in the last minute.
+
+Limits: a request on the line is never cut short, so an urgent one still waits for it, for a
+silent slave up to the response timeout (see *Units that don't answer*). With polling alone, or
+one master, nothing is gained. A master that sends its requests one after the other over one
+connection gets them answered in that order.
+
 ## A Modbus gateway over the REST API
 
 ```bash

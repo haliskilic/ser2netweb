@@ -67,6 +67,8 @@ NO_DATA_MAX_S = 7 * 86400
 # Modbus gateway response timeout: the default, and what an edit may set
 MODBUS_TIMEOUT_DEFAULT_S = 1.0
 MODBUS_TIMEOUT_RANGE_S = (0.01, 60.0)
+# options.modbus_urgent: whose requests go ahead of the others that wait for the line
+MODBUS_URGENT = ("", "writes", "priority-masters", "both")
 MODBUS_HOLDOFF_MAX_S = 600  # options.modbus_holdoff_s: 0 (off) or 1 to this
 # web-UI sign-in session lifetime (AppConfig.session_timeout_s)
 SESSION_TIMEOUT_DEFAULT_S = 8 * 3600
@@ -1717,6 +1719,11 @@ class MappingOptions:
     # taking the line from the others; then the next one asks the unit again. 0 = off. Read
     # through modbus_holdoff().
     modbus_holdoff_s: int = 0
+    # Modbus gateway (3.13): the requests that go ahead of the others waiting for the line:
+    # "" (none: in the order they come), "writes" (every request that is not a read, MQTT's
+    # too), "priority-masters" (those of network.priority_client_ips) or "both". Read through
+    # modbus_urgent().
+    modbus_urgent: str = ""
     # Serial-to-network mappings (not a Modbus gateway): send poll_string to the device
     # every poll_interval_s seconds while its port is open (0 = off), e.g. a scale's or an
     # analyzer's query, so its answers reach MQTT, a trace or a UDP target without a
@@ -1825,6 +1832,11 @@ def modbus_holdoff(opts: MappingOptions) -> int:
     edits refuse)."""
     s = opts.modbus_holdoff_s
     return s if _is_int(s) and 1 <= s <= MODBUS_HOLDOFF_MAX_S else 0
+
+
+def modbus_urgent(opts: MappingOptions) -> str:
+    """options.modbus_urgent as it is used ("" also for a stored value the edits refuse)."""
+    return opts.modbus_urgent if opts.modbus_urgent in MODBUS_URGENT else ""
 
 
 def modbus_unit_map(opts: MappingOptions) -> dict[int, int]:
@@ -2510,6 +2522,10 @@ class MappingConfig:
         out = []
         net, o = self.network, self.options
         gateway = net.protocol == "modbus"
+        if (gateway and modbus_urgent(o) in ("priority-masters", "both")
+                and not client_networks(net.priority_client_ips)[0]):
+            out.append(_("The requests of priority masters are to go first, but the mapping "
+                         "has no high-priority client IPs: no master is one."))
         if (o.pack_gap_ms or o.pack_delimiter or o.pack_max_bytes) and net.protocol != "raw":
             out.append(_("Packing is set, but it applies to the raw protocol only: the "
                          "device's output is forwarded as it arrives."))
@@ -2624,6 +2640,9 @@ class MappingConfig:
             if self.options.modbus_holdoff_s != 0 and not modbus_holdoff(self.options):
                 raise ConfigError(_("The pause for a unit that doesn’t answer must be 0 (off) or "
                                     "1 to {0} seconds.").format(MODBUS_HOLDOFF_MAX_S))
+            if self.options.modbus_urgent not in MODBUS_URGENT:
+                raise ConfigError(_("The requests that go first must be one of {0}.").format(
+                    ", ".join(repr(v) for v in MODBUS_URGENT)))
             umap = self.options.modbus_unit_map
             if not isinstance(umap, dict) or len(modbus_unit_map(self.options)) != len(umap):
                 raise ConfigError(_("The unit map sends unit ids 0-255 to RTU units 1-255, "

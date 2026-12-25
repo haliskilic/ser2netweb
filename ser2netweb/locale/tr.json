@@ -5257,5 +5257,13 @@
   "After three requests without a reply, masters get exception 0x0B for that unit at once for this long, so it doesn’t hold up the others. 0: off.": "Üç istek yanıtsız kalınca master’lar bu unit için bu süre boyunca hemen 0x0B exception alır; böylece diğerlerini bekletmez. 0: kapalı.",
   "No reply to several requests in a row: masters get exception 0x0B for them at once, and they are asked again now and then (the mapping’s pause for a unit that doesn’t answer).": "Art arda birkaç istek yanıtsız kaldı: master’lar bunlar için hemen 0x0B exception alır ve unit’lere arada bir yeniden sorulur (eşlemenin yanıt vermeyen unit için ara ayarı).",
   "Modbus unit paused, it doesn’t answer: %(units)s": "Yanıt vermediği için ara verilen Modbus unit’i: %(units)s",
-  "Modbus units paused, they don’t answer: %(units)s": "Yanıt vermedikleri için ara verilen Modbus unit’leri: %(units)s"
+  "Modbus units paused, they don’t answer: %(units)s": "Yanıt vermedikleri için ara verilen Modbus unit’leri: %(units)s",
+  "The requests that go first must be one of {0}.": "Öne geçen istekler şunlardan biri olmalı: {0}.",
+  "The requests of priority masters are to go first, but the mapping has no high-priority client IPs: no master is one.": "Öncelikli master’ların istekleri öne geçecek, ama eşlemede yüksek öncelikli istemci IP’si yok: hiçbir master öncelikli değil.",
+  "Requests that go first": "Öne geçen istekler",
+  "None: in the order they come": "Yok: geliş sırasıyla",
+  "Writes": "Yazmalar",
+  "Those of high-priority masters": "Yüksek öncelikli master’larınkiler",
+  "They don’t wait behind the reads of other masters and the poll. Writes: from MQTT too. High-priority masters: Clients and access.": "Diğer master’ların okumalarını ve poll’u beklemezler. Yazmalar: MQTT’den gelenler de. Yüksek öncelikli master’lar: İstemciler ve erişim.",
+  "Both": "İkisi de"
 }

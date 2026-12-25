@@ -72,11 +72,12 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from ..config import (MODBUS_PULSE_MS, MODBUS_SAFE_AFTER_S, MappingConfig, ModbusPoint,
                       canonical_ip, host_port, local_echo, modbus_holdoff,
-                      modbus_response_timeout, modbus_unit_map,
+                      modbus_response_timeout, modbus_unit_map, modbus_urgent,
                       point_order, point_scale, poll_block_gap)
 from ..history.capture import NULL_LINE, RefusalLimiter, Session
 from . import modbus, netguard, sockopts, tls
 from .access import AccessPolicy, connection_order, server_ssl
+from .busturns import BusTurns
 from .bridge import (
     FROM_DEVICE, TO_DEVICE, RunnerStatus, Tracer, describe_disconnect, fmt_duration,
     log_ignored_settings, open_tracer, retrace,
@@ -350,7 +351,8 @@ class ModbusGatewayRunner:
         self._link = SerialLink(mapping.serial, self.status, self._stop, self._log,
                                 owner=mapping.name)
         self._link.history = self.history
-        self._bus_lock = asyncio.Lock()      # RTU is single-master: one txn at a time
+        self._bus_lock = BusTurns()          # RTU is single-master: one txn at a time
+        self._urgent = modbus_urgent(mapping.options)   # whose requests go first
         self._clients: set[_Master] = set()
         self._monitors: set = set()           # browser console observers (read the bus)
         self._traffic: set = set()            # live hex view observers
@@ -503,6 +505,7 @@ class ModbusGatewayRunner:
             return
         try:
             self._tracer = open_tracer(self.mapping, self.trace_dir, self._log, self.status)
+            self.status.bus = self._bus_status
             self.status.state = "running"  # the serial side reports its own from here on
             self.status.last_error = ""
             # the port is read per transaction; the link only watches for it going away
@@ -611,6 +614,7 @@ class ModbusGatewayRunner:
         self.status.units = []
         self.status.points = []
         self.status.safe = {}
+        self.status.bus = None
         self._log("modbus gateway stopped")
 
     # ---------------- one RTU transaction on the shared bus ----------------
@@ -635,7 +639,7 @@ class ModbusGatewayRunner:
             # the bus lock, so queued requests wait together and not one timeout each
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._link.ready.wait(), timeout=self._resp_timeout)
-        async with self._bus_lock:
+        async with self._bus_lock.turn(self._goes_first(pdu, master)):
             reader, writer = self._link.reader, self._link.writer
             if reader is None or writer is None:  # not open (yet), or lost meanwhile
                 return modbus.exception_pdu(function, modbus.GATEWAY_PATH_UNAVAILABLE)
@@ -671,6 +675,18 @@ class ModbusGatewayRunner:
         if rpdu is None:  # no reply from that slave in time
             return modbus.exception_pdu(function, modbus.GATEWAY_TARGET_FAILED)
         return rpdu
+
+    def _goes_first(self, pdu: bytes, master: Optional[_Master]) -> bool:
+        """options.modbus_urgent: whether a request goes ahead of the others that wait."""
+        return ((self._urgent in ("writes", "both") and not modbus.is_read_request(pdu))
+                or (self._urgent in ("priority-masters", "both")
+                    and master is not None and master.priority))
+
+    def _bus_status(self) -> dict:
+        """RunnerStatus.bus: how long requests waited for their turn, in the last minute."""
+        waits = self._bus_lock.waits()
+        return {"wait_ms": None if waits is None else round(waits[0] * 1000),
+                "wait_max_ms": None if waits is None else round(waits[1] * 1000)}
 
     # ---- units that don't answer (options.modbus_holdoff_s)
     def _hold_left(self, unit: int) -> float:
