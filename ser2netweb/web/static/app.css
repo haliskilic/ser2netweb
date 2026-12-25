@@ -380,8 +380,8 @@ legend .muted { font-weight: 400; font-size: var(--fs-sm); }
 .cmds-pane[hidden] { display: none; }
 .cmds-pane h4 { margin: 0; }
 .cmds-row { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-bottom: 6px; }
-.cmds-row > input, .cmds-row > select { width: auto; margin-top: 0; min-width: 0; flex: 0 1 9rem; }
-.cmds-row > input.cmds-grow { flex: 1 1 14rem; }
+.cmds-row > input, .cmds-row > select, .cmds-row > textarea { width: auto; margin-top: 0; min-width: 0; flex: 0 1 9rem; }
+.cmds-row > input.cmds-grow, .cmds-row > textarea.cmds-grow { flex: 1 1 14rem; }
 .cmds-row > input[type=checkbox] { flex: none; }
 .cmds-steprows { padding-left: 1.6em; margin: 0 0 8px; }
 .cmds-inline { display: inline-flex; gap: 4px; align-items: center; margin: 0 10px 6px 0; }
