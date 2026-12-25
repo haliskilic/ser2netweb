@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from ..config import lock_down_dir, mapping_file, valid_mapping_id
 from .backend import BackendError, CanBackend, make_backend
 from .config import CanBusConfig, bus_settings
-from .lend import LendService
+from .lend import LendError, LendService
 from .sim import MODES as SIM_MODES
 
 if TYPE_CHECKING:
@@ -195,6 +195,9 @@ class CanManager:
         self._errors: dict[str, str] = {}    # bus id -> why its hub could not be started
         self._services: dict[str, Any] = {}  # bus id -> its services.ServiceSet
         self._extras: dict[str, Any] = {}    # bus id -> its extras.BusExtras (running hubs)
+        # bus id -> its hub's locks (kind -> hub.Lock), kept over a restart, a stop and a lease
+        self._locks: dict[str, dict[str, Any]] = {}
+        self._ending: set[asyncio.Task[None]] = set()   # extras still stopping (_stop)
         self._jobs: Any = None               # jobs.JobRegistry, made with the first job
         self._records: Any = None            # record.RecordManager, made when first asked for
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -518,6 +521,8 @@ class CanManager:
             self._forget_logger(bid)
         for bid in [b for b in self._errors if b not in wanted]:
             del self._errors[bid]
+        for bid in [b for b in self._locks if b not in wanted]:
+            del self._locks[bid]
         for bid in [b for b in self._names if b not in wanted and b not in self._hubs]:
             del self._names[bid]
         await self._sync_services(buses)
@@ -617,6 +622,9 @@ class CanManager:
         if line is not None:
             from .history import attach
             attach(hub, line, lg)
+        share_locks = getattr(hub, "share_locks", None)
+        if share_locks is not None:
+            share_locks(self._locks.setdefault(bus.id, {}))
         hub.start()
         return hub
 
@@ -635,16 +643,25 @@ class CanManager:
         extras = [x for x in (self._extras.pop(bid, None) for bid, _hub in hubs)
                   if x is not None]
         if extras:  # (they hold sessions of the hubs: first; at most a third of the time)
-            with suppress(Exception):
-                await asyncio.wait_for(asyncio.gather(*(x.stop() for x in extras),
-                                                      return_exceptions=True),
-                                       max(0.1, timeout / 3))
+            tasks = {asyncio.create_task(self._stop_extras(x), name="can-extras-stop")
+                     for x in extras}
+            # one that takes longer goes on beside the hub's stop: cancelled, the parts after
+            # the one it waits for (threads, an MQTT client) would stay, and the hub with them
+            self._ending |= tasks
+            for t in tasks:
+                t.add_done_callback(self._ending.discard)
+            await asyncio.wait(tasks, timeout=max(0.1, timeout / 3))
             timeout = max(0.1, deadline - time.monotonic())
         late = await asyncio.to_thread(self._stop_hubs, hubs, timeout)
         if late:
             names = ", ".join(sorted(self._names.get(bid, bid) for bid in late))
             self.log(f"stopping: {len(late)} CAN bus(es) did not stop within "
                      f"{budget or timeout:g} s, left to finish on their own: {names}")
+
+    @staticmethod
+    async def _stop_extras(extras: Any) -> None:
+        with suppress(Exception):
+            await extras.stop()
 
     def _stop_hubs(self, hubs: list[tuple[str, Any]], timeout: float) -> list[str]:
         """Stop the hubs side by side, for at most `timeout` seconds in all; the ids of those
@@ -710,8 +727,12 @@ class CanManager:
     # ---------------------------------------------------------------- a lent adapter
     async def begin_lend(self, bus_id: str) -> None:
         """The bus's adapter is lent out (lend.py): its hub stops and none starts until
-        end_lend()."""
+        end_lend(). LendError when the lease ended while this waited for its turn (a change
+        that switched lending off): the hub runs on."""
         async with self._lock:
+            if not self.lend.is_lent(bus_id):
+                raise LendError("conflict", "The lease ended before it began: lending was "
+                                            "switched off for the bus.")
             hub = self._hubs.pop(bus_id, None)
             if hub is not None:
                 await self._stop([(bus_id, hub)], STOP_TIMEOUT_S)
@@ -731,6 +752,7 @@ class CanManager:
             why = await self._start(bus)
             if not why:   # (the hub says "adapter … open" once the adapter is there)
                 self.bus_logger(bus).info("started again: the lease is over")
+            await self._sync_services(list(self.state.config.can_buses))
             self._watch()
 
     # ---------------------------------------------------------------- a missing adapter
