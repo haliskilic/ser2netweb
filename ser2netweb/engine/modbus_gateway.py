@@ -71,7 +71,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from ..config import (MODBUS_PULSE_MS, MODBUS_SAFE_AFTER_S, MappingConfig, ModbusPoint,
-                      canonical_ip, host_port, local_echo, modbus_client_framing, modbus_holdoff,
+                      canonical_ip, host_port, local_echo, modbus_cache_ms,
+                      modbus_client_framing, modbus_holdoff,
                       modbus_response_timeout, modbus_unit_map, modbus_urgent,
                       point_order, point_scale, poll_block_gap)
 from ..history.capture import NULL_LINE, RefusalLimiter, Session
@@ -82,6 +83,7 @@ from .bridge import (
     FROM_DEVICE, TO_DEVICE, RunnerStatus, Tracer, describe_disconnect, fmt_duration,
     log_ignored_settings, open_tracer, retrace,
 )
+from .modbus_cache import AnswerStore
 from .mqtt_pub import shown
 from .serial_link import SerialLink
 
@@ -188,6 +190,7 @@ class _Master:
     connected_at: float = field(default_factory=time.monotonic)
     close_reason: str = ""          # why the gateway dropped it (first cause wins)
     refused: int = 0                # requests refused because the mapping is read-only
+    from_memory: int = 0            # its reads answered without the bus (modbus_cache_ms)
     kicked: bool = False            # listed until its handler is done
     session: Any = None             # its traffic history session (capture.Session)
     bytes_in: int = 0               # the bytes of its requests (Modbus/TCP ADUs)
@@ -381,6 +384,11 @@ class ModbusGatewayRunner:
         # the pause for units that don't answer (modbus_holdoff_s), and how each has answered
         # on the port that is open (its reader)
         self._holdoff = modbus_holdoff(mapping.options)
+        # the last answers to reads (modbus_cache_ms), of the open port (its reader)
+        cache_ms = modbus_cache_ms(mapping.options)
+        self._answers = AnswerStore(cache_ms / 1000) if cache_ms else None
+        self._answers_of: Any = None
+        self._from_memory = 0   # masters' reads answered so, in this run
         self._framing = modbus_client_framing(mapping.options)   # what masters speak
         self._silences: dict[int, _Silence] = {}
         self._silences_on: Any = None
@@ -635,6 +643,8 @@ class ModbusGatewayRunner:
             # no slave answers a broadcast, so a read of unit 0 can't get a reply: nothing
             # goes on the bus, and the master gets at once what it got after the timeout
             return modbus.exception_pdu(function, modbus.GATEWAY_TARGET_FAILED)
+        if (known := self._remembered(unit, pdu, master)) is not None:
+            return known
         if master is not None and self._hold_left(unit) > 0:
             return await self._answer_held(unit, function)
         if not self._link.is_open:
@@ -646,7 +656,10 @@ class ModbusGatewayRunner:
             reader, writer = self._link.reader, self._link.writer
             if reader is None or writer is None:  # not open (yet), or lost meanwhile
                 return modbus.exception_pdu(function, modbus.GATEWAY_PATH_UNAVAILABLE)
-            # (the unit may have gone silent while this waited for the bus)
+            # (another master may have asked the same while this waited for the bus)
+            if (known := self._remembered(unit, pdu, master)) is not None:
+                return known
+            # (the unit may have gone silent meanwhile)
             if master is None or self._hold_left(unit) <= 0:
                 return await self._on_the_bus(reader, writer, unit, pdu, job, master)
         return await self._answer_held(unit, function)
@@ -669,15 +682,38 @@ class ModbusGatewayRunner:
                 return modbus.exception_pdu(function, modbus.GATEWAY_PATH_UNAVAILABLE)
             self._reply_to = _REQUESTER.get()
             await self._settle(reader)  # drop what the line holds, then send
-            rpdu = await self._exchange(reader, writer, unit, pdu, job)
+            stale = None if modbus.is_read_request(pdu) else self._answers
+            if stale is not None:
+                stale.drop(unit)
+            try:
+                rpdu = await self._exchange(reader, writer, unit, pdu, job)
+            finally:    # (whatever came of it)
+                if stale is not None:
+                    stale.drop(unit)
         except asyncio.TimeoutError:  # (an OSError too, since Python 3.11)
             return modbus.exception_pdu(function, modbus.GATEWAY_TARGET_FAILED)
         except (ConnectionError, OSError):  # the port went away meanwhile
             return modbus.exception_pdu(function, modbus.GATEWAY_PATH_UNAVAILABLE)
         self._unit_answered(unit, rpdu is not None)
+        if self._answers is not None and rpdu is not None:
+            if self._answers_of is not reader:  # (another port: maybe other units)
+                self._answers.drop(modbus.BROADCAST)
+                self._answers_of = reader
+            self._answers.keep(unit, pdu, rpdu)
         if rpdu is None:  # no reply from that slave in time
             return modbus.exception_pdu(function, modbus.GATEWAY_TARGET_FAILED)
         return rpdu
+
+    def _remembered(self, unit: int, pdu: bytes, master: Optional[_Master]) -> Optional[bytes]:
+        """The answer to a master's read from memory (modbus_cache_ms), or None: it goes to
+        the unit. The poll, MQTT and the form's test read always do."""
+        if self._answers is None or master is None or self._answers_of is not self._link.reader:
+            return None
+        known = self._answers.answer(unit, pdu)
+        if known is not None:
+            master.from_memory += 1
+            self._from_memory += 1
+        return known
 
     def _goes_first(self, pdu: bytes, master: Optional[_Master]) -> bool:
         """options.modbus_urgent: whether a request goes ahead of the others that wait."""
@@ -689,7 +725,8 @@ class ModbusGatewayRunner:
         """RunnerStatus.bus: how long requests waited for their turn, in the last minute."""
         waits = self._bus_lock.waits()
         return {"wait_ms": None if waits is None else round(waits[0] * 1000),
-                "wait_max_ms": None if waits is None else round(waits[1] * 1000)}
+                "wait_max_ms": None if waits is None else round(waits[1] * 1000),
+                **({"from_memory": self._from_memory} if self._answers is not None else {})}
 
     # ---- units that don't answer (options.modbus_holdoff_s)
     def _hold_left(self, unit: int) -> float:
@@ -2194,6 +2231,8 @@ class ModbusGatewayRunner:
                       f"({len(self._clients)} total)")
             master.session.close(reason, bytes_in=master.bytes_in, bytes_out=master.bytes_out,
                                  **({"refused": master.refused} if master.refused else {}),
+                                 **({"from_memory": master.from_memory}
+                                    if master.from_memory else {}),
                                  **({"framing": "rtu"} if requests.framing == "rtu" else {}))
 
     def _framing_hint(self, requests: modbus.RequestReader) -> str:

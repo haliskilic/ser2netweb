@@ -1092,6 +1092,10 @@ _NOTES = {
                                             "it get exception 0x0B at once for this many "
                                             "seconds (1-600), then the next one asks it "
                                             "again; 0 = off.",
+    ("MappingOptions", "modbus_cache_ms"): "Modbus gateway: a master's read (FC1-4) of what "
+                                           "was read within this many milliseconds (50-60000) "
+                                           "is answered from memory, without the serial line; "
+                                           "a write to the unit drops its answers. 0 = off.",
     ("MappingOptions", "modbus_client_framing"): "Modbus gateway: what its masters speak: tcp "
                                                  "(Modbus/TCP), rtu (RTU over TCP: RTU "
                                                  "frames with their CRC) or auto (told for "
@@ -1406,7 +1410,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "bus": {"type": "object", "additionalProperties": True, "description": (
                 "A Modbus gateway's line while it runs ({}: another mapping): wait_ms and "
                 "wait_max_ms, how long requests waited for their turn in the last minute "
-                "(the median and the longest; null: there were none).")},
+                "(the median and the longest; null: there were none); with "
+                "modbus_cache_ms also from_memory, how many reads were answered from "
+                "memory.")},
             "safe": {"type": "object", "additionalProperties": True, "description": (
                 "A Modbus gateway whose points have a safe value ({}: none): state (ok, "
                 "waiting: the broker or the Sparkplug primary host is away, applied: every "

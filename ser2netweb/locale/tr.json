@@ -5270,5 +5270,8 @@
   "Masters speak": "Master’lar ne konuşuyor",
   "RTU over TCP": "TCP üzerinden RTU",
   "Either: told by the first request": "İkisi de: ilk istekten anlaşılır",
-  "RTU over TCP: software that sends RTU frames with their CRC over the network, as to a serial device server.": "TCP üzerinden RTU: ağdan, bir seri port sunucusuna gönderir gibi CRC’li RTU çerçeveleri yollayan yazılımlar."
+  "RTU over TCP: software that sends RTU frames with their CRC over the network, as to a serial device server.": "TCP üzerinden RTU: ağdan, bir seri port sunucusuna gönderir gibi CRC’li RTU çerçeveleri yollayan yazılımlar.",
+  "The time an answer is used again must be 0 (off) or {0} to {1} ms.": "Bir yanıtın yeniden kullanıldığı süre 0 (kapalı) ya da {0} ile {1} ms arasında olmalı.",
+  "Use an answer again for (ms)": "Yanıtı yeniden kullanma süresi (ms)",
+  "A master that reads what was read this recently gets that answer, without the serial line. Values can be this old; leave it off for registers that change when they are read. 0: off; else 50 to 60000.": "Bu süre içinde okunmuş bir şeyi yeniden okuyan master, seri hat kullanılmadan o yanıtı alır. Değerler bu kadar eski olabilir; okununca değişen register’lar varsa kapalı bırak. 0: kapalı; yoksa 50 ile 60000 arası."
 }

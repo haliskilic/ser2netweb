@@ -448,6 +448,9 @@
       <label>{{ _("Masters speak") }}
         <select name="opt_modbus_client_framing">{% for value, label in [("tcp", "Modbus/TCP"), ("rtu", _("RTU over TCP")), ("auto", _("Either: told by the first request"))] %}<option value="{{ value }}" {% if value == mapping.options.modbus_client_framing %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
         <span class="hint">{{ _("RTU over TCP: software that sends RTU frames with their CRC over the network, as to a serial device server.") }}</span></label>
+      <label>{{ _("Use an answer again for (ms)") }}
+        <input type="number" name="opt_modbus_cache_ms" min="0" max="60000" value="{{ mapping.options.modbus_cache_ms }}">
+        <span class="hint">{{ _("A master that reads what was read this recently gets that answer, without the serial line. Values can be this old; leave it off for registers that change when they are read. 0: off; else 50 to 60000.") }}</span></label>
     </div>
     {% endif %}
     {% endif %}

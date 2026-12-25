@@ -352,6 +352,32 @@ master'ları bekleyeceği süreyi de ekle. Uzunluğu bilinmeyen bir fonksiyon ko
 65.536 Modbus/TCP bağlantısından biri, doğru bir RTU çerçevesi de olan baytlarla başlayabilir;
 RTU konuşan master yoksa **Modbus/TCP**'yi seç. UDP üzerinden RTU desteklenmez.
 
+### Bellekten verilen yanıtlar
+
+Bir SCADA, Home Assistant ve bir kayıt programı aynı register'ları okuyorsa her okuma hatta sıra
+bekler. *Veri işleme* bölümündeki **Yanıtı yeniden kullanma süresi (ms)**
+(`options.modbus_cache_ms`, 50–60000; varsayılan 0 kapalıdır) açıkken; başka bir master'ın ya da
+poll'un bu süre içinde okuduğu coil, giriş ya da register'ları (FC1–FC4) okuyan bir master o
+yanıtı hemen, hat kullanılmadan alır. Aynı anda hattı bekleyen eşit istekler tek yanıtı paylaşır.
+
+- Yanıt, istenenin tamamını içeren tek bir önceki yanıttan alınır, birkaçından birleştirilmez;
+  böylece 32 bitlik bir değerde iki ayrı okuma karışmaz.
+- Unit'e giden ve okuma olmayan her istek (bir master'ın ya da MQTT'nin yazması, darbe, güvenli
+  değer), sonucu ne olursa olsun, o unit için tutulanları siler; bir broadcast ya da portun
+  yeniden açılması hepsini siler.
+- Exception'lar ve gelmeyen yanıtlar tutulmaz, ayarlanan süreden eski hiçbir şey verilmez: böyle
+  bir okuma slave'e gider ve slave yanıt vermezse `0x0B` alır.
+- Poll, MQTT yazmasından sonraki geri okuma ve **Bu noktaları şimdi oku** her zaman slave'e sorar.
+
+Bu yolla yanıtlanan okumaları durumda `bus.from_memory`, `/metrics`'te
+`ser2net_modbus_from_memory_total` sayar; hatta bir şey gitmediği için trafik geçmişinde
+kayıtları yoktur (kaç tane olduğu master'ın oturumunda yazar).
+
+Sınırlar: bir master, ayarlanan süre kadar eski bir değer alabilir; kontrol döngüsünün
+gerektirdiğinden kısasını seç. Okununca değişen register'lar (okununca sıfırlanan sayaçlar, alarm
+mandalları) varsa kapalı bırak: ikinci master değişikliği fark etmez, ilki de değeri iki kez alır.
+Bir panelden ya da hattaki başka bir cihazdan yapılan yazmayı ağ geçidi göremez.
+
 ## REST API ile bir Modbus ağ geçidi
 
 ```bash

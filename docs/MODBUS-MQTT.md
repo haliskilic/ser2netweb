@@ -352,6 +352,33 @@ known ends when the master pauses for 50 ms: send no other request right behind 
 **Either**, about one Modbus/TCP connection in 65,536 could begin with bytes that are a right RTU
 frame too; choose **Modbus/TCP** when no master speaks RTU. RTU over UDP is not supported.
 
+### Answers from memory
+
+When a SCADA system, Home Assistant and a logger read the same registers, each read takes its
+turn on the line. With **Use an answer again for (ms)** in *Data handling*
+(`options.modbus_cache_ms`, 50–60000; 0, the default, is off) a master that reads coils, inputs
+or registers (FC1–FC4) which were read less than this long ago, by another master or by the
+poll, gets that answer at once, without the line. Equal requests that wait for the line at the
+same time share one answer.
+
+- An answer is taken from one earlier reply that holds everything asked for, never put together
+  from several, so a 32-bit value never mixes two readings.
+- Any request to the unit that is not a read (a master's write, one from MQTT, a pulse, a safe
+  value) drops what is kept for it, whatever its outcome; a broadcast, or the port opened again,
+  drops everything.
+- Exceptions and missing replies are not kept, and nothing older than the time set is ever
+  given: such a read goes to the slave, and gets `0x0B` if it doesn't answer.
+- The poll, the read-back after an MQTT write and **Read these points now** always ask the slave.
+
+`bus.from_memory` in the status and `ser2net_modbus_from_memory_total` in `/metrics` count the
+reads answered this way; the traffic history has no record of them, as nothing was on the line
+(the master's session says how many there were).
+
+Limits: a master can get a value as old as the time set, so choose less than its control loop
+needs. Leave it off for registers that change when they are read (counters that reset, alarm
+latches): a second master would not notice, and the first would get the value twice. A write on
+a panel or by another device on the line is not seen by the gateway.
+
 ## A Modbus gateway over the REST API
 
 ```bash

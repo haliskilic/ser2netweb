@@ -188,6 +188,10 @@ async def metrics_text(state: AppState) -> str:
     for m, u in paused:
         lines.append(f"ser2net_modbus_unit_held_requests_total{{{_unit_label(m, u)}}} "
                      f"{u['held_requests']}")
+    for m in state.config.mappings:     # (while it runs, with modbus_cache_ms)
+        bus = (statuses.get(m.id) or {}).get("bus") or {}
+        if "from_memory" in bus:
+            lines.append(f"ser2net_modbus_from_memory_total{{{_label(m)}}} {bus['from_memory']}")
     # mappings that publish to MQTT (while they run): connected to the broker, and the
     # messages not handed to it (see MqttPublisher.state)
     brokers = [(m, mq) for m in state.config.mappings
@@ -383,6 +387,8 @@ METRIC_INFO = {
                                               "that doesn't answer are answered at once"),
     "ser2net_modbus_unit_held_requests_total": ("counter", "Requests answered 0x0B at once, "
                                                            "without the bus"),
+    "ser2net_modbus_from_memory_total": ("counter", "Reads of Modbus masters answered from "
+                                                    "memory, without the serial line"),
     "ser2net_mqtt_connected": ("gauge", "1 while the mapping is connected to its MQTT broker"),
     "ser2net_mqtt_messages_dropped_total": ("counter", "MQTT messages not handed to the "
                                                        "broker"),
