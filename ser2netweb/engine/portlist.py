@@ -194,7 +194,7 @@ def _nameless(device: str) -> Any:
     """A port whose details can't be read, as a ListPortInfo with its name only (unread)."""
     from serial.tools.list_ports_common import ListPortInfo
 
-    p = ListPortInfo(device)
+    p: Any = ListPortInfo(device)   # (the stubs know no None there)
     p.description = p.hwid = None
     return p
 
@@ -241,9 +241,10 @@ def _windows_ports() -> list[Any]:
     COM ports the registry lists, by their names."""
     from serial.tools import list_ports_windows  # type: ignore[attr-defined,unused-ignore]
 
+    ports: Any = list_ports_windows     # (its stubs are empty but for Windows)
     found: list[Any] = []
     try:
-        for p in list_ports_windows.iterate_comports():
+        for p in ports.iterate_comports():
             found.append(p)
     except Exception as e:
         _LOGGER.debug("serial ports: the enumeration failed: %s", e)

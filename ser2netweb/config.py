@@ -6908,10 +6908,11 @@ def _surrogates_escaped(text: str, data: bytes) -> str:
     U+DCFF stand for its bytes: they stay."""
     try:
         data.decode("utf-8")
-        pattern = "[\ud800-\udfff]"
+        kept = range(0)
     except UnicodeDecodeError:
-        pattern = "[\ud800-\udc7f\udd00-\udfff]"
-    return re.sub(pattern, lambda m: f"\\u{ord(m.group()):04x}", text)
+        kept = range(0xDC80, 0xDD00)
+    return re.sub("[\ud800-\udfff]", lambda m: m.group() if ord(m.group()) in kept
+                  else f"\\u{ord(m.group()):04x}", text)
 
 
 # a temporary file of _replace_file (backups/) or of save() (next to config.json) that a
