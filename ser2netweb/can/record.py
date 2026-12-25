@@ -1264,6 +1264,8 @@ class Capture(Job, _Recording):
     kind = "capture"
     Params = CaptureSpec
     transmits = False
+    EARLY_STOPS = 64               # matches of the stop text remembered while it is armed
+    ORDER_NS = 50_000_000          # a stop text this much before the trigger is not its end
     PORT_FRAMES = INBOX_FRAMES     # frames its session holds for its thread
 
     def __init__(self, hub: Any, params: Any = None, *, user: str, role: str, peer: str = "",
@@ -1294,6 +1296,10 @@ class Capture(Job, _Recording):
         self._end_at = 0               # ns: the last frame time recorded (0: open)
         self._clock = 0                # the wall clock less the steady one as _end_at counts
         self._old_clock = 0            # frames up to this time are of before a step back
+        self._began_clock = 0          # the same difference of clocks when it was triggered
+        # matches of the stop text while armed: (ts, that difference then, detail). One may
+        # come before the start it follows (another thread or the bus brings that)
+        self._early: deque[tuple[int, int, str]] = deque(maxlen=self.EARLY_STOPS)
         self._began_mono = 0.0
         self._armed_mono = 0.0
         self._link_state = ""
@@ -1359,7 +1365,8 @@ class Capture(Job, _Recording):
         capture (whatever its start trigger), or ends a running one that has a stop
         trigger. `ts`: the moment it stands for (time.time_ns(), default now): the
         pre-trigger time counts back from it. `role` "start" / "stop": it is that trigger
-        of the capture's own, which does only the one."""
+        of the capture's own, which does only the one (the stop text of an armed capture
+        ends it when a trigger of before it is still to come)."""
         detail = (detail or user).encode("utf-8", "backslashreplace").decode("utf-8")
         self._command("fire", reason=reason, ts=ts or time.time_ns(), detail=detail,
                       role=role, late=bool(ts))
@@ -1487,12 +1494,11 @@ class Capture(Job, _Recording):
         the capture runs, the end moves with it."""
         if not self._end_at:
             return
-        clock = _wall_less_steady()
-        step = clock - self._clock
-        if abs(step) < 500_000_000:
+        step = _clock_step(self._clock)
+        if not step:
             return
         self._end_at += step
-        self._clock = clock
+        self._clock += step
         if step < 0:       # (frames stamped before the step may still come)
             self._old_clock = time.time_ns() - step
 
@@ -1507,8 +1513,15 @@ class Capture(Job, _Recording):
                         "detail": detail, "ts": str(ts), "seq": seq}
         self.recording = True
         self._began_mono = time.monotonic()
+        self._began_clock = _wall_less_steady()
         if self.spec.post_s is not None and self.spec.stop is None:
             self._end_after(ts, self.spec.post_s)
+        for stop_ts, clock, text in self._early:
+            stop_ts += _clock_step(clock)
+            if stop_ts > ts:       # (written up to there, then _tick or a later frame ends it)
+                self._set_end(stop_ts, text)
+                break
+        self._early.clear()
         if self.log is not None:
             self.log.info("CAN %s: triggered (%s)", self.what, detail)
         pre = int(self.spec.pre_s * 1e9)
@@ -1547,12 +1560,14 @@ class Capture(Job, _Recording):
         except OSError as e:
             self._write_failed(e, before)
 
-    def _stop_at(self, ts: int, detail: str, seq: int = 0) -> None:
+    def _set_end(self, ts: int, detail: str, seq: int = 0) -> None:
         self.stop_trigger = {"kind": self.spec.stop.kind if self.spec.stop else "manual",
                              "detail": detail, "ts": str(ts), "seq": seq}
-        post = self.spec.post_s or 0.0
-        self._end_after(ts, post)
-        if not post:
+        self._end_after(ts, self.spec.post_s or 0.0)
+
+    def _stop_at(self, ts: int, detail: str, seq: int = 0) -> None:
+        self._set_end(ts, detail, seq)
+        if not self.spec.post_s:
             self._finish("stop trigger")
 
     def _event(self, kind: str, data: dict[str, Any]) -> None:
@@ -1588,9 +1603,14 @@ class Capture(Job, _Recording):
             text = f"{reason}: {detail}" if detail else reason
             role = data.get("role") or ""
             if not self.recording:
-                if role != "stop":
+                if role == "stop":
+                    self._early.append((ts, _wall_less_steady(), text))
+                else:
                     self._triggered(ts, self._last_seq, text, 0, bool(data.get("late")))
             elif self.stop_trigger is None and self.spec.stop is not None and role != "start":
+                if role == "stop" and self.trigger is not None and ts + self.ORDER_NS < \
+                        int(self.trigger["ts"]) + _clock_step(self._began_clock):
+                    return       # (a text of before the trigger, told late)
                 self._catch_up(ts)
                 self._stop_at(ts, text, self._last_seq)
 
@@ -1607,6 +1627,13 @@ class Capture(Job, _Recording):
 def _wall_less_steady() -> int:
     """ns the wall clock is ahead of a clock no step of it changes (clockwatch)."""
     return time.time_ns() - int(clockwatch.steady() * 1e9)
+
+
+def _clock_step(before: int) -> int:
+    """ns the wall clock was set by since _wall_less_steady() was `before` (0: it was not,
+    but for the small corrections of a time service)."""
+    step = _wall_less_steady() - before
+    return step if abs(step) >= 500_000_000 else 0
 
 
 # ---------------------------------------------------------------------------- the trace
@@ -1997,17 +2024,24 @@ class RecordManager:
                       log=self._logger(bus_id))
         start, stop = job.spec.start, job.spec.stop
         # (one text for both: the first match starts it, the next one ends it)
-        roles = [(start, "")] if start is not None and start == stop else \
-            [(start, "start"), (stop, "stop")]
-        watchers = [self._serial_trigger(t, job, role) for t, role in roles
-                    if t is not None and t.kind == "serial"]
+        same = start is not None and stop is not None and \
+            dataclasses.replace(start, note="") == dataclasses.replace(stop, note="")
+        roles = [(start, "")] if same else [(start, "start"), (stop, "stop")]
+        watchers: list[Any] = []
+        for t, role in roles:
+            if t is not None and t.kind == "serial":
+                # (two texts of one mapping: one tap, their matches in the stream's order)
+                joins = watchers[0] if watchers and start is not None \
+                    and start.mapping == t.mapping else None
+                watchers.append(self._serial_trigger(t, job, role, joins))
         job.watchers = watchers
         self.jobs.add(job)
         for w in watchers:
             w.start()
         return job
 
-    def _serial_trigger(self, trigger: Trigger, job: Capture, role: str) -> Any:
+    def _serial_trigger(self, trigger: Trigger, job: Capture, role: str,
+                        joins: Any = None) -> Any:
         from .timeline import SerialTrigger  # (it imports this module)
         supervisor = getattr(self.can.state, "supervisor", None)
         if supervisor is None or self.loop is None:
@@ -2018,9 +2052,12 @@ class RecordManager:
         def notice(text: str) -> None:
             if job.log is not None:
                 job.log.warning("CAN %s: %s", job.what, text)
+        # (every match of a stop text counts: the one before the start says nothing about
+        # the one after it)
         return SerialTrigger(supervisor, self.loop, trigger,
-                             lambda detail: job.fire("serial", detail, role=role),
-                             on_notice=notice)
+                             lambda detail, ts: job.fire("serial", detail, role=role, ts=ts),
+                             holdoff_s=1.0 if role == "start" else 0.0,
+                             on_notice=notice, joins=joins)
 
     def export(self, bus_id: str, spec: ExportSpec | dict[str, Any], *, user: str,
                role: str, peer: str = "", out: Any = None) -> ExportJob:
@@ -2041,6 +2078,11 @@ class RecordManager:
         from .replay import ReplayJob, discard_upload
         try:
             hub = self._hub(bus_id)
+            if path.lower().endswith((".gz", ".blf")) and \
+                    _norm_path(path) in self.written_files():
+                raise JobError("bad-request", f"{name or os.path.basename(path)}: it is still "
+                               "being written; a compressed or BLF recording can be replayed "
+                               "once its file is closed.")
             job = ReplayJob(hub, spec, user=user, role=role, peer=peer,
                             audit=self.can.job_audit(bus_id), path=path,
                             log=self._logger(bus_id), name=name, discard=discard)

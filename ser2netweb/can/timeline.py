@@ -165,8 +165,8 @@ class TextMatcher:
     MAX_LINE keeps its last MAX_LINE characters), once per line and direction. UTF-8,
     undecodable bytes replaced.
 
-    A regular expression is searched in a worker process (textregex.py; from the first
-    feed() to close()). A line on which it takes too long is passed over; after SLOW_MAX of
+    A regular expression is searched in a worker process (textregex.py; from open(), or the
+    first feed(), to close()). A line on which it takes too long is passed over; after SLOW_MAX of
     them it is not looked for any more. notice() says such things once."""
 
     MAX_LINE = 4096
@@ -194,6 +194,19 @@ class TextMatcher:
         self._line = {FROM_DEVICE: "", TO_DEVICE: ""}
         self._hit = {FROM_DEVICE: False, TO_DEVICE: False}
         self._cr = {FROM_DEVICE: False, TO_DEVICE: False}   # the text so far ended with CR
+
+    def open(self) -> None:
+        """Has the worker process running (blocking: starting it takes a moment), so that
+        the first text is not looked at late. What fails here is said at the first text."""
+        if not self.regex:
+            return
+        if not self._held:
+            self._held = True
+            WORKER.__enter__()
+        try:
+            WORKER.search(self._search, "")
+        except (RegexTimeout, RegexUnavailable, ValueError):
+            pass
 
     def close(self) -> None:
         """Lets go of the worker process."""
@@ -246,6 +259,11 @@ class TextMatcher:
 
     def feed(self, direction: int, data: bytes) -> list[str]:
         """The lines (as far as they came) in which the pattern was found now."""
+        return [line for _n, line in self.matches(direction, data)]
+
+    def matches(self, direction: int, data: bytes) -> list[tuple[int, str]]:
+        """feed(), each line with its place among the lines of `data` (the same place in
+        every matcher that is fed the same stream)."""
         if direction not in self.directions:
             return []
         text = self._decoders[direction].decode(data)
@@ -263,7 +281,7 @@ class TextMatcher:
             if not self._hit[direction]:
                 found = self._found(line)
                 if found:
-                    out.append(line[-200:])
+                    out.append((i, line[-200:]))
                 self._hit[direction] = found is not False
             if i < len(parts) - 1:
                 self._hit[direction] = False
@@ -274,13 +292,17 @@ class TextMatcher:
 
 class SerialTrigger:
     """A capture's "serial" trigger (record.Trigger kind serial): a SerialTap and a
-    TextMatcher with a thread of their own; on_match(text) for each match (at most one per
-    holdoff_s; TextMatcher.describe: nothing of what was sent to the device); on_notice(text)
-    for what there is to say about its regular expression."""
+    TextMatcher with a thread of their own; on_match(text, ts) for each match (at most one
+    per holdoff_s; TextMatcher.describe: nothing of what was sent to the device; ts: when
+    the text came); on_notice(text) for what there is to say about its regular expression.
+    `joins`: another trigger on the same mapping whose tap and thread this one uses (it
+    starts and stops with that one): the matches of the two come in the order of the
+    stream, that one's first within a line."""
 
     def __init__(self, supervisor: Any, loop: Any, trigger: Trigger,
-                 on_match: Callable[[str], None], holdoff_s: float = 1.0,
-                 on_notice: Optional[Callable[[str], None]] = None) -> None:
+                 on_match: Callable[[str, int], None], holdoff_s: float = 1.0,
+                 on_notice: Optional[Callable[[str], None]] = None,
+                 joins: Optional[SerialTrigger] = None) -> None:
         try:
             self.matcher = TextMatcher(trigger.pattern, regex=trigger.regex,
                                        direction=trigger.direction)
@@ -288,17 +310,28 @@ class SerialTrigger:
             raise JobError("bad-request", f"serial trigger: {e}") from None
         except RegexUnavailable as e:
             raise JobError("unavailable", f"serial trigger: {e}") from None
-        self.tap = SerialTap(supervisor, loop, trigger.mapping)
         self.on_match = on_match
         self.on_notice = on_notice
         self.holdoff_s = holdoff_s
         self.matches = 0
-        self._last = 0.0
+        self._last = -1e9
+        self._joined = joins is not None
+        self._all: list[SerialTrigger] = [self]     # the triggers its thread serves
+        self.tap: SerialTap
+        self._quit: threading.Event
+        self._thread: threading.Thread
+        if joins is not None:
+            self.tap, self._quit, self._thread = joins.tap, joins._quit, joins._thread
+            joins._all.append(self)
+            return
+        self.tap = SerialTap(supervisor, loop, trigger.mapping)
         self._quit = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True,
                                         name=f"can-serial-trigger-{trigger.mapping}")
 
     def start(self) -> SerialTrigger:
+        if self._joined:
+            return self
         self.tap.start()
         self._thread.start()
         return self
@@ -310,32 +343,39 @@ class SerialTrigger:
 
     def _run(self) -> None:
         try:
+            for t in self._all:    # (the tap collects meanwhile, each text with its time)
+                t.matcher.open()
             self._watch()
         finally:
-            self.matcher.close()
+            for t in self._all:
+                t.matcher.close()
 
     def _watch(self) -> None:
         while not self._quit.is_set():
             if not self.tap.ready.wait(0.5):
                 continue
-            for _ts, direction, data in self.tap.take():
+            for ts, direction, data in self.tap.take():
                 if self._quit.is_set():
                     return
-                lines = self.matcher.feed(direction, data)
-                notice = self.matcher.notice()
-                if notice and self.on_notice is not None:
-                    self.on_notice(notice)
-                for line in lines:
-                    now = time.monotonic()
-                    if now - self._last < self.holdoff_s:
-                        continue
-                    self._last = now
-                    self.matches += 1
-                    try:
-                        self.on_match(self.matcher.describe(self.tap.mapping_id, direction,
-                                                            line))
-                    except Exception:
-                        pass
+                found = []
+                for k, t in enumerate(self._all):
+                    found += [(n, k, line) for n, line in t.matcher.matches(direction, data)]
+                    notice = t.matcher.notice()
+                    if notice and t.on_notice is not None:
+                        t.on_notice(notice)
+                for _n, k, line in sorted(found):
+                    self._all[k]._matched(ts, direction, line)
+
+    def _matched(self, ts: int, direction: int, line: str) -> None:
+        now = time.monotonic()
+        if now - self._last < self.holdoff_s:
+            return
+        self._last = now
+        self.matches += 1
+        try:
+            self.on_match(self.matcher.describe(self.tap.mapping_id, direction, line), ts)
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------- the time line
@@ -697,6 +737,8 @@ class Timeline:
     def _run(self) -> None:
         error = None
         try:
+            for matcher in self._matchers.values():
+                matcher.open()
             while not self._quit.wait(self.TICK_S):
                 self._step()
                 if self.spec.max_s and time.monotonic() - self._started_mono >= self.spec.max_s:

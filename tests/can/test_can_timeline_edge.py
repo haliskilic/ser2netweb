@@ -504,16 +504,16 @@ def test_text_matcher_bounds():
 def test_serial_trigger_edges():
     _refused(lambda: SerialTrigger(Supervisor(), SyncLoop(),
                                    Trigger(kind="serial", mapping="m1", pattern="(",
-                                           regex=True), lambda line: None),
+                                           regex=True), lambda line, ts: None),
              text="serial trigger:")
     _refused(lambda: SerialTrigger(Supervisor(), SyncLoop(),
                                    Trigger(kind="serial", mapping="m1", pattern=""),
-                                   lambda line: None),
+                                   lambda line, ts: None),
              text="serial trigger: a pattern of 1 to")
     runner = Runner()
     calls = []
 
-    def on_match(line):
+    def on_match(line, _ts):
         calls.append(line)
         raise RuntimeError("the capture is gone")
     trig = SerialTrigger(Supervisor(m1=runner), SyncLoop(),

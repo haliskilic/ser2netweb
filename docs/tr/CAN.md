@@ -1004,7 +1004,8 @@ zaman aralığı ya da bir oturumu da aynı şekilde oynatılır
 birikmez); kart kaçının gittiğini, kaçının geciktiğini ve zamanlarından ne kadar sonra hatta
 olduklarını gösterir. Hattın alabileceğinden hızlı bir dosya (yüksek bir hız, daha düşük bir
 bit hızı) geç, hattın hızında gider: bu yüzden hiçbir çerçeve atılmaz. Hâlâ yazılan bir
-kaydın, oynatma başladığında dosyada olan kadarı oynatılır. Açıldığında 4 MB'tan
+kaydın, oynatma başladığında dosyada olan kadarı oynatılır (sıkıştırılmış ya da BLF bir
+kayıt ancak dosyası kapandıktan sonra oynatılabilir). Açıldığında 4 MB'tan
 büyük olan bir BLF kabı dosyayı orada bitirir (hiçbir araç böylesini yazmaz: bu bir
 sıkıştırma bombasıdır).
 

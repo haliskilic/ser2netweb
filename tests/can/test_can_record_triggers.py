@@ -3,7 +3,8 @@
 Checked: text sent to a serial device (a password typed at a prompt) that a trigger looks in
 is never quoted to viewers: not in the capture's status, its note, the bus's log; a serial
 start text only starts a capture and a stop text only ends it (one text for both: the first
-match starts it, the next ends it); lines that end with CR alone, or a CR LF cut between two
+match starts it, the next ends it), also when the stop text comes right behind the start text
+or is found first; a compressed or BLF file still being written is not replayed; lines that end with CR alone, or a CR LF cut between two
 reads, are lines; a regular expression runs in a worker process: one that is slow on test
 texts is refused, one that turns out slow on a line is given up after a few and says so while
 the server goes on, no worker is left; a capture triggered by the bus's first frame has each
@@ -272,6 +273,137 @@ def test_start_and_stop_text_keep_their_roles():
     print("a serial start text only starts a capture, a stop text only ends it  OK")
 
 
+def test_stop_text_right_after_the_start_text():
+    for rx in (False, True):
+        start = _serial("BOOT", regex=rx)
+        for texts in ((b"BOOT ok\nDONE\n",), (b"BOOT DONE\n",), (b"BOOT ok\n", b"DONE\n"),
+                      (b"DONE\n", b"BOOT ok\n", b"DONE\n")):
+            for _ in range(3):
+                with Env() as env:
+                    cap = env.capture({"start": start, "stop": _serial("DONE")})
+                    before = time.time_ns()
+                    for text in texts:
+                        env.runner.feed(text)
+                    fed = time.time_ns()
+                    assert cap.wait(15), (rx, texts, cap.status())
+                    r = _result(cap)
+                    assert r["end_reason"] == "stop trigger", (rx, texts, r)
+                    assert before <= int(r["trigger"]["ts"]) <= int(r["stop_trigger"]["ts"]) \
+                        <= fed, "the times are those of the texts"
+        # a stop text before the start text, in one read, is not its end
+        with Env() as env:
+            cap = env.capture({"start": start, "stop": _serial("DONE", regex=rx)})
+            env.runner.feed(b"DONE\nBOOT\n")
+            env.bus.add([env.bus.make(0x100, b"\x01")])     # (since the text: from the ring)
+            _wait(lambda cap=cap: _result(cap)["frames"] == 1)
+            assert not cap.wait(1.0) and _result(cap)["stop_trigger"] is None, _result(cap)
+            env.runner.feed(b"DONE\n")
+            assert cap.wait(10) and _datas(env, cap) == [b"\x01"]
+    print("a stop text right behind the start text ends the capture; one before it does not  OK")
+
+
+def test_stop_text_found_before_the_start():
+    """(The two texts of two mappings, or a start that is a frame: no common order.)"""
+    ms = 1_000_000
+    with Env() as env:
+        hub = env.bus
+        spec = {"start": {"kind": "external"}, "stop": {"kind": "external"}}
+        now = time.time_ns()
+        hub.add([hub.make(0x100, bytes([i]), ts=now - (10 - i) * 10 * ms) for i in range(10)])
+        cap = env.capture(spec)
+        for n in (1, 6, 8):            # (one before the start, two after it: the first counts)
+            cap.fire("serial", f"DONE {n}", role="stop", ts=hub.ring[n].ts + ms)
+        cap.fire("serial", "BOOT", role="start", ts=hub.ring[3].ts - ms)
+        assert cap.wait(10), cap.status()
+        r = _result(cap)
+        assert r["stop_trigger"]["detail"] == "serial: DONE 6", r
+        assert r["end_reason"] == "stop trigger", r
+        assert _datas(env, cap) == [bytes([i]) for i in range(3, 7)], _datas(env, cap)
+        # a start that is a frame
+        cap = env.capture({"start": {"kind": "frame", "can_id": "555"},
+                           "stop": {"kind": "external"}})
+        trig = hub.make(0x555, b"\xaa")
+        cap.fire("serial", "DONE", role="stop", ts=trig.ts + 5 * ms)
+        hub.add([trig, hub.make(0x100, b"\xbb", ts=trig.ts + 2 * ms),
+                 hub.make(0x100, b"\xcc", ts=trig.ts + 9 * ms)])
+        assert cap.wait(10), cap.status()
+        assert _datas(env, cap) == [b"\xaa", b"\xbb"], _datas(env, cap)
+        # a stop text of long before the trigger, told after it
+        cap = env.capture(spec)
+        cap.fire("external")
+        _wait(lambda: _result(cap)["phase"] == "recording")
+        cap.fire("serial", "old", role="stop", ts=time.time_ns() - 2000 * ms)
+        hub.add([hub.make(0x100, b"\x20")])
+        _wait(lambda: _result(cap)["frames"] == 1)
+        assert not cap.finished and _result(cap)["stop_trigger"] is None
+        cap.fire("serial", "new", role="stop", ts=time.time_ns())
+        assert cap.wait(10) and _result(cap)["stop_trigger"]["detail"] == "serial: new"
+    # the clock set back an hour while it was armed: a stop text of before it stays "before"
+    real = time.time_ns
+    shift = [0]
+    time.time_ns = lambda: real() + shift[0]
+    try:
+        with Env() as env:
+            cap = env.capture(spec)
+            cap.fire("serial", "DONE", role="stop", ts=time.time_ns())
+            _wait(lambda: len(cap._early) == 1)
+            time.sleep(0.02)
+            shift[0] = -3600 * 10**9
+            cap.fire("serial", "BOOT", role="start", ts=time.time_ns())
+            _wait(lambda: _result(cap)["phase"] == "recording")
+            assert _result(cap)["stop_trigger"] is None, _result(cap)
+            shift[0] = -7200 * 10**9
+            cap.fire("serial", "DONE", role="stop", ts=time.time_ns())
+            assert cap.wait(10), "one after another step back ends it"
+    finally:
+        time.time_ns = real
+    print("a stop text found before the start it follows ends the capture where it came  OK")
+
+
+def test_worker_runs_from_the_arming():
+    with Env() as env:
+        cap = env.capture({"start": _serial("BOOT", regex=True)})
+        _wait(lambda: textregex.WORKER.running, 20, "the worker of an armed capture")
+        cap.stop()
+        assert cap.wait(10)
+        _wait(lambda: not textregex.WORKER.running, 20, "its end")
+        tl = env.timeline({"mappings": [MID], "rules": [_serial("BOOT", regex=True)]})
+        _wait(lambda: textregex.WORKER.running, 20, "the worker of a timeline's rule")
+        tl.stop()
+        assert tl.wait(20)
+        _wait(lambda: not textregex.WORKER.running, 20, "its end")
+    print("the worker of regular expressions runs from the arming on  OK")
+
+
+def test_files_being_written_are_not_replayed_compressed():
+    formats: list[dict] = [{"gzip": True}, {"format": "pcapng", "gzip": True}]
+    try:
+        rec._format("blf")
+        formats.append({"format": "blf"})
+    except JobError:       # (no python-can here)
+        pass
+    with Env() as env:
+        for spec in formats:
+            cap = env.capture(spec)
+            env.bus.add([env.bus.make(0x100, bytes([i])) for i in range(3)])
+            _wait(lambda cap=cap: _result(cap)["frames"] == 3)
+            path = os.path.join(env.traces_dir, _result(cap)["files"][0])
+
+            def replay(path=path):
+                env.records.replay(LAB, path, {"format": "none such"}, user="op",
+                                   role="operator")
+            _refused(replay, text="still being written")
+            cap.stop()
+            assert cap.wait(10)
+            try:
+                replay()
+            except JobError as e:       # (closed: only the made-up format is refused)
+                assert "being written" not in e.detail and "ormat" in e.detail, e.detail
+            else:
+                raise AssertionError("replayed with a format that does not exist")
+    print("a compressed or BLF file still being written: refused with the reason  OK")
+
+
 def test_line_ends():
     for end in (b"\n", b"\r\n", b"\r"):
         m = TextMatcher("reboot")
@@ -310,7 +442,7 @@ def test_slow_expressions():
         runner = Runner()
         trig = SerialTrigger(SimpleNamespace(get_runner=lambda _m: runner), Loop(),
                              rec.Trigger(kind="serial", mapping=MID, pattern=SLOW, regex=True),
-                             lambda _text: None, on_notice=said.append).start()
+                             lambda _text, _ts: None, on_notice=said.append).start()
         runner.feed(b"loading the configuration of the display (x)\n" * 5)
         worst, last = 0.0, time.monotonic()
         while not said:
@@ -528,6 +660,10 @@ def test_finished_jobs_let_go_of_the_hub():
 def main():
     test_sent_text_is_not_quoted()
     test_start_and_stop_text_keep_their_roles()
+    test_stop_text_right_after_the_start_text()
+    test_stop_text_found_before_the_start()
+    test_worker_runs_from_the_arming()
+    test_files_being_written_are_not_replayed_compressed()
     test_line_ends()
     test_slow_expressions()
     test_first_frame_of_the_bus()

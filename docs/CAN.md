@@ -973,7 +973,8 @@ traffic history replays the same way ([Traffic history](#traffic-history)). Fram
 absolute times (delays never add up); the card shows how many went, how many were late and
 how long after their time they were on the bus. A file faster than the bus can take (a high
 speed, a lower bit rate) goes out late, at the bus's pace: no frame is dropped for that. Of
-a recording still being written it plays what the file had when the replay started. A
+a recording still being written it plays what the file had when the replay started (a
+compressed or BLF one can be replayed once its file is closed). A
 BLF container that unpacks to more than 4 MB ends the file there (no tool writes such: that
 is a decompression bomb).
 

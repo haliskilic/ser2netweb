@@ -5,8 +5,8 @@ Python's re holds the GIL while it matches and has no timeout, so an expression 
 backtracks a lot would stop the event loop and every bridge with it, whatever thread it runs
 in. This uses the console's worker (sequences/regexwork.py: a limit of processor time per
 match, a stuck process ended) with a process of its own, so that a busy console text never
-keeps the console's sequences waiting. The process is started when it is first needed and
-ended with the last user of WORKER.
+keeps the console's sequences waiting. The process is started with the first search (a
+trigger makes one when it is armed) and ended with the last user of WORKER.
 
     check(pattern)               ValueError: no expression, or too slow on test texts
     with WORKER: WORKER.search(pattern, line)
