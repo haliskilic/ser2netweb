@@ -52,7 +52,7 @@ from ser2netweb import __version__
 from ser2netweb.config import AppConfig, UpdateSettings, UpdateSource
 from ser2netweb.updates import MANIFEST, SUMS, net, service
 from ser2netweb.updates.check import Cache, run_check
-from ser2netweb.updates.manifest import dumps
+from ser2netweb.updates.manifest import check_sums, dumps, parse_sums
 from ser2netweb.updates.version import parse as parse_v
 
 V = parse_v(__version__)
@@ -176,6 +176,90 @@ def test_github_verification():
     print("GitHub: no attestation or one of another workflow / tag -> unverified; another "
           "SHA-256 in the API or SHA256SUMS -> rejected; an oversized manifest is not read; a "
           "release without a manifest  OK")
+
+
+def test_bad_download_not_kept():
+    """One bad answer for the manifest or SHA256SUMS (cut off, a proxy's page), or files
+    attached again under the same tag: the next check fetches them again."""
+    page = b"<html>blocked by the proxy</html>"
+    for name, bad in ((MANIFEST, page), (SUMS, page), (SUMS, None)):
+        with FakeGitHub() as gh:
+            every = dict(gh.publish(PATCH))
+            files = gh.releases[f"v{PATCH}"]["files"]
+            # (the API lists what the release has: the bad answer comes on the way)
+            listed = gh._release_json(f"v{PATCH}")
+            gh._release_json = lambda _tag, listed=listed: listed
+            files[name] = bad if bad is not None else every[name].split(b"\n")[0] + b"\n"
+            cache = Cache()
+            r = github_check(gh, cache)
+            assert r["state"] in ("failed", "rejected"), (name, r["state"])
+            files[name] = every[name]
+            r = github_check(gh, cache)
+            assert r["state"] == "available", (r["state"], name, r["problems"])
+            n = len(gh.requests)
+            assert github_check(gh, cache)["state"] == "available" and \
+                len(gh.requests) == n + 1, "kept once it is good: only releases/latest"
+            # a state file that holds a bad copy (written by an earlier version)
+            broken = Cache(etag=cache.etag, tag=cache.tag, digests=dict(cache.digests),
+                           manifest=page, sums=cache.sums)
+            assert github_check(gh, broken)["state"] == "available", "repaired"
+    with FakeGitHub() as gh:   # attached again: other files under the same tag
+        gh.publish(PATCH)
+        cache = Cache()
+        assert github_check(gh, cache)["state"] == "available"
+        files, manifest, sums = release_files(PATCH, 4096)
+        gh.publish(PATCH, files=files, manifest=manifest, sums=sums)
+        r = github_check(gh, cache)
+        assert r["state"] == "available", (r["state"], r["problems"])
+    print("a bad copy of the manifest or SHA256SUMS is not kept: the next check fetches "
+          "them again, also when the state file has one or the files were attached again  OK")
+
+
+def test_match_is_githubs():
+    """A folder with GitHub's files but a manifest that says something else about them: what
+    GitHub's manifest says counts."""
+    with tempfile.TemporaryDirectory() as tmp, FakeGitHub() as gh:
+        files, raw, _sums = release_files(PATCH)
+        d = json.loads(raw)
+        d["min_from"] = PATCH
+        manifest = dumps(d)
+        sums = "".join(f"{hashlib.sha256(x).hexdigest()}  {n}\n" for n, x in sorted(
+            {**files, MANIFEST: manifest}.items())).encode()
+        gh.publish(PATCH, manifest=manifest, sums=sums)
+
+        def edit(d):
+            d.update(min_from="", date="2020-01-01")
+        folder = _folder(tmp, PATCH, edit=edit)
+        with open(os.path.join(folder, MANIFEST), "rb") as fh:
+            theirs = fh.read()
+        with open(os.path.join(folder, SUMS), "wb") as fh:   # (it agrees with itself)
+            fh.write(b"".join(line + b"\n" for line in sums.splitlines()
+                              if MANIFEST.encode() not in line)
+                     + f"{hashlib.sha256(theirs).hexdigest()}  {MANIFEST}\n".encode())
+        kept = {}
+        r = run_check(UpdateSettings(sources=[UpdateSource("folder", path=folder)]),
+                      __version__, "wheel", Cache(), api=gh.url, site=gh.url, keep=kept)
+        assert r["verification"]["github"] == "match", r
+        assert [p["code"] for p in r["problems"]] == ["min-from"], r["problems"]
+        assert r["latest"]["min_from"] == PATCH and r["latest"]["date"] == "2026-12-20", r
+        found = kept["found"]
+        assert found.raw_manifest == manifest and not check_sums(
+            found.manifest, parse_sums(found.raw_sums)), "GitHub's manifest is staged"
+    print("a folder's manifest that has GitHub's files: min_from, the date and the notes "
+          "are GitHub's  OK")
+
+
+def test_odd_source_then_next():
+    """A folder whose version has thousands of digits is a source that can't be read: the
+    next one is asked."""
+    with tempfile.TemporaryDirectory() as tmp, FakeGitHub() as gh:
+        gh.publish(PATCH)
+        long = "9" * 5000 + ".0.0"
+        folder = _folder(tmp, PATCH, edit=lambda d: d.update(version=long, tag=f"v{long}"))
+        r = github_check(gh, Cache(), sources=[UpdateSource("folder", path=folder),
+                                               UpdateSource()])
+        assert r["state"] == "available" and r["source"]["kind"] == "github", r["problems"]
+    print("a version of thousands of digits: that source is refused, the next one asked  OK")
 
 
 def test_rate_limit():
@@ -318,6 +402,7 @@ def test_folder_and_url():
         class Quiet(http.server.SimpleHTTPRequestHandler):
             def log_message(self, *args):
                 pass
+        shutil.copytree(same, os.path.join(same, "güncelle"))
         handler = functools.partial(Quiet, directory=same)
         httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -327,6 +412,11 @@ def test_folder_and_url():
                                          require_github_match=False),
                           __version__, "wheel", Cache())
             assert r["state"] == "available" and r["source"]["kind"] == "url", r
+            # ... in a folder with a letter outside ASCII, behind a key the server wants
+            r = run_check(UpdateSettings(sources=[UpdateSource("url", url=url + "güncelle?k=ü")],
+                                         require_github_match=False),
+                          __version__, "wheel", Cache())
+            assert r["state"] == "available", r["problems"]
             # the order: a peer (not asked without the cluster: tests/test_update_relay.py
             # asks one), a folder that is not there, then the URL
             r = run_check(UpdateSettings(sources=[
@@ -585,6 +675,9 @@ def test_redirect_to_http_refused():
 def main():
     test_github()
     test_github_verification()
+    test_bad_download_not_kept()
+    test_match_is_githubs()
+    test_odd_source_then_next()
     test_rate_limit()
     test_folder_release()
     test_folder_and_url()

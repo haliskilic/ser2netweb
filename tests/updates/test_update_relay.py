@@ -341,6 +341,16 @@ class FakePeers:
             raise FetchError(self.error)
         return self.offer
 
+    def says(self, local):
+        """The node's /api/cluster/local answer, as check.py asks it."""
+        async def fetch_peer(_target, timeout=2.5):
+            return local
+
+        async def find(_node):
+            return {}
+        self.cluster, self.timeout = types.SimpleNamespace(fetch_peer=fetch_peer), 1.0
+        self._find, self._call = find, lambda coro, _timeout: asyncio.run(coro)
+
 
 def offer_of(version, vouch="attested", files=None, size=2048, sums=None):
     rel_files, manifest, rel_sums = release_files(version, size)
@@ -403,6 +413,24 @@ def test_peer_source():
     # it relays nothing (yet): the next source is asked, or the check waits for it
     r = peer_check(FakePeers(relay.read_offer(relay.nothing())))
     assert r["state"] == "failed" and codes(r) == ["peer-nothing"] and service._waits_for_peer(r)
+    # ... a node that is up to date itself has nothing to relay: up to date here too, unless
+    # another source answers, or it runs a newer version
+    for version, state, want in ((__version__, "current", "current"), (MINOR, "current",
+                                 "failed"), (__version__, "pending", "failed")):
+        peers = FakePeers(relay.read_offer(relay.nothing()))
+        peers.says({"version": version, "updates": {"state": state}})
+        r = peer_check(peers)
+        assert r["state"] == want, (r["state"], version, state)
+    peers.says({"version": __version__, "updates": {"state": "current"}})
+    with FakeGitHub() as gh:
+        gh.publish(MINOR)
+        r = run_check(UpdateSettings(sources=[UpdateSource("peer", node="relay-a"),
+                                              UpdateSource()]), __version__, "linux-x64",
+                      Cache(), api=gh.url, site=gh.url, peers=peers)
+        assert r["state"] == "available" and r["source"]["kind"] == "github", r
+    r = peer_check(peers)
+    assert r["latest"] == {"version": __version__} and r["problems"] == [] and \
+        r["sources"] == [{"kind": "peer", "where": "relay-a", "state": "answered"}], r
     r = peer_check(FakePeers(error="no cluster node with the ID or name relay-a answers"))
     assert r["state"] == "failed" and r["sources"][0]["state"] == "failed" and \
         "no cluster node" in r["sources"][0]["error"] and not service._waits_for_peer(r), r

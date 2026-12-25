@@ -16,7 +16,9 @@ wins; read its manifest and SHA256SUMS, and decide what the release it has is fo
           SHA256SUMS, asked with the cluster key (only by the running ser2netweb). Compared
           with GitHub's manifest of the release as a folder's is; GitHub out of reach, the
           node's vouch decides: it checked the release against GitHub itself (available,
-          verification "relay": "vouched"), or it did not (unverified).
+          verification "relay": "vouched"), or it did not (unverified). A node that relays
+          nothing because its own check found no newer release than this node runs answers
+          "current" when no other source does.
 
 The result (a dict, as GET /api/v1/updates shows it; `problems` as codes with their values,
 put into words by problem_text in the reader's language):
@@ -30,6 +32,7 @@ Blocking (run it off the event loop).
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import os
 import time
 from typing import Any, Optional
@@ -38,7 +41,7 @@ from ..i18n import _
 from . import MANIFEST, SUMS, github
 from .manifest import (MANIFEST_MAX_BYTES, SUMS_MAX_BYTES, Manifest, ManifestError, check_sums,
                        parse, parse_sums)
-from .net import FetchError, fetch
+from .net import FetchError, fetch, file_address
 from .version import classify, newer
 from .version import parse as parse_version
 
@@ -195,19 +198,43 @@ def _from_github(run: _Run) -> Optional[Found]:
     version = tag[1:] if tag.startswith("v") else tag
     if not newer(version, run.current):
         return None
-    if not (c.manifest and c.sums):
+    # what is kept of the release is used while it is usable; else (a download that was cut
+    # off, a proxy's page in its place, files attached again since) both files are fetched,
+    # and kept only once they are
+    raw_manifest, raw_sums = c.manifest, c.sums
+    if not _usable(raw_manifest, raw_sums, version, c.digests):
+        c.manifest = c.sums = b""
         try:
-            c.manifest, c.sums = github.manifest_and_sums(tag, site=run.site)
+            raw_manifest, raw_sums = github.manifest_and_sums(tag, site=run.site)
         except FetchError as e:
             if e.status == 404:
                 raise _Unusable(_problem("no-manifest", tag)) from None
             raise
-    found = _parsed(c.manifest, c.sums, f"GitHub {tag}")
+    found = _parsed(raw_manifest, raw_sums, f"GitHub {tag}")
     found.files = {name: {"digest": d} for name, d in c.digests.items()}
     if found.manifest.version != version:
-        c.manifest = c.sums = b""
         raise _Unusable(_problem("version-differs", found.manifest.version, version))
+    if _usable(raw_manifest, raw_sums, version, c.digests):
+        c.manifest, c.sums = raw_manifest, raw_sums
     return found
+
+
+def _usable(raw_manifest: bytes, raw_sums: bytes, version: str,
+            digests: dict[str, str]) -> bool:
+    """Whether a GitHub release's manifest and SHA256SUMS can be kept for the next check:
+    both can be read, are of `version`, agree with each other and with the SHA-256 the API
+    lists for the release's files (`digests`)."""
+    if not (raw_manifest and raw_sums):
+        return False
+    try:
+        m, sums = parse(raw_manifest), parse_sums(raw_sums)
+    except ManifestError:
+        return False
+    here = {a.name: a.sha256 for a in m.assets.values()}
+    here.update({MANIFEST: m.sha256, SUMS: hashlib.sha256(raw_sums).hexdigest()})
+    return m.version == version and not check_sums(m, sums) and not any(
+        d.startswith("sha256:") and d[7:] != here[name]
+        for name, d in digests.items() if name in here)
 
 
 def _from_folder(path: str) -> Found:
@@ -227,9 +254,8 @@ def _settled(read) -> Found:
 
 
 def _from_url(url: str) -> Found:
-    base = url if url.endswith("/") else url + "/"
-    manifest = fetch(base + MANIFEST, max_bytes=MANIFEST_MAX_BYTES).body
-    sums = fetch(base + SUMS, max_bytes=SUMS_MAX_BYTES).body
+    manifest = fetch(file_address(url, MANIFEST), max_bytes=MANIFEST_MAX_BYTES).body
+    sums = fetch(file_address(url, SUMS), max_bytes=SUMS_MAX_BYTES).body
     return _parsed(manifest, sums, url)
 
 
@@ -245,6 +271,25 @@ def _from_peer(run: _Run, node: str) -> Found:
         raise _Unusable(_problem("version-differs", found.manifest.version, offer["version"]))
     found.relay = {"files": offer["files"], "vouch": offer["vouch"]}
     return found
+
+
+def _peer_is_current(run: _Run, node: str) -> bool:
+    """Whether the cluster node `node`, which relays nothing, runs no newer version than
+    this one and its own check found it up to date (its /api/cluster/local answer)."""
+    peers = run.peers
+    if getattr(peers, "cluster", None) is None:
+        return False
+
+    async def ask() -> Any:
+        return await peers.cluster.fetch_peer(await peers._find(node), timeout=peers.timeout)
+    try:
+        data = peers._call(ask(), peers.timeout * 6)
+    except (FetchError, OSError):
+        return False
+    updates = data.get("updates") if isinstance(data, dict) else None
+    return isinstance(updates, dict) and updates.get("state") == "current" \
+        and parse_version(data.get("version")) is not None \
+        and not newer(data.get("version"), run.current)
 
 
 def _attest(run: _Run, sha256: str, name: str, tag: str) -> str:
@@ -301,12 +346,14 @@ def _verify_elsewhere(run: _Run, found: Found, where: str, path: str,
     if not require_github:
         run.verification["github"] = "skipped"
         return False, False
-    return _compare_github(run, m, where)
+    return _compare_github(run, found, where)
 
 
-def _compare_github(run: _Run, m: Manifest, where: str) -> tuple[bool, bool]:
-    """(rejected, unverified) by GitHub's manifest of the release `m` is (verification
-    "github" says how it went)."""
+def _compare_github(run: _Run, found: Found, where: str) -> tuple[bool, bool]:
+    """(rejected, unverified) by GitHub's manifest of the release `found` is (verification
+    "github" says how it went). When it has the same files, GitHub's manifest takes the
+    place of the source's: what else it says (min_from, the date, the notes) is GitHub's."""
+    m = found.manifest
     try:
         raw = github.manifest_of(m.tag, site=run.site)
     except FetchError as e:
@@ -328,6 +375,12 @@ def _compare_github(run: _Run, m: Manifest, where: str) -> tuple[bool, bool]:
         run.problems.append(_problem("github-mismatch", m.version, where))
         return True, False
     run.verification["github"] = "match"
+    if theirs.sha256 != m.sha256:
+        found.manifest, found.raw_manifest = theirs, raw
+        if MANIFEST in found.sums:   # (its line there was the source's manifest's)
+            found.sums = {**found.sums, MANIFEST: theirs.sha256}
+            found.raw_sums = "".join(f"{sha}  {name}\n" for name, sha in
+                                     found.sums.items()).encode("utf-8")
     return False, False
 
 
@@ -347,7 +400,7 @@ def _verify_peer(run: _Run, found: Found, where: str,
         run.verification["github"] = "skipped"
         return False, False
     before = len(run.problems)
-    rejected, unverified = _compare_github(run, m, where)
+    rejected, unverified = _compare_github(run, found, where)
     if run.verification["github"] == "unreachable" and vouched:
         why = run.problems.pop(before)["args"][1:]   # (the node vouches: no admin decides)
         run.problems.append(_problem("peer-vouched", where, *why))
@@ -375,6 +428,7 @@ def run_check(settings, current: str, asset_key: Optional[str], cache: Cache,
     if not settings.sources:
         run.problems.append(_problem("no-source"))
         return out
+    idle: Optional[tuple[Any, dict[str, Any]]] = None   # a node that is up to date itself
     for s in settings.sources:
         before = len(run.problems)  # (those of the sources that did not answer)
         entry: dict[str, Any] = {"kind": s.kind, "where": s.where(), "state": "failed"}
@@ -390,7 +444,11 @@ def run_check(settings, current: str, asset_key: Optional[str], cache: Cache,
                 found = _settled(lambda url=s.url: _from_url(url))
         except _Unusable as e:
             entry["error"] = problem_text(e.problem["code"], e.problem["args"])
+            entry["problem"] = e.problem   # (for a page in another language)
             run.problems.append(e.problem)
+            if e.problem["code"] == "peer-nothing" and idle is None \
+                    and _peer_is_current(run, s.node):
+                idle = (s, entry)
             continue
         except (FetchError, OSError, ManifestError) as e:
             why = getattr(e, "strerror", None) or str(e)
@@ -404,6 +462,15 @@ def run_check(settings, current: str, asset_key: Optional[str], cache: Cache,
         if keep is not None:
             keep.update(source=s, found=found)
         return _decide(run, out, s, found, settings)
+    if idle is not None:   # (no other source answered: that node has nothing newer)
+        s, entry = idle
+        entry.clear()
+        entry.update(kind=s.kind, where=s.where(), state="answered")
+        run.problems.clear()
+        out.update(state="current", source={"kind": s.kind, "where": s.where()},
+                   latest={"version": run.current})
+        if keep is not None:
+            keep.update(source=s, found=None)
     return out
 
 
@@ -435,6 +502,8 @@ def _decide(run: _Run, out: dict, source, found: Optional[Found], settings) -> d
         rejected, unverified = _verify_elsewhere(
             run, found, source.label(), source.path if source.kind == "folder" else "",
             settings.require_github_match)
+    m = found.manifest   # (GitHub's, once it was compared with it)
+    out["latest"].update(m.view())
     if m.min_from and newer(m.min_from, run.current):
         run.problems.append(_problem("min-from", m.version, m.min_from))
     out["state"] = ("rejected" if sums or rejected else

@@ -34,7 +34,6 @@ import os
 import shutil
 import stat
 import time
-import urllib.parse
 from typing import Any, Callable, Optional
 
 from .. import i18n
@@ -42,8 +41,9 @@ from . import MANIFEST, SUMS, check, github
 from .install import (FORMAT, STAGED_DIR, STAGED_FILE, InstallError, read_json, remove,
                       staged_dir, updates_dir, write_json)
 from .manifest import NAME, Asset
-from .net import FetchError, download
+from .net import FetchError, download, file_address
 from .version import classify, newer
+from .version import parse as parse_version
 
 AVAILABLE, UNVERIFIED = "available", "unverified"
 SPACE_MARGIN = 64 * 1024 * 1024   # free disk space that must be left after the download
@@ -162,9 +162,13 @@ def _free(folder: str) -> Optional[int]:
 
 
 def _folders(data_dir: str) -> list[str]:
-    """The names in <data>/updates/staged."""
+    """The names in <data>/updates/staged, in the order of their versions (3.9.1 before
+    3.10.0), what is no version first."""
+    def order(name: str) -> tuple:
+        v = parse_version(name)
+        return (1, v.key(), name) if v is not None else (0, (), name)
     try:
-        return sorted(os.listdir(os.path.join(updates_dir(data_dir), STAGED_DIR)))
+        return sorted(os.listdir(os.path.join(updates_dir(data_dir), STAGED_DIR)), key=order)
     except OSError:
         return []
 
@@ -298,8 +302,7 @@ def _fetch(source: Any, tag: str, asset: Asset, dest: str, site: Optional[str],
             download(github.file_url(tag, asset.name, site), dest, size=asset.size,
                      sha256=asset.sha256, progress=progress)
         elif source.kind == "url":
-            base = source.url if source.url.endswith("/") else source.url + "/"
-            download(base + urllib.parse.quote(asset.name, safe=""), dest, size=asset.size,
+            download(file_address(source.url, asset.name), dest, size=asset.size,
                      sha256=asset.sha256, progress=progress)
         elif source.kind == "folder":
             _copy(os.path.join(source.path, asset.name), dest, asset, progress)

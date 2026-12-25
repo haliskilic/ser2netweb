@@ -99,6 +99,40 @@ def reason(e: BaseException) -> str:
     return str(e) or type(e).__name__
 
 
+def file_address(base: str, name: str) -> str:
+    """The address of the file `name` in the folder of a web server an admin gave as `base`:
+    the name goes behind the path (a query stays behind it, a fragment goes), and letters
+    outside ASCII are written as a request needs them (the path and the query in percent
+    encoding, what is encoded already as it is; a host name as IDNA)."""
+    try:
+        u = urllib.parse.urlsplit(base)
+        host = u.netloc
+        if not host.isascii():
+            host = host.encode("idna").decode("ascii")
+    except ValueError:   # (UnicodeError too: not an address; the request says so)
+        return base.rstrip("/") + "/" + urllib.parse.quote(name, safe="")
+    path = u.path if u.path.endswith("/") else u.path + "/"
+    keep = "/%:@!$&'()*+,;=~"
+    return urllib.parse.urlunsplit((
+        u.scheme, host, urllib.parse.quote(path, safe=keep) + urllib.parse.quote(name, safe=""),
+        urllib.parse.quote(u.query, safe=keep + "?"), ""))
+
+
+def _socket_of(resp: object) -> Optional[socket.socket]:
+    """The socket an answer is read from (None once it was read to its end)."""
+    raw = getattr(getattr(resp, "fp", None), "raw", None)
+    sock = getattr(raw, "_sock", None)
+    return sock if hasattr(sock, "settimeout") else None
+
+
+def _length(resp: http.client.HTTPResponse) -> Optional[int]:
+    """How many bytes an answer says its body has (None: it does not say)."""
+    length = (resp.headers.get("Content-Length") or "").strip()
+    if getattr(resp, "chunked", False) or not (length.isascii() and length.isdigit()):
+        return None
+    return int(length[:18])
+
+
 def _request(url: str, headers: Optional[dict[str, str]] = None) -> urllib.request.Request:
     scheme = urllib.parse.urlsplit(url).scheme.lower()
     if scheme not in ("http", "https"):
@@ -123,31 +157,41 @@ def fetch(url: str, *, max_bytes: int, timeout: float = TIMEOUT_S,
           deadline: float = DEADLINE_S, etag: str = "",
           headers: Optional[dict[str, str]] = None) -> Fetched:
     """GET `url`: its body (at most `max_bytes`, else FetchError), within `deadline`
-    seconds in all. With `etag`, a 304 answer (Fetched.status 304, no body) when it still
+    seconds in all, also when it comes a few bytes at a time; one that ends before the length
+    it says is no answer. With `etag`, a 304 answer (Fetched.status 304, no body) when it still
     holds. Raises FetchError."""
     req = _request(url, headers)
     if etag:
         req.add_header("If-None-Match", etag)
     end = time.monotonic() + deadline
-    resp = _open(req, timeout)
+    resp = _open(req, min(timeout, max(deadline, 0.01)))
     with resp:
         status = getattr(resp, "status", None) or resp.getcode()
         if status == 304:
             return Fetched(304, b"", etag, resp.headers)
-        length = (resp.headers.get("Content-Length") or "").strip()
-        if length.isdigit() and int(length) > max_bytes:
+        length = _length(resp)
+        if length is not None and length > max_bytes:
             raise FetchError(f"the answer is larger than {max_bytes} bytes")
         parts, got = [], 0
         try:
-            while chunk := resp.read(min(_CHUNK, max_bytes + 1 - got)):
+            while length is None or got < length:
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise FetchError("timed out")
+                if (sock := _socket_of(resp)) is not None:
+                    sock.settimeout(min(timeout, left))
+                # (read1: what came, at once; read(n) waits until n bytes are there)
+                chunk = resp.read1(min(_CHUNK, max_bytes + 1 - got))
+                if not chunk:
+                    break
                 parts.append(chunk)
                 got += len(chunk)
                 if got > max_bytes:
                     raise FetchError(f"the answer is larger than {max_bytes} bytes")
-                if time.monotonic() > end:
-                    raise FetchError("timed out")
         except (OSError, http.client.HTTPException) as e:
             raise FetchError(reason(e)) from None
+        if length is not None and got < length:
+            raise FetchError(f"the answer was cut off: {got} of {length} bytes came")
         return Fetched(status, b"".join(parts), (resp.headers.get("ETag") or "").strip(),
                        resp.headers)
 
@@ -155,7 +199,9 @@ def fetch(url: str, *, max_bytes: int, timeout: float = TIMEOUT_S,
 def download(url: str, path: str, *, size: int, sha256: str, timeout: float = TIMEOUT_S,
              progress: Optional[Callable[[int], None]] = None) -> None:
     """Download `url` to `path` when it is exactly `size` bytes with that SHA-256: written to
-    <path>.part first and renamed only once both are right (else removed, FetchError)."""
+    <path>.part first and renamed only once both are right (else removed, FetchError).
+    `progress(bytes so far)` is called for each piece as it comes: what it raises ends the
+    download."""
     req = _request(url)
     part = path + ".part"
     h, got = hashlib.sha256(), 0
@@ -165,7 +211,11 @@ def download(url: str, path: str, *, size: int, sha256: str, timeout: float = TI
         with resp, open(part, "xb") as fh:
             if (getattr(resp, "status", None) or resp.getcode()) != 200:
                 raise FetchError(f"HTTP {resp.getcode()}")
-            while chunk := resp.read(min(_CHUNK * 16, size + 1 - got)):
+            length = _length(resp)
+            while length is None or got < length:
+                chunk = resp.read1(min(_CHUNK, size + 1 - got))   # (what came, at once)
+                if not chunk:
+                    break
                 got += len(chunk)
                 if got > size:
                     raise FetchError(f"larger than the {size} bytes the manifest says")

@@ -421,6 +421,24 @@ with install.locked(sys.argv[2]):
 """
 
 
+def test_staged_order():
+    """A release staged beside an old one that could not be removed: the newer one is read,
+    by its numbers."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for version in ("3.9.1", "3.10.0", "3.10.0-rc.1", "notes"):
+            folder = os.path.join(install.updates_dir(tmp), install.STAGED_DIR, version)
+            os.makedirs(folder)
+            with open(os.path.join(folder, "f.whl"), "wb") as fh:
+                fh.write(b"x")
+            install.write_json(os.path.join(folder, install.STAGED_FILE), {
+                "version": version, "state": "available", "approved_by": "",
+                "asset": {"key": "wheel", "name": "f.whl", "sha256": "0" * 64, "size": 1},
+                "source": {"kind": "github", "where": ""}, "verification": {}})
+        got = stage.read_staged(tmp)
+        assert got is not None and got["version"] == "3.10.0", got
+    print("two staged releases: the newer one by its numbers is read (3.10.0, not 3.9.1)  OK")
+
+
 def test_lock():
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
     with tempfile.TemporaryDirectory() as tmp:
@@ -462,6 +480,7 @@ def main():
     test_github_refusals()
     test_folder_and_url()
     test_what_is_read_back()
+    test_staged_order()
     test_lock()
     print("\nPASS: staging a release (GitHub stand-in, a folder, a web server)")
 
