@@ -22,7 +22,8 @@ image (`python:3.12-slim-trixie`: CPython 3.12 on Debian 13) has moved since `:l
 built. If it has, it rebuilds the latest release from its tag on the new base — the same
 ser2netweb code and the same hash-locked Python packages — smoke-tests it on every platform
 `:latest` has (amd64 and arm64 natively, arm/v7 under QEMU) and moves `:X.Y` and `:latest` to it. `:X.Y.Z` always stays the image its
-release published. So `:latest` / `:X.Y` get Debian, OpenSSL and CPython 3.12.x fixes within
+release published. A release published while a refresh runs keeps its tags (the refresh then
+moves none), and a `:latest` that isn't the latest release is rebuilt the same way. So `:latest` / `:X.Y` get Debian, OpenSSL and CPython 3.12.x fixes within
 a week; an auto-updater (Watchtower and the like) restarts the container when that happens.
 Use `:X.Y.Z` (or a digest) to change only when you decide to. The base is a Debian codename
 tag, so a refresh never switches to a new Debian major release; only a ser2netweb release does.

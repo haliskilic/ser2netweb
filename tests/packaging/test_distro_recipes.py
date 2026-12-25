@@ -214,8 +214,9 @@ def test_versions():
     # raises the version before its tag (and the tarball the recipes hash) exists, and
     # tools/release/bump_recipes.py moves them once it is out
     version = br.debian_version(read("debian", "debian", "changelog"))
-    assert tuple(map(int, version.split("."))) <= tuple(map(int, br.current_version().split("."))), \
-        version
+    # (a pre-release's X.Y.Z: 3.13.0-rc.1 comes after the 3.12.0 the recipes build)
+    current = br.current_version().split("-")[0]
+    assert tuple(map(int, version.split("."))) <= tuple(map(int, current.split("."))), version
     for name in ("fedora", "opensuse"):
         assert br.spec_field(read(name, "ser2netweb.spec"), "Version") == version, name
     fedora = read("fedora", "ser2netweb.spec")

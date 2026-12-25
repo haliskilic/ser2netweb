@@ -22,7 +22,9 @@ kilitli kaynak sürümlerinden derler (PyPI'da o işlemci için wheel'leri yok);
 değişip değişmediğine bakar. Değiştiyse en son sürümü etiketinden yeni taban üzerinde yeniden
 derler — aynı ser2netweb kodu ve aynı hash kilitli Python paketleriyle —, `:latest`'in
 bulunduğu her platformda smoke test eder (amd64 ve arm64 doğrudan, arm/v7 QEMU altında) ve `:X.Y` ile `:latest`'i ona taşır. `:X.Y.Z` her zaman
-sürümünün yayımladığı imaj olarak kalır. Böylece `:latest` / `:X.Y` Debian, OpenSSL ve
+sürümünün yayımladığı imaj olarak kalır. Bir yenileme sürerken yayımlanan sürümün etiketleri
+yerinde kalır (yenileme o zaman hiçbirini taşımaz); en son sürüm olmayan bir `:latest` de aynı
+şekilde yeniden derlenir. Böylece `:latest` / `:X.Y` Debian, OpenSSL ve
 CPython 3.12.x düzeltmelerini bir hafta içinde alır; bir otomatik güncelleyici (Watchtower ve
 benzerleri) bu olduğunda container'ı yeniden başlatır. Yalnızca siz karar verdiğinizde
 değişsin istiyorsanız `:X.Y.Z`'yi (ya da bir digest'i) kullanın. Taban bir Debian kod adı

@@ -22,6 +22,7 @@ import tempfile
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 sys.path.insert(0, os.path.join(ROOT, "tools", "release"))
+sys.path.insert(0, os.path.join(ROOT, "tools", "build"))
 
 import release_guard
 
@@ -150,8 +151,7 @@ def test_release_assets():
                  "ser2netweb-windows-x64.exe", "ser2netweb-windows-x64.THIRD-PARTY-LICENSES.txt",
                  "ser2netweb-install.sh", "ser2netweb-standalone.service",
                  f"ser2netweb_{version}_amd64.deb", f"ser2netweb-{version}-1.aarch64.rpm",
-                 "update-manifest.json", f"ser2netweb-{version}-py3-none-any.whl",
-                 f"ser2netweb-{version}.tar.gz"):
+                 "update-manifest.json", *release_guard.release_dist()):
         assert name in want, name
     # the update manifest names the same files (ser2netweb/updates/manifest.py)
     sys.path.insert(0, ROOT)
@@ -224,6 +224,30 @@ def test_sboms():
           "OpenSSL on every platform  OK")
 
 
+def test_builds_of_a_pre_release():
+    """The tools the release's CI runs take X.Y.Z-rc.N too: the website shows its X.Y.Z, and
+    the Windows exe's number is not above the release's."""
+    import build_site
+    import win_version_info
+    root = build_site.ROOT
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(os.path.join(tmp, "ser2netweb"))
+        with open(os.path.join(tmp, "ser2netweb", "__init__.py"), "w", encoding="utf-8") as fh:
+            fh.write('__version__ = "3.0.0-rc.1"\n')
+        build_site.ROOT = tmp
+        try:
+            version = build_site.default_version()
+        finally:
+            build_site.ROOT = root
+    assert version == "3.0.0" and build_site.VERSION.match(version), version
+    for v, number in (("3.0.0-rc.1", "3.0.0.0"), ("3.0.0", "3.0.0.0"), ("3.12.1", "3.12.1.0")):
+        text = win_version_info.render(v)
+        assert f"StringStruct('FileVersion', '{number}')" in text, (v, number, text)
+        assert f"StringStruct('ProductVersion', '{v}')" in text, (v, text)
+        assert f"filevers=({number.replace('.', ', ')})" in text, (v, text)
+    print("a pre-release: the website builds for its X.Y.Z, the exe's FileVersion is X.Y.Z.0  OK")
+
+
 if __name__ == "__main__":
     test_release_and_pre_release()
     test_refused_tags()
@@ -232,4 +256,5 @@ if __name__ == "__main__":
     test_command_line()
     test_release_assets()
     test_sboms()
+    test_builds_of_a_pre_release()
     print("\nPASS: release guard")

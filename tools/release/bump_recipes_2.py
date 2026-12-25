@@ -2,7 +2,7 @@
 ser2netweb (packaging/nix, packaging/void, packaging/gentoo, packaging/freebsd,
 packaging/macports) to a release: its version and its source tarball's checksums.
 
-    python3 tools/bump_recipes_2.py X.Y.Z [--tarball FILE] [--dry-run | --check]
+    python3 tools/release/bump_recipes_2.py X.Y.Z [--tarball FILE] [--dry-run | --check]
 
 Every recipe builds the release's git tag tarball, GitHub's archive of the tag vX.Y.Z
 (https://github.com/haliskilic/ser2netweb/archive/refs/tags/vX.Y.Z.tar.gz; the PyPI sdist has
@@ -24,7 +24,7 @@ The dependency recipe next to them (Void's python3-python-multipart) keeps its o
 version. --dry-run prints the checksums and changes nothing; --check compares the recipes
 with what they would be (distinfo's TIMESTAMP aside) and exits 1 when one differs, which
 distro-packages-2.yml runs against the tag's real tarball. Afterwards: git diff, then
-`python3 tests/test_distro_recipes_2.py`; CI's distro-packages-2.yml builds each recipe.
+`python3 tests/packaging/test_distro_recipes_2.py`; CI's distro-packages-2.yml builds each recipe.
 Standard library only.
 """
 from __future__ import annotations

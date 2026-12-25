@@ -1,15 +1,15 @@
 """The signed APT and DNF / zypper repositories of ser2netweb, served by GitHub Pages.
 
-    python3 tools/package_repo.py fetch DIR [--tag vX.Y.Z]
+    python3 tools/release/package_repo.py fetch DIR [--tag vX.Y.Z]
         the .deb / .rpm files of the newest KEEP releases (not pre-releases) up to TAG
         (default: the newest release), each checked against its release's SHA256SUMS (and
         the digest GitHub lists for it), into DIR/<tag>/, with DIR/releases.json
-    python3 tools/package_repo.py build DIR SITE
+    python3 tools/release/package_repo.py build DIR SITE
         the static tree in SITE: deb/ (apt-ftparchive: Packages, Packages.gz, by-hash,
         Release), rpm/<arch>/ (createrepo_c), ser2netweb.sources, ser2netweb.repo and the
-        instructions page packages/index.html (tools/build_site.py merge adds the landing
+        instructions page packages/index.html (tools/build/build_site.py merge adds the landing
         page and the documentation around these paths, which never move)
-    python3 tools/package_repo.py sign SITE (--keyring ASC | --test-key) [--fingerprint FPR]
+    python3 tools/release/package_repo.py sign SITE (--keyring ASC | --test-key) [--fingerprint FPR]
         every .rpm (rpmsign: a header signature added, the package as released otherwise)
         and its repodata made again, then InRelease, Release.gpg and each
         repodata/repomd.xml.asc, and the public key as ser2netweb-archive-keyring.asc /
@@ -17,11 +17,11 @@
         ($PACKAGES_GPG_PASSPHRASE), whose fingerprint must be FPR (default: FINGERPRINT),
         ASC's and $PACKAGES_GPG_FINGERPRINT's (when set), and ASC is what users get; with
         --test-key a throwaway key made for this run (pull requests)
-    python3 tools/package_repo.py verify SITE [--fingerprint FPR | --any-key]
+    python3 tools/release/package_repo.py verify SITE [--fingerprint FPR | --any-key]
         every index against the files it lists, every signature (gpgv) against the site's
         keyring, whose key must be FPR (default: FINGERPRINT), and every .rpm's (rpmkeys
         -K, the same key)
-    python3 tools/package_repo.py mirror SITE [--base URL]
+    python3 tools/release/package_repo.py mirror SITE [--base URL]
         the repositories GitHub Pages serves now (URL, default SITE_URL), every file their
         metadata names (InRelease, Release, Release.gpg, the indexes and their by-hash
         copies, the pool; each architecture's repomd.xml, .asc, the files it lists and the
@@ -30,10 +30,10 @@
         (one deployment's); then `verify` (every file against its index, every signature
         by FINGERPRINT) and packages/index.html for those versions. Nothing is built or
         signed: package-repo.yml's website-only runs publish the website around it.
-    python3 tools/package_repo.py fingerprint ASC
+    python3 tools/release/package_repo.py fingerprint ASC
         the fingerprint of the key in ASC (an armored public key)
-    python3 tools/package_repo.py commands FAMILY [--part install|update|remove]
-                                           [--base URL] [--batch] [--root]
+    python3 tools/release/package_repo.py commands FAMILY [--part install|update|remove]
+                                                   [--base URL] [--batch] [--root]
         the commands docs/PACKAGES.md gives for FAMILY (apt, dnf, zypper): --base another
         address than SITE_URL, --batch without questions, --root without sudo
         (tests/package_repo_smoke.sh runs them in containers)
@@ -119,7 +119,7 @@ gpgkey={{base}}/{KEYRING}.asc
 """
 
 # The commands docs/PACKAGES.md, both READMEs, packages/index.html and the landing page
-# (tools/build_site.py) give. "{yes}" is where --batch puts the package manager's "don't
+# (tools/build/build_site.py) give. "{yes}" is where --batch puts the package manager's "don't
 # ask" option; {base} is the repository's address.
 COMMANDS: dict[str, dict[str, tuple[str, ...]]] = {
     "apt": {

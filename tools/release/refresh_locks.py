@@ -1,18 +1,18 @@
 """Hash-locked install sets of the Docker image and the standalone executables.
 
-    python tools/refresh_locks.py            # rewrite both lock files from the pins (network)
-    python tools/refresh_locks.py --check    # the locks pin what the requirement files pin
-    python tools/refresh_locks.py --verify   # (network) every hash is a file PyPI publishes,
-                                             # every dependency is locked, every target installs
+    python tools/release/refresh_locks.py            # rewrite both lock files from the pins (network)
+    python tools/release/refresh_locks.py --check    # the locks pin what the requirement files pin
+    python tools/release/refresh_locks.py --verify   # (network) every hash is a file PyPI publishes,
+                                                     # every dependency is locked, every target installs
 
 The image and the executables run Python 3.12 (Linux x86_64 and aarch64, Windows x64) and
 install with ``pip install --require-hashes --only-binary=:all:``, so pip takes no file
 whose sha256 isn't listed (a file added to a release later, or one a mirror or proxy
 serves instead, is refused) and fails when a dependency isn't locked:
 
-  requirements-lock.txt   the pins of requirements.txt (the ones Python 3.12 selects) and
-                          requirements-optional.txt: what the image and the executables run.
-  requirements-build.txt  the build tools (BUILD_TOOLS; their versions are kept from this
+  requirements/lock.txt   the pins of requirements.txt (the ones Python 3.12 selects) and
+                          requirements/optional.txt: what the image and the executables run.
+  requirements/build.txt  the build tools (BUILD_TOOLS; their versions are kept from this
                           file) and their dependencies: PyInstaller for the standalone
                           builds, build and setuptools (pyproject.toml's backend) for the
                           PyPI package (python -m build --no-isolation). It installs on its
@@ -24,7 +24,7 @@ serves instead, is refused) and fails when a dependency isn't locked:
 requirements.txt stays hash-free (``pip install -r requirements.txt <extra>`` keeps working).
 Each lock line lists the sha256 of every file PyPI publishes for that release, as
 pip-compile and Dependabot write them; Dependabot reads both files and updates their
-versions and hashes together with requirements.txt's. --check (tests/test_build_lock.py)
+versions and hashes together with requirements.txt's. --check (tests/packaging/test_build_lock.py)
 fails when a lock and the requirement files disagree; --verify runs in the CI job
 "offline wheels match requirements.txt".
 
@@ -49,7 +49,7 @@ import refresh_wheels as rw  # tools/ is not a package
 ROOT = rw.ROOT
 LOCK = os.path.join("requirements", "lock.txt")
 BUILD = os.path.join("requirements", "build.txt")
-# what requirements-build.txt locks with their dependencies: PyInstaller (the standalone
+# what requirements/build.txt locks with their dependencies: PyInstaller (the standalone
 # executables), the build frontend and pyproject.toml's build backend (the PyPI package;
 # PyInstaller needs setuptools too, and the arm/v7 image builds two packages with it)
 BUILD_TOOLS = ("pyinstaller", "build", "setuptools")
@@ -72,7 +72,7 @@ _COMMON_ENV = {"python_version": PYTHON, "python_full_version": PYTHON + ".0",
 
 def _packaging():
     """packaging's Marker, Requirement, SpecifierSet and Version: the installed
-    package, else pip's copy (as tools/third_party.py)."""
+    package, else pip's copy (as tools/build/third_party.py)."""
     try:
         mods = [importlib.import_module(f"packaging.{m}")
                 for m in ("markers", "requirements", "specifiers", "version")]
@@ -95,7 +95,7 @@ def env_of(target: str) -> dict[str, str]:
 # --------------------------------------------------------------------------
 def runtime_pins(root: str = ROOT) -> dict[str, tuple[str, str]]:
     """{name: (version, marker)}: requirements.txt as Python 3.12 selects it (only a
-    platform_system clause is kept as the marker) plus requirements-optional.txt."""
+    platform_system clause is kept as the marker) plus requirements/optional.txt."""
     out: dict[str, tuple[str, str]] = {}
     for fn in ("requirements.txt", os.path.join("requirements", "optional.txt")):
         for name, version, marker in rw.read_requirements(os.path.join(root, fn)):

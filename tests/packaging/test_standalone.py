@@ -276,6 +276,37 @@ def test_spec_names_the_executable():
           "standalone.yml take it by that name  OK")
 
 
+def native_licenses(windows):
+    """The native libraries whose license texts the platform's build script downloads."""
+    script = "build_standalone_windows.ps1" if windows else "build_standalone_linux.sh"
+    with open(os.path.join(ROOT, "tools", "build", script), encoding="utf-8-sig") as fh:
+        text = fh.read()
+    m = (re.search(r"(?m)^foreach \(\$lic in (.*)\) \{$", text) if windows else
+         re.search(r"(?m)^for lic in ((?:.*\\\n)*.*); do$", text))
+    assert m, f"{script}: no loop over the license texts"
+    return re.findall(r"[\w-]+", m.group(1))
+
+
+def test_native_license_texts():
+    """A license text that can't be downloaded stops the build: bash by `set -e`, PowerShell
+    (whose "Stop" doesn't cover a program's exit status) by a check in the loop. (Read only:
+    the scripts themselves run in CI's standalone jobs.)"""
+    for windows in (False, True):
+        libs = native_licenses(windows)
+        assert {"bzip2", "expat", "libffi", "liblzma", "mpdecimal", "openssl-3", "sqlite",
+                "zlib"} <= set(libs), (windows, libs)
+    with open(os.path.join(ROOT, "tools", "build", "build_standalone_windows.ps1"),
+              encoding="utf-8-sig") as fh:
+        text = fh.read()
+    loop = text.split("foreach ($lic in ", 1)[1].split("\n}\n", 1)[0]
+    assert re.search(r'LICENSE\.\$lic\.txt"\n    if \(\$LASTEXITCODE -ne 0\) \{ throw ', loop), \
+        f"no check after the download: {loop}"
+    with open(os.path.join(ROOT, "tools", "build", "build_standalone_linux.sh"),
+              encoding="utf-8") as fh:
+        assert "\nset -euo pipefail\n" in fh.read(), "the Linux build stops on a failure"
+    print("a native library's license text that can't be downloaded stops both builds  OK")
+
+
 def assert_locked(path):
     """What systemd-tmpfiles tries before it cleans a directory must fail (Linux)."""
     import fcntl
@@ -736,7 +767,8 @@ def check_version_resource(exe):
     assert strings.get("ProductName") == "ser2netweb", strings
     assert strings.get("OriginalFilename") == "ser2netweb.exe", strings
     assert strings.get("ProductVersion") == __version__, strings
-    assert strings.get("FileVersion", "").startswith(__version__), strings
+    # (numbers only: a pre-release has its X.Y.Z there)
+    assert strings.get("FileVersion") == __version__.split("-")[0] + ".0", strings
     assert has_icon, "no RT_GROUP_ICON resource (custom icon not embedded)"
     print(f"windows exe: version resource (ProductName={strings['ProductName']}, "
           f"ProductVersion={strings['ProductVersion']}) and an icon  OK")
@@ -879,10 +911,8 @@ def test_binary():
             assert needle in licenses, f"--licenses does not cover {needle!r}"
         # python-build-standalone's native libraries (the python.org build folded these
         # into its own LICENSE.txt; PBS — now used on Windows too — keeps them apart)
-        for lib in ("openssl-3", "libffi", "zlib"):
-            assert f"LICENSE.{lib} " in licenses, f"--licenses misses {lib}"
-        if not WINDOWS:
-            assert "LICENSE.mpdecimal " in licenses, "--licenses misses mpdecimal"
+        missing = [lib for lib in native_licenses(WINDOWS) if f"LICENSE.{lib} " not in licenses]
+        assert not missing, f"--licenses misses {missing}"
         print(f"{where}: --licenses covers ser2netweb, CPython/OpenSSL and every bundled package  OK")
 
         # the build's SBOM (next to the executable after a build; not in the distro jobs)
@@ -1144,6 +1174,7 @@ def main():
     test_spec_bundles_app_data()
     test_spec_optional_packages()
     test_spec_names_the_executable()
+    test_native_license_texts()
     test_unpacked_dir_kept()
     test_binary()
 

@@ -1,18 +1,18 @@
 """The browser libraries vendored in ser2netweb/web/static/, from their npm releases.
 
-    python tools/refresh_assets.py            # copy them from the npm packages (network)
-    python tools/refresh_assets.py --check    # the files are the ones vendor/npm/package.json records
-    python tools/refresh_assets.py --verify   # (network) ... and the npm packages' own files
+    python tools/release/refresh_assets.py            # copy them from the npm packages (network)
+    python tools/release/refresh_assets.py --check    # the files are the ones vendor/npm/package.json records
+    python tools/release/refresh_assets.py --verify   # (network) ... and the npm packages' own files
 
 vendor/npm/package.json is the record: "dependencies" pins each package's version (GitHub's
 dependency graph reads it, so an advisory against one raises a Dependabot alert, and
 Dependabot proposes updates); its "ser2net" section maps every vendored file to the file
 inside the package with its sha256, and names each package's npm integrity (sha512 of the
-release tarball) and its license (SPDX id, the license text kept in tools/licenses/npm/).
+release tarball) and its license (SPDX id, the license text kept in packaging/assets/licenses/npm/).
 A refresh downloads each tarball, refuses one whose sha512 differs from what the npm
 registry publishes for that version, and copies the listed files and the license text out
-of it; nothing in the package runs. tests/test_vendor_assets.py checks the record offline,
-tools/third_party.py puts the packages into the executables' SBOM and --licenses text.
+of it; nothing in the package runs. tests/packaging/test_vendor_assets.py checks the record offline,
+tools/build/third_party.py puts the packages into the executables' SBOM and --licenses text.
 
 xterm.js and its addons are one release: @xterm/xterm and each @xterm/addon-* are published
 together from one commit of xtermjs/xterm.js (the registry's gitHead; "commit" in the

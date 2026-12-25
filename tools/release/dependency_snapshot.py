@@ -1,6 +1,6 @@
 """requirements.txt for the dependency graph, with the pins GitHub's own parse leaves out.
 
-    python tools/dependency_snapshot.py [--out FILE]     # JSON on stdout or into FILE
+    python tools/release/dependency_snapshot.py [--out FILE]     # JSON on stdout or into FILE
 
 GitHub builds the pip part of the dependency graph (and so the Dependabot alerts) by
 parsing requirements.txt itself, but it evaluates `python_version` markers for one
@@ -14,7 +14,7 @@ submission API (POST /repos/{owner}/{repo}/dependency-graph/snapshots). GitHub s
 source per manifest file and prefers a submission to its own parse, so the submitted
 requirements.txt (complete, both lines of a pin split by Python version) takes the place
 of the parse that lacks the Python 3.10 pins; a file the graph reads completely
-(requirements-optional.txt, the hash locks) is not submitted.
+(requirements/optional.txt, the hash locks) is not submitted.
 
 The commit, ref and run come from the GitHub Actions environment (GITHUB_SHA, GITHUB_REF,
 GITHUB_RUN_ID); run elsewhere, it only shows what would be submitted.
