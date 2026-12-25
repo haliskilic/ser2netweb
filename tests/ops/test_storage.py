@@ -154,6 +154,7 @@ def test_usage():
     d = tempfile.mkdtemp()
     try:
         for rel, n in (("traces/a-t.log", 3000), ("traces/a-t.log.1", 2000), ("logs/a.log", 700),
+                       ("traces/can/c1.candump", 4000), ("logs/can/c1.log", 60),
                        ("all.log", 100), ("all.log.1", 50), ("audit.log", 20),
                        ("config.json", 999)):
             os.makedirs(os.path.dirname(os.path.join(d, rel)) or d, exist_ok=True)
@@ -164,14 +165,14 @@ def test_usage():
                                lambda _p: Usage(8 * GiB, 7 * GiB, GiB)):
             u = storage.usage(d)
         assert u == {"free": GiB, "total": 8 * GiB, "floor": int(8 * GiB * 0.05),
-                     "traces": 5000, "logs": 870}, u
+                     "traces": 9000, "logs": 930}, u
         with mock.patch.object(storage.shutil, "disk_usage", side_effect=OSError(5, "EIO")):
             assert storage.usage(d)["free"] is None
         assert storage.floor(400 * 1024 ** 2) == 100 * 1024 ** 2, "a quarter of a small disk"
         assert storage.floor(2 * GiB) == 256 * 1024 ** 2 and storage.floor(100 * GiB) == GiB
         assert [storage.size_text(n) for n in (0, 5000, 3 * 1048576, int(1.25 * GiB))] == \
             ["0 KB", "5 KB", "3 MB", "1.2 GB"]
-        print("usage: free / total, floor, traces and logs counted  OK")
+        print("usage: free / total, floor, traces and logs counted, the CAN buses' too  OK")
     finally:
         shutil.rmtree(d)
 

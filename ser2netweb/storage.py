@@ -147,13 +147,15 @@ def folder_bytes(folder: str, prefixes=None) -> int:
 def usage(data_dir: str) -> dict:
     """The data folder's disk and what ser2netweb keeps there: free and total bytes of the
     disk (None when they can't be read), the floor traces pause below, and the bytes of the
-    traces (traces/) and of the logs (logs/, all.log*, audit.log*). Blocking: a few
-    directory listings."""
+    traces (traces/, and the CAN buses' recordings in traces/can/) and of the logs (logs/,
+    logs/can/, all.log*, audit.log*). Blocking: a few directory listings."""
     found = space(data_dir)
     free, total = found if found is not None else (None, None)
     return {"free": free, "total": total, "floor": floor(total) if total else None,
-            "traces": folder_bytes(os.path.join(data_dir, "traces")),
+            "traces": folder_bytes(os.path.join(data_dir, "traces"))
+            + folder_bytes(os.path.join(data_dir, "traces", "can")),
             "logs": folder_bytes(os.path.join(data_dir, "logs"))
+            + folder_bytes(os.path.join(data_dir, "logs", "can"))
             + folder_bytes(data_dir, ("all.log", "audit.log"))}
 
 
