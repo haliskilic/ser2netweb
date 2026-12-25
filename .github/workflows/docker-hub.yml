@@ -10,7 +10,8 @@ name: Docker Hub mirror
 # Called by release.yml once the GHCR tags are there (X.Y.Z, X.Y, latest; a pre-release its
 # own tag only) and by image-refresh.yml once it moved X.Y / latest. By hand (Actions ->
 # Docker Hub mirror -> Run workflow) for an existing release, e.g. v3.0.0: its X.Y.Z, and
-# X.Y / latest when GHCR's still point at that digest.
+# X.Y / latest. Only a tag that still points at that digest on GHCR is copied: one that a
+# later release or refresh has moved since is that run's to copy.
 # Needs the repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (a Docker Hub access
 # token with Read & Write; docs/DOCKER.md: Docker Hub); without them it skips with a notice.
 on:
@@ -87,7 +88,7 @@ jobs:
           namespace=${HUB_NAMESPACE:-$owner}
           namespace=${namespace,,}
           if [ -z "$DIGEST" ]; then
-            # by hand: the release's image on GHCR, and which of its tags still point there
+            # by hand: the release's image on GHCR, under the tags it got
             if ! printf '%s' "$RELEASE" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?'; then
               echo "::error::$RELEASE is not a release tag (vX.Y.Z)"; exit 1
             fi
@@ -96,16 +97,7 @@ jobs:
             TAGS=$version
             case $version in
               *-*) ;;  # a pre-release: its own tag only
-              *)
-                for tag in "${version%.*}" latest; do
-                  got=$(docker buildx imagetools inspect "$source:$tag" --format '{{json .Manifest}}' | jq -r .digest)
-                  if [ "$got" = "$DIGEST" ]; then
-                    TAGS="$TAGS $tag"
-                  else
-                    echo "::notice::$source:$tag is another image now ($got): not copied"
-                  fi
-                done
-                ;;
+              *) TAGS="$TAGS ${version%.*} latest" ;;
             esac
           fi
           printf '%s' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "::error::not a digest: $DIGEST"; exit 1; }
@@ -113,6 +105,17 @@ jobs:
             printf '%s' "$tag" | grep -Eqx '[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}' || { echo "::error::not a tag: $tag"; exit 1; }
           done
           printf '%s' "$namespace" | grep -Eqx '[a-z0-9]+([._-][a-z0-9]+)*' || { echo "::error::not a Docker Hub namespace: $namespace"; exit 1; }
+          still=
+          for tag in $TAGS; do
+            got=$(docker buildx imagetools inspect "$source:$tag" --format '{{json .Manifest}}' | jq -r .digest)
+            [ -n "$got" ] || { echo "::error::can't read $source:$tag"; exit 1; }
+            if [ "$got" = "$DIGEST" ]; then
+              still="$still${still:+ }$tag"
+            else
+              echo "::notice::$source:$tag is another image now ($got): not copied"
+            fi
+          done
+          TAGS=$still
           echo "$source@$DIGEST -> docker.io/$namespace/ser2netweb: $TAGS"
           { echo "source=$source"; echo "target=docker.io/$namespace/ser2netweb"
             echo "digest=$DIGEST"; echo "tags=$TAGS"; } >> "$GITHUB_OUTPUT"
@@ -124,6 +127,7 @@ jobs:
           DIGEST: ${{ steps.what.outputs.digest }}
           TAGS: ${{ steps.what.outputs.tags }}
         run: |
+          [ -n "$TAGS" ] || { echo "no tag left to copy"; exit 0; }
           refs=()
           for tag in $TAGS; do refs+=(--tag "$TARGET:$tag"); done
           docker buildx imagetools create "${refs[@]}" "$SOURCE@$DIGEST"

@@ -8,13 +8,15 @@ name: Image refresh
 #    only, nothing fails on a finding;
 #  * compares the base image :latest was built from (its label
 #    org.opencontainers.image.base.digest, release.yml records it) with what that release's
-#    Dockerfile base tag points at now. Only when the base moved (or "rebuild" is set) it
+#    Dockerfile base tag points at now, and :latest's version with the latest release's.
+#    Only when the base moved or :latest is another version (or "rebuild" is set) it
 #    rebuilds the latest release from its tag (same Dockerfile, same hash-locked pins, the
 #    platforms :latest has), pushes it by digest, smoke-tests that digest on each of them
 #    with the tag's tests/docker_smoke.sh (arm/v7 under QEMU), attests it and moves the X.Y
 #    and latest tags to it, and copies it with those
 #    tags to Docker Hub (docker-hub.yml, when its secrets are set). X.Y.Z stays the image its
-#    release tested and published.
+#    release tested and published. A release published in the meantime keeps its tags: the
+#    refresh then moves and copies nothing.
 # Auto-updaters (Watchtower and the like) restart the container after such a refresh.
 # GitHub turns scheduled workflows off after 60 days without repository activity:
 # Actions -> Image refresh -> "Enable workflow".
@@ -78,7 +80,7 @@ jobs:
           category: ghcr-image-latest
 
   check:
-    name: has the latest release's base image moved?
+    name: is :latest the latest release on its current base image?
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -113,8 +115,10 @@ jobs:
           [ -n "$base" ] || base=$(sed -n 's/^FROM //p' <<<"$dockerfile" | head -n 1)  # before 2.9.0
           case "$base" in */*) name=$base ;; *) name=docker.io/library/$base ;; esac
           now=$(docker buildx imagetools inspect "$base" --format '{{json .Manifest}}' | jq -r .digest)
-          built=$(docker buildx imagetools inspect "$image:latest" --format '{{json .Image}}' \
-                  | jq -r '.["linux/amd64"].config.Labels["org.opencontainers.image.base.digest"] // "unknown"')
+          labels=$(docker buildx imagetools inspect "$image:latest" --format '{{json .Image}}' \
+                   | jq -c '.["linux/amd64"].config.Labels // {}')
+          built=$(jq -r '.["org.opencontainers.image.base.digest"] // "unknown"' <<<"$labels")
+          is=$(jq -r '.["org.opencontainers.image.version"] // "unknown"' <<<"$labels")
           # the platforms :latest was published for (2.9.0 added linux/arm/v7), not the
           # attestation manifests; arm64's variant v8 is its only one (linux/arm64)
           platforms=$(docker buildx imagetools inspect "$image:latest" --format '{{json .Manifest}}' \
@@ -123,9 +127,9 @@ jobs:
                                  + (if .variant and .architecture != "arm64" then "/" + .variant else "" end)]
                                | join(",")')
           [ -n "$platforms" ] || { echo "::error::no platforms in $image:latest"; exit 1; }
-          echo "latest release $tag ($platforms); $name now $now; :latest built from $built"
+          echo "latest release $tag ($platforms); $name now $now; :latest is $is, built from $built"
           rebuild=false
-          if [ "$built" != "$now" ] || [ "$FORCE" = true ]; then rebuild=true; fi
+          if [ "$built" != "$now" ] || [ "$is" != "$version" ] || [ "$FORCE" = true ]; then rebuild=true; fi
           echo "rebuild: $rebuild" >> "$GITHUB_STEP_SUMMARY"
           {
             echo "rebuild=$rebuild"; echo "tag=$tag"; echo "image=$image"; echo "base=$base"
@@ -254,6 +258,13 @@ jobs:
     name: move X.Y and latest to the tested image
     needs: [check, build, test]
     runs-on: ubuntu-latest
+    # one job at a time moves the tags on GHCR (release.yml's job image has the same group),
+    # so what the first step finds still holds when the last one tags
+    concurrency:
+      group: ghcr-image-tags
+      cancel-in-progress: false
+    outputs:
+      current: ${{ steps.latest.outputs.current }}
     permissions:
       contents: read
       packages: write        # the tags, and the attestation pushed next to the image
@@ -263,16 +274,34 @@ jobs:
       IMAGE: ${{ needs.check.outputs.image }}
       DIGEST: ${{ needs.build.outputs.digest }}
     steps:
+      # The build and its tests take about an hour: a release published since then has its
+      # own X.Y / latest (or is about to tag them), which must not go back to this one
+      - id: latest
+        name: Is ${{ needs.check.outputs.tag }} still the latest release?
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          now=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          if [ "$now" = "$TAG" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::the latest release is $now now, not $TAG: no tag is moved"
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Sign in to GHCR
+        if: steps.latest.outputs.current == 'true'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        if: steps.latest.outputs.current == 'true'
         with:
           subject-name: ${{ needs.check.outputs.image }}
           subject-digest: ${{ needs.build.outputs.digest }}
           push-to-registry: true
       - name: Tag it ${{ needs.check.outputs.image-tags }}
+        if: steps.latest.outputs.current == 'true'
         env:
           TAGS: ${{ needs.check.outputs.image-tags }}
         run: |
@@ -287,10 +316,11 @@ jobs:
           echo "refreshed: $IMAGE $TAGS -> $DIGEST" >> "$GITHUB_STEP_SUMMARY"
 
   # The refreshed digest and its tags (X.Y, latest) on Docker Hub too, as release.yml copies
-  # a release's; skipped with a notice without the secrets
+  # a release's; skipped when no tag was moved, and with a notice without the secrets
   docker-hub:
     name: copy the refreshed image to Docker Hub
     needs: [check, build, tag]
+    if: needs.tag.outputs.current == 'true'
     permissions:
       contents: read
       packages: read         # read the tagged image on GHCR

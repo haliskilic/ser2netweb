@@ -375,7 +375,8 @@ def test_docker_hub_copy():
     assert key(refresh, "uses") == "./.github/workflows/docker-hub.yml"
     assert "tag" in needs(refresh) and "      digest: ${{ needs.build.outputs.digest }}\n" in refresh
     assert "      tags: ${{ needs.check.outputs.image-tags }}\n" in refresh, "X.Y and latest"
-    assert key(refresh, "if") is None, "every refresh is copied"
+    assert key(refresh, "if") == "needs.tag.outputs.current == 'true'", \
+        "every refresh that moved the tags is copied"
 
     text = read("docker-hub.yml")
     on = text.split("\npermissions:", 1)[0]

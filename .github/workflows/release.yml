@@ -374,6 +374,10 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     environment: release
+    # one job at a time moves the tags on GHCR (image-refresh.yml's job tag has the same group)
+    concurrency:
+      group: ghcr-image-tags
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write        # the tags, and the attestation pushed next to the image
