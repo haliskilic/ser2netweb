@@ -214,13 +214,26 @@ def _audit_too_old(path: str, max_age_s: float, now: float) -> bool:
 def _rotate_audit(path: str, keep: int) -> None:
     """audit.log -> audit.log.1, .1 -> .2 ... up to audit.log.<keep>, or as far as older
     files are there (a period set before left them: the chain keeps its length, up to
-    AUDIT_FILES_KEPT); the oldest beyond goes. Under _AUDIT_LOCK. Raises OSError."""
+    AUDIT_FILES_KEPT); the oldest beyond goes. audit.log is moved aside first, as all.log is
+    (RetainingFileHandler.doRollover): when that fails (Windows: another program has it
+    open) the older files stay as they are, however often it is tried again. The files are
+    shifted only up to a number that is free, so one of them held open costs no other at
+    the next try. Under _AUDIT_LOCK. Raises OSError."""
     while keep < AUDIT_FILES_KEPT and os.path.exists(f"{path}.{keep + 1}"):
         keep += 1
-    for i in range(keep - 1, 0, -1):
-        if os.path.exists(f"{path}.{i}"):
+    aside = path + ".rotating"
+    if not os.path.exists(aside):   # (else ser2netweb ended halfway here: that one goes in first)
+        os.replace(path, aside)
+    try:
+        last = next((i for i in range(1, keep) if not os.path.exists(f"{path}.{i}")), keep)
+        for i in range(last - 1, 0, -1):
             os.replace(f"{path}.{i}", f"{path}.{i + 1}")
-    os.replace(path, path + ".1")
+        os.replace(aside, path + ".1")
+    except OSError:
+        if not os.path.exists(path):
+            with _suppress(OSError):
+                os.replace(aside, path)
+        raise
 
 
 def _first_stamp(path: str) -> float | None:
