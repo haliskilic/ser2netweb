@@ -21,6 +21,8 @@ Checked:
     is noticed, and the server started again on another free port;
   * _server.Server cleans up (the process, its temp folder) when its start fails, and
     show_log_on_failure prints the server's log only while a test fails;
+  * _server.Server fails a test whose server does not stop within the product's own limits
+    (and shows its log); the tests' MQTT broker and LDAP directory serve nobody once closed;
   * no test starts the server with its output on a pipe it never reads;
   * no test says it skips something in a line that doesn't start with SKIP (run_all lists
     only those);
@@ -251,7 +253,9 @@ def test_sigterm_stops_the_running_tests():
     try:
         with open(script, "w", encoding="utf-8") as fh:
             fh.write(_LEAVES.format(tail="time.sleep(300)"))
-        runner = ("import sys; from tests import run_all; run_all.HERE = sys.argv[1]; "
+        # (SIGHUP as in a terminal, also when this test itself runs under nohup)
+        runner = ("import signal, sys; signal.signal(signal.SIGHUP, signal.SIG_DFL); "
+                  "from tests import run_all; run_all.HERE = sys.argv[1]; "
                   "run_all.PORTABLE[:] = ['waits.py']; sys.exit(run_all.main(sys.argv[2:]))")
         for sig, args in ((signal.SIGTERM, []), (signal.SIGTERM, ["-j", "2"]),
                           (signal.SIGHUP, [])):
@@ -472,6 +476,75 @@ def test_server_cleans_up_a_failed_start():
     os.rmdir(d)
     print("_server: a failed start stops the server and removes its folder; the log is "
           "shown when a test fails  OK")
+
+
+def test_a_server_that_hangs_at_its_stop():
+    from ser2netweb import runtime
+    limits = (runtime.SHUTDOWN_HTTP_TIMEOUT_S + runtime.SHUTDOWN_ENGINE_TIMEOUT_S
+              + runtime.SHUTDOWN_HISTORY_TIMEOUT_S)
+    assert limits + 5 <= _server.STOP_S <= 60, (limits, _server.STOP_S)
+    if os.name != "posix":
+        print("SKIP a server that hangs at its stop: SIGTERM (Windows ends it at once)")
+        return
+    code = ("import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "print('its last words', flush=True)\ntime.sleep(300)\n")
+
+    def hangs() -> Server:
+        srv = Server({})
+        srv.log_path = os.path.join(srv.tmp, "server.log")
+        srv._log = open(srv.log_path, "wb")
+        srv.proc = subprocess.Popen([sys.executable, "-c", code], stdout=srv._log,
+                                    stderr=subprocess.STDOUT)
+        end = time.monotonic() + 30
+        while "its last words" not in srv.output():
+            assert time.monotonic() < end, "the stand-in never started"
+            time.sleep(0.05)
+        return srv
+
+    for failing in (None, RuntimeError("the test's own failure")):
+        srv = hangs()
+        proc = srv.proc
+        out = io.StringIO()
+        raised = None
+        with mock.patch.object(_server, "STOP_S", 0.5), contextlib.redirect_stdout(out):
+            try:
+                try:
+                    if failing:
+                        raise failing
+                finally:
+                    srv.__exit__()
+            except (AssertionError, RuntimeError) as e:
+                raised = e
+        if failing:
+            assert raised is failing, raised
+        else:
+            assert "did not stop within" in str(raised), raised
+        assert "its last words" in out.getvalue(), out.getvalue()
+        assert proc.poll() is not None and srv.proc is None and not os.path.exists(srv.tmp)
+    print("_server: a server that hangs at its stop is killed, its log shown, the test fails  OK")
+
+
+def test_closed_helpers_serve_nobody():
+    """The MQTT broker and the LDAP directory once closed: not one more client."""
+    from tests._mqtt_broker import MqttBroker
+    connect = b"\x10\x0d\x00\x04MQTT\x04\x02\x00\x3c\x00\x01c"
+    bind = b"\x30\x0c\x02\x01\x01\x60\x07\x02\x01\x03\x04\x00\x80\x00"
+    helpers = [("broker", MqttBroker(), connect)]
+    if need("ldap3", what="the LDAP directory, closed"):
+        from tests._ldap_server import FakeDirectory
+        helpers.append(("directory", FakeDirectory({}, {}), bind))
+    for what, helper, request in helpers:
+        with helper:
+            with socket.create_connection(("127.0.0.1", helper.port), timeout=10) as c:
+                c.sendall(request)
+                assert c.recv(16), f"the {what} doesn't answer while it is open"
+        got = b""
+        with contextlib.suppress(OSError):   # refused, or reset
+            with socket.create_connection(("127.0.0.1", helper.port), timeout=10) as c:
+                c.sendall(request)
+                got = c.recv(16)
+        assert got == b"", f"the {what} answered after it was closed: {got!r}"
+    print("the MQTT broker and the LDAP directory of the tests: closed means closed  OK")
 
 
 def _is_pipe(node) -> bool:
@@ -865,6 +938,8 @@ if __name__ == "__main__":
     test_port_claims()
     test_server_moves_off_a_taken_port()
     test_server_cleans_up_a_failed_start()
+    test_a_server_that_hangs_at_its_stop()
+    test_closed_helpers_serve_nobody()
     test_no_unread_server_pipes()
     test_skips_are_seen()
     test_no_fixed_listening_ports()
