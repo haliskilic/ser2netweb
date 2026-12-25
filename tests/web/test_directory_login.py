@@ -532,8 +532,6 @@ def test_oidc():
             oidc_refused_callbacks(srv, provider)
             print("OIDC: callback without/with a wrong state 400, a refused code 401 (the "
                   "token endpoint's answer logged)  OK")
-            # (failed callbacks count under the address: a sign-in that works resets that)
-            Browser(srv.base).login("admin", PW)
             oidc_provider_answers(srv, provider)
             print("OIDC: PKCE S256 (an older state cookie still works); the provider's errors "
                   "logged and shown by code; an unverified e-mail names nobody  OK")

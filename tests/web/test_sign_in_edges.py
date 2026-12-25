@@ -4,8 +4,8 @@
     name, is logged and audited (totp_failed); past the limit the right one waits too;
   * SSO: a provider that doesn't answer holds a few worker threads, not all of them, and
     past the queue the sign-in page says so (429); failed callbacks count per address (an
-    IPv6 one by its /64) and are neither audited nor notified past the limit, while an SSO
-    sign-in that works isn't held up; a provider that announced http:// addresses works as
+    IPv6 one by its /64), apart from password sign-ins, and are neither audited nor notified
+    past the limit, while an SSO sign-in that works isn't held up; a provider that announced http:// addresses works as
     soon as it is corrected;
   * LDAP groups that could not be read are not lost ones: the sign-in is refused with a
     message of its own, the account keeps its role and its sessions; one whose account has
@@ -150,6 +150,11 @@ def test_sso_failures_limited() -> None:
         assert got == [400, 403] * (limit // 2) + [429] * limit, got
         assert told == ["login_failed"] * limit, len(told)
         assert len(audit(a, "oidc_login_failed")) == limit
+        # password sign-ins have a count of their own (any page can send a browser here)
+        assert not a.state.rate_limiter.blocked("2001:db8::1"), "password sign-ins wait too"
+        st = a.call("POST", "/login", client="2001:db8::1", headers=FORM, fields={
+            "_csrf": CSRF, "username": "admin", "password": "wrong"})[0]
+        assert st == 401, st
         # another address, and a sign-in that works from the blocked one
         assert a.call("GET", "/auth/oidc/callback?code=x&state=y", client="10.0.0.1")[0] == 400
         cookie = auth.sign_payload(a.state.config.secret_key, {"s": "y", "n": "n", "r": "r"})
@@ -159,6 +164,8 @@ def test_sso_failures_limited() -> None:
             st, h, _b = a.call("GET", "/auth/oidc/callback?code=x&state=y",
                                client="2001:db8::1", headers={"Cookie": f"ser2net_oidc={cookie}"})
         assert st == 303 and "ser2net_session" in cookies(h), st
+        # (it also resets the count, as a password sign-in does for its own)
+        assert a.call("GET", "/auth/oidc/callback?code=x&state=y", client="2001:db8::2")[0] == 400
     print("SSO: failed callbacks count per address; past the limit no record, no "
           "notification; a sign-in that works goes on  OK")
 
@@ -300,6 +307,22 @@ def test_byte_order_mark() -> None:
         assert name == "admin", note
         assert auth.verify_password(PW, cfg.users[0].password_hash), "the password is refused"
     assert accounts.read_password(io.StringIO("\ufeff" + PW + "\r\n")) == PW
+    # Windows decodes a pipe with its ANSI code page; the mark says that it is UTF-8
+    for encoding in ("cp1254", "cp932", "utf-8"):
+        for typed, raw in ((PW, b"\xef\xbb\xbf" + PW.encode()), (PW, PW.encode()),
+                           ("Şifre-ığü-12", b"\xef\xbb\xbf" + "Şifre-ığü-12".encode())):
+            stdin = io.TextIOWrapper(io.BufferedReader(io.BytesIO(raw + b"\r\nmore\r\n")),
+                                     encoding=encoding)
+            got = accounts.read_password(stdin)
+            assert got == typed, (encoding, ascii(got))
+    stdin = io.TextIOWrapper(io.BufferedReader(io.BytesIO(b"\xef\xbb\xbfpass-\xfe-12\n")),
+                             encoding="cp1254")
+    try:
+        accounts.read_password(stdin)
+    except accounts.AccountError as e:
+        assert "UTF-8" in str(e), e
+    else:
+        raise AssertionError("a password that can't be decoded was taken")
     print("password file / piped password: a byte order mark isn't part of it  OK")
 
 

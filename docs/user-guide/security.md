@@ -213,7 +213,8 @@ for good, and with LDAP the directory is asked no more often, which keeps such a
 below its own lock-out. A wrong current password in *Change your password* or *Two-factor
 sign-in* counts under the account's name too, and is logged and recorded in the audit log
 (`password_change_failed`, `totp_failed`). SSO sign-ins that come back from the identity
-provider and fail count under the address; one that works is not held up by the limit.
+provider and fail are counted per address too, apart from password sign-ins and with the same
+limit; one that works is not held up by it.
 Password checks run two at a time, directory and SSO sign-ins four each; while many wait already, a
 sign-in gets HTTP 429 (*Too many sign-ins at the same time*) without being tried. A name
 without a local account takes as long to refuse as a wrong password. all.log has a line for

@@ -160,17 +160,22 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         state.notifier.emit("login_failed", ip, "", notify.sign_in_detail(
             state.config.notifications, user, ip, source, reason))
 
+    # failed SSO callbacks per address. Not counted with wrong passwords: a callback is a
+    # plain GET, which any web page can make a browser send, and password sign-ins from that
+    # address would have to wait
+    sso_failures = auth.LoginRateLimiter()
+
     def _oidc_failed(request: Request, reason: str, user: str = "") -> Response | None:
         """An SSO sign-in that came back from the identity provider and failed: recorded
         (oidc_login_failed, with a short reason; all.log has the details) and notified
-        like a failed local or LDAP sign-in, and counted under the address with them. Past
-        that limit it is neither recorded nor notified: the answer (429) is returned then,
-        else None. (Only failures: an SSO sign-in that works isn't held up by the limit.)"""
+        like a failed local or LDAP sign-in, and counted under the address. Past the limit
+        it is neither recorded nor notified: the answer (429) is returned then, else None.
+        (Only failures: an SSO sign-in that works isn't held up by the limit.)"""
         ip = client_ip(request)
-        if state.rate_limiter.blocked(ip):
+        if sso_failures.blocked(ip):
             return render(request, "login.html", status_code=429, error=None, oidc_enabled=True,
                           oidc_error=_("Too many attempts. Wait a few minutes and try again."))
-        state.rate_limiter.record_failure(ip)
+        sso_failures.record_failure(ip)
         _record_failure(ip, user, "OIDC", reason, "oidc_login_failed", reason)
         return None
 
@@ -350,9 +355,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         st = request.query_params.get("state", "")
         if (not data or not code or not _same(st, data.get("s"))
                 or not isinstance(data.get("r"), str) or not isinstance(data.get("n"), str)):
-            return _oidc_failed(
-                request, "the answer doesn't match a sign-in started in this browser"
-                + (" (none, or it took over 10 minutes)" if not data else "")) or render(request, "login.html", status_code=400, error=None, oidc_enabled=True,
+            if limited := _oidc_failed(
+                    request, "the answer doesn't match a sign-in started in this browser"
+                    + (" (none, or it took over 10 minutes)" if not data else "")):
+                return limited
+            return render(request, "login.html", status_code=400, error=None, oidc_enabled=True,
                           oidc_error=_("SSO state mismatch — please try again."))
         # "v": the PKCE verifier (a state cookie from before it was sent has none)
         if busy := _provider_busy(request):
@@ -360,9 +367,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         claims = await provider_work.run(oidc_auth.complete, oidc, data["r"], code, data["n"],
                                          state.log, code_verifier=str(data.get("v") or ""))
         if claims is None:
-            return _oidc_failed(
-                request, "the code or the ID token was refused (all.log says why)") or render(
-                          request, "login.html", status_code=401, error=None, oidc_enabled=True,
+            if limited := _oidc_failed(
+                    request, "the code or the ID token was refused (all.log says why)"):
+                return limited
+            return render(request, "login.html", status_code=401, error=None, oidc_enabled=True,
                           oidc_error=_("SSO sign-in failed."))
         username = oidc_auth.username_from_claims(claims, oidc)
         if not username:
@@ -385,6 +393,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if user is None:   # a local account got the name meanwhile
             return _refusal_page(request, "oidc", _name_refused(request, "oidc", username))
         refused.discard(_person("oidc", username))
+        sso_failures.reset(client_ip(request))
         state.log(f"login: {user.username} ({role}, oidc) from {client_ip(request)}")
         ctx.audit(request, "oidc_login", user.username, user=user.username)
         # a state cookie from before 2.9 has no "x": the dashboard
