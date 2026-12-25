@@ -17,7 +17,9 @@ Checked:
   * filters (session, direction, types, text, hex, CAN id) and a time range; gzip; a filter
     that is no filter refused before the first byte; formats for the wrong kind of line;
   * a segment that can't be opened, has a damaged header or is gone, and a session whose
-    record is damaged, fail the download; a session list of one session; CSV cells where a
+    record is damaged, fail the download, a session list also where the segment is outside
+    its range but a session began or ended in it; a kept reader that saw a segment before it
+    could be read; a session list of one session; CSV cells where a
     spreadsheet splits at ";"; a CAN remote request's length; a CAN pcapng's gaps and what
     comes after its last frame;
   * file names, media types, the formats a viewer may take (the session lists only),
@@ -27,6 +29,7 @@ Run: python3 tests/test_history_export.py [--regen]  (--regen writes the golden 
 """
 import csv
 import gzip
+import importlib.util
 import io
 import json
 import os
@@ -457,6 +460,144 @@ def test_session_lists():
     print("session lists: one session's (session=), an error when its record is damaged  OK")
 
 
+def test_session_lists_around_a_segment():
+    """A session list of another time than a segment that can't be read: an error when one
+    of its sessions began or may have ended there, whole when none did."""
+    import random
+    tmp = tempfile.mkdtemp(prefix="s2n_hx_around_")
+    rng = random.Random(3)
+    key = "m-a00000000031"
+    st = data._store(tmp, key, "around", "mapping", data.Clock(), segment_bytes=16 * 1024)
+    folder = os.path.join(tmp, key)
+
+    def put(sid: int, n: int) -> None:
+        for i in range(n):
+            st.to_device(sid, rng.randbytes(60))
+            if i % 100 == 99:   # (the writer keeps up, as in data.build_many)
+                st.flush().result(30)
+
+    def rows(start=None, end=None):
+        with HistoryReader(folder) as r:
+            try:
+                return [(s["sid"], s.get("user"), s["opened"], s["closed"], s["open"])
+                        for s in json.loads(export(r, "sessions-json", start, end))["sessions"]]
+            except hx.ExportError as e:
+                return str(e)
+
+    try:
+        first = st.open_session("raw", "10.0.0.1:1", "first", "operator")
+        put(first, 1200)
+        second = st.open_session("raw", "10.0.0.2:2", "second", "operator")
+        third = st.open_session("raw", "10.0.0.3:3", "third", "operator")
+        put(second, 1500)
+        st.close_session(third, "client-closed")
+        put(second, 2500)
+        st.close()   # (first and second end here)
+        with HistoryReader(folder) as r:
+            infos = r.segments()
+
+            def holds(no: int) -> int:
+                return next(n for n, i in enumerate(infos)
+                            if i.blocks[0].first_no <= no <= i.blocks[-1].last_no)
+
+            opened = holds(r.session(second)["open_no"])
+            closed = holds(r.session(third)["close_no"])
+        last = len(infos) - 1
+        assert 0 < opened and opened + 1 < closed < last - 1, (opened, closed, last)
+        late = infos[last].min_ts - 1
+        early = infos[0].min_ts
+        between = infos[opened + 1].max_ts   # (all three are open then)
+        source = type(HistoryReader(folder)._src)
+        real = source.open
+        want = {a: rows(*a) for a in ((late, None), (None, early), (between, between))}
+        assert [len(w) for w in want.values()] == [2, 1, 3], want
+
+        def check(n: int, args: tuple, whole: bool) -> None:
+            """Segment n gone, then one that can't be opened, for the list of `args`."""
+            path = os.path.join(folder, infos[n].name)
+            with open(path, "rb") as fh:
+                blob = fh.read()
+
+            def refuse(self, name):
+                if name == infos[n].name:
+                    raise OSError(24, "Too many open files")
+                return real(self, name)
+
+            for case in ("missing", "open"):
+                if case == "missing":
+                    os.remove(path)
+                else:
+                    source.open = refuse
+                try:
+                    got = rows(*args)
+                finally:
+                    source.open = real
+                    with open(path, "wb") as fh:
+                        fh.write(blob)
+                if whole:
+                    assert got == want[args], (case, n, args, got)
+                else:
+                    assert isinstance(got, str) and f"segment {infos[n].seq}" in got, \
+                        (case, n, args, got)
+
+        check(opened, (late, None), False)      # second began there, and has not ended
+        check(closed, (between, between), False)   # third ended there, after the range
+        check(opened + 1, (late, None), True)   # nothing began or ended there
+        check(closed, (late, None), True)       # third is not in the range
+        check(opened, (None, early), True)      # the others began after the range
+    finally:
+        st.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("session lists of another time than a segment not read: an error when a session "
+          "began or ended in it, else whole  OK")
+
+
+def test_reader_kept_over_a_new_segment():
+    """A reader kept by the manager that saw a segment before its header was written, or
+    failed to open it once, gives whole files once it can read it."""
+    tmp = tempfile.mkdtemp(prefix="s2n_hx_kept_")
+    try:
+        key = data.build_many(tmp, n=1500)
+        folder = os.path.join(tmp, key)
+        with HistoryReader(folder) as r:
+            name = r.segments()[-1].name
+            whole = {f: export(r, f) for f in TRAFFIC_FORMATS + SESSION_FORMATS}
+        path = os.path.join(folder, name)
+        with open(path, "rb") as fh:
+            blob = fh.read()
+        for case in ("begun", "open"):
+            with HistoryReader(folder) as r:
+                source, real = type(r._src), r._src.open
+                if case == "begun":
+                    with open(path, "wb"):
+                        pass
+                    r.segments()
+                else:   # (part of it read before)
+                    with open(path, "wb") as fh:
+                        fh.write(blob[:len(blob) // 2])
+                    r.segments()
+
+                    def refuse(self, wanted):
+                        if wanted == name:
+                            raise OSError(24, "Too many open files")
+                        return real(wanted)
+                    kept, source.open = source.open, refuse
+                    try:
+                        with open(path, "wb") as fh:
+                            fh.write(blob)
+                        r.segments()
+                    finally:
+                        source.open = kept
+                with open(path, "wb") as fh:
+                    fh.write(blob)
+                for fmt, want in whole.items():
+                    assert export(r, fmt) == want, (case, fmt)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("a kept reader: a segment listed before its header, or not opened once, is no "
+          "error later, and its records are in the file  OK")
+
+
 def test_csv_split_at_semicolons():
     """No cell begins a formula where a spreadsheet splits the line at ";" either."""
     for text, want in (("x;=1+1", "x;'=1+1"), ("a; -12;+7;b", "a;' -12;'+7;b"),
@@ -514,7 +655,8 @@ def test_can_details():
                 export(r, "csv").decode("utf-8-sig"))) if x["type"] == "can_rx")
             assert (row["length"], row["hex"], row["can_flags"]) == ("8", "", "RTR"), row
             assert "7DF#R8" in export(r, "candump").decode()
-            for fmt in ("candump", "asc", "trc", "pcapng"):
+            blf = ("blf",) if importlib.util.find_spec("can") else ()   # (python-can)
+            for fmt in ("candump", "asc", "trc", "pcapng", *blf):
                 got = [x.frame for x in read_frames(io.BytesIO(export(r, fmt)), fmt)]
                 assert [(f.length, f.data) for f in got] == [(8, b"")], (fmt, got)
 
@@ -585,6 +727,8 @@ if __name__ == "__main__":
             test_failures_raise()
             test_segment_that_cant_be_read()
             test_session_lists()
+            test_session_lists_around_a_segment()
+            test_reader_kept_over_a_new_segment()
             test_csv_split_at_semicolons()
             test_can_details()
     finally:

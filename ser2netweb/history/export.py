@@ -452,38 +452,34 @@ def damage_of(ev: Event) -> Optional[str]:
     return None
 
 
-def _check_segments(reader: Any, key: str, start: Optional[int], end: Optional[int],
-                    nos: Optional[tuple[int, int]] = None) -> None:
-    """Raise ExportError when a whole segment is missing or can't be opened, and records of
-    [start, end] (and of the record numbers `nos`) may be in it: the segments beside it are
-    whole, so nothing else would say that its records are not in the file. (Not for an
-    archive destination's part of a line: that reader says itself what it can't read, or
-    one damaged segment would hold up the line for good.)"""
+def _unread_segments(reader: Any) -> list[tuple[Any, Any, dict[int, str]]]:
+    """Where whole segments are missing or can't be opened: (the segment read before them,
+    the one after them (None: none), {number: why}). The segments beside them are whole, so
+    nothing else would say that their records are not in a file. (None for an archive
+    destination's part of a line: that reader says itself what it can't read, or one damaged
+    segment would hold up the line for good.)"""
     from .reader import HistoryReader
     if not isinstance(reader, HistoryReader):
-        return
+        return []
     man = reader.manifest() or {}
     infos = reader.segments()
+    failed = [i.seq for i in infos if i.problem]
+    if failed:   # (a reader kept for long: perhaps it can be read by now, so from its start)
+        with reader._lock:
+            for seq in failed:
+                reader._infos.pop(seq, None)
+        infos = reader.segments()
+    out: list[tuple[Any, Any, dict[int, str]]] = []
 
-    def check_gap(prev: Any, after: Any, bad: dict[int, str]) -> None:
-        """`bad`: the segments between those two that can't be read, and why."""
-        first_no = prev.blocks[-1].last_no + 1 if prev is not None else 1
-        last_no = after.blocks[0].first_no - 1 if after is not None else 1 << 63
-        times = [t for t in (prev.max_ts if prev is not None else None,
-                             after.min_ts if after is not None else None) if t is not None]
-        if not bad or first_no > last_no or (
-                nos is not None and (last_no < nos[0] or first_no > nos[1])) or (
-                end is not None and prev is not None and min(times) > end) or (
-                start is not None and after is not None and max(times) < start):
-            return
-        kept_from = int((reader.manifest() or {}).get("anchor_seq") or 0)
-        for seq, why in sorted(bad.items()):
-            if seq >= kept_from:   # (else dropped by the limit since it was listed)
-                raise ExportError(f"the history of {key} can't be read (segment {seq}: "
-                                  f"{why}): the file would be incomplete; `ser2netweb history "
-                                  "verify` checks the line")
+    def add(prev: Any, after: Any, bad: dict[int, str]) -> None:
+        kept_from = int((reader.manifest() or {}).get("anchor_seq") or 0) if bad else 0
+        bad = {seq: why for seq, why in bad.items()
+               if seq >= kept_from}   # (else dropped by the limit since it was listed)
+        if bad:
+            out.append((prev, after, bad))
 
-    prev, bad = None, {}
+    prev: Any = None
+    bad: dict[int, str] = {}
     expected = int(man["anchor_seq"]) if "anchor_seq" in man else None
     for n, info in enumerate(infos):
         if expected is not None and info.seq > expected:
@@ -498,9 +494,65 @@ def _check_segments(reader: Any, key: str, start: Optional[int], end: Optional[i
             else:
                 bad[info.seq] = info.problem
         elif info.blocks:
-            check_gap(prev, info, bad)
+            add(prev, info, bad)
             prev, bad = info, {}
-    check_gap(prev, None, bad)
+    add(prev, None, bad)
+    return out
+
+
+def _check_segments(reader: Any, key: str, start: Optional[int], end: Optional[int],
+                    nos: Optional[tuple[int, int]] = None) -> None:
+    """Raise ExportError when a whole segment can't be read (_unread_segments) and records of
+    [start, end] (and of the record numbers `nos`) may be in it."""
+    for prev, after, bad in _unread_segments(reader):
+        first_no = prev.blocks[-1].last_no + 1 if prev is not None else 1
+        last_no = after.blocks[0].first_no - 1 if after is not None else 1 << 63
+        times = [t for t in (prev.max_ts if prev is not None else None,
+                             after.min_ts if after is not None else None) if t is not None]
+        if first_no > last_no or (
+                nos is not None and (last_no < nos[0] or first_no > nos[1])) or (
+                end is not None and prev is not None and min(times) > end) or (
+                start is not None and after is not None and max(times) < start):
+            continue
+        seq, why = min(bad.items())
+        raise ExportError(f"the history of {key} can't be read (segment {seq}: {why}): the "
+                          "file would be incomplete; `ser2netweb history verify` checks the "
+                          "line")
+
+
+def _lost_sessions(reader: Any, start: Optional[int], end: Optional[int]
+                   ) -> tuple[Optional[tuple[int, int, str]], set[int]]:
+    """The sessions that began or may have ended in a segment that can't be read, also one
+    of another time than [start, end]: (the id, the segment, why) of one that was open at
+    some time in the range (None: none), and the ids of those that began after it (the
+    reader does not know when). The sessions open at the end of the segment before it are
+    compared with those the SNAPSHOT after it lists."""
+    later: set[int] = set()
+    gaps = _unread_segments(reader)
+    infos = reader.segments() if gaps else []
+    for prev, after, bad in gaps:
+        if prev is None and after is not None and (not infos or infos[0].seq >= after.seq):
+            continue   # (nothing kept before it: its SNAPSHOT has the sessions open then)
+        before: set[int] = set()
+        if prev is not None:
+            before.update(reader._snap_sessions(prev))
+            ix = reader._index(prev)
+            before.update(sid for sid, no in zip(ix.sids, ix.opens, strict=True) if no >= 0)
+            before.difference_update(
+                sid for sid, no in zip(ix.sids, ix.closes, strict=True) if no >= 0)
+        listed = reader._snap_sessions(after) if after is not None else {}
+        for sid in sorted(before.symmetric_difference(listed) if after is not None else before):
+            s = reader.session(sid, infos) or {}
+            if s.get("close_no" if sid in before else "open_no") is not None:
+                continue   # (that record is kept)
+            opened, closed = s.get("opened"), s.get("closed")
+            if opened is None:
+                opened = listed.get(sid, {}).get("ts")
+            if end is not None and opened is not None and opened > end:
+                later.add(sid)
+            elif start is None or closed is None or closed >= start:
+                return (sid, *min(bad.items())), later
+    return None, later
 
 
 def _events(line: _Line, start: Optional[int], end: Optional[int],
@@ -1070,9 +1122,9 @@ def iter_sessions(reader: Any, start: Optional[int] = None, end: Optional[int] =
     """The sessions open at some time in [start, end], as HistoryReader.iter_sessions gives
     them (one pass: each once it ended, those still open last; only the open ones held).
     What can't be read raises ExportError (a session would be missing, or without its user
-    and times): a segment, a block of the one being written, the first block kept (the
-    sessions open there), the record a session began or ended with. So does `cancel` once
-    set."""
+    and times): a segment in the range or one that a session of the range began or may have
+    ended in, a block of the one being written, the first block kept (the sessions open
+    there), the record a session began or ended with. So does `cancel` once set."""
     from .budget import tick
     from .reader import Cancelled
     from .records import FormatError
@@ -1083,6 +1135,9 @@ def iter_sessions(reader: Any, start: Optional[int] = None, end: Optional[int] =
                            "the line")
 
     _check_segments(reader, str((reader.manifest() or {}).get("key") or "the line"), start, end)
+    lost, later = _lost_sessions(reader, start, end)
+    if lost is not None:
+        raise failed(f"session {lost[0]} began or may have ended in segment {lost[1]}", lost[2])
     for n, info in enumerate(reader.segments()):
         # (a closed segment's sessions are in its footer's index)
         for ref in (info.blocks if not info.closed else
@@ -1096,6 +1151,8 @@ def iter_sessions(reader: Any, start: Optional[int] = None, end: Optional[int] =
                 raise failed(f"segment {info.seq}", e) from e
     try:
         for s in reader.iter_sessions(start, end, cancel):
+            if s["sid"] in later:
+                continue
             for no, ts in (("open_no", "opened"), ("close_no", "closed")):
                 if s.get(no) is not None and s.get(ts) is None:
                     raise failed(f"session {s['sid']}", f"record {s[no]} can't be read")
