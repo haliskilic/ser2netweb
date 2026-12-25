@@ -5984,7 +5984,9 @@ class AppConfig:
             # which release wrote the file (older ones drop it): a later load by an older
             # release notes what it can't keep, and the backups list shows it
             "written_by": __version__,
-            "admin_ui": asdict(self.admin_ui),
+            # (mcp only when it is on: a release before 3.13.0 drops the key, and there is no
+            # such endpoint there)
+            "admin_ui": {k: v for k, v in asdict(self.admin_ui).items() if k != "mcp" or v},
             "secret_key": self.secret_key,
             "api_token_hash": self.api_token_hash,
             "api_token_role": self.api_token_role,

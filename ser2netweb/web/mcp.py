@@ -636,7 +636,9 @@ class Tools:
                                 + (": the traffic itself is for operator and admin tokens and "
                                    "the scope History: read" if tool.content else ""))
             checked = check_arguments(tool, args)
-            line = label(checked.get("line"), 80)
+            if "line" in checked:   # (the logs name it by its key, whatever the call said)
+                line = label(checked["line"], 80)
+                line = checked["line"] = self._key(checked["line"])
             texts, failed = await tool.run(self, request, who, checked), False
         except ToolError as e:
             texts, failed = [str(e)], True

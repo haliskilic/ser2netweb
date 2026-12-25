@@ -148,7 +148,7 @@ def test_switch() -> None:
             assert st == 303 and header(h, "location") == "/settings#ai-assistants", st
             assert a.state.config.admin_ui.mcp is on
             with open(a.state.store.path, encoding="utf-8") as fh:
-                assert json.load(fh)["admin_ui"]["mcp"] is on
+                assert json.load(fh)["admin_ui"].get("mcp") is (on or None), "written when on"
         assert old(a, "tools/list")[0] == 200
         page = a.call("GET", "/settings", headers={"Cookie": cookie})[2]
         assert "http://127.0.0.1:8080/mcp" in page and "Bearer TOKEN" in page, "no snippet"
@@ -423,10 +423,10 @@ def test_tools() -> None:
             assert isinstance(tool(a, "search_history", line="bench", **bad)[0], str), bad
         audit = [(r["action"], r["detail"], r["user"]) for r in a.state.read_audit()
                  if r["action"].startswith("mcp_")]
-        assert audit.count(("mcp_read_output", "PLC-1", "api-token:reader")) == 1, audit
-        assert audit.count(("mcp_read_output", "many", "api-token:operator")) == 1, audit
-        assert any(re.search(r"MCP 127\.0\.0\.1 search_history bench -> refused by "
-                             r"api-token:operator", x) for x in a.lines)
+        assert audit.count(("mcp_read_output", data.MAPPING_KEY, "api-token:reader")) == 1, audit
+        assert audit.count(("mcp_read_output", "m-a00000000009", "api-token:operator")) == 1, audit
+        assert any(re.search(r"MCP 127\.0\.0\.1 search_history " + data.BUS_KEY
+                             + " -> refused by api-token:operator", x) for x in a.lines)
         assert not any("s3cret" in x for x in a.lines), "a search's text is not logged"
     print("tools: lines, status, output, paging, search; what was typed only when asked  OK")
 
