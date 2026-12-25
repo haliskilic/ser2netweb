@@ -369,7 +369,7 @@ yalnızca trafik geçmişinin okuma çağrılarına (aşağıda) ve `GET /api/v1
 modda bir yöneticinin yaptığı gibi uygular. 3.6.0 öncesi bir sürüm yalnızca bunlara sahip
 bir token'ı yok sayar (orada çalışmaz olur; aşağıya bakın).
 
-**Tek token'da birden çok kapsam** (3.6.0): **Kapsamlar (aşağıda işaretleyin)** rolü,
+**Tek token'da birden çok kapsam** (3.6.0): **Kapsamlar (aşağıda işaretle)** rolü,
 işaretlenen kapsamlarla tek bir token üretir — örneğin bu düğümün güncellemelerini ve
 geçmişini gösteren başka bir düğüm için *Filo: izleme* ve *Geçmiş: okuma* —; token,
 kapsamlarından herhangi birinin ulaştığı yere ulaşır, başka hiçbir yere ulaşmaz. Bir token'ın

@@ -52,7 +52,7 @@ kendiliğinden yeniden denenmez (bir admin kurabilir). Ayarlar → *Güncellemel
 
 **Onaylar.** Ara ya da büyük bir sürüm ve bu düğümün kendisinin doğrulamadığı bir sürüm bir
 adminin onayını bekler: şerit ve Ayarlar → *Güncellemeler* nedenini söyler (*ara sürüm*,
-*yalnızca cluster düğümü N tarafından doğrulandı*, *doğrulanmadı*, *GitHub'la
+*yalnızca küme düğümü N tarafından doğrulandı*, *doğrulanmadı*, *GitHub'la
 karşılaştırılmadı*); *Kur*'un (şimdi) yanında **Bakım penceresi için onayla** vardır.
 Onaylanan bir sürüm bir sonraki pencerede yukarıdaki kurallarla kurulur (`auto (approved by
 <admin>)` olarak; doğrulanamamış olan o zaman indirilir ve onay `staged.json`'unda tutulur);
@@ -286,7 +286,7 @@ düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
   token'ı yalnızca izler. 3.5.0 öncesi bir düğümde kapsam yoktur: ona bir viewer token'ı
   (yalnızca izleme) ya da bir admin token'ı (izleme ve güncelleme) verin. **Geçmiş: okuma**
   (3.6.0) trafik geçmişinin okuma çağrılarını ekler; bir token'ın birden çok kapsamı olabilir
-  (*Kapsamlar (aşağıda işaretleyin)* rolü) ve kapsamları o düğümde yerinde değiştirilir
+  (*Kapsamlar (aşağıda işaretle)* rolü) ve kapsamları o düğümde yerinde değiştirilir
   (adminince, satırındaki *Kapsamlar…* ile; hiçbir API token'ı değiştiremez): yeni token yok,
   burada yeniden eklemek yok. Tablonun *token:* satırı onları adlandırır.
 - **Sertifikalar.** İlk temastan itibaren bu düğüm uzak düğümle yalnızca o zaman onaylanan
