@@ -9,7 +9,7 @@ the simulated bus, each with a planted fault the tool must find:
     passes with its wrap counted;
   * id sweep: a DUT whose filter ignores one mask bit is caught by the one-bit-off
     neighbour (and the ranges show it); a correct filter passes; an IDE-blind filter is
-    caught with both_formats; remote probes;
+    caught with both_formats; remote probes; the same by a fixed answer identifier;
   * generator: counts, bursts, raw DLC 9..15 frames as sent (on a bus in cc-len8-dlc mode;
     refused with the reason without it), a target bus load; and as a load source for a DUT
     that loses every 50th frame, found by the sequence check;
@@ -309,6 +309,30 @@ def test_id_sweep_finds_a_broken_filter():
     _done(name, hub, blind)
     print("id sweep: a filter that ignores one mask bit is caught (ranges and the "
           "one-bit-off neighbour), an IDE-blind one with both formats  OK")
+
+
+def test_id_sweep_with_a_fixed_answer():
+    """The device answers every frame it takes with 7E8 (reply_id), whatever its identifier."""
+    name = "dt-sweep-fixed"
+    hub = _hub(name)
+
+    def answers(accepts):
+        return lambda node, raw: node.send(0x7E8, b"\x01") if accepts(raw.can_id) else None
+
+    params = {"filters": ["120/7F0"], "ids": "11E-131", "neighbours": False, "reply_id": "7E8",
+              "reply_timeout_ms": 150}
+    dut = SimNode(name, "dut", RATE, on_frame=answers(lambda c: (c & 0x7F0) == 0x120))
+    _job, st = _run(hub, "id-sweep", params)
+    r = st["result"]
+    assert (r["reacted"], r["accepted"]) == (16, ["120-12F"]), (r["reacted"], r["accepted"])
+    assert st["verdict"] == "pass" and r["probes"] == 20, st["verdict"]
+    dut.on_frame = answers(lambda c: (c & 0x7E0) == 0x120)       # mask bit 4 ignored
+    _job, st = _run(hub, "id-sweep", params)
+    assert st["result"]["unexpected_accept"] == ["130-131"], st["result"]["unexpected_accept"]
+    assert st["verdict"] == "fail", st["verdict"]
+    _done(name, hub, dut)
+    print("id sweep with a fixed answer identifier: a right filter passes, a broken one is "
+          "caught  OK")
 
 
 # ---------------------------------------------------------------------------- generator
@@ -800,6 +824,7 @@ def main():
     test_sequence_check()
     test_result_made_only_when_published()
     test_id_sweep_finds_a_broken_filter()
+    test_id_sweep_with_a_fixed_answer()
     test_generator()
     test_timing_matrix()
     test_matrix_steps_leave_tdc_to_the_driver()

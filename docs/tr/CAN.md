@@ -147,8 +147,11 @@ kuyruklarında bekler ve adaptör onları yeniden almaya başlayınca gider.
 python-can üzerinden diğer adaptörler (PCAN, Vector, IXXAT, gs_usb, SLCAN seri adaptörleri …)
 python-can'in onları desteklediği her sistemde çalışır; sadece dinleme yalnızca kendi sessiz
 (silent) modu olan arayüzlerde çalışır (diğerlerinde hat *Hatta katıl* ile çalışmalıdır).
-python-can'in arayüzleri arasında hata durumunu, hata sayaçlarını ve çalıştırdığı ayarları
-yalnızca Kvaser'in CANlib'i bildirir. **Benzetilmiş hat**
+Listeden seçilen bir Vector, IXXAT ya da neoVI cihazı seri numarasıyla (IXXAT: donanım
+kimliğiyle) açılır; böylece birden fazlası takılıyken doğru olan açılır. Bir SLCAN adaptörü
+CAN FD'yi 2 ya da 5 Mbit/s veri bit hızıyla çalıştırır; CAN FD olmadan açılan bir arayüz bunu
+günlükte ve hattın sayfasında söyler. python-can'in arayüzleri arasında hata durumunu, hata
+sayaçlarını ve çalıştırdığı ayarları yalnızca Kvaser'in CANlib'i bildirir. **Benzetilmiş hat**
 (`sim` arka ucu) donanım istemez ve CAN kurallarına uyar (tahkim, onay, hata sayaçları,
 bus-off): sayfaları ve istemcileri denemek için iyidir.
 
@@ -184,7 +187,10 @@ kalır (3.11.0).
   benzetilmiş hat); birini seçmek alanları doldurur. Bir Linux arayüz adı (`can0`)
   adaptörler başka bir sırayla takılınca değişebilir: **USB seri numarası** (ya da **USB
   portu**, `1-2.3`) adı ne olursa olsun aynı adaptörü bulur; aynı türden iki adaptörü
-  bunlardan biri ayırt eder.
+  bunlardan biri ayırt eder. Birden fazla kanalı olan bir adaptörde sonuna `:N` ekleyin
+  (`014244-27449:1`, port için `1-2.3:1`): 0'dan sayılan N numaralı kanal. Eklenmezse kanal
+  arayüz adından bulunur; o ad artık başka bir adaptörünse ilk kanal kullanılır (günlük bunu
+  söyler). Seri numarasında `:N` olan bir adaptörü ödünç vermek için USB portunu da yazın.
 - **Bit zamanlaması.** Bit hızı (5 kbit/s ile 1 Mbit/s arası), veri bit hızıyla **Klasik
   CAN** ya da **CAN FD** (15 Mbit/s'e kadar; Leaf v3 8'e kadar çıkar) ve bus-off sonrası
   yeniden başlama süresi (100 ms; 0: yalnızca elle). *Gelişmiş bit zamanlaması*: iki evrenin
@@ -887,8 +893,9 @@ PC'ye takın.
   `canfdtest -g`'siyle uyumlu bir host), `sequence` (sayaç denetimi), `id-sweep` (kabul
   süzgeçleri), `generator` (cangen benzeri yük, hedef bir hat yükü, DLC 9..15),
   `timing-matrix` (sırayla bit zamanlamaları, sonra geri yüklenir; her CAN FD adımında TDC
-  sürücüye bırakılır), `latency` (adaptörün saatiyle istekten yanıta), `expect` (bayt bayt
-  beklenen çerçeveler, bir kayıt dosyasının ilk 10 000'i de), `responder` (tetiklenen ve
+  sürücüye bırakılır), `latency` (adaptörün saatiyle istekten yanıta; adaptör gönderdiğini
+  onaylamıyorsa tahmini), `expect` (bayt bayt beklenen çerçeveler, bir kayıt dosyasının ilk
+  10 000'i de; sonuç bütün farkları sayar, her türün ilk 200'ünü listeler), `responder` (tetiklenen ve
   uzak isteğe verilen yanıtlar), `bitrate-scan`.
 
 ![Bit zamanlaması sekmesi: 500 kbit/s ve 2 Mbit/s CAN FD veri evresi için ayarlar, TDC ile](../screenshots/tr/can-06-bit-timing.png)

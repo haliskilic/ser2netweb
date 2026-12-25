@@ -9,7 +9,8 @@ handle's status call failing at the open (the write handle is used, the status i
 "unknown", or bus-off while held); the settings read back as segments (classic and both
 CAN FD phases); what the channel runs that this bus did not ask for, held by another
 program (CAN FD data bit rate, sample point, the driver off, silent mode); the clock
-offset measured again (and a timer that fails); the echo matching's depth and its limit;
+offset measured again (and a timer that fails); the echo matching's depth and its limit,
+also after a burst was lost and after bus-offs;
 restarts whose calls fail, a restart after bus-off that fails, setting the channel up again
 after another program let go that fails; the LEDs when CANlib fails; a read that fails
 (the bus closes, it opens again) and a batch cut at 256 frames; a DLC of 9..15 where the
@@ -380,6 +381,46 @@ def test_echo_matching():
           "skipped counted  OK")
 
 
+def test_echoes_after_lost_frames():
+    """A full burst and window whose echoes never come: the next frame's echo is still told as
+    this bus's own; at a bus-off the ones waiting are forgotten (the controller drops them)."""
+    from ser2netweb.can import scheduler
+    lost = scheduler.BURST_MAX + scheduler.WINDOW_MAX
+
+    def own_after(bus_off):
+        with kvaser_fake() as fake:
+            leaf = fake.add_leaf()
+            b = kvaser_backend(restart_ms=60_000)
+            b.open()
+            try:
+                b.link_info()
+                for _round in range(3 if bus_off else 1):
+                    with fake.lock:
+                        leaf.ack = False
+                    for i in range(lost):
+                        b.send(0x100, 0, 2, i.to_bytes(2, "big"))
+                    with fake.lock:
+                        leaf.tx.clear()
+                        leaf.status = kv.canSTAT_BUS_OFF if bus_off else leaf.status
+                    b.link_info()
+                    if bus_off:
+                        assert not b._kv.pending, len(b._kv.pending)
+                    with fake.lock:
+                        leaf.status, leaf.ack = kv.canSTAT_ERROR_ACTIVE, True
+                    b.link_info()
+                b.send(0x100, 0, 2, b"\xff\xff")
+                got = []
+                assert eventually(lambda: got.extend(b.recv(0.1)) or
+                                  any(f.data == b"\xff\xff" for f in got))
+                return [f.own for f in got if f.data == b"\xff\xff"]
+            finally:
+                b.close()
+
+    assert own_after(False) == [True], "a frame of this bus taken for another program's"
+    assert own_after(True) == [True], "a frame of this bus taken for another program's"
+    print("Kvaser echoes: known again after a burst was lost, and after bus-offs  OK")
+
+
 # ---------------------------------------------------------------------------- control
 def test_restart_faults():
     with kvaser_fake() as fake:
@@ -670,6 +711,7 @@ def main():
     test_settings_held_elsewhere()
     test_clock_resync()
     test_echo_matching()
+    test_echoes_after_lost_frames()
     test_restart_faults()
     test_identify_faults()
     test_reception_faults()

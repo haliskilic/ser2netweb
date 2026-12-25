@@ -27,7 +27,7 @@ from typing import Any, Optional
 from ..i18n import _, ngettext
 from .backend import BusSettings, fd_consistent
 from .frame import CAN_ERR_FLAG, F_TX, ORIGIN_BUS, fmt_id
-from .jobs import Job, bad
+from .jobs import Job, JobError, bad
 
 SYNC_SEG = 1
 SP_MIN, SP_MAX = 0.5, 0.95        # the sample points the bus settings accept
@@ -480,7 +480,9 @@ def decode(ctrl: Any, regs: dict[str, Any], *, clock: Optional[int] = None,
     prop: Optional[int] = None     # the registers' own split of tseg1, when they have one
     if {"tq", "phase_seg2"} <= keys:
         tq = float(_int(regs, "tq"))
-        brp = max(1, int(can_clock * tq // 1e9))     # (Linux rounds down)
+        # (tq comes in whole ns: Linux reports it rounded down, Timing.settings() gives it
+        # rounded up; the clock periods nearest to it are the ones meant)
+        brp = max(1, round(can_clock * tq / 1e9))
         prop = _int(regs, "prop_seg") if "prop_seg" in keys else 0
         tseg1 = prop + _int(regs, "phase_seg1")
         prop = prop or None
@@ -647,6 +649,9 @@ def from_registers(ctrl: Any, regs: dict[str, Any], *, clock: Optional[int] = No
 # ---------------------------------------------------------------------------- the scan
 COMMON_BITRATES = (1_000_000, 800_000, 500_000, 250_000, 125_000, 100_000, 83_333, 50_000,
                    33_333, 20_000)
+# an adapter that says it runs further off a step's bit rate than this did not take it (its
+# clock gives the nearest rate; CANlib's 62 and 83 kbit/s run at 62.5 and 83.333)
+RATE_TOLERANCE = 0.01
 
 
 @dataclass
@@ -682,7 +687,9 @@ class BitrateScan(Job):
     """Tries bit rates in listen-only mode (the adapter never acknowledges and never
     sends an error flag, so the bus is not disturbed) and counts the valid frames and
     the error frames at each; then puts the bus settings back (or keeps the one found).
-    Needs the right to change the bus settings and holds the settings lock meanwhile."""
+    A step whose settings the adapter did not take counts nothing: it goes on at its old
+    bit rate, and what it hears there says nothing about the step's. Needs the right to
+    change the bus settings and holds the settings lock meanwhile."""
 
     kind = "bitrate-scan"
     Params = ScanParams
@@ -717,33 +724,65 @@ class BitrateScan(Job):
             step = self._step(settings, p)
             steps.append(step)
             self.progress(i + 1)
-            if step["frames"] >= p.min_frames:
-                self.result_data["found"].append({"bitrate": rate, "data_bitrate": data_rate,
-                                                  "frames": step["frames"]})
+            if step["applied"] and step["frames"] >= p.min_frames:
+                self.result_data["found"].append({
+                    "bitrate": rate, "data_bitrate": step["data_bitrate"],
+                    "frames": step["frames"]})
                 if p.stop_at_first:
                     break
+        if steps and not any(s["applied"] for s in steps) and not self.stopping():
+            raise JobError("not-applied", "The adapter took none of the bit rates tried: "
+                           + steps[0]["warning"])
         found = self.result_data["found"]
         if found:
-            errors = {(s["bitrate"], s["data_bitrate"]): s["errors"] for s in steps}
+            errors = {(s["bitrate"], s["data_bitrate"]): s["errors"] for s in steps
+                      if s["applied"]}
             pick = min(found, key=lambda f: (errors[(f["bitrate"], f["data_bitrate"])],
                                              -f["frames"]))
             self.result_data["best"] = dict(pick)
             if p.keep_found and len(found) == 1 and self._restore is not None:
-                self._restore = dataclasses.replace(
-                    self._restore, bitrate=pick["bitrate"], sample_point=p.sample_point,
-                    tq=0, prop_seg=0, phase_seg1=0, phase_seg2=0,
-                    **({"fd": True, "data_bitrate": pick["data_bitrate"], "data_tq": 0}
-                       if pick["data_bitrate"] else {}))
+                self._restore = self._kept(self._restore, pick)
                 self.result_data["kept"] = dict(pick)
+
+    def _kept(self, s: BusSettings, pick: dict[str, Any]) -> BusSettings:
+        """The bus's settings `s` with the bit rate found, timed as the scan ran it: a jump
+        width or segments set for the rate before need not exist at this one. With a data
+        bit rate the same for the data phase, and TDC, whose values belong to one data bit
+        timing, left to the driver when that rate is another one than the bus's."""
+        s = dataclasses.replace(s, bitrate=pick["bitrate"], sjw=0, tq=0, prop_seg=0,
+                                sample_point=self.params.sample_point, phase_seg1=0,
+                                phase_seg2=0)
+        if not pick["data_bitrate"]:
+            return s
+        if pick["data_bitrate"] != s.data_bitrate:
+            s = dataclasses.replace(s, tdc_mode="", tdcv=0, tdco=0, tdcf=0)
+        return dataclasses.replace(s, fd=True, data_bitrate=pick["data_bitrate"], data_sjw=0,
+                                   data_sample_point=0.0, data_tq=0, data_prop_seg=0,
+                                   data_phase_seg1=0, data_phase_seg2=0)
+
+    @staticmethod
+    def _not_taken(res: dict[str, Any], settings: BusSettings) -> str:
+        """Why the adapter does not run a step's bit rate(s) after settings_set() answered
+        `res` ("" when it does, as far as it says)."""
+        if not res.get("ok", True):
+            return str(res.get("warning") or "the settings were refused")
+        actual = res.get("actual") or {}
+        for key in ("bitrate", "data_bitrate") if settings.fd else ("bitrate",):
+            want, runs = getattr(settings, key), actual.get(key)
+            if runs and abs(runs - want) > want * RATE_TOLERANCE:
+                return f"the adapter runs {runs} bit/s, not {want}"
+        return ""
 
     def _step(self, settings: BusSettings, p: ScanParams) -> dict[str, Any]:
         res = self.apply_settings(settings)
-        self.sleep(p.settle_ms / 1000)
-        self.rx.take(0)
+        problem = self._not_taken(res, settings)
         frames = errors = 0
         ids: dict[int, int] = {}
+        if not problem:
+            self.sleep(p.settle_ms / 1000)
+            self.rx.take(0)
         deadline = time.monotonic() + p.dwell_ms / 1000
-        while not self.stopping():
+        while not problem and not self.stopping():
             left = deadline - time.monotonic()
             if left <= 0:
                 break
@@ -764,7 +803,7 @@ class BitrateScan(Job):
                 "frames": frames, "errors": errors,
                 "ids": [fmt_id(i) for i in sorted(ids)[:16]], "id_count": len(ids),
                 "state": link.state, "tec": link.tec, "rec": link.rec,
-                "applied": bool(res.get("ok", True)), "warning": res.get("warning", ""),
+                "applied": not problem, "warning": res.get("warning", "") or problem,
                 "differs": bool(res.get("differs", False))}
 
     def summary(self) -> str:
@@ -773,12 +812,20 @@ class BitrateScan(Job):
         if not steps:
             return ""
         top = r.get("best")
-        if top:
-            rate = top["bitrate"]
-            if top.get("data_bitrate"):
-                return _("Valid frames at {0} bit/s (data phase {1} bit/s).").format(
-                    rate, top["data_bitrate"])
-            return _("Valid frames at {0} bit/s.").format(rate)
-        return ngettext("No valid frames at the {0} bit rate tried.",
-                        "No valid frames at any of the {0} bit rates tried.",
-                        len(steps)).format(len(steps))
+        refused = sum(1 for s in steps if not s["applied"])
+        tried = len(steps) - refused
+        parts = []
+        if top and top.get("data_bitrate"):
+            parts.append(_("Valid frames at {0} bit/s (data phase {1} bit/s).").format(
+                top["bitrate"], top["data_bitrate"]))
+        elif top:
+            parts.append(_("Valid frames at {0} bit/s.").format(top["bitrate"]))
+        elif tried:
+            parts.append(ngettext("No valid frames at the {0} bit rate tried.",
+                                  "No valid frames at any of the {0} bit rates tried.",
+                                  tried).format(tried))
+        if refused:
+            parts.append(ngettext("{0} bit rate could not be set on the adapter.",
+                                  "{0} bit rates could not be set on the adapter.",
+                                  refused).format(refused))
+        return " ".join(parts)
