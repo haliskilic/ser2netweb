@@ -26,6 +26,7 @@ import json
 import re
 import secrets
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -322,16 +323,27 @@ _DOMAIN = re.compile(r"(?=.{1,253}\Z)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\
                      r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
 
 
+# letters the IDNA codec here (2003) and the domain registries (2008) read differently: "ß" is
+# "ss" for one and a letter of its own for the others, the joiners vanish for one
+_IDNA_DIFFERS = frozenset("ß\u03c2\u200c\u200d")
+
+
 def domain_name(text: object) -> str:
     """A domain in the spelling it is compared in (lower case, letters outside ASCII
-    IDNA-encoded, without "@" before it or a dot after it), or "" when `text` is none."""
+    IDNA-encoded, without "@" before it or a dot after it), or "" when `text` is none, or one
+    whose encoding could be another domain's (_IDNA_DIFFERS, or one that doesn't decode to what
+    was given): that has to be written as registered (xn--...)."""
     if not isinstance(text, str):
         return ""
-    name = text.strip().removeprefix("@").removesuffix(".")
-    try:
-        name = (name if name.isascii() else name.encode("idna").decode("ascii")).lower()
-    except UnicodeError:
-        return ""
+    name = unicodedata.normalize("NFC", text.strip().removeprefix("@").removesuffix(".").lower())
+    if not name.isascii():
+        try:
+            encoded = name.encode("idna")
+            if _IDNA_DIFFERS & set(name) or encoded.decode("idna") != name:
+                return ""
+            name = encoded.decode("ascii")
+        except UnicodeError:
+            return ""
     return name if _DOMAIN.fullmatch(name) else ""
 
 
@@ -429,6 +441,14 @@ def username_from_claims(claims: dict, settings: OidcSettings) -> str:
 def no_username_reason(claims: dict, settings: OidcSettings) -> str:
     """Why username_from_claims() gave "", for the log."""
     return _username(claims, settings)[1] or "the ID token names no user"
+
+
+def identity(claims: Mapping[str, Any], settings: OidcSettings) -> tuple[str, str]:
+    """Who the ID token is about, beyond a name that may change hands: ("<issuer> <client id>",
+    `sub`), as User.oidc_from and oidc_sub keep it. `sub` "": it names nobody."""
+    sub = claims.get("sub")
+    return (f"{claims.get('iss') or settings.issuer} {settings.client_id}"[:1000],
+            sub if isinstance(sub, str) and len(sub) <= 255 else "")
 
 
 def groups_from_claims(claims: dict, settings: OidcSettings) -> list[str]:

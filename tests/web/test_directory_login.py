@@ -367,8 +367,8 @@ class _Provider(http.server.BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         now = int(time.time())
-        claims = dict(self.server.claims, iss=self.server.issuer, aud="ser2net", sub="s-1",
-                      iat=now, exp=now + 300)
+        claims = {"sub": "s-1", **self.server.claims, "iss": self.server.issuer,
+                  "aud": "ser2net", "iat": now, "exp": now + 300}
         token = jwt.encode({"alg": "RS256"}, claims, self.server.key).decode()
         self._json({"id_token": token, "token_type": "Bearer", "access_token": "a"})
 
@@ -520,6 +520,140 @@ def oidc_refused_callbacks(srv, provider):
         in audit, audit
 
 
+def oidc_browser(srv, provider, claims):
+    """A browser signed in through the provider with these claims."""
+    b, state, nonce = oidc_start(srv, provider)
+    provider.claims = dict(claims, nonce=nonce)
+    st, _, _ = b.get("/auth/oidc/callback?" + urllib.parse.urlencode(
+        {"code": "CODE", "state": state}))
+    assert st == 303, st
+    return b
+
+
+def save_oidc(browser, provider, **more):
+    """Settings → SSO saved: 200 (the page after the redirect), or 400: refused."""
+    return browser.post("/settings/oidc", {
+        "oidc_enabled": "on", "oidc_issuer": provider.issuer, "oidc_client_id": "ser2net",
+        "oidc_admin_group": "admins", "oidc_default_role": "viewer", **more})
+
+
+def oidc_whose_account(provider, config, env):
+    """User.oidc_sub: another person of the provider under an account's name."""
+    boss = {"preferred_username": "boss", "groups": ["admins"], "sub": "b-1",
+            "email": "boss@example.com", "email_verified": True}
+    rules = dict(config, oidc=dict(config["oidc"], allowed_domains=["example.com"],
+                                   default_role="viewer"),
+                 users=[local_admin(), shadow("boss", "oidc", 3), shadow("old", "oidc", 5)])
+    with Server(rules, env=env) as srv:
+        # not signed in since the update: whose account it is isn't known, so it is let alone
+        old = session_for(srv, "old", 5)
+        st, page = oidc_sign_in(srv, provider, {**boss, "preferred_username": "old", "sub": "x",
+                                                "email": "old@evil.org"})
+        assert st == 403 and "isn’t allowed" in page, st
+        assert signed_in(srv, old) and not user_of(srv, "old").get("no_role")
+        assert "the account 'old' keeps its sessions" in all_log(srv)
+        # signed in: noted, with the provider and client it belongs to
+        b = oidc_browser(srv, provider, boss)
+        now = user_of(srv, "boss")
+        assert (now["oidc_sub"], now["oidc_from"]) == ("b-1", f"{provider.issuer} ser2net"), now
+        # an outsider of that name: refused by the rules, or let in by them; never this account
+        for more, text in (({"email": "boss@evil.org"}, "isn’t allowed"),
+                           ({}, "belongs to somebody else"), ({"groups": []}, "somebody else"),
+                           ({"sub": 7}, "somebody else")):
+            st, page = oidc_sign_in(srv, provider, {**boss, "sub": "b-2", **more})
+            assert st == 403 and text in page, (more, st)
+            assert b.get("/settings")[0] == 200, f"signed out by {more}"
+            assert user_of(srv, "boss") == now, more
+        assert "another person's at the identity provider" in all_log(srv)
+        assert "\toidc_login_denied\tthe account is another person's" in audit_log(srv)
+        # the person: refused, signed out
+        assert oidc_sign_in(srv, provider, {**boss, "email": "boss@evil.org"})[0] == 403
+        assert b.get("/settings")[0] == 303 and user_of(srv, "boss")["no_role"]
+        assert oidc_sign_in(srv, provider, boss)[0] == 303
+    # another provider (or client) set up since: its people take their accounts over, once
+    moved = {**shadow("boss", "oidc", 3), "oidc_sub": "b-0", "oidc_from": "https://old ser2net"}
+    with Server(dict(rules, users=[local_admin(), moved]), env=env) as srv:
+        old = session_for(srv, "boss", 3)
+        assert signed_in(srv, old) and oidc_sign_in(srv, provider, boss)[0] == 303
+        assert user_of(srv, "boss")["oidc_sub"] == "b-1" and not signed_in(srv, old)
+        assert oidc_sign_in(srv, provider, {**boss, "sub": "b-2"})[0] == 403
+    print("OIDC: an account is one person's (sub): another one of that name neither gets it nor "
+          "ends its sessions  OK")
+
+
+def oidc_only_admin(provider, config, env):
+    """New rules while no local admin exists: confirmed first; a refused only admin is logged."""
+    boss = {"preferred_username": "boss", "groups": ["admins"], "email": "boss@example.com",
+            "email_verified": True}
+    only = dict(config, users=[shadow("boss", "oidc", 3)])
+    with Server(only, env=env) as srv:
+        b = oidc_browser(srv, provider, boss)
+        st, _, page = save_oidc(b, provider, oidc_allowed_domains="exmaple.com")
+        assert st == 400 and "no local admin account" in page, st
+        assert 'name="oidc_confirm_rules"' in page and "exmaple.com" in page
+        assert not srv.saved_config()["oidc"]["allowed_domains"]
+        assert 'name="oidc_confirm_rules"' not in b.get("/settings")[2]
+        st, _, _ = save_oidc(b, provider, oidc_allowed_domains="exmaple.com",
+                             oidc_confirm_rules="on")
+        assert st == 200 and srv.saved_config()["oidc"]["allowed_domains"] == ["exmaple.com"], st
+        # unchanged or taken away: nothing to confirm
+        assert save_oidc(b, provider, oidc_allowed_domains="exmaple.com")[0] == 200
+        assert save_oidc(b, provider, oidc_allowed_domains="")[0] == 200
+        assert save_oidc(b, provider, oidc_required_claims="tid=T")[0] == 400
+        assert save_oidc(b, provider, oidc_required_claims="tid=T", oidc_confirm_rules="1")[0] == 200
+        for _ in range(2):
+            assert oidc_sign_in(srv, provider, boss)[0] == 403
+        warned = [x for x in all_log(srv).splitlines() if "no other admin account" in x]
+        assert len(warned) == 1 and "--set-password NAME" in warned[0], warned
+    with Server(dict(config, users=[local_admin(), shadow("boss", "oidc", 3)]), env=env) as srv:
+        a = Browser(srv.base)
+        a.login("admin", PW)
+        assert save_oidc(a, provider, oidc_allowed_domains="exmaple.com")[0] == 200
+        assert oidc_sign_in(srv, provider, boss)[0] == 403
+        assert "no other admin account" not in all_log(srv)
+    print("OIDC: rules without a local admin are confirmed first; shutting the only admin out "
+          "is logged  OK")
+
+
+def oidc_settings_race(provider, config, env):
+    """The settings changed while the provider was asked: the new ones decide."""
+    boss = {"preferred_username": "boss", "groups": ["admins"], "email": "boss@evil.org",
+            "email_verified": True}
+    for change, want in (({"oidc_allowed_domains": "example.com"}, 403),
+                         ({"oidc_enabled": ""}, 303), ({"oidc_client_id": "another"}, 503)):
+        with Server(dict(config, users=[local_admin(), shadow("boss", "oidc", 3)]),
+                    env=env) as srv:
+            a = Browser(srv.base)
+            a.login("admin", PW)
+            asked, go, answers = threading.Event(), threading.Event(), []
+            real = _Provider.do_POST
+
+            def slow(self, real=real, asked=asked, go=go):
+                asked.set()
+                go.wait(20)
+                real(self)
+            b, state, nonce = oidc_start(srv, provider)
+            provider.claims = dict(boss, nonce=nonce)
+            _Provider.do_POST = slow
+            try:
+                t = threading.Thread(target=lambda b=b, state=state, answers=answers: answers.append(
+                    b.get("/auth/oidc/callback?" + urllib.parse.urlencode(
+                        {"code": "CODE", "state": state}))))
+                t.start()
+                assert asked.wait(20)
+                assert save_oidc(a, provider, **change)[0] == 200, change
+                go.set()
+                t.join(30)
+            finally:
+                go.set()
+                _Provider.do_POST = real
+            assert answers and answers[0][0] == want, (change, answers and answers[0][0])
+            assert b.get("/settings")[0] == 303, f"signed in despite {change}"
+            if want == 303:
+                assert answers[0][1].get("Location", "").endswith("/login"), answers[0][1]
+    print("OIDC: settings changed during the exchange decide about the sign-in  OK")
+
+
 def test_oidc():
     tmp = tempfile.mkdtemp(prefix="s2n_oidc_")
     provider = start_provider(make_pki(tmp))
@@ -620,6 +754,11 @@ def test_oidc():
             del config["oidc"][name]
         print("OIDC: allowed domains and required claims refuse before any role, end the "
               "sessions, and a sign-in they allow works again  OK")
+
+        env = {"SSL_CERT_FILE": os.path.join(tmp, "ca.pem")}
+        oidc_whose_account(provider, config, env)
+        oidc_only_admin(provider, config, env)
+        oidc_settings_race(provider, config, env)
 
         # the provider takes the only admin's role away: it decides, and all.log warns
         config["users"] = [shadow("boss", "oidc", 3)]

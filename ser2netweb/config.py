@@ -36,7 +36,7 @@ import unicodedata
 import urllib.parse
 import uuid
 from dataclasses import dataclass, field, asdict
-from typing import Any, Iterable, Optional, Union
+from typing import Any, Collection, Iterable, Optional, Union
 from . import __version__, contentrules, envvars, i18n
 from .i18n import LANGUAGES, _
 from .bootenv import board as _bootenv_board
@@ -2647,6 +2647,9 @@ class MappingConfig:
                 if mqtt_topic_problem(prefix):
                     raise ConfigError(_("The Home Assistant discovery prefix can't contain '+', "
                                         "'#' or the null character."))
+                if not (ha_topic_ok(prefix) and ha_topic_ok(self.mqtt.base_topic)):
+                    raise ConfigError(_("Home Assistant takes no line breaks or other control "
+                                        "characters in the discovery prefix or the base topic."))
                 if prefix == str(self.mqtt.base_topic).strip("/"):   # (one status topic for two)
                     raise ConfigError(_("The base topic can't be the Home Assistant discovery "
                                         "prefix itself: use another one, such as {0}.").format(
@@ -2996,6 +2999,19 @@ def ha_prefix(mq: MqttSettings) -> str:
     return str(mq.ha_prefix).strip().strip("/") or "homeassistant"
 
 
+def ha_topic_ok(topic: Any) -> bool:
+    """Whether Home Assistant takes `topic` (a part of one): no control characters and no
+    code points that are no characters; one such topic makes it refuse a whole message."""
+    return isinstance(topic, str) and not any(
+        c < " " or "\x7f" <= c <= "\x9f" or "\ud800" <= c <= "\udfff"
+        or "\ufdd0" <= c <= "\ufdef" or ord(c) & 0xFFFE == 0xFFFE for c in topic)
+
+
+def mqtt_unit_topics(m: MappingConfig) -> list[str]:
+    """The topics a mapping that runs publishes its units' states to (retained)."""
+    return [t for t, use, _of in _mqtt_topics(m) if use == "unit"] if plain_mqtt_runs(m) else []
+
+
 def plain_mqtt_runs(m: MappingConfig) -> bool:
     """Whether the mapping, while it runs, has an MQTT connection in the plain format."""
     return bool(m.kind == "net" and m.mqtt.enabled and _plain_mqtt(m)
@@ -3006,7 +3022,8 @@ def plain_mqtt_runs(m: MappingConfig) -> bool:
 def ha_discovery_on(m: MappingConfig) -> bool:
     """Whether the mapping describes itself to Home Assistant (engine/ha_discovery.py)."""
     return (m.mqtt.ha_discovery is True and plain_mqtt_runs(m)
-            and not mqtt_topic_problem(ha_prefix(m.mqtt)))
+            and not mqtt_topic_problem(ha_prefix(m.mqtt))
+            and ha_topic_ok(m.mqtt.base_topic) and ha_topic_ok(ha_prefix(m.mqtt)))
 
 
 def _mqtt_topics(m: MappingConfig) -> list[tuple[str, str, Any]]:
@@ -5192,7 +5209,11 @@ class User:
     to config.json only when set.
     `no_role` (3.12.1; written only when set): the directory or identity provider said at the
     last sign-in that this LDAP / OIDC account's groups give no role any more: its access
-    tokens are suspended (AppConfig.token_owner) until a sign-in gives one again."""
+    tokens are suspended (AppConfig.token_owner) until a sign-in gives one again.
+    `oidc_sub`, `oidc_from` (3.13.0; written only when set): whose account it is at the identity
+    provider, noted at a sign-in: the ID token's `sub`, and "<issuer> <client id>", which it
+    belongs to (some providers give another `sub` to another client). A user name can be given
+    to somebody else there, or be one of several people's; the `sub` can't."""
     username: str = ""
     password_hash: str = ""
     role: str = "admin"
@@ -5200,6 +5221,8 @@ class User:
     source: str = "local"
     totp_secret: str = ""
     no_role: bool = False
+    oidc_sub: str = ""
+    oidc_from: str = ""
 
     @property
     def totp_on(self) -> bool:
@@ -5213,6 +5236,9 @@ class User:
             del d["totp_secret"]
         if not d["no_role"]:
             del d["no_role"]
+        for key in ("oidc_sub", "oidc_from"):
+            if not d[key]:
+                del d[key]
         return d
 
     @property
@@ -6194,6 +6220,19 @@ class AppConfig:
         LDAP/OIDC ones while their sign-in method is on)."""
         return sum(1 for u in self.users if u.role == "admin" and self.source_enabled(u))
 
+    def admins_let_in(self, but: Collection[str] = ()) -> int:
+        """Admins who can sign in, as far as is known: usable_admin_count without the LDAP /
+        OIDC ones whose last sign-in was refused (User.no_role) and those named in `but`."""
+        return sum(1 for u in self.users if u.role == "admin" and self.source_enabled(u)
+                   and (u.source == "local" or not (u.no_role or u.username in but)))
+
+    def other_oidc_person(self, username: str, identity: tuple[str, str]) -> bool:
+        """Whether the OIDC account `username` is another person's than `identity` ((`from`,
+        `sub`) of an ID token): the same provider and client, but another `sub`. An account
+        without a noted `sub`, or with one of a provider set up before, is not known to be."""
+        return any(u.oidc_sub and u.oidc_from == identity[0] and u.oidc_sub != identity[1]
+                   for u in self.external_accounts(username, "oidc"))
+
     def external_accounts(self, name: str, source: str) -> list[User]:
         """The accounts of the LDAP/OIDC user who signs in as `name`. An LDAP name is the
         same name in any letter case (directories compare it that way, and a phone may
@@ -6211,7 +6250,8 @@ class AppConfig:
         found = self.named(username, "local") or self.named(username, other)
         return found[0] if found else None
 
-    def upsert_external_user(self, username: str, role: str, source: str) -> User:
+    def upsert_external_user(self, username: str, role: str, source: str,
+                             identity: tuple[str, str] = ("", "")) -> User:
         """Create or refresh a shadow account for an externally-authenticated user
         (LDAP/OIDC). Bumps pwd_version when the role or source changes.
         A sign-in through a directory or an identity provider never takes over, converts
@@ -6222,11 +6262,15 @@ class AppConfig:
         external_name() spells it).
         LDAP: the account is the one spelled like `username`, else the first in another
         letter case (external_accounts); the person's other LDAP accounts — made by
-        earlier versions for each spelling — are removed, which ends their sessions."""
+        earlier versions for each spelling — are removed, which ends their sessions.
+        OIDC: `identity` ((`from`, `sub`), see User) is noted; an account that is another
+        person's at this provider (other_oidc_person) raises AccountNameError."""
         if taken := self.taken_name(username, source):
             raise AccountNameError(f"the {taken.kind} account {taken.username!r} has this name")
         if (why := external_name_problem(username)) is not None:
             raise AccountNameError(why)
+        if source == "oidc" and self.other_oidc_person(username, identity):
+            raise AccountNameError("it is the account of another person at the identity provider")
         same = self.external_accounts(username, source)
         if len(same) > 1:
             self.users = [x for x in self.users if not any(x is y for y in same[1:])]
@@ -6239,6 +6283,10 @@ class AppConfig:
             u.role, u.source = role, source
             u.pwd_version += 1
         u.no_role = False   # (a role again: its access tokens work again)
+        if source == "oidc" and identity[1] and identity != (u.oidc_from, u.oidc_sub):
+            if u.oidc_sub:   # (noted from a provider set up before: that person's sessions end)
+                u.pwd_version += 1
+            u.oidc_from, u.oidc_sub = identity
         return u
 
     def get_mapping(self, mapping_id: str) -> Optional[MappingConfig]:

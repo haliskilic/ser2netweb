@@ -22,7 +22,10 @@ data folder (STATE_FILE), so that what is no longer wanted is taken back: a comp
 message with nothing but its platform, then one without it; a device (a unit without
 points, discovery switched off, a deleted mapping, another broker or prefix) by an empty
 retained message. A broker that is away then gets it when a mapping of this instance connects
-to it again. Not with Sparkplug B, which describes itself.
+to it again, unless the mapping still wants that topic at another broker: the two may be one
+broker under two names. No round of messages is handed to paho while the last one waits for the
+broker's answer, so a broker that takes and drops the connection gets no growing backlog. Not
+with Sparkplug B, which describes itself.
 """
 from __future__ import annotations
 
@@ -39,17 +42,19 @@ from typing import Any, Callable, Optional
 
 from .. import __version__
 from ..config import (
-    MappingConfig, ModbusPoint, ha_discovery_on, ha_prefix, mqtt_broker, plain_mqtt_runs,
-    point_scale, replace_when_free,
+    MappingConfig, ModbusPoint, ha_discovery_on, ha_prefix, ha_topic_ok, mqtt_broker,
+    mqtt_unit_topics, plain_mqtt_runs, point_scale, replace_when_free,
 )
+from ..logtext import one_line
 from . import modbus
-from .mqtt_pub import MqttPublisher
+from .mqtt_pub import MqttPublisher, acknowledged, shown
 
 STATE_FILE = "ha-discovery.json"
 QOS = 1   # (kept by paho until the broker has it)
 # after Home Assistant's "online": at random within these (s), as it asks, so that many
 # mappings don't answer at once
 BIRTH_DELAY_S = (1.0, 5.0)
+ACK_CHECK_S = 2.0        # a round that waits for the last one's answers looks again so often
 STATE_MAX_CHARS = 255   # the longest state Home Assistant takes
 SELECT_MAX = 50         # a point with more allowed values is a number
 
@@ -224,14 +229,16 @@ def messages(m: MappingConfig, instance: str = "") -> Payloads:
         own["line"] = {"platform": "sensor", "name": "Last line", "state_topic": base,
                        "value_template": "{{ value[:%d] }}" % STATE_MAX_CHARS,
                        "availability": [link]}
-    add(node, {"name": m.name, "manufacturer": "ser2netweb",
+    name = one_line(m.name)
+    add(node, {"name": name, "manufacturer": "ser2netweb",
                "model": "Modbus gateway" if is_modbus else "Serial port",
                "sw_version": __version__}, own)
     if not is_modbus:
         return out
     units: dict[int, list[ModbusPoint]] = {}
     for p in m.modbus_poll.points:
-        units.setdefault(p.unit, []).append(p)
+        if ha_topic_ok(p.name):   # (one that isn't: Home Assistant would refuse the unit's
+            units.setdefault(p.unit, []).append(p)   # whole message; see unfit_points)
     for unit, points in units.items():
         # (a unit without a polled point has no state)
         polled = unit != modbus.BROADCAST and any(p.poll is not False for p in points)
@@ -248,9 +255,16 @@ def messages(m: MappingConfig, instance: str = "") -> Payloads:
             components["unit_status"] = {**state(unit_topic), "availability": [link]}
         if components:
             add(f"{node}_u{unit}", {
-                "name": f"{m.name} unit {unit}", "model": f"Modbus unit {unit}",
+                "name": f"{name} unit {unit}", "model": f"Modbus unit {unit}",
                 "via_device": node}, components)
     return out
+
+
+def unfit_points(m: MappingConfig) -> list[str]:
+    """The points left out of the messages: their name, which is part of their topic, has a
+    character Home Assistant takes in no topic (a line break)."""
+    return [p.name for p in m.modbus_poll.points if not ha_topic_ok(p.name)] \
+        if ha_discovery_on(m) and m.network.protocol == "modbus" else []
 
 
 def _topics(payloads: Payloads) -> Topics:
@@ -283,17 +297,19 @@ def load(path: str) -> dict[str, dict[str, Topics]]:
             for broker, mappings in table(data).items()}
 
 
-def _change(path: str, broker: str, changed: dict[str, Topics]) -> None:
-    """Store what is published on `broker` now for the mappings in `changed` ({}: nothing)."""
+def _change(path: str, broker: str, gone: dict[str, list[str]], put: dict[str, Topics]) -> None:
+    """Store what was done on `broker`: by mapping, the topics taken back and those published.
+    Only these change: other mappings' runners write the file too."""
     with _lock:
         data = load(path)
         before = json.dumps(data, sort_keys=True)
         mappings = data.setdefault(broker, {})
-        for mid, topics in changed.items():
-            if topics:
-                mappings[mid] = topics
-            else:
-                mappings.pop(mid, None)
+        for mid, names in gone.items():
+            mappings[mid] = {t: c for t, c in mappings.get(mid, {}).items() if t not in names}
+        for mid, topics in put.items():
+            mappings.setdefault(mid, {}).update(topics)
+        for mid in [mid for mid, topics in mappings.items() if not topics]:
+            del mappings[mid]
         if not mappings:
             del data[broker]
         text = json.dumps(data, sort_keys=True)
@@ -323,6 +339,8 @@ class HaDiscovery:
         self._task: Optional[asyncio.Task] = None
         self._again = False           # asked for while a round was under way
         self._later: Optional[asyncio.TimerHandle] = None
+        self._sent: list[Any] = []    # paho's records of the last round's messages
+        self._wait: Optional[asyncio.TimerHandle] = None   # a round waits for their answers
         self._said: Optional[int] = None    # the entities the log has named
         self._problem = ""            # the last trouble with the file (logged once)
         self._leaving = False         # retire(): this runner is replaced or deleted ...
@@ -353,18 +371,26 @@ class HaDiscovery:
         if self._task is not None and not self._task.done():
             self._again = True
             return
+        self._sent = [info for info in self._sent if not acknowledged(info)]
+        if self._sent:   # (paho sends them again itself after a reconnect)
+            if self._wait is None:
+                self._wait = asyncio.get_running_loop().call_later(ACK_CHECK_S, self._waited)
+            return
         self._task = asyncio.get_running_loop().create_task(
-            self._rounds(), name=f"ha-discovery:{self.mapping.name}")
+            self._round(), name=f"ha-discovery:{self.mapping.name}")
 
-    async def _rounds(self) -> None:
-        while True:
-            self._again = False
-            try:
-                await self._announce()
-            except Exception as e:   # (never the end of the mapping's MQTT)
-                self._log(f"error: Home Assistant discovery: {e!r}")
-            if not self._again:
-                return
+    def _waited(self) -> None:
+        self._wait = None
+        self._start()
+
+    async def _round(self) -> None:
+        self._again = False
+        try:
+            await self._announce()
+        except Exception as e:   # (never the end of the mapping's MQTT)
+            self._log(f"error: Home Assistant discovery: {e!r}")
+        if self._again and not self._leaving:
+            asyncio.get_running_loop().call_soon(self._start)   # (once this task has ended)
 
     def _up(self) -> bool:
         return self._mqtt is not None and self._mqtt.state["state"] == "connected"
@@ -375,9 +401,9 @@ class HaDiscovery:
             return {}
         return (await self._io(load, self._path) or {}).get(self._broker, {})
 
-    async def _store(self, changed: dict[str, Topics]) -> None:
-        if self._path and changed:
-            await self._io(functools.partial(_change, self._path, self._broker), changed)
+    async def _store(self, gone: dict[str, list[str]], put: dict[str, Topics]) -> None:
+        if self._path and (gone or put):
+            await self._io(functools.partial(_change, self._path, self._broker, gone), put)
 
     async def _io(self, call: Callable[..., Any], arg: Any) -> Any:
         try:
@@ -389,36 +415,45 @@ class HaDiscovery:
                           "entities that go away may stay in Home Assistant")
             return None
 
-    def _wanted(self, mapping_id: str) -> Topics:
-        """What the mapping `mapping_id` should have on this broker, as configured now."""
-        m = self.mapping if mapping_id == self.mapping.id else (
-            self._lookup(mapping_id) if self._lookup is not None else None)
-        if m is None or mqtt_broker(m.mqtt) != self._broker:
-            return {}
-        return _topics(messages(m, self._instance))
+    def _stale(self, mapping_id: str, stored: Topics) -> list[str]:
+        """The topics `stored` for a mapping that this runner has to take back: its own that
+        are not wanted any more, and those of a mapping that is gone or has no connection of
+        its own here now (one that has does it itself)."""
+        if mapping_id == self.mapping.id:
+            m: Optional[MappingConfig] = self.mapping
+        elif self._lookup is None:
+            return []
+        else:
+            m = self._lookup(mapping_id)
+            if m is not None and m.enabled and plain_mqtt_runs(m) \
+                    and mqtt_broker(m.mqtt) == self._broker:
+                return []
+        # (also what it wants at another broker: that may be this one under another name)
+        wanted = messages(m, self._instance) if m is not None else {}
+        return [t for t in stored if t not in wanted]
 
     def _send(self, topic: str, message: Optional[dict[str, Any]]) -> None:
         payload = b"" if message is None else json.dumps(
             message, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace")
         if self._mqtt is not None:
-            self._mqtt.publish_raw(topic, payload, qos=QOS, retain=True)
+            info = self._mqtt.publish_raw(topic, payload, qos=QOS, retain=True)
+            if info is not None:
+                self._sent.append(info)
 
     async def _announce(self) -> None:
         stored = await self._stored()
         if not self._up() or self._leaving:
             return
         payloads = messages(self.mapping, self._instance) if self.on else {}
-        changed: dict[str, Topics] = {}
+        gone: dict[str, list[str]] = {}
         # what is no longer wanted: this mapping's, and others' that were deleted or moved
         # away while this broker could not be reached
-        ours = [mid for mid in stored if mid == self.mapping.id or self._lookup is not None]
-        for mid in ours:
-            wanted = self._wanted(mid)
-            if gone := [t for t in stored[mid] if t not in wanted]:
-                for topic in gone:
+        for mid, topics in stored.items():
+            if stale := self._stale(mid, topics):
+                for topic in stale:
                     self._send(topic, None)
-                changed[mid] = {t: c for t, c in stored[mid].items() if t not in gone}
-                self._log(f"Home Assistant discovery: {len(gone)} device(s) removed")
+                gone[mid] = stale
+                self._log(f"Home Assistant discovery: {len(stale)} device(s) removed")
         for topic, message in payloads.items():
             was = stored.get(self.mapping.id, {}).get(topic, {})
             if left := {k: {"platform": p} for k, p in was.items()
@@ -426,13 +461,16 @@ class HaDiscovery:
                 self._send(topic, {**message, "components": {**message["components"], **left}})
             self._send(topic, message)
         if payloads:
-            changed[self.mapping.id] = _topics(payloads)
             count = sum(len(d["components"]) for d in payloads.values())
             if count != self._said:
                 self._said = count
                 self._log(f"Home Assistant discovery: {len(payloads)} device(s) with {count} "
                           f"entities published under {ha_prefix(self.mapping.mqtt)}/")
-        await self._store(changed)
+                if unfit := unfit_points(self.mapping):
+                    self._log("Home Assistant discovery: left out, their names have characters "
+                              "it takes in no topic (a line break?): "
+                              + ", ".join(shown(n) for n in unfit[:8]))
+        await self._store(gone, {self.mapping.id: _topics(payloads)} if payloads else {})
 
     def retire(self, successor: Optional[MappingConfig]) -> None:
         """Before the runner's stop: it makes way for `successor` (None: the mapping is
@@ -444,6 +482,9 @@ class HaDiscovery:
         if self._later is not None:
             self._later.cancel()
             self._later = None
+        if self._wait is not None:
+            self._wait.cancel()
+            self._wait = None
         task, self._task = self._task, None
         if task is not None and not task.done():
             # (a round ends by itself: a file read, then messages handed to paho)
@@ -451,19 +492,22 @@ class HaDiscovery:
             task.cancel()
         if not self._leaving or not self._up():
             return
-        new = self._next
-        if new is not None and mqtt_broker(new.mqtt) == self._broker and new.enabled \
-                and plain_mqtt_runs(new):
-            return   # (its runner compares, once connected)
-        mine = (await self._stored()).get(self.mapping.id, {})
-        keep = _topics(messages(new, self._instance)) if new is not None \
-            and mqtt_broker(new.mqtt) == self._broker else {}
-        if gone := [t for t in mine if t not in keep]:
-            for topic in gone:
-                self._send(topic, None)
+        # (also when the successor connects here itself: its start may fail)
+        new = self._next if self._next is not None \
+            and mqtt_broker(self._next.mqtt) == self._broker else None
+        wanted = messages(new, self._instance) if new is not None else {}
+        gone = [t for t in (await self._stored()).get(self.mapping.id, {}) if t not in wanted]
+        for topic in gone:
+            self._send(topic, None)
+        if self.on and not self.mapping.mqtt.unit_status:
+            # the units' states, which were published for these messages only
+            still = mqtt_unit_topics(new) if new is not None else []
+            for topic in mqtt_unit_topics(self.mapping):
+                if topic not in still:
+                    self._send(topic, None)
+        if gone:
             self._log(f"Home Assistant discovery: {len(gone)} device(s) removed")
-            await self._store({self.mapping.id: {t: c for t, c in mine.items()
-                                                 if t not in gone}})
+            await self._store({self.mapping.id: gone}, {})
 
 
 def retire(runner: Any, successor: Optional[MappingConfig]) -> None:

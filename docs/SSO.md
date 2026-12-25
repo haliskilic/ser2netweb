@@ -93,7 +93,8 @@ Two optional settings (3.13.0) decide before the groups and the default role do,
 role would be:
 
 - **Allowed domains**: only accounts of these domains (`example.com`; letter case doesn't
-  matter, a sub-domain is a domain of its own). For **Google** the ID token's `hd` claim counts,
+  matter, a sub-domain is a domain of its own; one with a letter such as `ß` is entered as
+  registered, `xn--…`). For **Google** the ID token's `hd` claim counts,
   the account's Google Workspace organization; the e-mail address doesn't, as a private Google
   account can have one of any domain. For **every other provider** it is the domain of the
   `email` claim, and only with `email_verified: true` (scope `email`).
@@ -103,14 +104,37 @@ role would be:
   `department=maintenance`.
 
 A missing claim refuses the sign-in: the user sees *Your account isn't allowed to sign in here*,
-`all.log` says which claim it was (`OIDC login denied for 'name': …`), and an account that got in
-before loses its sessions while its access tokens are suspended. Someone who doesn't try to sign in
-again keeps both, though: tick **Sign out all SSO accounts but mine when saving** when you make
+`all.log` says which claim it was (`OIDC login denied for 'name': …`), and that person's account, if
+they got in before, loses its sessions while its access tokens are suspended. Someone who doesn't
+try to sign in again keeps both, as does an account whose owner isn't known yet (*Whose account it
+is*, below): tick **Sign out all SSO accounts but mine when saving** when you make
 the rules stricter. In `config.json` they are `oidc.allowed_domains` and
 `oidc.required_claims`; 3.12 and earlier don't know them, so going back to such a version lets
 in everyone the groups and the default role let in.
 
 Settings warns when Google is the provider, a default role is set and neither setting is.
+
+**Don't lock yourself out.** Without a local admin account, a wrong rule leaves nobody who could
+correct it: saving new rules then asks for a confirmation. Better, add a local admin first
+(Settings → Users). If it has happened (`all.log`: `no other admin account can sign in`), run
+this on the computer ser2netweb runs on, sign in as that new admin and correct the rules:
+
+```bash
+ser2netweb --set-password rescue
+```
+
+### Whose account it is
+
+At a sign-in ser2netweb notes the ID token's `sub` with the account, the provider's own identifier
+of the person (3.13.0; `oidc_sub` and `oidc_from` in `config.json`). A sign-in by somebody else
+under the same user name is then refused (*The account named … here belongs to somebody else at
+your identity provider*), whatever the rules and groups say, and does nothing to the account.
+
+- If the provider gave the person a new account (another `sub`), delete the account in Settings →
+  Users; the next sign-in makes it again.
+- After a change of the issuer or the client ID, each account goes to whoever signs in first under
+  its name, which ends its old sessions.
+- Accounts from before 3.13.0 are noted at their next sign-in.
 
 ### What the log says
 

@@ -135,6 +135,19 @@ def test_admission():
     # hd means nothing at another provider
     assert oidc_auth.admission({"iss": ISSUER, "hd": "example.com"}, s(["example.com"]))
     assert oidc_auth.admission({**who, "email": "a@bücher.example"}, s(["BÜCHER.example"])) == ""
+    # letters IDNA 2003 and 2008 read differently: another domain never counts as the same
+    for one in ("straße.de", "STRAẞE.de", "βόλος.com", "exam\u200dple.com", "exam\u200cple.com",
+                "ｅxample.com", "example。com", "xn--strae-oqa\u200d.de"):
+        assert oidc_auth.domain_name(one) == "", one
+        assert oidc_auth.admission(who, s([one])), one
+        for name in ("strasse.de", "xn--strae-oqa.de", "example.com", "xn--nxasmq6b.com"):
+            assert oidc_auth.admission({**who, "email": f"a@{one}"}, s([name])), (one, name)
+    for one in ("strasse.de", "xn--strae-oqa.de"):
+        assert oidc_auth.domain_name(one.upper()) == one
+        assert oidc_auth.admission({**who, "email": f"a@{one}"}, s([one])) == ""
+    assert oidc_auth.domain_name("bu\u0308cher.example") == "xn--bcher-kva.example"   # (NFD)
+    assert oidc_auth.identity({"iss": ISSUER, "sub": "s"}, s(client_id="c")) == (f"{ISSUER} c", "s")
+    assert oidc_auth.identity({"sub": 5}, s())[1] == oidc_auth.identity({}, s())[1] == ""
     # Google: only hd; a private account with a company address stays out
     for iss in (google, "accounts.google.com"):
         g = {"iss": iss, "email": "a@example.com", "email_verified": True}

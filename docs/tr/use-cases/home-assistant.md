@@ -79,7 +79,8 @@ ya da unit tek başına gider; **adı değişen** bir nokta yeni bir varlıktır
 eşleme yalnızca yeni adını alır.
 
 O anda broker'ın bağlı olması gerekir. Değilse, bu ser2netweb'in bir eşlemesi o broker'a yeniden
-bağlandığında cihazlar geri alınır; böyle bir eşleme kalmadıysa `homeassistant/device/`
+bağlandığında cihazlar geri alınır; böyle bir eşleme kalmadıysa ya da eşleme, eski broker yokken
+başka bir broker'a taşındıysa `homeassistant/device/`
 altındaki retained mesajları kendiniz silin (her birine boş bir retained mesaj yayımlayın).
 ser2netweb 3.12 ya da öncesine dönmeden önce kutunun işaretini kaldırın: o sürümler arkalarını
 toplamaz.
@@ -90,6 +91,11 @@ toplamaz.
   nokta hatta da yazılabilirdir. Yazılmaması gerekenler için `writable`'ı koymayın ya da
   **Salt okunur**'u kullanın.
 - Sparkplug B ile ve CAN hatları için yoktur.
+- Adında satır sonu ya da başka bir denetim karakteri olan bir nokta dışarıda bırakılır (log adını
+  yazar): Home Assistant bunları topic'te kabul etmez.
+- Unit'lerin `<topic>/unit<N>/status` altındaki durumları retained'dır. Yalnızca Home Assistant için
+  yayımlananlar, broker o anda bağlıysa cihazlarla birlikte silinir; **Her unit'in durumunu
+  yayınla** ile eskisi gibi kalırlar.
 - Keşif mesajları retained'dır; broker'a her bağlantıdan sonra ve `homeassistant/status`
   `online` dediğinde, 1 ile 5 saniye sonra, yeniden gönderilir. Home Assistant'ın açılış (birth)
   mesajı başka bir topic'e taşındıysa yalnızca ilki geçerlidir.

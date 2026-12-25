@@ -99,7 +99,8 @@ bunu yazar, e-postanın yanında ayarlanmış bir webhook ise her olayı almaya 
   desteklenmez.
 - Yalnızca Microsoft 365'in dünya geneli hizmeti: Microsoft bu girişi ulusal bulutları (ABD
   devlet kurumları, Çin) için belgelemiyor.
-- Client secret yerine sertifika ve Google Workspace desteklenmez.
+- Henüz desteklenmiyor: Microsoft Graph üzerinden gönderme (security defaults açıkken de çalışır).
+  Client secret yerine sertifika ve Google Workspace desteklenmez.
 - 3.12 ya da öncesine dönerken: o sürümler bu ayarları tanımaz ve posta sunucusununkileri
   kullanır, bunlar boş olabilir: orada bir posta sunucusu ya da webhook girin.
 

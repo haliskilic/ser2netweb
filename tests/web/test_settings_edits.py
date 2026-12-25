@@ -220,6 +220,7 @@ def test_oidc_rules() -> None:
         assert "Anyone with a Google account may get the default role" in page
         # refused: said why, what was typed is shown again, nothing saved
         for more, why in (({"oidc_allowed_domains": "good.com http://x/"}, "'http://x/' is not a domain"),
+                          ({"oidc_allowed_domains": "straße.de"}, "as registered (xn--"),
                           ({"oidc_required_claims": "tid=1\nnonsense"}, "'nonsense' is not"),
                           ({"oidc_allowed_domains": " ".join(f"d{i}.com" for i in range(51))},
                            "At most 50")):

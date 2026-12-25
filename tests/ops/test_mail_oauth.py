@@ -173,7 +173,7 @@ class StandIns:
         self.tokens.valid, self.tokens.made = 3599, 0
         self.mail.seen, self.mail.mails, self.mail.refuse = [], [], {}
         self.mail.auth = "LOGIN XOAUTH2"
-        mail_oauth._kept = None
+        mail_oauth._kept = mail_oauth._failed = None
 
     def __enter__(self) -> "StandIns":
         for p in self.patches:
@@ -301,6 +301,14 @@ async def test_refusals(ms: StandIns) -> None:
         shown = await failing(n, lines)
         assert want in shown and "Trace ID" not in shown, (status, shown)
         assert len(ms.tokens.asked) == 1 and not ms.mail.seen, ms.tokens.asked
+    # the secret as the request carried it (percent-encoded) is masked too
+    for echo in (urllib.parse.quote_plus(SECRET), urllib.parse.quote(SECRET, safe="").lower()):
+        ms.reset()
+        ms.tokens.answers = [(400, {"error": "x", "error_description": f"bad {echo} here"})]
+        assert "bad … here" in await failing(n, lines), echo
+    odd, _s, odd_lines = notifier(m365_client_secret="a\udc80b")
+    ms.reset()
+    assert "client secret has characters" in await failing(odd, odd_lines) and not ms.tokens.asked
     # the mail server: SMTP sign-in switched off; the reason as a challenge; no XOAUTH2
     ms.reset()
     ms.mail.refuse = {"tok": "535 5.7.139 Authentication unsuccessful, SmtpClientAuthentication "
@@ -324,6 +332,27 @@ async def test_refusals(ms: StandIns) -> None:
     assert str(e) == "e-mail via Microsoft 365 failed: HTTP 401 invalid_client: AADSTS7000222: " \
                      "expired", str(e)
     print("refusals in words, without the secret or a token; no redirect followed  OK")
+
+
+async def test_failure_shared(ms: StandIns) -> None:
+    """Mails that wait while a request for a token fails get its answer, as do those of the next
+    seconds; then, or for another secret, it is asked for again."""
+    ms.reset()
+    ms.tokens.answers = [(503, b"")] * 9
+    n, _s, lines = notifier()
+    results = await asyncio.gather(*(n.deliver("device_lost", "PLC", "gone") for _ in range(4)))
+    assert [len(r) for r in results] == [1] * 4 and len(ms.tokens.asked) == 1, ms.tokens.asked
+    now = [mail_oauth.time.monotonic()]
+    with mock.patch.object(mail_oauth, "time",
+                           types.SimpleNamespace(monotonic=lambda: now[0])):
+        assert "503" in await failing(n, lines) and len(ms.tokens.asked) == 1
+        other, _s, other_lines = notifier(m365_client_secret="other")
+        await failing(other, other_lines)
+        assert len(ms.tokens.asked) == 2
+        ms.tokens.answers = []
+        now[0] += mail_oauth.FAILED_S + 1
+        assert await n.deliver("device_lost", "PLC", "gone") == [] and len(ms.tokens.asked) == 3
+    print("a failed token request answers the mails that wait for it  OK")
 
 
 async def test_untrusted(ms: StandIns, trusted: str) -> None:
@@ -451,6 +480,7 @@ def main() -> None:
                 asyncio.run(test_delivery(ms))
                 asyncio.run(test_token_life(ms))
                 asyncio.run(test_refusals(ms))
+                asyncio.run(test_failure_shared(ms))
                 asyncio.run(test_untrusted(ms, ca.path))
     print("\nPASS: mail through Microsoft 365 with an app registration")
 

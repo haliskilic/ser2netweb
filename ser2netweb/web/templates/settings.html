@@ -561,7 +561,8 @@
         <textarea name="oidc_required_claims" rows="2" class="mono" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="tid=00001111-aaaa-2222-bbbb-3333cccc4444">{{ oidc.required_claims | join("\n") }}</textarea>
         <span class="hint">{{ _("All of them must be in the ID token, spelled exactly like this. For Entra ID: tid= and the tenant ID, as it seldom marks e-mail addresses as verified.") }}</span></label>
     </div>
-    {% if oidc_accounts %}<label class="chk"><input type="checkbox" name="oidc_sign_out"> <span class="chk-text">{{ _("Sign out all SSO accounts but mine when saving") }}<span class="hint">{{ _("So that new rules apply to everyone at once: their access tokens work again after their next sign-in.") }}</span></span></label>{% endif %}
+    {% if oidc_accounts %}<label class="chk"><input type="checkbox" name="oidc_sign_out" {% if submitted.oidc_sign_out %}checked{% endif %}> <span class="chk-text">{{ _("Sign out all SSO accounts but mine when saving") }}<span class="hint">{{ _("So that new rules apply to everyone at once: their access tokens work again after their next sign-in.") }}</span></span></label>{% endif %}
+    {% if submitted.oidc_confirm %}<label class="chk"><input type="checkbox" name="oidc_confirm_rules"> <span class="chk-text">{{ _("Save these rules although there is no local admin account") }}<span class="hint">{{ _('If they shut everyone out: <span class="mono">ser2netweb --set-password NAME</span> on this computer makes a local admin.') }}</span></span></label>{% endif %}
     <button class="btn primary" type="submit">{{ _("Save SSO") }}</button>
   </form>
   {% endwith %}

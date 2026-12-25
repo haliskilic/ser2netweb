@@ -78,7 +78,8 @@ another broker): the devices leave Home Assistant. A point or unit you remove go
 **renamed** point is a new entity, a renamed mapping only gets its new name.
 
 The broker must be connected at that moment. If it isn't, the devices are taken back when a
-mapping of this ser2netweb connects to that broker again; with none left, delete the retained
+mapping of this ser2netweb connects to that broker again. With none left, or for a mapping that
+moved to another broker while the old one was away, delete the retained
 messages under `homeassistant/device/` yourself (publish an empty retained message to each).
 Before you go back to ser2netweb 3.12 or earlier, untick the box: those versions don't clean
 up.
@@ -88,6 +89,11 @@ up.
 - Whoever may use Home Assistant may press its switches: a writable point there is a writable
   point on the bus. Leave `writable` out, or use **Read-only**, for what must not be written.
 - Not with Sparkplug B, and not for CAN buses.
+- A point whose name has a line break or another control character is left out (the log names
+  it): Home Assistant takes none in a topic.
+- The units' states on `<topic>/unit<N>/status` are retained. Those published only for Home
+  Assistant are cleared with the devices, if the broker is connected then; with **Publish each
+  unit's state** they stay, as before.
 - The discovery messages are retained; they are sent after each connect to the broker and
   again, after 1 to 5 seconds, when `homeassistant/status` says `online`. If Home Assistant's
   birth message was moved to another topic, only the first applies.

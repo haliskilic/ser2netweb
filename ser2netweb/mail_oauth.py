@@ -43,6 +43,7 @@ SMTP_PORT = 587   # (STARTTLS)
 TIMEOUT_S = 10.0
 RENEW_S = 300.0          # a token is renewed this long before it ends
 ANSWER_MAX = 64 * 1024   # the most of an answer that is read
+FAILED_S = 5.0           # a refused or failed request answers the mails that follow so long
 TOKEN_MAX = 16 * 1024    # (Microsoft's are about 2 KB)
 
 _TENANT = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
@@ -109,8 +110,10 @@ def _refused(status: int, body: bytes, secret: str) -> TokenError:
     # (the description's first line: the others are trace ids and the time)
     lines = str(d.get("error_description") or "").splitlines()
     text = f"HTTP {status} {d.get('error') or ''}: {lines[0] if lines else ''}"
-    if secret:
-        text = text.replace(secret, "…")
+    # (as it is, and as the request carried it: percent-encoded, either letter case)
+    for form in (secret, urllib.parse.quote_plus(secret), urllib.parse.quote(secret, safe="")):
+        if form:
+            text = re.sub(re.escape(form), "…", text, flags=re.IGNORECASE)
     return TokenError(one_line(text)[:400].rstrip(": "), status, codes)
 
 
@@ -118,6 +121,10 @@ def request_token(tenant: str, client_id: str, secret: str) -> tuple[str, float]
     """Ask for a new access token: (the token, seconds it is valid)."""
     if not tenant_ok(tenant):
         raise TokenError("the tenant ID is not valid")
+    try:
+        secret.encode("utf-8")
+    except UnicodeEncodeError:
+        raise TokenError("the client secret has characters that can't be sent") from None
     url = TOKEN_URL.format(tenant=urllib.parse.quote(tenant, safe=""))
     body = urllib.parse.urlencode({"client_id": client_id, "scope": SCOPE,
                                    "client_secret": secret,
@@ -150,6 +157,7 @@ def request_token(tenant: str, client_id: str, secret: str) -> tuple[str, float]
 
 _lock = threading.Lock()   # (two alerts at once: one asks, the other takes its token)
 _kept: tuple[bytes, str, float] | None = None   # (whose, the token, renew at: monotonic)
+_failed: tuple[bytes, Exception, float] | None = None   # (whose, why, until: monotonic)
 
 
 def _whose(tenant: str, client_id: str, secret: str) -> bytes:
@@ -158,15 +166,23 @@ def _whose(tenant: str, client_id: str, secret: str) -> bytes:
 
 
 def access_token(tenant: str, client_id: str, secret: str) -> tuple[str, bool]:
-    """(an access token, whether it is one kept from an earlier mail)."""
-    global _kept
+    """(an access token, whether it is one kept from an earlier mail). A request that fails also
+    answers the mails that waited for it and those of the next FAILED_S: each on its own would
+    wait for the whole timeout, one after the other."""
+    global _kept, _failed
     whose = _whose(tenant, client_id, secret)
     with _lock:
         if _kept and _kept[0] == whose and time.monotonic() < _kept[2]:
             return _kept[1], True
-        _kept = None
+        if _failed and _failed[0] == whose and time.monotonic() < _failed[2]:
+            raise _failed[1].with_traceback(None)
+        _kept = _failed = None
         asked = time.monotonic()
-        token, valid = request_token(tenant, client_id, secret)
+        try:
+            token, valid = request_token(tenant, client_id, secret)
+        except Exception as e:
+            _failed = (whose, e, time.monotonic() + FAILED_S)
+            raise
         if valid > RENEW_S:
             _kept = (whose, token, asked + valid - RENEW_S)
         return token, False

@@ -295,12 +295,13 @@ class MqttPublisher:
         return properties
 
     def _publish(self, topic: str, payload: bytes, retain: bool = False,
-                 qos: Optional[int] = None, data: bool = False) -> None:
+                 qos: Optional[int] = None, data: bool = False) -> Any:
         """``data``: a serial line or a polled value, which with MQTT 5 and
-        mqtt.message_expiry_s expires when it is published retained."""
+        mqtt.message_expiry_s expires when it is published retained. Returns paho's record of
+        the message (acknowledged()), None when there is none."""
         client = self._client
         if client is None:
-            return
+            return None
         qos = self._s.qos if qos is None else qos
         options: dict[str, Any] = {}
         if data and retain and self._v5 and self._message_expiry:
@@ -314,7 +315,7 @@ class MqttPublisher:
             if topic not in self._bad_topics and len(self._bad_topics) < 100:
                 self._bad_topics.add(topic)
                 self._log(f"MQTT: can't publish to {shown(topic, 120)}: {e}")
-            return
+            return None
         rc = getattr(info, "rc", 0)
         if rc == _NO_CONN and not qos:  # (QoS 1/2: queued by paho)
             self.state["dropped"] += 1
@@ -325,6 +326,7 @@ class MqttPublisher:
                 self._log(f"MQTT: {MAX_QUEUED_MESSAGES} QoS {qos} messages are waiting for "
                           f"{self._broker}, the most kept; newer ones are dropped until it "
                           "takes them")
+        return info
 
     def _set_state(self, link: str, error: str = "", code: Optional[int] = None) -> None:
         if link != self.state["state"]:
@@ -409,11 +411,13 @@ class MqttPublisher:
         return f"code {int(rc)}"
 
     def publish_raw(self, topic: str, payload: bytes, qos: Optional[int] = None,
-                    retain: bool = False, data: bool = False) -> None:
+                    retain: bool = False, data: bool = False) -> Any:
         """Publish to an absolute topic (e.g. Sparkplug B spBv1.0/...). `data`: a value that
-        expires when it is retained (mqtt.message_expiry_s; _publish)."""
-        if self._connected:
-            self._publish(topic, payload, retain=retain, qos=qos, data=data)
+        expires when it is retained (mqtt.message_expiry_s; _publish). Returns paho's record of
+        it (acknowledged()), or None."""
+        if not self._connected:
+            return None
+        return self._publish(topic, payload, retain=retain, qos=qos, data=data)
 
     def _set_will(self) -> None:
         will = self._will() if callable(self._will) else self._will
@@ -780,6 +784,17 @@ def _reason_code(rc: Any) -> Optional[int]:
     broker sent)."""
     value = None if isinstance(rc, int) else getattr(rc, "value", None)
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def acknowledged(info: Any) -> bool:
+    """Whether the broker has answered a QoS 1/2 message (publish_raw's record of it), or never
+    will: paho did not take it."""
+    try:
+        return bool(info.is_published())
+    except RuntimeError:   # it had no connection just then: queued, but paho says "failed"
+        return bool(getattr(info, "_published", True))
+    except Exception:      # (its queue was full; no record of paho's: a test's client)
+        return True
 
 
 def _failed(rc: Any) -> bool:

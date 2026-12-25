@@ -25,6 +25,7 @@ import json
 import math
 import os
 import re
+import socket
 import sys
 import tempfile
 from unittest import mock
@@ -195,6 +196,19 @@ def test_off() -> None:
     assert ("plant/a/unit1/status", "unit", 1) in _mqtt_topics(gw())
     assert not [t for t in _mqtt_topics(gw(ha_discovery=False)) if t[1] == "unit"]
     print("off by default, and with Sparkplug B, without points or MQTT; serial lines  OK")
+
+
+def test_control_characters() -> None:
+    """A name Home Assistant takes in no topic: that point is left out, not its whole unit."""
+    names = ["a\nb", "a\x01b", "a\x85b", "a\ufdd0", "a\uffff", "good", "~", "{{x}}", "ş/ö"]
+    m = gw([{"name": n} for n in names], name="PLC\n1")
+    unit = ha_discovery.messages(m, INST)[f"homeassistant/device/{INST}_m1_u1/config"]
+    assert {c.get("name") for c in unit["components"].values()} == {None, *names[5:]}, unit
+    assert "\n" not in unit["device"]["name"]
+    assert ha_discovery.unfit_points(m) == names[:5]
+    for change in ({"base_topic": "a\nb"}, {"ha_prefix": "a\x01b"}):
+        assert ha_discovery.messages(gw(**change), INST) == {}, change
+    print("names with control characters: those points are left out  OK")
 
 
 def render(template: str, payload: str) -> str:
@@ -465,6 +479,117 @@ async def test_broker_away() -> None:
     print("a mapping deleted while its broker was away; an unusable file  OK")
 
 
+async def test_together() -> None:
+    """Mappings that connect at the same time write the file next to each other; what one
+    removes is never what another has just published (M4). One broker under two names: another
+    mapping's devices stay (L2)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "f.json")
+        change = ha_discovery._change
+        change(path, "b", {}, {"m1": {"t1": {"a": "sensor"}, "t2": {"a": "sensor"}}})
+        change(path, "b", {}, {"m1": {"t3": {"c": "sensor"}}})      # m1's own, meanwhile
+        change(path, "b", {"m1": ["t2"], "m9": ["x"]}, {"m2": {"t": {"c": "switch"}}})
+        assert ha_discovery.load(path) == {"b": {"m1": {"t1": {"a": "sensor"},
+                                                        "t3": {"c": "sensor"}},
+                                                 "m2": {"t": {"c": "switch"}}}}
+        change(path, "b", {"m1": ["t1", "t3"], "m2": ["t"]}, {})
+        assert ha_discovery.load(path) == {}
+    async with site() as s:
+        with MqttBroker() as broker:
+            key = f"127.0.0.1:{broker.port}"
+            for mid in ("m1", "m2", "m3"):
+                await s.put(gw(mid=mid, base_topic=f"plant/{mid}"), broker.port)
+            await until(lambda: set(s.stored().get(key, {})) == {"m1", "m2", "m3"})
+            # m1 changes while its connection is down; then all connect at once
+            points = [dict(p) for p in POINTS]
+            points[2]["unit"] = 3
+            m = gw(points, base_topic="plant/m1")
+            for _ in range(5):
+                with mock.patch.object(ha_discovery.HaDiscovery, "_up", lambda self: False):
+                    await s.put(m, broker.port)
+                for r in s.sup._runners.values():
+                    r.ha.connected()
+                want = {f"{INST}_m1", f"{INST}_m1_u1",
+                        f"{INST}_m1_u{m.modbus_poll.points[2].unit}"}
+                await until(lambda want=want: {t.split("/")[-2] for t in s.stored()[key]["m1"]}
+                            == want == {i for i in ids(broker) if "_m1" in i}, note="m1's")
+                m = gw([*points[:2], {**points[2], "unit": m.modbus_poll.points[2].unit + 1}],
+                       base_topic="plant/m1")
+            await s.delete("m1")
+            await until(lambda: not [i for i in ids(broker) if "_m1" in i], note="m1 deleted")
+    async with site() as s:
+        with MqttBroker() as broker:
+            m = gw()
+            m.mqtt.host = "localhost"
+            await s.put(m, broker.port)
+            await until(lambda: ids(broker) == ALL and s.stored())
+            with mock.patch.object(ha_discovery.HaDiscovery, "_up", lambda self: False):
+                await s.sup.remove_mapping("m1")
+            await s.put(gw(), broker.port)   # (the same broker by its other name)
+            third = gw([], mid="m3", network={"protocol": "raw"}, base_topic="x",
+                       ha_discovery=False)
+            third.mqtt.host = "localhost"
+            await s.put(third, broker.port)
+            await asyncio.sleep(0.5)
+            assert ids(broker) == ALL, ids(broker)
+    print("several mappings at once, and one broker under two names: nothing lost  OK")
+
+
+async def test_unanswered() -> None:
+    """A broker that answers nothing and drops the connection: one round waits at most (L3)."""
+    async with site() as s:
+        with MqttBroker() as broker, mock.patch.object(ha_discovery, "ACK_CHECK_S", 0.1):
+            await s.put(gw(), broker.port)
+            ha = s.sup._runners["m1"].ha
+            client = ha._mqtt._client
+            client.reconnect_delay_set(0.05, 0.05)
+            sessions = ha._mqtt._sessions
+
+            def deaf(self, *args, **kwargs):
+                raise OSError("dropped")
+            with mock.patch.object(MqttBroker, "_published", deaf), \
+                    mock.patch("threading.excepthook", lambda args: None):
+                broker.drop()
+                await until(lambda: ha._mqtt._sessions >= sessions + 12, timeout=40)
+                waiting = [m.topic for m in list(client._out_messages.values())
+                           if m.topic.endswith("/config")]
+            assert len(waiting) <= 3, waiting
+            n = len(broker.messages)
+            await until(lambda: len({m[0] for m in broker.messages[n:]
+                                     if m[0].endswith("/config")}) == 3, note="answered again")
+            await until(lambda: ha._wait is None and ha._task is not None and ha._task.done())
+            broker.publish("homeassistant/status", b"online")
+            n = len(broker.messages)
+            await until(lambda: len([m for m in broker.messages[n:]
+                                     if m[0].endswith("/config")]) >= 3, note="a new round")
+    print("a broker that answers nothing: no backlog of discovery messages  OK")
+
+
+async def test_units_and_failed_start() -> None:
+    """The units' states published for discovery only go with it (L5), also when the changed
+    mapping can't start (L4)."""
+    def kept(broker, unit):
+        return broker.retained.get(f"plant/a/unit{unit}/status", (b"",))[0]
+    async with site() as s:
+        with MqttBroker() as broker:
+            for unit_status in (False, True):
+                await s.put(gw(unit_status=unit_status), broker.port)
+                await until(lambda: kept(broker, 1) == kept(broker, 2) == b"online")
+                await s.put(gw(POINTS[:2], unit_status=unit_status), broker.port)
+                await until(lambda: ids(broker) == ONE)
+                assert bool(kept(broker, 2)) is unit_status and kept(broker, 1), unit_status
+                # off, by a save whose start fails: its port is in use
+                m = gw(ha_discovery=False, unit_status=unit_status)
+                with socket.create_server(("127.0.0.1", 0)) as taken:
+                    m.mqtt.port, m.network.port = broker.port, taken.getsockname()[1]
+                    s.maps["m1"] = m
+                    ok, _why = await s.sup.apply_mapping(m)
+                    assert not ok
+                    await until(lambda: ids(broker) == {}, note="taken back at the stop")
+                    assert bool(kept(broker, 1)) is unit_status, unit_status
+    print("switched off with a start that fails; the units' states go too  OK")
+
+
 # ---------------------------------------------------------------- settings
 def test_settings() -> None:
     def refused(m: MappingConfig) -> str:
@@ -476,6 +601,7 @@ def test_settings() -> None:
     gw().validate_input()
     gw(ha_prefix="").validate_input()
     gw(ha_prefix="/home/ha/").validate_input()
+    assert "no line breaks" in refused(gw(base_topic="a\nb"))
     assert "prefix can't contain" in refused(gw(ha_prefix="ha/#"))
     assert "can't be the Home Assistant" in refused(gw(base_topic="homeassistant/"))
     gw(base_topic="homeassistant", ha_discovery=False).validate_input()
@@ -521,12 +647,16 @@ def main() -> None:
     test_messages()
     test_kinds()
     test_off()
+    test_control_characters()
     test_templates()
     test_settings()
     if need("paho.mqtt", what="Home Assistant discovery over a broker"):
         asyncio.run(test_published())
         asyncio.run(test_leftovers())
         asyncio.run(test_broker_away())
+        asyncio.run(test_together())
+        asyncio.run(test_unanswered())
+        asyncio.run(test_units_and_failed_start())
     print("\nPASS: Home Assistant discovery")
 
 

@@ -36,7 +36,7 @@ from ...config import (
     UI_LANGUAGES, WEBHOOK_FORMATS, LOGIN_NOTICE_MAX,
     LOGIN_NOTICE_URL_MAX, PERSONAL_TOKENS_MAX, PERSONAL_TOKENS_PER_USER, ROLE_RANK, ApiToken,
     AppConfig, ClusterSettings, ConfigError, HistorySettings, PersonalToken, ScopedToken,
-    NotificationSettings, NotText, SyslogSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS,
+    NotificationSettings, NotText, OidcSettings, SyslogSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS,
     backup_time,
     clean_login_notice, data_path, external_name_problem, fill_missing_ids, host_port,
     lock_down_dir,
@@ -1230,6 +1230,22 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                      "sign-in on.").format(name)
         return None
 
+    def _shut_out_problem(form: Form, old: OidcSettings, new: OidcSettings) -> str | None:
+        """New rules for who may sign in with SSO, and no local admin who could correct a
+        wrong one: to be confirmed (the box oidc_confirm_rules, which the refusal shows)."""
+        def rules(o: OidcSettings) -> tuple:
+            if not (o.enabled and (o.allowed_domains or o.required_claims)):
+                return ()
+            return o.issuer, o.client_id, o.allowed_domains, o.required_claims
+        ui = state.config.admin_ui
+        if rules(new) in ((), rules(old)) or _checkbox(form, "oidc_confirm_rules") \
+                or (not ui.require_login and ui.anonymous_role == "admin") \
+                or any(u.source == "local" and u.role == "admin" for u in state.config.users):
+            return None
+        return _("Not saved yet: there is no local admin account, so if these rules shut the "
+                 "admins out, nobody could correct them here. Add a local admin first (Users), "
+                 "or check the rules, tick the box below and save again.")
+
     def _directory_off_note(was_on: bool, now_on: bool, source: str, name: str) -> str:
         if was_on and not now_on and any(u.source == source for u in state.config.users):
             return " " + _("{0} accounts are signed out and can't sign in while {0} is "
@@ -1294,7 +1310,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         form = await read_form(request)
         if not auth.csrf_token_matches(request, form.get("_csrf")):
             return csrf_failed()
-        old, new, signed_out = state.config.oidc, None, 0
+        old, new, signed_out, confirm = state.config.oidc, None, 0, False
         me = current_user(request)
         try:
             async with state.edit_config():
@@ -1302,6 +1318,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 before = state.config.usable_admin_count()
                 state.config.oidc = new = _oidc_from_form(form, old)
                 if problem := (_oidc_rules_problem(new) or _directory_off_problem(before, "OIDC")):
+                    raise ConfigError(problem)
+                if problem := _shut_out_problem(form, old, new):
+                    confirm = True
                     raise ConfigError(problem)
                 if _checkbox(form, "oidc_sign_out"):
                     # as after a refused sign-in: sessions end, access tokens wait for the
@@ -1315,7 +1334,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             # refused: the form again with what was sent, but the stored client secret
             shown = dataclasses.replace(new, client_secret=old.client_secret) if new else None
             return await _failed(request, "oidc",
-                                 str(e) + _typed_again(form, "oidc_client_secret"), oidc=shown)
+                                 str(e) + _typed_again(form, "oidc_client_secret"), oidc=shown,
+                                 oidc_confirm=confirm or _checkbox(form, "oidc_confirm_rules"),
+                                 oidc_sign_out=_checkbox(form, "oidc_sign_out"))
         _clear_group_warnings("oidc")
         said = f"; {signed_out} account(s) signed out" if signed_out else ""
         state.log(f"OIDC settings updated (enabled={state.config.oidc.enabled}{said})")

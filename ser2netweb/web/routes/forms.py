@@ -84,7 +84,8 @@ def _oidc_rules_problem(oidc: OidcSettings) -> str | None:
     when they are edited; at a sign-in, one that can't be used admits nobody.)"""
     for d in oidc.allowed_domains:
         if not oidc_auth.domain_name(d):
-            return _("Allowed domains: {0} is not a domain name.").format(repr(d[:100]))
+            return _("Allowed domains: {0} is not a domain name. If it has a letter such as ß, "
+                     "enter it as registered (xn--…).").format(repr(d[:100]))
     for c in oidc.required_claims:
         if not oidc_auth.split_claim(c)[0] or len(c) > 1000:
             return _("Required claims: {0} is not “claim=value”.").format(repr(c[:100]))

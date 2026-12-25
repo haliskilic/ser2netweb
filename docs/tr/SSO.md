@@ -95,7 +95,8 @@ iki dakikalık saat farkına izin verilir); userinfo endpoint'ini çağırmaz. B
 önce karar verir:
 
 - **İzin verilen alan adları**: yalnızca bu alan adlarının hesapları (`example.com`;
-  büyük/küçük harf fark etmez, alt alan adı ayrı bir alan adıdır). **Google**'da ID token'ın
+  büyük/küçük harf fark etmez, alt alan adı ayrı bir alan adıdır; `ß` gibi bir harfi olan,
+  kayıtlı olduğu biçimde, `xn--…` olarak girilir). **Google**'da ID token'ın
   `hd` claim'i, yani hesabın Google Workspace kuruluşu sayılır; e-posta adresi sayılmaz, çünkü
   kişisel bir Google hesabının adresi herhangi bir alan adından olabilir. **Diğer tüm
   sağlayıcılarda** `email` claim'inin alan adı, o da yalnızca `email_verified: true` ile sayılır
@@ -106,14 +107,38 @@ iki dakikalık saat farkına izin verilir); userinfo endpoint'ini çağırmaz. B
   `department=maintenance`.
 
 Eksik bir claim girişi reddeder: kullanıcı *Hesabının burada giriş yapmasına izin verilmiyor*
-mesajını görür, `all.log` hangi claim olduğunu söyler (`OIDC login denied for 'name': …`), daha
-önce girebilmiş bir hesabın oturumları kapanır ve erişim token'ları askıya alınır. Ama yeniden
-giriş yapmayı denemeyen biri ikisini de korur: kuralları sıkılaştırırken **Kaydederken benimki
+mesajını görür, `all.log` hangi claim olduğunu söyler (`OIDC login denied for 'name': …`), o
+kişinin daha önce açılmış bir hesabı varsa oturumları kapanır ve erişim token'ları askıya alınır.
+Ama yeniden giriş yapmayı denemeyen biri ikisini de korur; sahibi henüz bilinmeyen bir hesap da
+(aşağıda *Hesap kimin*): kuralları sıkılaştırırken **Kaydederken benimki
 dışındaki tüm SSO hesaplarının oturumunu kapat** kutusunu işaretleyin. `config.json`'da adları
 `oidc.allowed_domains` ve `oidc.required_claims`'dir; 3.12 ve öncesi bunları tanımaz, bu yüzden
 öyle bir sürüme dönmek grupların ve varsayılan rolün izin verdiği herkesi içeri alır.
 
 Sağlayıcı Google'sa, varsayılan rol ayarlıysa ve bu iki ayar da boşsa Ayarlar uyarır.
+
+**Kendinizi dışarıda bırakmayın.** Yerel bir yönetici hesabı yoksa yanlış bir kuralı düzeltebilecek
+kimse kalmaz: yeni kuralları kaydetmek o zaman onay ister. Daha iyisi, önce yerel bir yönetici
+ekleyin (Ayarlar → Kullanıcılar). Olduysa (`all.log`: `no other admin account can sign in`)
+ser2netweb'in çalıştığı bilgisayarda bunu çalıştırın, o yeni yönetici olarak girip kuralları
+düzeltin:
+
+```bash
+ser2netweb --set-password rescue
+```
+
+### Hesap kimin
+
+ser2netweb girişte ID token'ın `sub` değerini, yani sağlayıcının kişiye verdiği kendi kimliğini
+hesapla birlikte saklar (3.13.0; `config.json`'da `oidc_sub` ve `oidc_from`). Aynı kullanıcı adıyla
+başka birinin girişi o zaman, kurallar ve gruplar ne derse desin, reddedilir (*Buradaki … adlı
+hesap, kimlik sağlayıcında başka birine ait*) ve hesaba hiçbir şey yapmaz.
+
+- Sağlayıcı kişiye yeni bir hesap verdiyse (başka bir `sub`), hesabı Ayarlar → Kullanıcılar'dan
+  silin; sonraki giriş onu yeniden oluşturur.
+- Issuer ya da client ID değişince her hesap, onun adıyla ilk giren kişiye geçer; bu, hesabın eski
+  oturumlarını kapatır.
+- 3.13.0'dan önceki hesaplar bir sonraki girişlerinde kaydedilir.
 
 ### Log ne söyler
 

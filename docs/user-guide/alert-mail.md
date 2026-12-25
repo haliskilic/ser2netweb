@@ -96,7 +96,8 @@ webhook set next to the e-mail still gets every event.
 - The mail is sent as the mailbox under *From*; another sender address is not supported.
 - Microsoft 365's worldwide service only: Microsoft doesn't describe this sign-in for its
   national clouds (US Government, China).
-- Certificates instead of a client secret, and Google Workspace, are not supported.
+- Not supported yet: sending through Microsoft Graph (which works with security defaults on).
+  Not supported: certificates instead of a client secret, and Google Workspace.
 - Going back to 3.12 or earlier: those versions don't know these settings and use the mail
   server's, which may be empty: enter a mail server or a webhook there.
 
