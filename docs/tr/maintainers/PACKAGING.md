@@ -189,6 +189,7 @@ dağıtımın revizyonu olmadan upstream'inkidir. **yok**: paketlenmemiş; ✗: 
 altında; †: EPEL taşımadığı için RHEL'in kendi depolarından (CentOS Stream);
 ¹ ser2netweb'in kendi bağımlılığı değil, `requirements/min.pins`'in test ettiği sürüm;
 ² yalnızca Python 3.10'da gerekir. Python sütunu dağıtımın varsayılan `python3`'üdür.
+**sabitlenmiş** satırı 3.12.0'daki `requirements/lock.txt`'tir; güncel sürümler dosyadadır.
 
 | | Python | pyserial | pyserial-asyncio-fast | starlette | uvicorn | h11 | websockets | python-multipart | jinja2 | markupsafe | psutil |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -215,7 +216,7 @@ altında; †: EPEL taşımadığı için RHEL'in kendi depolarından (CentOS St
 | | anyio | click | idna | typing_extensions | exceptiongroup | taskgroup | paho-mqtt | ldap3 | authlib | cryptography | asyncssh | bcrypt | smbprotocol |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | **alt sınır** (pyproject.toml) | 4.8.0 ¹ | 8.1.7 ¹ | 3.7 ¹ | 4.9.0 ¹ | 1.2.0 (3.10) | 0.2.2 (3.10) | 1.6.1 | 2.9.1 | 1.4.0 | 43.0.0 | 2.20.0 | 4.2.0 ¹ | 1.9.0 |
-| **sabitlenmiş** (Python 3.12) | 4.16.0 | 8.5.1 | 3.21 | 4.16.0 | 1.3.2 (3.10) | 0.2.2 (3.10) | 2.2.0 | 2.9.1 | 1.9.11 | 51.0.1 | 2.24.2 | 5.0.0 | 1.17.0 |
+| **sabitlenmiş** (Python 3.12) | 4.16.0 | 8.5.1 | 3.22 | 4.16.0 | 1.3.2 (3.10) | 0.2.2 (3.10) | 2.2.0 | 2.9.1 | 1.9.12 | 51.0.1 | 2.25.0 | 5.1.0 | 1.17.0 |
 | Debian 13 trixie (stable) | 4.8.0 | 8.1.8 | 3.10 | 4.13.2 | 1.2.2 | gerekmez ² | 2.1.0 | 2.9.1 | 1.6.0 | 43.0.0 | 2.20.0 | 4.2.0 | **yok** |
 | Debian testing (forky) | 4.15.1 | 8.3.3 | 3.20 | 4.16.0 | gerekmez ² | gerekmez ² | 2.1.0 | 2.9.1 | 1.9.1 | 49.0.0 | 2.24.0 | 5.0.0 | **yok** |
 | Ubuntu 24.04 LTS | 4.2.0 ✗ | 8.1.6 ✗ | 3.6 ✗ | 4.10.0 | 1.2.0 | gerekmez ² | 1.6.1 | 2.9.1 | 1.3.0 ✗ | 41.0.7 ✗ | **yok** | 3.2.2 ✗ | **yok** |
@@ -543,7 +544,7 @@ onları `pyproject.toml`'dan çıkarır ve lisans metinlerini kendisi kurar.
   1. `maintainers: add haliskilic`: `maintainers/maintainer-list.nix`'te, alfabetik
      sırayla, `haliskilic = { name = "Halis KILIÇ"; github = "haliskilic"; githubId = 16972550; };`
      (e-posta gerekmez);
-  2. `ser2netweb: init at 3.0.1`: `pkgs/by-name/se/ser2netweb/package.nix` olarak `package.nix`,
+  2. `ser2netweb: init at X.Y.Z` (tarifin derlediği sürüm): `pkgs/by-name/se/ser2netweb/package.nix` olarak `package.nix`,
      `maintainers = with lib.maintainers; [ haliskilic ];` ile;
   3. `nixos/ser2netweb: init`: yukarıdaki yollarda `module.nix` ve `test.nix` (onların
      `meta.maintainers`'ı da aynı şekilde), modül `nixos/modules/module-list.nix`'te, test
@@ -552,7 +553,7 @@ onları `pyproject.toml`'dan çıkarır ve lisans metinlerini kendisi kurar.
      Modules");
   4. açmadan önce: dosyalarda `nixfmt`, `nix-build -A ser2netweb -A nixosTests.ser2netweb`,
      açıldıktan sonra da `nixpkgs-review pr <number>`. Pull request'in şablonu neyin test
-     edildiğini sorar; metin bu çalışmanın raporundadır.
+     edildiğini sorar: yukarıdaki komutları, sonuçlarını ve çalıştıkları sistemi yazın.
   Sonraki sürümler: r-ryantm (nixpkgs'in güncelleme botu) sürüm yükseltmesini kendisi açar.
 
 ### Void Linux
@@ -575,7 +576,7 @@ onları `pyproject.toml`'dan çıkarır ve lisans metinlerini kendisi kurar.
   `sudo ln -s /etc/sv/ser2netweb /var/service/`.
 - **Göndermek** (bir fork'tan void-linux/void-packages'e bir pull request): paket başına bir
   commit, bu sırayla, Void'in konu satırlarıyla: `python3-python-multipart: update to
-  0.0.33.` ve `New package: ser2netweb-3.0.1`. Void yeni paketlerin çalışırken test edilmesini ister (nasıl yapıldığını yazın) ve
+  0.0.33.` ve `New package: ser2netweb-X.Y.Z`. Void yeni paketlerin çalışırken test edilmesini ister (nasıl yapıldığını yazın) ve
   onların yazılımın yazarından başka biri tarafından gönderilmesini tercih eder: pull request
   ser2netweb'in neden uygun olduğunu söylemeli ("System": bir sistem servisi) ve bir Void
   kullanıcısı daha iyi bir bakımcı olabilir. `maintainer=` satırları bu projenin bakımcısını
@@ -607,7 +608,7 @@ onları `pyproject.toml`'dan çıkarır ve lisans metinlerini kendisi kurar.
   `Signed-off-by:` satırıyla imzalamak (GLEP 76), sonra `pkgcheck scan --commits` ve
   `pkgdev manifest`'ten sonra üç paketi `dev`'e commit etmek (`acct-group/ser2netweb: new package,
   add 0`, `acct-user/ser2netweb: new package, add 0`, `net-misc/ser2netweb: new package, add
-  3.0.1`). Meta veri bu projenin bakımcısını adlandırır.
+  X.Y.Z`). Meta veri bu projenin bakımcısını adlandırır.
 
 ### FreeBSD ports
 
@@ -654,7 +655,7 @@ onları `pyproject.toml`'dan çıkarır ve lisans metinlerini kendisi kurar.
   `portindex` çalıştırın, sonra `port lint --nitpick ser2netweb`, `sudo port install ser2netweb` ve `sudo
   port load ser2netweb`.
 - **Göndermek** (bir fork'tan macports/macports-ports'a bir pull request): tek commit,
-  `ser2netweb: new port, version 3.0.1`, Portfile aynı yolda; pull request'in şablonu test
+  `ser2netweb: new port, version X.Y.Z`, Portfile aynı yolda; pull request'in şablonu test
   edilen macOS ve Xcode sürümlerini ve `port lint --nitpick` / `sudo port -vst install`'u
   sorar. Bakımcı GitHub kullanıcı adıyla (`@haliskilic`) `openmaintainer` ile birlikte verilir.
 

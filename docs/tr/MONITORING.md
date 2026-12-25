@@ -91,11 +91,14 @@ doğrudan merkezi bir Syslog toplayıcısına ya da SIEM'e (rsyslog, syslog-ng, 
 
 ### Taşıma ve çerçeveleme
 
-| Taşıma | Varsayılan port | Notlar |
+| Taşıma | Alışılmış port | Notlar |
 |---|---|---|
 | `udp` | `514` | RFC 5426 datagram'ları; düşük ek yük, garantisiz (best-effort), şifresiz |
 | `tcp` | `514` | RFC 6587 `octet-counting` (varsayılan) ya da `newline` çerçeveleme; artan beklemeyle yeniden bağlanan kalıcı bağlantı |
 | `tls` | `6514` | `octet-counting` (varsayılan) ya da `newline` ile RFC 5425 TLS 1.2+; sertifika ve host adı varsayılan olarak doğrulanır, isteğe bağlı özel CA dosyası (PEM ya da DER) |
+
+Port taşımadan ayrı ayarlanır: ser2netweb'in kendi varsayılanı her taşımada `514`'tür; TLS
+seçince `6514`'ü (ya da toplayıcınızın portunu) girin.
 
 Teslim, sınırlı bir arka plan kuyruğunda (1.024 mesaj) çalışır; böylece ulaşılamayan bir toplayıcı
 seri köprüleri, CAN hatlarını ya da web arayüzünü hiçbir zaman durdurmaz. Syslog etkinken `/api/v1/metrics`

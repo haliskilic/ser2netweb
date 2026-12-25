@@ -18,7 +18,13 @@
     language (the Turkish page the Turkish twins);
   * every relative link in the READMEs, docs/**/*.md, CONTRIBUTING.md, SECURITY.md and
     ROADMAP.md leads to a file of the repository, and a link to a heading of a Markdown file
-    (#anchor) to a heading that file has (GitHub's anchors).
+    (#anchor) to a heading that file has (GitHub's anchors);
+  * SECURITY.md's English and Turkish halves name the same settings, files and headers
+    (`code`) in each section, the stored secrets with the archive destinations', the boards'
+    and the remote nodes'; docs/user-guide/configuration.md names those settings too;
+  * CONTRIBUTING.md's two halves name every package of ser2netweb/ (Code layout) and every
+    workflow and file the release starts and attaches (Releases);
+  * docs/MONITORING.md gives ser2netweb's own default syslog port.
 
 Pure file checks (no sockets).
 
@@ -267,11 +273,75 @@ def test_twins():
           "language's pages  OK")
 
 
+def sections(text: str) -> list[tuple[str, str]]:
+    """The "### " sections of a text: (heading, body)."""
+    parts = re.split(r"^### (.+)$", text, flags=re.M)
+    return list(zip(parts[1::2], parts[2::2]))
+
+
+def halves(rel: str) -> tuple[str, str]:
+    """The English and the Turkish half of a file that has both ("## English", "## Türkçe")."""
+    en, tr = read(rel).split("\n## Türkçe\n", 1)
+    return en.split("\n## English\n", 1)[1], tr
+
+
+def spans(text: str) -> set[str]:
+    """The `code` of a text (one a line break splits with a space)."""
+    return {" ".join(s.split()) for s in re.findall(r"`([^`]+)`", text)}
+
+
+SECRETS = ("history.archive", "bootenv.boards.<id>.credentials", "fleet.nodes[].token")
+
+
+def test_security_halves():
+    en, tr = (sections(h) for h in halves("SECURITY.md"))
+    assert len(en) == len(tr), f"SECURITY.md: {len(en)} sections in English, {len(tr)} in Turkish"
+    for (head, a), (head_tr, b) in zip(en, tr):
+        # (a link's target is each language's own page)
+        apart = {s for s in spans(a) ^ spans(b) if not s.startswith("docs/")}
+        assert not apart, f"SECURITY.md: only one of {head!r} / {head_tr!r} names {sorted(apart)}"
+    for where, text in (("SECURITY.md, English", dict(en)["Stored secrets"]),
+                        ("SECURITY.md, Turkish", dict(tr)["Saklanan gizli değerler"]),
+                        ("the guide", read("docs/user-guide/configuration.md")),
+                        ("the Turkish guide", read("docs/tr/kilavuz/configuration.md"))):
+        missing = [s for s in SECRETS if s not in spans(text)]
+        assert not missing, f"{where}: the stored secrets lack {missing}"
+    print("SECURITY.md: both halves name the same things, and every kind of stored secret  OK")
+
+
+def test_contributing():
+    packages = sorted(os.path.basename(os.path.dirname(p))
+                      for p in glob.glob(os.path.join(ROOT, "ser2netweb", "*", "__init__.py")))
+    assert {"can", "history", "web"} <= set(packages), packages
+    m = re.search(r"for workflow in ([^;]+);", read(".github/workflows/release.yml"))
+    assert m, "release.yml: the job that starts the release channels"
+    names = [*m.group(1).split(), "docker-hub.yml", "update-manifest.json"]
+    for lang, half in zip(("English", "Turkish"), halves("CONTRIBUTING.md")):
+        missing = [p for p in packages if f"`ser2netweb/{p}/" not in half]
+        assert not missing, f"CONTRIBUTING.md, {lang}: the code layout lacks {missing}"
+        missing = [n for n in names if f"`{n}`" not in half]
+        assert not missing, f"CONTRIBUTING.md, {lang}: the release steps lack {missing}"
+    print(f"CONTRIBUTING.md names every package ({len(packages)}) and what a release starts, "
+          "in both languages  OK")
+
+
+def test_syslog_port():
+    from ser2netweb.config import SyslogSettings
+    port = SyslogSettings(transport="tls").port
+    for page, said in (("docs/MONITORING.md", f"own default is `{port}` for every transport"),
+                       ("docs/tr/MONITORING.md", f"her taşımada `{port}`")):
+        assert said in " ".join(read(page).split()), f"{page} doesn't say: {said}"
+    print("docs/MONITORING.md: the default syslog port is ser2netweb's  OK")
+
+
 def main():
     test_cli_options()
     test_guides_linked()
     test_links()
     test_twins()
+    test_security_halves()
+    test_contributing()
+    test_syslog_port()
     print("\nPASS: the READMEs and docs/ point at what exists")
 
 

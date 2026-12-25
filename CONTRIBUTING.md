@@ -121,10 +121,19 @@ docstring says more.
 | `ser2netweb/config.py` | the configuration model (dataclasses), reading `config.json` typed, validation, atomic saves and `backups/` |
 | `ser2netweb/state.py` | the shared state: config, supervisor, port watcher, `all.log` / audit log; `ser2netweb/reload.py` (SIGHUP), `ser2netweb/tlsreload.py`, `ser2netweb/storage.py` (free space, retention), `ser2netweb/watchdog.py`, `ser2netweb/datalock.py` |
 | `ser2netweb/engine/supervisor.py` | one runner per mapping, applying config changes; `bridge.py` (serial ↔ TCP/UDP, telnet / RFC 2217), `serial_link.py` / `serial_io.py` / `serial_compat.py` (the serial port), `modbus_gateway.py` + `modbus.py` (Modbus RTU ↔ TCP, polling), `mqtt_pub.py`, `sparkplug_node.py` + `sparkplug.py`, `tls.py`, `access.py` / `netguard.py` (who may connect, limits), `portlist.py` / `portdiag.py` (ports and what's wrong with them), `cluster.py`, `netinfo.py`, `bindhint.py`, `sockopts.py` |
+| `ser2netweb/changes.py`, `ser2netweb/live.py`, `ser2netweb/kept.py` | the change history, live and default settings, kept versions |
+| `ser2netweb/can/` | CAN buses: the adapters (`socketcan.py`, `pythoncan.py`, `kvaser.py`, `sim.py`), a bus's `hub.py` and `manager.py`, its network services (`services/`), signals (`decode/`), recording and replay, lending over USB/IP |
+| `ser2netweb/helper/` | the root helper (Linux) that sets CAN interfaces up and lends USB devices, as ser2netweb itself has no such rights |
+| `ser2netweb/history/` | the traffic history: its files, writers and readers, exports; the archive destinations (`archive/`) |
+| `ser2netweb/sequences/` | the console's commands, sequences, file transfers and their jobs |
+| `ser2netweb/bootenv/` | the bootloader environment of a board (Preview): profiles, snapshots, applying |
+| `ser2netweb/updates/` | the update check and channels, installing a release (`install/`), rollouts, *Fleet updates* |
 | `ser2netweb/web/server.py` | the Starlette app and its middleware; `auth.py` (sessions, CSRF, sign-in limits), `ldap_auth.py`, `oidc_auth.py`, `totp.py`, `proxy.py` (reverse proxy), `httpguard.py`, `api.py` (REST API `/api/v1`), `certinfo.py`, `selfsigned.py` |
-| `ser2netweb/web/routes/` | one module per UI area (`login`, `totp`, `settings`, `mappings`, `console`, `cluster`, `system`), shared helpers in `common`, `forms` and `ops` |
+| `ser2netweb/web/routes/` | the pages and the REST API's calls, one module or a few per area (`mappings`, `console`, `settings`, `can`, `history`, `updates`, …), shared helpers in `common`, `forms` and `ops` |
 | `ser2netweb/web/templates/`, `ser2netweb/web/static/` | Jinja templates; `app.js`, `points.js`, `app.css` and the vendored htmx / xterm.js |
-| `ser2netweb/notify.py` | webhook / e-mail notifications |
+| `ser2netweb/notify.py`, `ser2netweb/syslog_out.py` | webhook / e-mail notifications; syslog |
+| `ser2netweb/contentrules.py`, `ser2netweb/contentwatch.py`, `ser2netweb/contentworker.py`, `ser2netweb/certwatch.py` | what notifies: content rules on the traffic, certificates about to end |
+| `ser2netweb/capture.py` | timed recordings into the trace files |
 | `ser2netweb/importer.py`, `ser2netweb/ser2net_import.py` | mapping imports and the classic ser2net reader |
 | `ser2netweb/accounts.py` | `--set-password`, `--sign-out-all`, the first admin |
 | `ser2netweb/winservice.py`, `ser2netweb/standalone.py`, `ser2netweb/sdnotify.py` | the Windows service, the PyInstaller executables, systemd's notify |
@@ -251,9 +260,11 @@ pre-release) on the merge commit starts `.github/workflows/release.yml`:
    arm64 natively, arm/v7 under QEMU);
 4. only then are the files attested and the GitHub release created with them (by `gh`; the
    jobs that can write releases or attestations run GitHub's own actions only; the files are
-   the `ser2netweb-*` ones and this version's four packages, as
-   `tools/release/release_guard.py assets` lists them), and the tested image gets its tags `X.Y.Z`,
-   `X.Y` and `latest`. A pre-release gets only its own image tag, is
+   the `ser2netweb-*` ones, this version's four packages, `update-manifest.json` (what the
+   update check reads) and `SHA256SUMS`, as `tools/release/release_guard.py assets` lists
+   them), and the tested image gets its tags `X.Y.Z`,
+   `X.Y` and `latest`; `docker-hub.yml` then copies it with these tags to Docker Hub
+   (skipped without the `DOCKERHUB_*` secrets). A pre-release gets only its own image tag, is
    marked as a pre-release and never becomes "Latest";
 5. last, the job `publish to PyPI` uploads the sdist and wheel CI built (environment `pypi`,
    trusted publishing: no token). A pre-release goes up as one too (`X.Y.ZrcN`, which pip
@@ -265,8 +276,9 @@ pre-release) on the merge commit starts `.github/workflows/release.yml`:
    (`clients/ser2netweb-can/ser2netweb_can/_version.py`): a release that leaves it as it was
    skips the files PyPI has already, so a changed client reaches PyPI only with a new
    version there.
-6. not for a pre-release, the job `start the release channels` starts
-   `package-repo.yml` on `main`: it adds the release's packages to the signed APT / DNF
+6. not for a pre-release, the job `start the release channels` starts the channels'
+   workflows on `main`: `winget.yml`, `chocolatey.yml`, `aur.yml`, `snap.yml` and
+   `package-repo.yml`. The last one adds the release's packages to the signed APT / DNF
    repositories on GitHub Pages (the newest three releases, `docs/PACKAGES.md`) once they
    passed its container tests. The environment `github-pages` must allow `main` and the
    `v*` tags; without the secret `PACKAGES_GPG_PRIVATE_KEY` it deploys nothing.
@@ -291,9 +303,7 @@ pipeline on any branch: it attests, releases, tags and uploads nothing (it leave
 version on GHCR).
 
 The release commit also updates the version lines of `ROADMAP.md` (its header and the
-Shipped entry) and the image tag examples in both READMEs and both guides (`:X.Y`,
-`:X.Y.Z`); when the UI
-changed, the screenshots are taken again (`tools/dev/_capture_screenshots.py`, both languages).
+Shipped entry); when the UI changed, the screenshots are taken again (`tools/dev/_capture_screenshots.py`, both languages).
 
 After a release is tagged, freeze what it writes: add the settings it introduced to
 `FEATURES` in `tests/make_config_fixture.py`, run `python tests/make_config_fixture.py
@@ -433,10 +443,19 @@ docstring'i ayrıntısını anlatır.
 | `ser2netweb/config.py` | yapılandırma modeli (dataclass'lar), `config.json`'u tipiyle okuma, doğrulama, atomik kayıt ve `backups/` |
 | `ser2netweb/state.py` | paylaşılan durum: config, supervisor, port izleyici, `all.log` / denetim kaydı; `ser2netweb/reload.py` (SIGHUP), `ser2netweb/tlsreload.py`, `ser2netweb/storage.py` (boş alan, saklama süresi), `ser2netweb/watchdog.py`, `ser2netweb/datalock.py` |
 | `ser2netweb/engine/supervisor.py` | eşleme başına bir runner, config değişikliklerini uygular; `bridge.py` (seri ↔ TCP/UDP, telnet / RFC 2217), `serial_link.py` / `serial_io.py` / `serial_compat.py` (seri port), `modbus_gateway.py` + `modbus.py` (Modbus RTU ↔ TCP, okuma), `mqtt_pub.py`, `sparkplug_node.py` + `sparkplug.py`, `tls.py`, `access.py` / `netguard.py` (kim bağlanabilir, sınırlar), `portlist.py` / `portdiag.py` (portlar ve sorunları), `cluster.py`, `netinfo.py`, `bindhint.py`, `sockopts.py` |
+| `ser2netweb/changes.py`, `ser2netweb/live.py`, `ser2netweb/kept.py` | değişiklik geçmişi, canlı ve varsayılan ayarlar, korunan sürümler |
+| `ser2netweb/can/` | CAN hatları: adaptörler (`socketcan.py`, `pythoncan.py`, `kvaser.py`, `sim.py`), bir hattın `hub.py` ve `manager.py`'si, ağ servisleri (`services/`), sinyaller (`decode/`), kayıt ve oynatma, USB/IP ile ödünç verme |
+| `ser2netweb/helper/` | ser2netweb'in kendisinde bu yetkiler olmadığı için CAN arayüzlerini kuran ve USB cihazlarını ödünç veren root yardımcısı (Linux) |
+| `ser2netweb/history/` | trafik geçmişi: dosyaları, yazanları ve okuyanları, dışa aktarmalar; arşiv hedefleri (`archive/`) |
+| `ser2netweb/sequences/` | konsolun komutları, dizileri, dosya aktarımları ve bunların işleri |
+| `ser2netweb/bootenv/` | bir kartın önyükleyici ortamı (Önizleme): profiller, anlık görüntüler, uygulama |
+| `ser2netweb/updates/` | güncelleme kontrolü ve kanalları, bir sürümü kurma (`install/`), dağıtımlar, *Filo güncellemeleri* |
 | `ser2netweb/web/server.py` | Starlette uygulaması ve middleware'i; `auth.py` (oturum, CSRF, giriş sınırları), `ldap_auth.py`, `oidc_auth.py`, `totp.py`, `proxy.py` (reverse proxy), `httpguard.py`, `api.py` (REST API `/api/v1`), `certinfo.py`, `selfsigned.py` |
-| `ser2netweb/web/routes/` | arayüzün her bölümü için bir modül (`login`, `totp`, `settings`, `mappings`, `console`, `cluster`, `system`); ortak yardımcılar `common`, `forms` ve `ops` içinde |
+| `ser2netweb/web/routes/` | sayfalar ve REST API'nin çağrıları, her alan için bir ya da birkaç modül (`mappings`, `console`, `settings`, `can`, `history`, `updates`, …); ortak yardımcılar `common`, `forms` ve `ops` içinde |
 | `ser2netweb/web/templates/`, `ser2netweb/web/static/` | Jinja şablonları; `app.js`, `points.js`, `app.css` ve gömülü htmx / xterm.js |
-| `ser2netweb/notify.py` | webhook / e-posta bildirimleri |
+| `ser2netweb/notify.py`, `ser2netweb/syslog_out.py` | webhook / e-posta bildirimleri; syslog |
+| `ser2netweb/contentrules.py`, `ser2netweb/contentwatch.py`, `ser2netweb/contentworker.py`, `ser2netweb/certwatch.py` | bildirim üretenler: trafikteki içerik kuralları, süresi dolmak üzere olan sertifikalar |
+| `ser2netweb/capture.py` | trace dosyalarına süreli kayıtlar |
 | `ser2netweb/importer.py`, `ser2netweb/ser2net_import.py` | eşleme içe aktarma ve klasik ser2net okuyucusu |
 | `ser2netweb/accounts.py` | `--set-password`, `--sign-out-all`, ilk admin |
 | `ser2netweb/winservice.py`, `ser2netweb/standalone.py`, `ser2netweb/sdnotify.py` | Windows servisi, PyInstaller binary'leri, systemd notify |
@@ -552,8 +571,10 @@ yazılır; bu birleştirilince merge commit'ine atılan açıklamalı bir `vX.Y.
 4. ancak bundan sonra dosyalar attest edilir ve GitHub release'i onlarla oluşturulur
    (`gh` ile; release ya da attestation yazabilen işlerde yalnızca GitHub'ın kendi
    action'ları çalışır; dosyalar `tools/release/release_guard.py assets`'in listelediği
-   `ser2netweb-*` dosyaları ve bu sürümün dört paketidir), test edilen imaj da
-   `X.Y.Z`, `X.Y` ve `latest` tag'lerini alır.
+   `ser2netweb-*` dosyaları, bu sürümün dört paketi, güncelleme kontrolünün okuduğu
+   `update-manifest.json` ve `SHA256SUMS`'tur), test edilen imaj da
+   `X.Y.Z`, `X.Y` ve `latest` tag'lerini alır; ardından `docker-hub.yml` onu bu tag'lerle
+   Docker Hub'a kopyalar (`DOCKERHUB_*` sırları yoksa atlanır).
    Ön sürüm yalnızca kendi imaj tag'ini alır, ön sürüm olarak işaretlenir ve hiçbir zaman
    "Latest" olmaz;
 5. en son `publish to PyPI` işi CI'ın derlediği sdist ve wheel'i yükler (`pypi` ortamı,
@@ -566,8 +587,9 @@ yazılır; bu birleştirilince merge commit'ine atılan açıklamalı bir `vX.Y.
    (`clients/ser2netweb-can/ser2netweb_can/_version.py`): onu değiştirmeyen bir release,
    PyPI'de zaten olan dosyaları atlar; yani değişen bir istemci PyPI'ye ancak yeni bir
    sürümle gider.
-6. ön sürüm değilse `start the release channels` işi `package-repo.yml`'yi `main` üzerinde
-   başlatır: sürümün paketleri konteyner testlerinden geçince GitHub Pages'teki imzalı
+6. ön sürüm değilse `start the release channels` işi kanalların workflow'larını `main`
+   üzerinde başlatır: `winget.yml`, `chocolatey.yml`, `aur.yml`, `snap.yml` ve
+   `package-repo.yml`. Sonuncusuyla sürümün paketleri konteyner testlerinden geçince GitHub Pages'teki imzalı
    APT / DNF depolarına eklenir (en yeni üç sürüm, `docs/PACKAGES.md`). `github-pages`
    ortamı `main`'e ve `v*` tag'lerine izin vermelidir; `PACKAGES_GPG_PRIVATE_KEY` sırrı
    yoksa hiçbir şey yayımlanmaz.
@@ -592,9 +614,7 @@ değişikliği gereken bir release tag taşınarak değil, yeni bir yama sürüm
 deneme olarak çalıştırır: hiçbir şeyi attest etmez, yayımlamaz, tag'lemez ya da PyPI'ye yüklemez (GHCR'da
 tag'siz bir imaj sürümü bırakır).
 
-Sürüm commit'i `ROADMAP.md`'nin sürüm satırlarını (başlığı ve Shipped girdisini) ve iki
-README'deki ve iki rehberdeki imaj tag örneklerini (`:X.Y`, `:X.Y.Z`) de günceller; arayüz
-değiştiyse ekran
+Sürüm commit'i `ROADMAP.md`'nin sürüm satırlarını (başlığı ve Shipped girdisini) de günceller; arayüz değiştiyse ekran
 görüntüleri yeniden alınır (`tools/dev/_capture_screenshots.py`, iki dilde).
 
 Bir sürüm tag'lendikten sonra yazdıkları dondurulur: getirdiği ayarlar

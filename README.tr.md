@@ -51,8 +51,8 @@ sudo dnf install ser2netweb && sudo systemctl enable --now ser2netweb
 
 ## 3 adımda ilk çalıştırma
 
-1. **Başlatın:** `ser2netweb` web arayüzünün adresini ve portunu konsolda sorar; paketler ve servisler
-   sormadan `127.0.0.1:8080`'de başlar ([Linux'ta seri portlar](docs/tr/LINUX-SERIAL.md)).
+1. **Başlatın:** `ser2netweb` web arayüzünün adresini ve portunu konsolda sorar; paketler ile Linux ve
+   macOS servisleri sormadan `127.0.0.1:8080`'de başlar, Windows servisi kurulurken bir kez sorar ([Linux'ta seri portlar](docs/tr/LINUX-SERIAL.md)).
 2. **Web arayüzünü açın** ve ilk ekranda admin parolasını belirleyin.
 3. **Eşleme ekleyin:** seri port (`COM3`, `/dev/ttyUSB0`), baud hızı ve `4001` gibi bir TCP portu. Cihaz
    artık TCP bağlantısı açan her program için `HOST:4001`'de.

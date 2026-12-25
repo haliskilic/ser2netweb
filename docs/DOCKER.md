@@ -355,7 +355,8 @@ helper and is not available from a container. Everything else about CAN buses:
   preserve mappings and the admin password. `config.json` and `backups/` hold secrets in
   plain text (the LDAP, OIDC, SMTP and MQTT passwords, MQTT client and TLS key passwords,
   the webhook URL,
-  the cluster key, the session key and two-factor sign-in keys; see the guide's
+  the cluster key, the session key and two-factor sign-in keys, the archive destinations' and
+  the boards' credentials, the tokens for remote nodes; see the guide's
   [*Configuration & state files*](user-guide/configuration.md)), so keep a copy of
   `/data` like a password vault. `/data` must be writable: mount the whole
   directory, not `config.json` on its own (it is replaced atomically, which a single-file

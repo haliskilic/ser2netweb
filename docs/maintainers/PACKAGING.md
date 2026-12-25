@@ -182,6 +182,7 @@ upstream's, without the distribution's revision. **missing**: not packaged; ✗:
 floor; †: from RHEL's own repositories (CentOS Stream), as EPEL doesn't carry it;
 ¹ not a dependency of ser2netweb's own, the release `requirements/min.pins` tests;
 ² only Python 3.10 needs it. The Python column is the distribution's default `python3`.
+The **pinned** row is `requirements/lock.txt` as of 3.12.0; the file has the current versions.
 
 | | Python | pyserial | pyserial-asyncio-fast | starlette | uvicorn | h11 | websockets | python-multipart | jinja2 | markupsafe | psutil |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -208,7 +209,7 @@ floor; †: from RHEL's own repositories (CentOS Stream), as EPEL doesn't carry 
 | | anyio | click | idna | typing_extensions | exceptiongroup | taskgroup | paho-mqtt | ldap3 | authlib | cryptography | asyncssh | bcrypt | smbprotocol |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | **floor** (pyproject.toml) | 4.8.0 ¹ | 8.1.7 ¹ | 3.7 ¹ | 4.9.0 ¹ | 1.2.0 (3.10) | 0.2.2 (3.10) | 1.6.1 | 2.9.1 | 1.4.0 | 43.0.0 | 2.20.0 | 4.2.0 ¹ | 1.9.0 |
-| **pinned** (Python 3.12) | 4.16.0 | 8.5.1 | 3.21 | 4.16.0 | 1.3.2 (3.10) | 0.2.2 (3.10) | 2.2.0 | 2.9.1 | 1.9.11 | 51.0.1 | 2.24.2 | 5.0.0 | 1.17.0 |
+| **pinned** (Python 3.12) | 4.16.0 | 8.5.1 | 3.22 | 4.16.0 | 1.3.2 (3.10) | 0.2.2 (3.10) | 2.2.0 | 2.9.1 | 1.9.12 | 51.0.1 | 2.25.0 | 5.1.0 | 1.17.0 |
 | Debian 13 trixie (stable) | 4.8.0 | 8.1.8 | 3.10 | 4.13.2 | 1.2.2 | not needed ² | 2.1.0 | 2.9.1 | 1.6.0 | 43.0.0 | 2.20.0 | 4.2.0 | **missing** |
 | Debian testing (forky) | 4.15.1 | 8.3.3 | 3.20 | 4.16.0 | not needed ² | not needed ² | 2.1.0 | 2.9.1 | 1.9.1 | 49.0.0 | 2.24.0 | 5.0.0 | **missing** |
 | Ubuntu 24.04 LTS | 4.2.0 ✗ | 8.1.6 ✗ | 3.6 ✗ | 4.10.0 | 1.2.0 | not needed ² | 1.6.1 | 2.9.1 | 1.3.0 ✗ | 41.0.7 ✗ | **missing** | 3.2.2 ✗ | **missing** |
@@ -524,7 +525,7 @@ asyncssh 2.24.2 and bcrypt 5.1.0, and no smbprotocol; MacPorts has ldap3 2.9.1, 
   1. `maintainers: add haliskilic`: in `maintainers/maintainer-list.nix`, in alphabetical
      order, `haliskilic = { name = "Halis KILIÇ"; github = "haliskilic"; githubId = 16972550; };`
      (no e-mail is needed);
-  2. `ser2netweb: init at 3.0.1`: `package.nix` as `pkgs/by-name/se/ser2netweb/package.nix`
+  2. `ser2netweb: init at X.Y.Z` (the version the recipe builds): `package.nix` as `pkgs/by-name/se/ser2netweb/package.nix`
      with `maintainers = with lib.maintainers; [ haliskilic ];`;
   3. `nixos/ser2netweb: init`: `module.nix` and `test.nix` at the paths above (their
      `meta.maintainers` likewise), the module in `nixos/modules/module-list.nix`, the test in
@@ -533,7 +534,7 @@ asyncssh 2.24.2 and bcrypt 5.1.0, and no smbprotocol; MacPorts has ldap3 2.9.1, 
      Modules");
   4. before opening it: `nixfmt` on the files, `nix-build -A ser2netweb -A nixosTests.ser2netweb`,
      and `nixpkgs-review pr <number>` once it is open. The pull request's template asks what
-     was tested; the text is in the report of this work.
+     was tested: give the commands above, their results and the system they ran on.
   Later releases: r-ryantm (nixpkgs' update bot) opens the version bump itself.
 
 ### Void Linux
@@ -556,7 +557,7 @@ asyncssh 2.24.2 and bcrypt 5.1.0, and no smbprotocol; MacPorts has ldap3 2.9.1, 
   `sudo ln -s /etc/sv/ser2netweb /var/service/`.
 - **Submit** (a pull request to void-linux/void-packages from a fork): one commit per
   package, in this order, with Void's subjects: `python3-python-multipart: update to
-  0.0.33.` and `New package: ser2netweb-3.0.1`. Void asks that new packages be runtime tested (state how) and prefers
+  0.0.33.` and `New package: ser2netweb-X.Y.Z`. Void asks that new packages be runtime tested (state how) and prefers
   them submitted by someone other than the software's author: the pull request should say
   why ser2netweb fits ("System": a system service), and a Void user may be the better
   maintainer. The `maintainer=` lines name the maintainer of this project; change them if
@@ -587,7 +588,7 @@ asyncssh 2.24.2 and bcrypt 5.1.0, and no smbprotocol; MacPorts has ldap3 2.9.1, 
   SSH key, sign commits with an OpenPGP key and a `Signed-off-by:` line under the real name
   (GLEP 76), then commit the three packages to `dev` (`acct-group/ser2netweb: new package,
   add 0`, `acct-user/ser2netweb: new package, add 0`, `net-misc/ser2netweb: new package, add
-  3.0.1`) after `pkgcheck scan --commits` and `pkgdev manifest`. The metadata names the maintainer of this project.
+  X.Y.Z`) after `pkgcheck scan --commits` and `pkgdev manifest`. The metadata names the maintainer of this project.
 
 ### FreeBSD ports
 
@@ -631,7 +632,7 @@ asyncssh 2.24.2 and bcrypt 5.1.0, and no smbprotocol; MacPorts has ldap3 2.9.1, 
   folder, then `port lint --nitpick ser2netweb`, `sudo port install ser2netweb` and `sudo
   port load ser2netweb`.
 - **Submit** (a pull request to macports/macports-ports from a fork): one commit,
-  `ser2netweb: new port, version 3.0.1`, with the Portfile at the same path; the pull request's template asks for the
+  `ser2netweb: new port, version X.Y.Z`, with the Portfile at the same path; the pull request's template asks for the
   macOS and Xcode versions tested on and `port lint --nitpick` / `sudo port -vst install`.
   The maintainer is given by GitHub handle (`@haliskilic`) with `openmaintainer`.
 

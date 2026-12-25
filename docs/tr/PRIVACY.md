@@ -24,7 +24,7 @@ olay günlüğüne yazılan kayıttır. Dizini yalnızca ser2netweb'in çalışt
 
 | Nerede | İçindeki kişisel veri | Saklama | Kim görebilir |
 |---|---|---|---|
-| `config.json` | hesaplar: kullanıcı adları (LDAP ya da SSO adı çoğu zaman bir e-posta adresi ya da UPN'dir), roller, yerel parola hash'leri (scrypt), iki adımlı giriş kullanan bir hesabın anahtarı; LDAP bind DN; SMTP kullanıcı adı, gönderen adresi, bildirim e-posta alıcıları ve Telegram chat id; REST API token'larının adları; eşlemelerin istemci adres listeleri; *Filo güncellemeleri*'nin uzak düğümleri (adları, adresleri ve bu düğümün orada kullandığı REST API token'ları, açık metin olarak) | değiştirilene kadar | Ayarlar'da admin'ler (hash'ler gösterilmez, gizli değerler maskelenir); operator'lar eşlemeleri görür ve dışa aktarabilir |
+| `config.json` | hesaplar: kullanıcı adları (LDAP ya da SSO adı çoğu zaman bir e-posta adresi ya da UPN'dir), roller, yerel parola hash'leri (scrypt), iki adımlı giriş kullanan bir hesabın anahtarı; LDAP bind DN; SMTP kullanıcı adı, gönderen adresi, bildirim e-posta alıcıları ve Telegram chat id; REST API token'larının adları; eşlemelerin istemci adres listeleri; *Filo güncellemeleri*'nin uzak düğümleri (adları, adresleri ve bu düğümün orada kullandığı REST API token'ları, açık metin olarak); her hesabın kendi kayıtlı konsol komutları ve dizileri (`console_library`), hesabın adıyla | değiştirilene kadar; bir hesabın kendi komutları hesap silinince gider | Ayarlar'da admin'ler (hash'ler gösterilmez, gizli değerler maskelenir); operator'lar eşlemeleri görür ve dışa aktarabilir |
 | `backups/` | her değişikliğin yazdığı `config.json` ve önceki kopyaları; dolayısıyla sonradan silinen hesaplar da | en yeni 50 (sayıya göre: yoğun bir düğümde saatler, sakin birinde süresiz); Ayarlar → *Saklama süresi*'nde bir süre belirlenince daha eskileri silinir, en yeni 5 hiçbir zaman; bunların yanında bir adminin *Değişiklik geçmişi*'nde koruduğu en fazla 10 sürüm, korumaları kaldırılana kadar | admin'ler: Ayarlar → *Yapılandırma yedekleri* (her yedeğin hesaplarıyla liste, indirme, geri yükleme, silme); *Değişiklik geçmişi*'nde (parolalar, anahtarlar ve token'lar maskelenmiş): viewer ve üstü eşlemelerin, CAN hatlarının ve port havuzlarının farklarını (web sayfası viewer'lara hangi ayarların farklı olduğunu gösterir, değerlerini değil; bir viewer REST token'ı, bir eşlemeyi `GET` ile okuduğu gibi değerleri alır), admin'ler diğer ayar bölümlerini |
 | `backups/authors.json` | her yedeği kimin yazdığı: hesap adı (bir REST API token'ının adı, bir küme düğümünün `cluster-peer:DÜĞÜM/KULLANICI`), yol (web arayüzü, REST API, küme, komut satırı, …), istemci IP adresi, istek (yöntem ve yol) ve zaman | yedeği kadar: bir kayıt, yedeği silinince ya da *Saklama süresi* ile budanınca gider | operator ve üstü: *Değişiklik geçmişi*'nde hesap, yol ve zaman; admin'ler IP adresini ve isteği de |
 | `backups/kept.json` | bir adminin koruduğu sürümler: not (serbest metin), onu kimin koruduğu (hesap adı ya da bir REST API token'ının adı) ve ne zaman | sürümün koruması kaldırılana kadar (artık olmayan bir yedeğin kaydı, dosyanın bir sonraki değişikliğinde gider) | *Değişiklik geçmişi*'ni gören herkes: notu; operator ve üstü kimin ve ne zaman koruduğunu da |
@@ -34,6 +34,8 @@ olay günlüğüne yazılan kayıttır. Dizini yalnızca ser2netweb'in çalışt
 | `logs/can/<hat kimliği>.log` | bir CAN hattının olayları: başlatma ve durdurmalar, servislerinin istemcilerinin bağlanma ve kopmaları (IP adresi ve port), ödünç verme (ödünç verildiği hesap ve adres), hatalar | bir eşlemenin günlüğü gibi kırpılır; artık olmayan bir hattınki sonraki açılışta silinir | viewer ve üstü (hat sayfasının Günlük sekmesi, 3.8.0'dan beri) |
 | `traces/<id>-<ad>` | bir eşlemenin trace'i açıkken (varsayılan kapalı) ya da bir operator'ın Geçmiş → Dosyaya kayıt sekmesinde başlattığı süreli kayıt sırasında (`traces/<id>-capture.log`): trafiğin kendisi, cihazın ve istemcilerinin gönderdiği her şey — bir cihazın komut isteminde yazılanlar da | varsayılan 10 MB × 3 eski dosya (`trace_max_mb`, `trace_keep`); Ayarlar → *Saklama süresi*'nde bir süre belirlenince (varsayılan kapalı) son yazılmalarından o kadar gün sonra silinir; eşlemeyle birlikte ya da bir operator tarafından Geçmiş → Dosyaya kayıt sekmesinde silinir; bir içe aktarma ya da geri yüklemenin kaldırdığı eşlemeninkiler sonraki açılışa kadar kalır | operator ve üstü (listeleme, indirme ve silme, denetim kaydına yazılır) |
 | `history/<hat>/` | her eşlemenin ve CAN hattının trafik geçmişi (3.6.0'dan beri varsayılan açık): her oturumun istemci adresi ve portu, hesap ya da token adı, rolü, TLS istemci sertifikasının konusu, ne zaman başlayıp bittiği; hattın olayları ve onlara kimin yol açtığı; ve trafiğin kendisi olduğu gibi — cihazın gönderdikleri ve istemcilerinin ona gönderdikleri, bir cihazın komut isteminde yazılan parolalar da (hiçbir şey maskelenmez), CAN çerçeveleri | hat başına boyutuna kadar (varsayılan 100 MB; Ayarlar → *Trafik geçmişi*): önce en eski kayıtlar gider; silinmiş bir eşleme ya da hattınki bir admin silene kadar | viewer ve üstü: oturumlar (adresler ve kullanıcı adlarıyla) ve hat olayları; operator ve üstü: trafik (görme, arama ve indirme; her indirme denetim kaydına yazılır); admin'ler siler |
+| `jobs/` | konsolun biten işleri (komutlar, diziler, dosya aktarımları, bir kartın önyükleyici işleri; 3.6.0'dan beri): her birini kimin başlattığı (hesap ya da token adı, rol, IP adresi), ne zaman, hangi eşlemede, hangi parametre değerleriyle, sonucu ve cihaza gönderilenlerle cihazın yanıtlarının dökümü, parolalar da (hiçbir şey maskelenmez) | son 500 iş ya da 200 MB, ne kadar eski olurlarsa olsunlar önce en eskiler gider: *Saklama süresi* bunlara uygulanmaz, hesabı ya da eşlemeyi silmek onları bırakır | operator ve üstü: konsolun *İşler* listesi (her iş, dökümüyle) ve REST API |
+| `bootenv/<eşleme kimliği>/` | bir eşlemenin kartından okunan önyükleyici ortamları: her birini kimin okuttuğu (hesap ya da token adı) ve ne zaman, kartın seri numarası ve MAC adresi, değişkenleri olduğu gibi | eşleme başına son 100, *Saklama süresi* uygulanmaz; bir eşlemeninkiler, eşleme silindikten sonraki ilk açılışta gider | operator ve üstü: konsolun önyükleyici bölmesi → *Anlık görüntüler*; admin'ler orada siler |
 | yalnızca bellekte | giriş denemesi sayaçları (IP adresi, ad), sonlandırılmış oturumlar, her hesabın son girişi (`audit.log`'dan okunur), her REST API token'ının son kullanımı, hesap başına kabul edilen son iki adımlı giriş kodu ve yanlış kodlar | zaman penceresi bitene ya da ser2netweb durana kadar | — |
 
 Başarısız girişler, token'ı yüzünden reddedilen REST API istekleri, konsol / hex görünümü
@@ -228,7 +230,14 @@ başka hiçbiri varsayılan olarak açık değildir.
 Birine hakkında neyin kaydedildiğini göstermek için: Ayarlar → *Denetim kaydı*, hesabına göre
 filtreleyin (ve IP adresini arayın), sonra *CSV*. Makinede `all.log*` ve `logs/*.log`
 dosyalarında adı ve adresi, journal'da (`journalctl -u ser2netweb | grep …`) ya da
-`docker logs`'ta arayın.
+`docker logs`'ta arayın. Gerisi hat ve kart başınadır:
+- trafik geçmişi: *Tüm geçmiş* → *Oturumlarda ara* bir kişinin oturumlarını hesabına ya da
+  adresine göre bulur; bir oturumun trafiği hattının Geçmiş sekmesindedir, orada görülür ve
+  indirilir;
+- konsol işleri: `GET /api/v1/console/jobs` (operator token'ı) her işin hesabını ve adresini
+  verir (`by`, `ip`), makinedeki `jobs/*.json` dosyaları da; bir işin *Döküm*'ü konsolun
+  *İşler* listesindedir;
+- önyükleyici ortamları: `bootenv/` içindeki dosyalar onları kimin okuttuğunu yazar (`by`).
 
 ## Silme
 
@@ -246,7 +255,8 @@ dosyalarında adı ve adresi, journal'da (`journalctl -u ser2netweb | grep …`)
    `kept.json`'da kalmış bir ad da orada sunulur. Hiçbir yedekte hesap olmamış bir ad (başka
    bir küme düğümündeki bir kullanıcı gibi) orada sunulmaz: *Tüm yedekleri sil* authors.json'u
    da onlarla birlikte siler (*Değişiklik geçmişi*'nde korunan sürümler hariç: önce
-   korumalarını kaldırın).
+   korumalarını kaldırın). Hesabın kendi kayıtlı konsol komutları, silmeden önceki yedeklerde
+   onun adıyla, o yedekler silinene kadar kalır.
 3. Log'lar: ser2netweb log'larını düzenlemez; kayıtlar döndükçe gider (yukarıda). Daha erken
    kaldırmak için ser2netweb'i durdurun ve `audit.log*` ile `all.log*` dosyalarını silin ya da
    düzenleyin (bu, içlerindeki herkesin kayıtlarını da kaldırır: kendi kurallarınıza göre
@@ -256,7 +266,13 @@ dosyalarında adı ve adresi, journal'da (`journalctl -u ser2netweb | grep …`)
    Daha erken kaldırmak için bir admin, kişinin kullandığı hatların geçmişini siler (Ayarlar →
    *Trafik geçmişi* ya da hattın Geçmiş sekmesi → *Bu geçmişi sil*: kayıt yapan bir hat boş bir
    geçmişle sürer; denetim kaydına yazılır); bu, o hatlardaki herkesin kayıtlarını da kaldırır.
-5. Önceden gönderilmiş bildirimler gittikleri sohbette ya da posta kutusunda kalır.
+5. Konsol işleri ve önyükleyici ortamları: yalnızca sayıya ve boyuta göre giderler (yukarıda).
+   Daha erken kaldırmak için ser2netweb'i durdurun ve kişinin `jobs/` içindeki dosyalarını
+   silin: her iş, hesabı yazan (`by`; onu durduran: `stopped_by`) bir `<bitiş>-<kimlik>.json` ile yanındaki
+   `<bitiş>-<kimlik>.transcript.gz`'dir. Kişinin okuttuğu önyükleyici ortamlarını bir admin
+   konsolun önyükleyici bölmesinde → *Anlık görüntüler*'de siler; ser2netweb dururken
+   `bootenv/` içindeki dosyaları da silinebilir.
+6. Önceden gönderilmiş bildirimler gittikleri sohbette ya da posta kutusunda kalır.
 
 Aynı adımlar, 2.8.0'a kadarki sürümlerin başarısız girişler için kaydettiği yazılmış
 kullanıcı adlarını da kaldırır (`audit.log*`'da `login_failed`, `all.log*`'da
@@ -278,7 +294,7 @@ Doldurmanız için bir başlangıç; hukuki tavsiye değildir, eksiksiz bir kay�
 | Kimlik | hesap adları (e-posta adresi olabilir) | seri ağ geçidine erişimin yönetimi | kullanılıyorsa dizininiz / kimlik sağlayıcınız | silinene kadar + `backups/` |
 | İşlem güvenliği | IP adresleri, girişler ve başarısız girişler, web arayüzü istekleri, değişiklikler | bilgi güvenliği, denetim izi | kullanılıyorsa bildirim servisi | log dönüşü (yukarıda) |
 | İletişim | bildirim e-posta alıcıları | uyarıların gönderilmesi | posta sunucunuz / sohbet servisiniz | değiştirilene kadar |
-| Bağlanan cihazların verisi | trace dosyaları, MQTT verisi | (cihazlara bağlı) | kullanılıyorsa MQTT broker | trace sınırları (yukarıda) |
+| Bağlanan cihazların verisi | trafik geçmişi, trace dosyaları, konsol işlerinin dökümleri, önyükleyici ortamları, MQTT verisi | (cihazlara bağlı) | kullanılıyorsa MQTT broker ve arşiv hedefleri | her birinin sınırları (yukarıda) |
 
 Veri sorumlusunu, ilgili kişi gruplarını (personel, yükleniciler, …), hukuki sebebi, yurt
 dışına aktarımları (hangi servisler, nerede) ve kendi saklama kurallarınızı doldurun.
