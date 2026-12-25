@@ -161,7 +161,12 @@ def sdo_frame(data: bytes, client: bool) -> dict[str, Any]:
     elif (client and cs == 3) or (not client and cs == 1):
         out["toggle"] = (b0 >> 4) & 1
     elif cs in (5, 6):
-        out["index"], out["subindex"] = idx, sub
+        # (the object is named by the initiate frames only; an acknowledgement of a
+        # sub-block has its last segment and the size of the next one there)
+        if (b0 & 3 if cs == 5 else b0 & 1) == 0:
+            out["index"], out["subindex"] = idx, sub
+        elif cs == 5 and b0 & 3 == 2 and len(data) >= 3:
+            out["ackseq"], out["blksize"] = data[1], data[2]
         out["subcommand"] = b0 & 3
     return out
 
@@ -306,8 +311,10 @@ class SdoTracker:
         d = frame.data.ljust(8, b"\x00")
         s = self._open.get(node)
         ts = frame.ts
-        # segments of a block transfer have no command specifier
-        if s is not None and s.state == "block" and (client == (s.t.direction == "download")):
+        # segments of a block transfer have no command specifier; they are numbered from 1,
+        # so 0x80 is the sender's abort
+        if s is not None and s.state == "block" and d[0] != 0x80 \
+                and (client == (s.t.direction == "download")):
             return out + self._block_segment(node, s, d, ts)
         cs = d[0] >> 5
         idx, sub = int.from_bytes(d[1:3], "little"), d[3]

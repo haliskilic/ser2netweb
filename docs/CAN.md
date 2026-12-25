@@ -880,7 +880,9 @@ that.
   came, *6.0 s before the latest*: under the pointer, or from the keyboard on a focused
   plot with ← → Home End, Escape hiding it), a traced frame shows its signals, and
   operators send a message by its signal values, with rolling counters and checksums (XOR,
-  CRC-8 SAE J1850, CRC-8 AUTOSAR, sum) filled in from the bus's E2E rules.
+  CRC-8 SAE J1850, CRC-8 AUTOSAR, sum) filled in from the bus's E2E rules. Of a multiplexed
+  message the latest value of every page seen is listed; a value sent chooses the page it
+  is on, and is refused with the multiplexer value it needs when that is not possible.
 - **Rest-bus simulation** (Simulation tab, `.../restbus`): plays chosen nodes of the
   databases: their messages at their cycle times, values changeable live, counters and
   checksums filled in; one job of the operator who starts it, held back above the bus's

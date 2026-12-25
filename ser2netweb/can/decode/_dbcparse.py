@@ -21,6 +21,13 @@ MAX_TEXT = 4096                  # characters of a comment / choice / unit kept
 MAX_WARNINGS = 200
 MAX_CYCLE_MS = 1 << 31           # a cycle time the model takes (dbc._model), at most
 INDEPENDENT_SIGNALS = 0xC0000000  # Vector's pseudo message VECTOR__INDEPENDENT_SIG_MSG
+# raise it with every change of what a file's model holds (here, in _dbccantools or in
+# dbc._model): the models stored by an earlier reader are then made anew
+# (signals.DatabaseStore)
+READER_VERSION = 2
+# what the numbers of VFrameFormat mean when the file does not list them (an INT attribute)
+_FRAME_FORMATS = {0: "StandardCAN", 1: "ExtendedCAN", 3: "J1939PG", 14: "StandardCAN_FD",
+                  15: "ExtendedCAN_FD"}
 
 
 class DbcSyntaxError(ValueError):
@@ -40,12 +47,16 @@ _BA = re.compile(r"BA_\s+" + _STR + r"\s+(?:(BU_)\s+(\w+)\s+|(BO_)\s+(\d{1,10})\
                  r"(EV_)\s+(\w+)\s+)?(.*?)\s*;$", re.S)
 _VAL = re.compile(r"VAL_\s+(\d{1,10})\s+(\w+)\s+(.*?)\s*;$", re.S)
 _PAIR = re.compile(r"(-?\d{1,20})\s+" + _STR, re.S)
+# with a backslash before a quote: the quote ends the name where the next value (or the
+# end) follows
+_PAIR_ESCAPED = re.compile(_PAIR.pattern + r'(?=\s*(?:-?\d{1,20}\s+"|$))', re.S)
 _VALTYPE = re.compile(r"SIG_VALTYPE_\s+(\d{1,10})\s+(\w+)\s*:?\s*(\d)\s*;$")
 _MUL_VAL = re.compile(r"SG_MUL_VAL_\s+(\d{1,10})\s+(\w+)\s+(\w+)\s+(.*?)\s*;$", re.S)
 _RANGE = re.compile(r"(\d{1,20})\s*-\s*(\d{1,20})")
 _TX_BU = re.compile(r"BO_TX_BU_\s+(\d{1,10})\s*:\s*(.*?)\s*;$", re.S)
 _VERSION = re.compile(r"VERSION\s+" + _STR)
 _QUOTE = re.compile(r'(?<!\\)"')
+_STRING_END = re.compile(r'"\s*;\s*$')
 _ENUM_ITEM = re.compile(_STR)
 
 # statements that end with ";" (and may span lines); the others take one line
@@ -55,6 +66,7 @@ _TERMINATED = ("CM_", "BA_DEF_DEF_REL_", "BA_DEF_DEF_", "BA_DEF_REL_", "BA_DEF_S
                "SIG_TYPE_REF_", "CAT_DEF_", "CAT_", "FILTER", "BU_SG_REL_", "BU_EV_REL_",
                "BU_BO_REL_")
 _KNOWN_LINES = ("VERSION", "NS_", "BS_", "BU_", "BO_", "SG_", "NS_DESC_")
+_KEYWORDS = frozenset(_TERMINATED + _KNOWN_LINES)
 
 
 def _num(text: str, what: str, where: str) -> int | float:
@@ -80,9 +92,23 @@ def _text(raw: str) -> str:
     return raw.replace('\\"', '"')[:MAX_TEXT]
 
 
+def _first_word(line: str) -> str:
+    return re.split(r"[\s:]", line.strip(), maxsplit=1)[0]
+
+
+def _keyword_follows(lines: list[str], i: int) -> bool:
+    """Whether the next line with text (from `i` on) starts a statement, or none is left."""
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    return i >= len(lines) or _first_word(lines[i]) in _KEYWORDS
+
+
 def _statements(text: str) -> Iterator[tuple[int, str]]:
     """(line number, statement) in file order; a ";"-terminated statement is joined over
-    the lines it spans (strings may hold line breaks)."""
+    the lines it spans (strings may hold line breaks). A string whose last character is a
+    backslash (a path; the second byte of a Shift-JIS character) looks open after its
+    closing quote: a line that ends with `";` ends the statement all the same when the next
+    one starts with a keyword."""
     lines = text.splitlines()
     i = 0
     n = len(lines)
@@ -93,11 +119,13 @@ def _statements(text: str) -> Iterator[tuple[int, str]]:
         stripped = line.strip()
         if not stripped:
             continue
-        word = re.split(r"[\s:]", stripped, maxsplit=1)[0]
+        word = _first_word(stripped)
         if word in _TERMINATED:
             parts = [stripped]
             in_string = len(_QUOTE.findall(stripped)) % 2 == 1
             while (in_string or not parts[-1].rstrip().endswith(";")) and i < n:
+                if in_string and _STRING_END.search(parts[-1]) and _keyword_follows(lines, i):
+                    break
                 nxt = lines[i]
                 i += 1
                 parts.append(nxt if in_string else nxt.strip())
@@ -107,12 +135,34 @@ def _statements(text: str) -> Iterator[tuple[int, str]]:
                     raise DbcSyntaxError(f"line {start}: a statement that does not end")
             yield start, "\n".join(parts).strip()
         elif word == "NS_":
-            # the list of new symbols: indented lines that follow
-            while i < n and (not lines[i].strip() or lines[i][:1] in (" ", "\t")):
+            # the list of new symbols: the lines that follow, indented or of one word
+            while i < n and (not lines[i].strip() or lines[i][:1] in (" ", "\t")
+                             or re.fullmatch(r"\w+", lines[i].strip())):
                 i += 1
             yield start, "NS_"
+        elif word == "BU_":
+            # the nodes may go on in the next lines (names alone)
+            parts = [stripped]
+            while i < n and re.fullmatch(r"\w+(?:\s+\w+)*", lines[i].strip()) \
+                    and _first_word(lines[i]) not in _KEYWORDS:
+                parts.append(lines[i].strip())
+                i += 1
+            yield start, " ".join(parts)
         else:
             yield start, stripped
+
+
+def _cycle_ms(value: Any) -> int | None:
+    """A cycle time attribute in whole ms (a FLOAT one is rounded, at least 1; a number in
+    quotes is read); 0: none. None: it is no such number."""
+    if isinstance(value, str):
+        try:
+            value = _num(value.strip(), "cycle time", "")
+        except DbcSyntaxError:
+            return None
+    if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return None
+    return max(1, round(value)) if value else 0
 
 
 def _attr_value(text: str) -> Any:
@@ -225,9 +275,10 @@ def parse(text: str, *, max_messages: int = 20000, max_signals: int = 200000,
             if not math.isfinite(sig["offset"]):
                 warn(f"{where}: signal {name} has the offset {m[8]}; 0 is used")
                 sig["offset"] = 0
-            if not (lo == hi == "0") and lo and hi:
-                sig["minimum"] = _finite(_num(lo, "minimum", where))
-                sig["maximum"] = _finite(_num(hi, "maximum", where))
+            if lo and hi:
+                low, high = _num(lo, "minimum", where), _num(hi, "maximum", where)
+                if low or high:          # ([0|0], [0.0|0.0]: no range)
+                    sig["minimum"], sig["maximum"] = _finite(low), _finite(high)
             current["signals"].append(sig)
             continue
         current = None
@@ -291,7 +342,7 @@ def parse(text: str, *, max_messages: int = 20000, max_signals: int = 200000,
             if not m:
                 continue            # the value descriptions of an environment variable
             table: dict[str, str] = {}
-            for value_text, label in _PAIR.findall(m[3]):
+            for value_text, label in (_PAIR_ESCAPED if '\\"' in m[3] else _PAIR).findall(m[3]):
                 n_choices += 1
                 if n_choices > max_choices:
                     raise DbcSyntaxError(f"more than {max_choices} value descriptions")
@@ -338,22 +389,32 @@ def parse(text: str, *, max_messages: int = 20000, max_signals: int = 200000,
             return values[value] if 0 <= value < len(values) else value
         return value
 
+    def frame_format(value: Any) -> str:
+        definition = attr_defs.get("VFrameFormat")
+        if not (definition and definition[1] == "ENUM") and isinstance(value, (int, float)):
+            return _FRAME_FORMATS.get(int(value), "") if math.isfinite(value) else ""
+        return str(enum_value("VFrameFormat", value) or "")
+
     protocol = str(enum_value("ProtocolType", attr(("database", None), "ProtocolType")) or "")
     out_messages = []
     for dbc_id in order:
         msg = messages[dbc_id]
         mkey = ("message", dbc_id)
         msg["comment"] = comments.get(mkey, "")
-        cycle = attr(mkey, "GenMsgCycleTime")
-        if isinstance(cycle, int) and cycle > MAX_CYCLE_MS:   # (the model would refuse the file)
-            warn(f"line {msg['_line']}: message {msg['name']} has the cycle time {cycle} ms; "
+        given = attr(mkey, "GenMsgCycleTime")
+        cycle = _cycle_ms(given)
+        if cycle is not None and cycle > MAX_CYCLE_MS:   # (the model would refuse the file)
+            warn(f"line {msg['_line']}: message {msg['name']} has the cycle time {given} ms; "
                  "left out")
             cycle = None
-        msg["cycle_time"] = cycle if isinstance(cycle, int) and cycle > 0 else None
+        elif cycle is None and "GenMsgCycleTime" in attrs.get(mkey, {}):
+            warn(f"line {msg['_line']}: message {msg['name']} has the cycle time "
+                 f"{str(given)[:40]!r}, which is no number of ms; left out")
+        msg["cycle_time"] = cycle or None
         long_name = attrs.get(mkey, {}).get("SystemMessageLongSymbol")
         if isinstance(long_name, str) and long_name:
             msg["name"] = long_name[:256]
-        fmt = str(enum_value("VFrameFormat", attr(mkey, "VFrameFormat")) or "")
+        fmt = frame_format(attr(mkey, "VFrameFormat"))
         msg["fd"] = fmt.endswith("CAN_FD")
         msg["protocol"] = "j1939" if fmt == "J1939PG" or (protocol.upper() == "J1939" and msg["extended"]) \
             else ""

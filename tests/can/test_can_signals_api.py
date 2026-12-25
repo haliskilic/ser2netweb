@@ -89,6 +89,12 @@ def _signals(srv: Server) -> None:
     assert admin.get(f"/buses/{LAB}")[1]["signals"]["databases"] == ["bus.dbc"]  # (live)
     st, out = put_db(admin, LAB, "bus.dbc", DBC.encode())
     assert st == 200, "replaced"
+    # the web page of a database saved in its place: refused, the attached file stays
+    st, out = put_db(admin, LAB, "bus.dbc", b"<!DOCTYPE html>\n<html>bus.dbc</html>\n")
+    assert st == 400 and out["reason"] == "bad-database", (st, out)
+    st, out = admin.get(f"/buses/{LAB}/databases")
+    assert [(d["name"], d["loaded"], d["messages"]) for d in out["databases"]] == [
+        ("bus.dbc", True, 6)], out
     st, out = put_db(admin, LAB, "spare.dbc", DBC.encode(), "?attach=false")
     assert st == 201 and out["database"]["attached"] is False, out
     names = {d["name"]: d["attached"] for d in viewer.get(f"/buses/{LAB}/databases")[1][
