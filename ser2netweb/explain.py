@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import errno
 import re
+import ssl
 
 from .i18n import _
 
@@ -21,9 +22,13 @@ _NO_ADDRESS = {errno.EADDRNOTAVAIL, 99, 49, 10049}
 _REFUSED = {errno.ECONNREFUSED, 111, 61, 10061}
 _TIMED_OUT = {errno.ETIMEDOUT, 110, 60, 10060}
 _UNREACHABLE = {errno.EHOSTUNREACH, errno.ENETUNREACH, 113, 101, 65, 51, 10065, 10051}
-_NOT_FOUND = {errno.ENOENT, 3}            # 3: Windows ERROR_PATH_NOT_FOUND
-_DENIED = {errno.EACCES, errno.EPERM, 5}  # 5: Windows ERROR_ACCESS_DENIED
+_NOT_FOUND = {errno.ENOENT}
+_DENIED = {errno.EACCES, errno.EPERM}
 _BUSY = {errno.EBUSY}
+_IO = {errno.EIO}
+# Windows' own numbers ([WinError n], .winerror) that mean something else as an errno
+# (3: ESRCH, 5: EIO): ERROR_PATH_NOT_FOUND, ERROR_ACCESS_DENIED
+_WINDOWS = {3: "not_found", 5: "denied"}
 
 # a resolver error has numbers of its own (EAI_*: -2, 8, 11001 ...): told by its words
 _NAME_WORDS = ("name or service not known", "nodename nor servname", "getaddrinfo failed",
@@ -41,28 +46,36 @@ _WORDS = (
     ("denied", ("permission denied", "access is denied", "operation not permitted",
                 "permissionerror")),
     ("certificate", ("certificate verify failed",)),
+    # what OpenSSL says of an answer that is no TLS
+    ("no_tls", ("wrong version number", "wrong_version_number", "record layer failure",
+                "record_layer_failure", "packet length too long", "packet_length_too_long")),
     ("vanished", ("returned no data (device disconnected",)),
 )
-_ERRNO = re.compile(r"\[(?:Errno|WinError) (-?\d+)\]|\b(?:FileNotFound|Permission)Error\((\d+),")
+_ERRNO = re.compile(r"\[(Errno|WinError) (-?\d+)\]|\b(?:FileNotFound|Permission)Error\((\d+),")
 
 
 def _kind(error) -> str:
     """The class of `error` (an exception or the text one left), or ""."""
     text = str(error)
     low = text.lower()
-    if isinstance(error, OSError) and isinstance(getattr(error, "winerror", None), int):
-        codes = [error.winerror]  # type: ignore[attr-defined, unused-ignore]  # (Windows only)
+    codes: list[tuple[int, bool]]   # (the number, whether it is one of Windows' own)
+    if isinstance(error, ssl.SSLError):
+        codes = []   # (an OSError, but its errno is OpenSSL's SSL_ERROR_*: the words tell)
+    elif isinstance(error, OSError) and isinstance(getattr(error, "winerror", None), int):
+        codes = [(error.winerror, True)]  # type: ignore[attr-defined, unused-ignore]
     elif isinstance(error, OSError) and isinstance(error.errno, int):
-        codes = [error.errno]
+        codes = [(error.errno, False)]
     else:
-        codes = [int(a or b) for a, b in _ERRNO.findall(text)]
+        codes = [(int(a or b), where == "WinError") for where, a, b in _ERRNO.findall(text)]
     if any(w in low for w in _NAME_WORDS):
         return "name"
-    for code in reversed(codes):   # the innermost one (pyserial repeats the outer)
+    for code, windows in reversed(codes):   # the innermost one (pyserial repeats the outer)
+        if windows and code in _WINDOWS:
+            return _WINDOWS[code]
         for kind, known in (("in_use", _IN_USE), ("no_address", _NO_ADDRESS),
                             ("refused", _REFUSED), ("timed_out", _TIMED_OUT),
                             ("unreachable", _UNREACHABLE), ("not_found", _NOT_FOUND),
-                            ("denied", _DENIED), ("busy", _BUSY)):
+                            ("denied", _DENIED), ("busy", _BUSY), ("io", _IO)):
             if code in known:
                 return kind
     if isinstance(error, TimeoutError):
@@ -101,6 +114,13 @@ def explain(error, about: str = "") -> str | None:
                  "uses it too.")
     if kind == "certificate":
         return _("The server's certificate was not accepted.")
+    if kind == "no_tls":
+        return _("The answer was not TLS: does the server use TLS on this port?")
+    if kind == "io":   # (of a file: the text as it is)
+        if about == "serial" or not about and ("read failed" in text or "write failed" in text):
+            return _("The serial device reports an input/output error: unplugged, or a fault "
+                     "of the adapter or its cable.")
+        return None
     if kind == "not_found":
         if about == "serial":
             return _("The serial device is not there: unplugged, or it has another name now.")
