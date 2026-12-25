@@ -148,7 +148,7 @@ def test_no_data_alarm():
     assert state.mapping_logs == [("a", "no data from /dev/ttyA for 45 s (no-data alarm: 30 s)")]
     n.check_silence(statuses)
     assert len(queued) == 1, "sent once while it stays silent"
-    statuses["a"]["rx_idle_s"] = 1
+    statuses["a"].update(rx_idle_s=1, last_rx=1_800_000_000.0)
     statuses["b"]["reply_wait_s"] = 70
     n.check_silence(statuses)
     assert queued[1:] == [("data_back", "map a", "/dev/ttyA"),
@@ -156,9 +156,152 @@ def test_no_data_alarm():
     assert ("a", "data from /dev/ttyA again") in state.mapping_logs
     statuses["b"] = {"state": "stopped"}  # stopped while silent: no "back"
     n.check_silence(statuses)
-    assert len(queued) == 3 and n.silent == set(), (queued, n.silent)
+    assert len(queued) == 3 and n.silent == {}, (queued, n.silent)
     print("no-data alarm: off by default, past its limit only while running, reply-only, "
           "logged + no_data once, data_back; range normalized  OK")
+
+
+def test_no_data_across_a_restart():
+    """data_back needs a byte of the device: a silence that only counts from zero again (a
+    restart, an on-demand port closed) is no data, and no second no_data follows."""
+    clock, real = Clock(), bridge.time
+    bridge.time = clock
+    try:
+        for reply_only in (False, True):
+            m = mapping("a", 30, reply_only=reply_only)
+            n = notify.Notifier(State([m], ["no_data", "data_back"]))
+            queued = []
+            n._queue = types.SimpleNamespace(put_nowait=lambda item, q=queued: q.append(item[0]))
+
+            def look(st, seconds, n=n):
+                for _ in range(seconds // 2):
+                    clock.tick(2)
+                    n.check_silence({"a": st.as_dict()})
+
+            def runner():
+                st = bridge.RunnerStatus(state="running", device="/dev/ttya")
+                st.as_dict()
+                st.bytes_out += 8   # (a request, for the reply-only alarm)
+                return st
+            st = runner()
+            look(st, 40)
+            assert queued == ["no_data"], queued
+            st = runner()           # restarted: another runner, silent as before
+            look(st, 60)
+            assert queued == ["no_data"], (reply_only, queued)
+            st.waiting = True       # the last client left: the port is closed ...
+            look(st, 10)
+            st.waiting = False      # ... and opened again
+            look(st, 60)
+            st.state = "reconnecting"
+            look(st, 10)
+            st.state = "running"
+            look(st, 10)
+            assert queued == ["no_data"], (reply_only, queued)
+            st.bytes_in += 1
+            look(st, 2)
+            assert queued == ["no_data", "data_back"] and n.silent == {}, (reply_only, queued)
+            # its alarm switched off, or the mapping, while it is silent: forgotten
+            st.bytes_out += 8
+            look(st, 40)
+            assert queued[2:] == ["no_data"], queued
+            m.options.no_data_alarm_s = 0
+            look(st, 2)
+            assert len(queued) == 3 and n.silent == {}, (queued, n.silent)
+    finally:
+        bridge.time = real
+    print("a silent device whose mapping restarts or port closes: no data_back until it "
+          "sends, no second no_data  OK")
+
+
+class Notes:
+    """status_events from look to look, as the watcher compares them."""
+
+    def __init__(self, first):
+        self.prev = notify.baseline(first)
+
+    def look(self, **statuses):
+        got = [(e, mid) for e, mid, _n, _d in notify.status_events(
+            self.prev, statuses, {m: m for m in statuses})]
+        self.prev = notify.snapshot(statuses, self.prev)
+        return got
+
+
+def test_device_missing_at_the_start():
+    def status(state="running", device="", waiting=False):
+        return bridge.RunnerStatus(state=state, device=device, waiting=waiting).as_dict()
+    missing, opening = status("device-missing"), status()
+    # one already found missing when the watcher starts, one still being tried, one open
+    w = Notes({"a": missing, "b": opening, "c": status(device="/dev/c")})
+    now = {"a": missing, "b": missing, "c": status(device="/dev/c")}
+    assert w.look(**now) == [("device_lost", "a"), ("device_lost", "b")]
+    assert w.look(**now) == [], "once"
+    # restarted while its device is away: "running" before the port was tried is not back
+    now["a"] = opening
+    assert w.look(**now) == []
+    now["a"] = status(waiting=True)   # (opened only once a client connects)
+    assert w.look(**now) == []
+    now["a"] = missing
+    assert w.look(**now) == [], "the same outage"
+    now["a"] = status(device="/dev/a")
+    assert w.look(**now) == [("device_back", "a")]
+    # a new mapping whose device is missing, and one that had failed to start
+    now["d"], now["c"] = missing, status("error")
+    assert w.look(**now) == [("start_failed", "c"), ("device_lost", "d")]
+    now["c"] = missing
+    assert w.look(**now) == [("device_lost", "c")]
+    print("devices missing at the start: each reported once, back only once its port is "
+          "open  OK")
+
+
+async def _cluster_switched():
+    """The real peer table: a node is offline PEER_TTL after its last beacon; a cluster, or
+    its auto-discovery, switched off and on again misses nobody."""
+    from ser2netweb.engine import cluster as cl
+
+    state = State([], ["peer_offline", "peer_back"])
+    c = state.cluster = types.SimpleNamespace(
+        cluster=types.SimpleNamespace(active=True, discovery=True), _peers={},
+        manual_targets=list)
+    c.peers = lambda: cl.ClusterDiscovery.peers(c)
+    n = notify.Notifier(state)
+    queued = []
+    n._queue = types.SimpleNamespace(put_nowait=lambda item: queued.append(item[0]))
+    clock, real = Clock(), (notify.time, cl.time)
+    notify.time = cl.time = clock
+
+    def beacon():
+        c._peers["n2"] = {"id": "n2", "name": "hall-2", "ip": "10.0.0.5", "port": 8080,
+                          "last_seen": clock.mono}
+
+    async def look(seconds, beacons=False):
+        for _ in range(int(seconds / 2)):
+            clock.tick(2)
+            if beacons:
+                beacon()
+            await n.check_peers()
+    try:
+        beacon()
+        await look(10, beacons=True)
+        for switch in ("active", "discovery"):
+            setattr(c.cluster, switch, False)
+            await look(600)
+            setattr(c.cluster, switch, True)
+            await look(4)
+            assert queued == [], (switch, queued)
+            await look(10, beacons=True)
+            assert queued == [], (switch, queued)
+        last = clock.mono   # its last beacon
+        while not queued and clock.mono - last < 60:
+            await look(2)
+        assert queued == ["peer_offline"] and clock.mono - last <= PEER_TTL + 4, (
+            queued, clock.mono - last)
+        await look(2, beacons=True)
+        assert queued == ["peer_offline", "peer_back"], queued
+    finally:
+        notify.time, cl.time = real
+    print("a node is offline 20 s after its last beacon; the cluster or its auto-discovery "
+          "off and on again: nobody is reported  OK")
 
 
 class Cluster:
@@ -322,7 +465,10 @@ def test_ui_and_metrics():
 def main():
     test_status_watches_the_device()
     test_no_data_alarm()
+    test_no_data_across_a_restart()
+    test_device_missing_at_the_start()
     asyncio.run(_peers())
+    asyncio.run(_cluster_switched())
     asyncio.run(_started_and_drain())
     test_form_keeps_the_alarm_for_older_nodes()
     test_ui_and_metrics()

@@ -12,7 +12,7 @@ DISK_CHECK_S it also looks at the data folder's free space: below storage.floor(
 traces pause) it logs a warning and sends disk_low, once until there is room again.
 A mapping with a no-data alarm (MappingOptions.no_data_alarm_s) whose open port has had
 nothing from its device that long is logged and sends no_data, data_back once it talks
-again (silence_events). Cluster nodes heard from in this run that are not heard from for
+again (silence_events; a restart alone is no data). Cluster nodes heard from in this run that are not heard from for
 cluster.PEER_TTL, and configured peers that stop answering, are logged and send
 peer_offline, peer_back when they return (PeerWatch). SERVICE_STARTED_S after the start
 service_started sums up which mappings run (and whether the previous run was ended by
@@ -44,7 +44,8 @@ out per minute. content_match (CONTENT_EVENTS) has a queue and a sender of its o
 its budget is contentwatch's (NOTIFY_PER_MINUTE, shared fairly among the rules): however
 many rules match, the device and link events are neither held up nor left out for them,
 and content_rule_off, which is rare and must arrive, goes with them. An event left out (its
-budget used up, its queue full) doesn't count as sent for its repeat interval.
+budget used up, its queue full) or that no channel took doesn't count as sent for its
+repeat interval.
 The client events send the client's IP address, a failed sign-in the account name and the
 IP address; with ``mask_personal_data`` an address goes out only as its network and no
 account name at all (mask_address, sign_in_detail).
@@ -56,6 +57,7 @@ import asyncio
 import base64
 import contextlib
 import hmac
+import http.client
 import ipaddress
 import json
 import re
@@ -68,7 +70,7 @@ import urllib.request
 import weakref
 from collections import deque
 from email.message import EmailMessage
-from email.utils import formataddr, parseaddr
+from email.utils import formataddr, formatdate, make_msgid, parseaddr
 from typing import Any, Awaitable, Callable, Optional
 
 from . import __version__, certwatch, i18n, storage, user_agent
@@ -145,11 +147,20 @@ _LOST = ("reconnecting", "device-missing")
 _SILENT = ("offline", "no reply")  # a polled unit that stopped answering (not: the port down)
 
 
+def _state(st: dict) -> str:
+    """The mapping's state, "opening" for one that runs but has not had its serial port open
+    since it started (it is tried now, or once a client connects): a runner says "running"
+    from its start on, and its `device` is empty until the port opened."""
+    state = st.get("state") or ""
+    return "opening" if state == "running" and st.get("device") == "" else state
+
+
 def status_events(prev: dict, statuses: dict, names: dict) -> list[tuple[str, str, str, str]]:
     """Events between two status snapshots: [(event, key, mapping name, detail)].
     A mapping seen for the first time produces none, unless it is in trouble: one that
     failed at start-up (see baseline) or a new one that failed to start says so once, and
-    so does a connect-out link that is down.
+    so does one whose serial device is missing, or a connect-out link that is down. The
+    device is back once its port is really open, not when the mapping was only restarted.
 
     A connect-out link (``link``) is lost when an attempt to connect fails while it was
     up or connecting, and back when it is up again after that: a link that is closed and
@@ -167,11 +178,14 @@ def status_events(prev: dict, statuses: dict, names: dict) -> list[tuple[str, st
         if name is None:
             continue
         old = prev.get(mid)
-        state, peers = st.get("state"), {c.get("peer") for c in st.get("clients") or []}
+        state, peers = _state(st), {c.get("peer") for c in st.get("clients") or []}
         link = st.get("link") or ""
         if old is None:
             if state == "error":
                 events.append(("start_failed", mid, name, st.get("last_error") or ""))
+            elif state in _LOST:
+                events.append(("device_lost", mid, name,
+                               st.get("last_error") or st.get("device") or ""))
             if link == "down":
                 events.append(("link_lost", mid, name, st.get("link_error") or ""))
             continue
@@ -179,7 +193,7 @@ def status_events(prev: dict, statuses: dict, names: dict) -> list[tuple[str, st
         old_link = old[2] if len(old) > 2 else ""
         old_units = old[3] if len(old) > 3 else {}
         device = st.get("device") or ""
-        if old_state == "running" and state in _LOST:
+        if old_state not in _LOST and state in _LOST:
             events.append(("device_lost", mid, name, st.get("last_error") or device))
         elif old_state in _LOST and state == "running":
             events.append(("device_back", mid, name, device))
@@ -248,6 +262,14 @@ def mask_address(text: str) -> str:
     return text
 
 
+def account_names(config) -> set[str]:
+    """The names of the accounts the configuration knows: its users, and the owners of its
+    personal access tokens."""
+    names = {u.username for u in getattr(config, "users", ())}
+    names |= {t.user for t in getattr(config, "personal_tokens", ())}
+    return {n for n in names if n}
+
+
 def sign_in_detail(settings, user: str, ip: str, source: str = "", reason: str = "") -> str:
     """The detail of a login_failed notification: "[LDAP |OIDC ]user '<name>' from <ip>"
     (an account's name, or auth.UNKNOWN_USER; "sign-in" for one that failed before it had a
@@ -259,6 +281,8 @@ def sign_in_detail(settings, user: str, ip: str, source: str = "", reason: str =
         who = f"user {user!r}" if user else "sign-in"
     text = f"{source} {who} from {ip}" if source else f"{who} from {ip}"
     return f"{text}: {reason}" if reason else text
+
+
 def no_data_for(mapping, status: Optional[dict]) -> int:
     """Seconds the mapping's device has been silent, when that is past its no-data alarm
     (MappingOptions.no_data_alarm_s; reply-only: what was sent to it had no answer that
@@ -271,21 +295,30 @@ def no_data_for(mapping, status: Optional[dict]) -> int:
     return int(quiet) if quiet is not None and quiet >= limit else 0
 
 
-def silence_events(silent: set, statuses: dict, mappings) -> tuple[list, set]:
+def silence_events(silent: dict, statuses: dict, mappings) -> tuple[list, dict]:
     """no_data / data_back between two looks: ([(event, key, mapping name, detail,
-    mapping)], the ids silent now)."""
-    events, now = [], set()
+    mapping)], the mappings silent now: {id: the status' last_rx}). A silent one's data is
+    back once its device has sent something (last_rx moved), not when its silence only
+    counts from zero again: a restart, a port closed while no client is connected or opened
+    again. It is forgotten when it is stopped, disabled or deleted, or its alarm is off."""
+    events, now = [], {}
     for m in mappings:
         st = statuses.get(m.id)
         quiet = no_data_for(m, st)
         device = (st or {}).get("device") or m.serial.port
+        last_rx = (st or {}).get("last_rx")
         if quiet:
-            now.add(m.id)
+            now[m.id] = last_rx
             if m.id not in silent:
                 what = ("no answer from" if m.options.no_data_reply_only else "no data from")
                 events.append(("no_data", m.id, m.name, f"{what} {device} for {quiet} s", m))
-        elif m.id in silent and st and st.get("state") == "running":
+        elif m.id not in silent or not m.enabled or not m.options.no_data_alarm_s or \
+                (st or {}).get("state") == "stopped":
+            continue
+        elif last_rx and last_rx != silent[m.id]:
             events.append(("data_back", m.id, m.name, device, m))
+        else:   # (nothing came since)
+            now[m.id] = silent[m.id]
     return events, now
 
 
@@ -327,13 +360,19 @@ class PeerWatch:
             if pid in self.offline:
                 self.offline.discard(pid)
                 events.append(("peer_back", f"peer:{pid}", name, addr))
-            self.heard[pid] = (now, name, addr)
+            # (its last beacon's time: peers() still lists it for PEER_TTL after that one)
+            self.heard[pid] = (p.get("last_seen", now), name, addr)
         for pid, (when, name, addr) in self.heard.items():
             if pid not in self.offline and now - when > PEER_TTL:
                 self.offline.add(pid)
                 events.append(("peer_offline", f"peer:{pid}", name,
                                f"{addr}: not heard from for {PEER_TTL:g} s"))
         return events
+
+    def forget_beacons(self) -> None:
+        """No beacons are read now (auto-discovery is off): nobody is missed for that."""
+        self.heard.clear()
+        self.offline.clear()
 
     async def probe(self, cluster, now: float) -> list[tuple[str, str, str, str]]:
         if self._probed is not None and now - self._probed < PEER_PROBE_S:
@@ -369,7 +408,7 @@ def snapshot(statuses: dict, prev: Optional[dict] = None) -> dict:
     """What status_events compares: each mapping's state, clients, connect-out link,
     polled units and the safe values written. Given the previous snapshot, a unit that had stopped answering stays so
     while it is "unknown" again (its mapping restarted, e.g. on a save), so its return is
-    still reported."""
+    still reported; and so does a missing serial device while its port is not open yet."""
     snap = {}
     for mid, st in statuses.items():
         units = _units(st)
@@ -378,17 +417,20 @@ def snapshot(statuses: dict, prev: Optional[dict] = None) -> dict:
             for unit, was in before[3].items():
                 if was == _SILENT and units.get(unit, ("",))[0] == "unknown":
                     units[unit] = _SILENT
-        snap[mid] = (st.get("state"), {c.get("peer") for c in st.get("clients") or []},
+        state = _state(st)
+        if state == "opening" and before is not None and before[0] in _LOST:
+            state = before[0]
+        snap[mid] = (state, {c.get("peer") for c in st.get("clients") or []},
                      st.get("link") or "", units, _safe_written(st))
     return snap
 
 
 def baseline(statuses: dict) -> dict:
     """The snapshot the watcher starts from (right after the mappings started): one that
-    failed to start, or whose connect-out link is down already, is left out, so that this
-    is reported (once) like a later failure."""
+    failed to start, whose serial device is missing or whose connect-out link is down
+    already, is left out, so that this is reported (once) like a later failure."""
     return {mid: snap for mid, snap in snapshot(statuses).items()
-            if snap[0] != "error" and snap[2] != "down"}
+            if snap[0] != "error" and snap[0] not in _LOST and snap[2] != "down"}
 
 
 def message(event: str, mapping: str, detail: str, url: str = "",
@@ -496,13 +538,37 @@ def ascii_url(url: str) -> str:
                                     urllib.parse.quote(parts.query, safe=_URL_SAFE + "?"), ""))
 
 
+class WebhookUrlError(ValueError):
+    """The webhook's URL can't be used for a request. The text never quotes the URL (the
+    library's own errors do): its path or user info may hold a token or a password."""
+
+    def __init__(self) -> None:
+        super().__init__("the webhook URL has characters that can't be sent")
+
+
+def split_user_info(url: str) -> tuple[str, str]:
+    """(`url` without the "user:password@" before its host, the Authorization header that
+    says the same: HTTP Basic, UTF-8, what is percent-encoded decoded), or (`url`, "")."""
+    scheme, sep, rest = url.partition("://")
+    host = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    info, at, _host = host.rpartition("@")
+    if not at:
+        return url, ""
+    user, _colon, password = info.partition(":")
+    both = f"{urllib.parse.unquote(user)}:{urllib.parse.unquote(password)}"
+    return (f"{scheme}{sep}{rest[len(info) + 1:]}",
+            "Basic " + base64.b64encode(both.encode("utf-8", "replace")).decode("ascii"))
+
+
 def send_webhook(settings, event: str, mapping: str, detail: str, url: str = "",
                  name: str = "", instance_id: str = "", extra: Optional[dict] = None) -> str:
     """POST the message to the webhook. Returns a warning, or "". A redirect (301/302/303)
     is followed, as a GET without the message: some receivers answer a POST they handled
     that way, others moved (http:// to https://, a new path) and never got the message, so
-    the 2xx at the end of it doesn't tell whether it arrived. (``url``: the link to this
-    ser2netweb that the message carries, not the webhook's address.)"""
+    the 2xx at the end of it doesn't tell whether it arrived. A user name and password in
+    the webhook's URL are sent as HTTP Basic authentication, never along a redirect.
+    (``url``: the link to this ser2netweb that the message carries, not the webhook's
+    address.) Raises WebhookUrlError for a URL no request can be made to."""
     target = settings.webhook_url.strip()
     # http(s) only, also when a config.json with another URL was tolerated on load
     # (NotificationSettings.validate refuses it when settings are saved)
@@ -511,13 +577,21 @@ def send_webhook(settings, event: str, mapping: str, detail: str, url: str = "",
     body = json.dumps(webhook_body(settings.webhook_format, event, mapping, detail,
                                    str(settings.telegram_chat_id), url, name,
                                    instance_id, extra)).encode()
-    req = urllib.request.Request(  # noqa: S310 (http(s) only)
-        ascii_url(target), data=body, method="POST",
-        headers={"Content-Type": "application/json", "User-Agent": user_agent()})
-    with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:  # noqa: S310 (http(s) only)
-        if r.status >= 300:
-            raise OSError(f"webhook answered HTTP {r.status}")
-        final = r.geturl()
+    target, authorization = split_user_info(target)
+    try:
+        req = urllib.request.Request(  # noqa: S310 (http(s) only)
+            ascii_url(target), data=body, method="POST",
+            headers={"Content-Type": "application/json", "User-Agent": user_agent()})
+        if authorization:
+            req.add_unredirected_header("Authorization", authorization)
+        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:  # noqa: S310 (http(s) only)
+            if r.status >= 300:
+                raise OSError(f"webhook answered HTTP {r.status}")
+            final = r.geturl()
+    except OSError:   # (URLError, HTTPError; an ssl.SSLError may be a ValueError, too)
+        raise
+    except (http.client.InvalidURL, ValueError):   # (their texts quote the URL)
+        raise WebhookUrlError() from None
     if final == req.full_url:
         return ""
     return (f"webhook ({settings.webhook_format}) was redirected to {_origin(final)}: if the "
@@ -530,50 +604,119 @@ def _origin(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
 
 
+def ascii_host(host: str) -> str:
+    """A host name as an address or SMTP's EHLO can carry it: one with letters outside
+    ASCII (a Windows machine's may have them) IDNA-encoded, else "localhost"."""
+    if host.isascii():
+        return host
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return "localhost"
+
+
+def _message_id(address: str) -> str:
+    """A new Message-ID in the domain of `address`, the From (given to make_msgid, which
+    would look this machine's name up in the DNS otherwise)."""
+    domain = parseaddr(address)[1].rpartition("@")[2]
+    return make_msgid(domain=ascii_host(domain) or "localhost")
+
+
 def sender(settings, name: str = "") -> str:
     """The From of a notification e-mail: the address set (ser2net@<host name> without one),
     with "ser2netweb <name>" as its display name when the instance has a name and the address
     set has none (the name is never put into the address itself)."""
-    host = socket.gethostname()
-    address = settings.email_from.strip() or f"ser2net@{host}"
+    address = settings.email_from.strip() or f"ser2net@{ascii_host(socket.gethostname())}"
     shown, _addr = parseaddr(address)
     return formataddr((f"ser2netweb {name}", address)) if name and not shown else address
 
 
 def send_email(settings, event: str, mapping: str, detail: str, url: str = "",
-               name: str = "") -> None:
+               name: str = "") -> str:
     """One message to every recipient (all of them in To:), or with
     settings.email_separately one message per recipient in the same SMTP session (only that
-    recipient in To:)."""
+    recipient in To:). Returns a warning naming the recipients the server did not take it
+    for while others got it, or "". Raises when nobody got it."""
     head, text = message(event, mapping, detail, url, name)
     host = socket.gethostname()
     msg = EmailMessage()
     msg["Subject"] = head
-    msg["From"] = sender(settings, name)
+    msg["From"] = shown_from = sender(settings, name)
     msg["To"] = ", ".join(settings.recipients)
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = _message_id(shown_from)
+    msg["Auto-Submitted"] = "auto-generated"   # (RFC 3834: no out-of-office answers)
     # quoted-printable keeps the message 7-bit, so Turkish text and non-ASCII mapping names
     # also pass servers without 8BITMIME
     where = f"{name} ({host})" if name and name != host else host
     msg.set_content(text + "\n\n-- \n" + _("ser2netweb {0} on {1}").format(__version__, where)
                     + "\n", cte="quoted-printable")
     ctx = ssl.create_default_context()
+    # what smtplib would say in EHLO, but a name outside ASCII, which it can't send, encoded
+    # (None: a name without a dot; smtplib gives the address instead)
+    fqdn = socket.getfqdn()
+    local = ascii_host(fqdn) if "." in fqdn else None
     if settings.smtp_security == "ssl":
         smtp: smtplib.SMTP = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port,
-                                             timeout=TIMEOUT_S, context=ctx)
+                                             local_hostname=local, timeout=TIMEOUT_S,
+                                             context=ctx)
     else:
-        smtp = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=TIMEOUT_S)
+        smtp = smtplib.SMTP(settings.smtp_host, settings.smtp_port, local_hostname=local,
+                            timeout=TIMEOUT_S)
     with smtp:
         if settings.smtp_security == "starttls":
             smtp.starttls(context=ctx)
         if settings.smtp_username:
             login(smtp, settings.smtp_username, settings.smtp_password)
         if not getattr(settings, "email_separately", False):  # (settings made before it)
-            smtp.send_message(msg)
-            return
-        for rcpt in settings.recipients:
-            del msg["To"]
-            msg["To"] = rcpt
+            refused = {rcpt: _smtp_answer(answer)
+                       for rcpt, answer in (smtp.send_message(msg) or {}).items()}
+        else:
+            refused = _send_separately(smtp, msg, settings.recipients)
+    if not refused:
+        return ""
+    return (f"e-mail via {settings.smtp_host}:{settings.smtp_port} was not taken for "
+            + ", ".join(f"{rcpt} ({why})" for rcpt, why in refused.items()))
+
+
+def _send_separately(smtp: smtplib.SMTP, msg: EmailMessage,
+                     recipients: list[str]) -> dict[str, str]:
+    """Send `msg` to each recipient on its own, whatever became of the ones before; those
+    that did not get it, with why. Raises when none did."""
+    errors: dict[str, Exception] = {}
+    for i, rcpt in enumerate(recipients):
+        for header, value in (("To", rcpt), ("Message-ID", _message_id(str(msg["From"])))):
+            del msg[header]
+            msg[header] = value
+        try:
             smtp.send_message(msg, to_addrs=[rcpt])
+        except (smtplib.SMTPException, OSError) as e:
+            errors[rcpt] = e
+            if isinstance(e, smtplib.SMTPServerDisconnected) or \
+                    not isinstance(e, smtplib.SMTPException):   # (the connection is gone)
+                errors.update({rest: e for rest in recipients[i + 1:]})
+                break
+    if errors and set(errors) >= set(recipients):
+        refusals = [e for e in errors.values() if isinstance(e, smtplib.SMTPRecipientsRefused)]
+        if len(refusals) == len(errors):   # (as one message to all of them would say it)
+            raise smtplib.SMTPRecipientsRefused(
+                {rcpt: answer for e in refusals for rcpt, answer in e.recipients.items()})
+        raise next(iter(errors.values()))
+    return {rcpt: _smtp_answer(e.recipients.get(rcpt, e))
+            if isinstance(e, smtplib.SMTPRecipientsRefused) else _smtp_answer(e)
+            for rcpt, e in errors.items()}
+
+
+def _smtp_answer(answer: Any) -> str:
+    """"550 no such user": the server's answer (code, text) or an exception as text."""
+    if isinstance(answer, smtplib.SMTPResponseException):
+        answer = (answer.smtp_code, answer.smtp_error)
+    if isinstance(answer, tuple) and len(answer) == 2:
+        code, text = answer
+        if isinstance(text, bytes):
+            text = text.decode("utf-8", "replace")
+        return one_line(f"{code} {text}").strip()
+    return one_line(str(answer)) or type(answer).__name__
 
 
 def login(smtp: smtplib.SMTP, user: str, password: str) -> None:
@@ -630,7 +773,8 @@ class Notifier:
         self._tasks: list[asyncio.Task] = []
         self.disk_low = False      # the data disk is below storage.floor() (until room again)
         self._disk_checked: Optional[float] = None  # time.monotonic() of the last look
-        self.silent: set[str] = set()  # mappings past their no-data alarm (silence_events)
+        # mappings past their no-data alarm (silence_events): id -> last_rx then
+        self.silent: dict[str, Optional[float]] = {}
         self.peers = PeerWatch()
         self._started: Optional[float] = None  # time.monotonic() of start(); None once sent
         self._certs_checked: Optional[float] = None  # time.monotonic() of the last look
@@ -649,6 +793,9 @@ class Notifier:
         return self.state.config.notifications
 
     async def start(self) -> None:
+        syslog = getattr(self.state, "syslog", None)
+        if syslog is not None:   # (what its "leave out personal data" leaves out)
+            syslog.names_fn = lambda: account_names(self.state.config)
         self._prev = baseline(self.state.supervisor.all_status())
         self._started = time.monotonic()
         self._tasks = [asyncio.create_task(self._watch(), name="notify-watch"),
@@ -778,8 +925,14 @@ class Notifier:
         """Cluster nodes going offline and coming back (PeerWatch): logged and sent."""
         cluster = getattr(self.state, "cluster", None)
         if cluster is None or not cluster.cluster.active:
+            if self.peers.heard or self.peers.misses:   # (switched off: afresh once it is on)
+                self.peers = PeerWatch()
             return
-        events = self.peers.beacons(cluster.peers(), time.monotonic())
+        events = []
+        if getattr(cluster.cluster, "discovery", True):
+            events = self.peers.beacons(cluster.peers(), time.monotonic())
+        else:
+            self.peers.forget_beacons()
         s = self.settings
         syslog_cfg = getattr(self.state.config, "syslog", None)
         syslog_alerts = bool(getattr(syslog_cfg, "enabled", False)) and (
@@ -806,7 +959,7 @@ class Notifier:
     def check_history(self, now: Optional[float] = None) -> None:
         """The traffic history of each line that records (see the module docstring): a
         store that stops writing sends history_paused (once until it writes again), new gap
-        records history_gap; a line whose chain check is due has it checked in a task of
+        records are logged and send history_gap; a line whose chain check is due has it checked in a task of
         its own (one at a time), and a broken chain sends history_broken."""
         history = getattr(self.state, "history", None)
         if history is None:
@@ -833,9 +986,10 @@ class Notifier:
                 lost = ", ".join(f"{totals.get(unit, 0) - before.get(unit, 0)} {unit}"
                                  for unit in ("bytes", "frames", "records")
                                  if totals.get(unit, 0) > before.get(unit, 0))
-                self.emit("history_gap", key, label,
-                          f"the traffic history of {label} ({key}) has a gap: "
-                          f"{lost or 'traffic'} not recorded")
+                text = (f"the traffic history of {label} ({key}) has a gap: "
+                        f"{lost or 'traffic'} not recorded")
+                self.state.log(f"WARNING: {text}")
+                self.emit("history_gap", key, label, text)
             self._history_totals[key] = (weakref.ref(st), totals)
             at = self._history_verify_at.setdefault(key, now + HISTORY_FIRST_VERIFY_S + 60 * n)
             if now >= at:
@@ -910,8 +1064,9 @@ class Notifier:
                     queued: Any = None) -> tuple[list[str], list[str]]:
         """Send one event now, to `channels` (None: every one configured); the channels
         it was sent to and those that did not take it (each failure is logged). One left
-        out for the rate limit (MAX_PER_MINUTE; content_match: contentwatch's budget)
-        doesn't count for its repeat interval (`queued`: emit's item)."""
+        out for the rate limit (MAX_PER_MINUTE; content_match: contentwatch's budget), or
+        that no channel took, doesn't count for its repeat interval (`queued`: emit's
+        item)."""
         tried = [c for c in configured_channels(self.settings)
                  if channels is None or c in channels]
         now = time.monotonic()
@@ -922,9 +1077,7 @@ class Notifier:
                 rule = f" rule {extra['rule']!r}" if extra and "rule" in extra else ""
                 self.state.log(f"notifications: rate limit ({MAX_PER_MINUTE}/min), "
                                f"not sent: {event} {mapping}{rule}")
-                key = getattr(queued, "key", None)
-                if key is not None and self._last.get(key) == getattr(queued, "at", None):
-                    del self._last[key]
+                self._not_sent(queued)
                 return tried, tried
             self._sent.append(now)
         warnings: list[str] = []
@@ -939,7 +1092,16 @@ class Notifier:
         what = f"{event}, mapping {mapping!r}" if mapping else event
         for err in [str(e) for e in errors] + warnings:
             self.state.log(f"notifications: {err} ({what})")
-        return tried, [f.channel for f in errors]
+        failed = [f.channel for f in errors]
+        if tried and set(failed) >= set(tried):   # (nobody got it)
+            self._not_sent(queued)
+        return tried, failed
+
+    def _not_sent(self, queued: Any) -> None:
+        """An event (emit's item) that reached nobody doesn't count for its repeat interval."""
+        key = getattr(queued, "key", None)
+        if key is not None and self._last.get(key) == getattr(queued, "at", None):
+            del self._last[key]
 
     async def deliver(self, event: str, mapping: str, detail: str,
                       settings=None, warnings: Optional[list] = None,
@@ -947,7 +1109,7 @@ class Notifier:
                       extra: Optional[dict] = None) -> list["Failure"]:
         """Send to every configured channel now; returns the channels that failed (empty
         = all sent), and adds to *warnings* what was sent but may not have arrived (a
-        redirected webhook). Messages are in the UI's default language (Settings -> Web UI
+        redirected webhook, recipients the mail server refused). Messages are in the UI's default language (Settings -> Web UI
         access), or English when that is "the browser's" (the test message too: an empty
         detail gives its text in that language), name the instance by its name (Settings ->
         Admin interface) or else the host name, and end with the UI's public URL when one is
@@ -983,7 +1145,9 @@ class Notifier:
                 errors.append(Failure("webhook", s.webhook_format, e, s.webhook_url.strip()))
         if "e-mail" in use:
             try:
-                await asyncio.to_thread(send_email, s, event, mapping, detail, url, name=name)
+                if warning := await asyncio.to_thread(send_email, s, event, mapping, detail,
+                                                      url, name=name):
+                    warnings.append(warning)
             except Exception as e:
                 errors.append(Failure("e-mail", f"{s.smtp_host}:{s.smtp_port}", e,
                                       s.smtp_username + s.smtp_password))
@@ -1015,9 +1179,11 @@ class Failure:
 
     def shown(self) -> str:
         e = self.error
-        if isinstance(e, UnicodeError):   # (what is still left: a host name IDNA refuses ...)
+        if isinstance(e, (UnicodeError, WebhookUrlError)):
             why = (_("the webhook URL has characters that can't be sent") if self.channel == "webhook"
-                   else _("the user name or password has characters that can't be sent"))
+                   else _("the user name or password has characters that can't be sent")
+                   if self.non_ascii else
+                   _("the sender address has characters that can't be sent"))
         elif isinstance(e, smtplib.SMTPAuthenticationError):
             why = _("the server did not accept the user name or password (SMTP {0})").format(
                 e.smtp_code)

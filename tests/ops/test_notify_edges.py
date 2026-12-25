@@ -103,7 +103,7 @@ def test_login_without_auth_extension():
 class _RecordingSMTP:
     instances: list = []
 
-    def __init__(self, host, port, timeout=None):
+    def __init__(self, host, port, timeout=None, local_hostname=None):
         self.host, self.port, self.timeout, self.calls = host, port, timeout, []
         _RecordingSMTP.instances.append(self)
 
@@ -173,12 +173,13 @@ def test_unknown_mapping_and_main_log():
     now = {"gone": {"state": "reconnecting", "clients": []}}
     assert notify.status_events(prev, now, {}) == []
     # data back after a no-data alarm, and the state has no mapping logger: the main log
-    n.silent = {m.id}
-    n.check_silence({m.id: {"state": "running", "device": "/dev/ttyS9"}})
+    m.options.no_data_alarm_s = 30
+    n.silent = {m.id: None}
+    n.check_silence({m.id: {"state": "running", "device": "/dev/ttyS9", "last_rx": 1.8e9}})
     assert lines == ["[Line 1] data from /dev/ttyS9 again"], lines
     assert n._queue.qsize() == 1 and n._queue.get_nowait()[:3] == ("data_back", "Line 1",
                                                                     "/dev/ttyS9")
-    assert n.silent == set()
+    assert n.silent == {}
     print("status of a mapping without a name skipped; data back to the main log  OK")
 
 
@@ -247,7 +248,15 @@ async def test_disk_and_history_checks():
     store = Store()
     st.history = History()
     now = time.monotonic()
-    n.check_history(now)  # the first look only schedules the checks
+    # a gap (its queue was full, say) is logged whether or not history_gap is chosen
+    store.usage = lambda: {"paused": "", "totals": {"gaps": 1, "bytes": 39000}}
+    n.check_history(now)  # (the first look only schedules the chain checks)
+    assert lines == ["WARNING: the traffic history of Line 1 (s:1) has a gap: 39000 bytes not "
+                     "recorded"], lines
+    assert n._queue.empty(), "history_gap is not chosen"
+    n.check_history(now + 1)
+    assert len(lines) == 1, lines   # (the same gap is said once)
+    lines.clear()
     assert n._history_verifying is None
     assert set(n._history_verify_at) == {"s:1"}, n._history_verify_at  # none for no store
     n.check_history(now + notify.HISTORY_FIRST_VERIFY_S + 3600)

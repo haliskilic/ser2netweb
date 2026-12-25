@@ -205,6 +205,7 @@ PORTABLE = [
     "ops/test_helper_service.py",     # the privileged helper's service: programs, socket, limits, CLI (Linux)
     "ops/test_helper_usb_edges.py",   # the helper's USB/IP lending vs a stand-in kernel that resists (Linux)
     "ops/test_notifications.py",
+    "ops/test_notify_delivery.py",    # unusable webhook URLs, Basic auth, refused recipients, mail headers
     "ops/test_notify_edges.py",       # non-ASCII URLs, failure texts, STARTTLS order, worker/history/disk edges
     "ops/test_syslog.py",
     "ops/test_syslog_edges.py",      # syslog: severities, bad names, idle-socket checks, stop paths
