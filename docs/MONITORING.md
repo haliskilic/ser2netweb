@@ -91,11 +91,14 @@ Starting with ser2netweb 3.7.0, you can forward events directly to a central Sys
 
 ### Transports & Framing
 
-| Transport | Default Port | Notes |
+| Transport | Usual port | Notes |
 |---|---|---|
 | `udp` | `514` | RFC 5426 datagrams; low overhead, best-effort, unencrypted |
 | `tcp` | `514` | RFC 6587 `octet-counting` (default) or `newline` framing; persistent connection with backoff reconnect |
 | `tls` | `6514` | RFC 5425 TLS 1.2+ with `octet-counting` (default) or `newline`; certificate & hostname verified by default, optional custom CA file (PEM or DER) |
+
+The port is set apart from the transport: ser2netweb's own default is `514` for every
+transport, so enter `6514` (or your collector's port) when you pick TLS.
 
 Delivery runs in a bounded background queue (1,024 messages) so an unreachable collector never stalls
 serial bridges, CAN buses, or the web UI. When Syslog is enabled, `/api/v1/metrics` automatically

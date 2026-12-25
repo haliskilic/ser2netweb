@@ -21,7 +21,8 @@
     (#anchor) to a heading that file has (GitHub's anchors);
   * SECURITY.md's English and Turkish halves name the same settings, files and headers
     (`code`) in each section, the stored secrets with the archive destinations', the boards'
-    and the remote nodes'; docs/user-guide/configuration.md names those settings too.
+    and the remote nodes'; docs/user-guide/configuration.md names those settings too;
+  * docs/MONITORING.md gives ser2netweb's own default syslog port.
 
 Pure file checks (no sockets).
 
@@ -306,12 +307,22 @@ def test_security_halves():
     print("SECURITY.md: both halves name the same things, and every kind of stored secret  OK")
 
 
+def test_syslog_port():
+    from ser2netweb.config import SyslogSettings
+    port = SyslogSettings(transport="tls").port
+    for page, said in (("docs/MONITORING.md", f"own default is `{port}` for every transport"),
+                       ("docs/tr/MONITORING.md", f"her taşımada `{port}`")):
+        assert said in " ".join(read(page).split()), f"{page} doesn't say: {said}"
+    print("docs/MONITORING.md: the default syslog port is ser2netweb's  OK")
+
+
 def main():
     test_cli_options()
     test_guides_linked()
     test_links()
     test_twins()
     test_security_halves()
+    test_syslog_port()
     print("\nPASS: the READMEs and docs/ point at what exists")
 
 
