@@ -151,7 +151,29 @@ def test_system_stream_has_what_all_log_has():
 
 
 def test_account_names_left_out():
-    name, ip = "alice.kaya", "10.7.8.9"
+    for name in ("alice.kaya", "Ali Veli"):   # (a directory's names may have a space)
+        _account_names_left_out(name)
+    # a name the configuration does not have: all of it, not only its last or first word
+    for line, want in (
+            ("HTTP h GET /a by b -> 200 by Ali Veli (token:g)",
+             "HTTP h GET /a by b -> 200 by (name left out) (token:g)"),
+            ("HTTP h POST /settings/users/Ali Veli/role -> 303",
+             "HTTP h POST /settings/users/(name left out)/role -> 303")):
+        # (known, a part of it known, unknown, and accounts named like words of the line)
+        for names in ({"Ali Veli"}, {"Ali"}, {"Veli"}, set(), {"token", "users", "Ali Veli"}):
+            got = syslog_out._mask_system_text(line, names)
+            assert "Ali" not in got and "Veli" not in got, (names, got)
+            if not names & {"token", "users"}:
+                assert got == want, (names, got)
+    # a long word is no slow case: it was quadratic, about 2 s for this one
+    began = time.perf_counter()
+    syslog_out._mask_system_text("HTTP h GET /" + "ab-" * 2700 + " -> 303", {"Ali Veli"})
+    assert time.perf_counter() - began < 0.5
+    print("personal data left out: account names in system lines, audit details, alerts  OK")
+
+
+def _account_names_left_out(name):
+    ip = "10.7.8.9"
     lines = [  # as the product writes them
         f"failed login for {name!r} from {ip}",
         f"failed login for {name!r} from 2001:db8:5:1::7",
@@ -195,11 +217,12 @@ def test_account_names_left_out():
     got = _queued(fwd)
     assert len(got) == 2 * len(lines) + 8
     for m in got:
-        assert name not in m and "o'neil" not in m and ip not in m, m
+        assert not any(part in m for part in (name, *name.split(), "o'neil", ip)), m
     # names the configuration does not have (a directory's user, another node's)
     for line in (lines[0], lines[3], lines[4], lines[6], lines[10], lines[13],
                  f"[PLC] saved by cluster-peer:hall-2/{name}"):
-        assert name not in syslog_out._mask_system_text(line), line
+        got = syslog_out._mask_system_text(line)
+        assert not any(part in got for part in name.split()), got
     # an account named like a word of the lines ("admin") goes only where one is named
     for line, want in (("admin UI: TLS certificate loaded", None),
                        ("listening on 127.0.0.1 for admin UI", "listening on 127.0.0.x for admin UI"),
@@ -208,7 +231,6 @@ def test_account_names_left_out():
                        ("failed login for 'admin' from h", "failed login for (name left out) from h")):
         got = syslog_out._mask_system_text(line, {"admin"})
         assert got == (want or line), got
-    print("personal data left out: account names in system lines, audit details, alerts  OK")
 
 
 def test_connection_has_keepalive():

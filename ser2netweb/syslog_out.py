@@ -89,7 +89,7 @@ _AUDIT_IDENTITY_ACTIONS = frozenset({
     "config_backup_account_remove", "ldap_login_denied", "oidc_login_denied",
     "access_token_revoke",
 })
-_LOGIN_USER_RE = re.compile(r"""\buser\s+(?:'[^']*'|"[^"]*")""")
+_LOGIN_USER_RE = re.compile(r"""\buser\s+(?P<n>'[^']*'|"[^"]*")""")
 _CONTENT_LOG_RE = re.compile(r"(content rule .+?\bmatched\b[^:]*):\s*.*$")
 _SYSTEM_IDENTITY_RE = re.compile(
     r"^((?:login|logout|failed login|oidc|ldap|totp|password|user\s+\w+)[^:]*):\s*.*$",
@@ -97,21 +97,25 @@ _SYSTEM_IDENTITY_RE = re.compile(
 )
 NAME_LEFT_OUT = "(name left out)"
 _QUOTED = r"""(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
-# Where the log lines and audit details name an account, for the names the configuration does
-# not know (any more): a directory's user who was refused, another node's user, an account
-# just deleted. Those it knows are left out wherever they stand (_known_names).
-_NAME_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(rf"\b((?:login|sign-in)s? (?:denied |refused )?(?:for|under)|two-factor code for"
-                rf"|enrolment refused for|sign-out of|password hash of"
-                rf"|access token {_QUOTED} of|bound as|user|account)\s+{_QUOTED}", re.I),
-     rf"\1 {NAME_LEFT_OUT}"),
-    (re.compile(rf"^((?:\w+: )?){_QUOTED}(?= signed out\b)"), rf"\1{NAME_LEFT_OUT}"),
-    (re.compile(r"(cluster-peer:[^/\s]*/)[^,;()]*[^,;()\s]"), rf"\1{NAME_LEFT_OUT}"),
-    (re.compile(r"[^\s()]+(?= \(token:)"), NAME_LEFT_OUT),
-    (re.compile(r"\(((?:approved |asked |given back )?by) (?!\(|an? |the |auto\b|cluster-peer)[^()]*[^()\s]"),
-     rf"(\1 {NAME_LEFT_OUT}"),
-    (re.compile(r"\blent to .+? from "), f"lent to {NAME_LEFT_OUT} from "),
-    (re.compile(r"(/settings/users/)[^/\s]+"), rf"\1{NAME_LEFT_OUT}"),
+# Where the log lines and audit details name an account (the group n), for the names the
+# configuration does not know (any more): a directory's user who was refused, another node's
+# user, an account just deleted. Those it knows are left out wherever they stand
+# (_known_names).
+_NAME_PATTERNS: tuple[re.Pattern[str], ...] = (
+    _LOGIN_USER_RE,
+    re.compile(rf"\b(?:(?:login|sign-in)s? (?:denied |refused )?(?:for|under)|two-factor code for"
+               rf"|enrolment refused for|sign-out of|password hash of"
+               rf"|access token {_QUOTED} of|bound as|user|account)\s+(?P<n>{_QUOTED})", re.I),
+    re.compile(rf"^(?:\w+: )?(?P<n>{_QUOTED})(?= signed out\b)"),
+    re.compile(r"cluster-peer:[^/\s]*/(?P<n>[^,;()]*[^,;()\s])"),
+    # a personal access token's user, "NAME (token:...)": all of it behind " by ", else a word
+    # (looked for from a word's start only: a long word would take quadratic time)
+    re.compile(r" by (?P<n>(?:(?! by )[^()])+)(?= \(token:)"),
+    re.compile(r"(?<![^\s()])(?P<n>[^\s()]+)(?= \(token:)"),
+    re.compile(r"\((?:approved |asked |given back )?by "
+               r"(?!\(|an? |the |auto\b|cluster-peer)(?P<n>[^()]*[^()\s])"),
+    re.compile(r"\blent to (?P<n>.+?) from "),
+    re.compile(r"/settings/users/(?P<n>[^/]+(?=/(?:role|delete|signout)\b)|[^/\s]+)"),
 )
 # Matches bracketed IPv6, IPv4-mapped IPv6, IPv4 (optional :port), and unbracketed IPv6
 # (including 8-group IPv6:port). Non-IP matches (such as HH:MM:SS) pass through unchanged
@@ -215,9 +219,9 @@ def _mask_ips_in_text(text: str) -> str:
 @functools.lru_cache(maxsize=16)
 def _known_names(names: frozenset[str]) -> tuple[Optional[re.Pattern[str]],
                                                  Optional[re.Pattern[str]]]:
-    """What finds the account names `names` as whole words, in any letter case (also as
-    repr() or a URL writes them): (anywhere, only where an account is named). The second is
-    for names that are ordinary words of these lines: a role ("admin UI", "role: viewer"), a
+    """What finds the account names `names` (the group n) as whole words, in any letter
+    case (also as repr() or a URL writes them): (anywhere, only where an account is named).
+    The second is for names that are ordinary words of these lines: a role ("admin UI", "role: viewer"), a
     number, one or two letters."""
     anywhere: set[str] = set()
     placed: set[str] = set()
@@ -227,10 +231,10 @@ def _known_names(names: frozenset[str]) -> tuple[Optional[re.Pattern[str]],
             re.escape(form) for form in (name, repr(name)[1:-1], urllib.parse.quote(name)))
 
     def any_of(forms: set[str]) -> str:
-        return "(?:" + "|".join(sorted(forms, key=lambda f: (-len(f), f))) + ")"
+        return "(?P<n>" + "|".join(sorted(forms, key=lambda f: (-len(f), f))) + ")"
     start, end = r"(?<![\w.@-])", r"(?![\w@-]|\.\w)"
     return (re.compile(start + any_of(anywhere) + end, re.I) if anywhere else None,
-            re.compile(rf"(\b(?:by|for|of|under|fleet:|rollout [\w-]+:) ['\"]?|^)"
+            re.compile(rf"(?:\b(?:by|for|of|under|fleet:|rollout [\w-]+:) ['\"]?|^)"
                        rf"{any_of(placed)}{end}(?! UI\b)(?=['\"]?(?:$|[\s;:,)]))", re.I)
             if placed else None)
 
@@ -238,15 +242,17 @@ def _known_names(names: frozenset[str]) -> tuple[Optional[re.Pattern[str]],
 def _mask_names(text: str, names: Iterable[str] = ()) -> str:
     """`text` without account names: those in `names`, and any other where the product's
     lines name one (_NAME_PATTERNS)."""
-    text = _LOGIN_USER_RE.sub(f"user {NAME_LEFT_OUT}", text)
-    for pattern, left in _NAME_PATTERNS:
-        text = pattern.sub(left, text)
-    anywhere, placed = _known_names(frozenset(names))
-    if anywhere is not None:
-        text = anywhere.sub(NAME_LEFT_OUT, text)
-    if placed is not None:
-        text = placed.sub(rf"\1{NAME_LEFT_OUT}", text)
-    return text
+    # all are looked for in the text as it is, so that a part one of them takes doesn't hide
+    # the rest of a name (or the words around it) from another
+    spans = sorted(m.span("n") for pattern in (*_NAME_PATTERNS, *_known_names(frozenset(names)))
+                   if pattern is not None for m in pattern.finditer(text))
+    out: list[str] = []
+    done = 0
+    for start, end in spans:
+        if start >= done:
+            out += (text[done:start], NAME_LEFT_OUT)
+        done = max(done, end)
+    return "".join(out) + text[done:]
 
 
 def _mask_alert_detail(event: str, detail: str, extra: Optional[dict[str, Any]],
