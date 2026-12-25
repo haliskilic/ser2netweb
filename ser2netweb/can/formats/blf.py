@@ -192,7 +192,8 @@ class BlfReader(Reader):
     def __init__(self, source: Source) -> None:
         super().__init__(source)
         self.start_ns = 0          # the header's start time (ms), what time stamps count from
-        self._pending = b""        # the start of an object that goes on in the next container
+        self._pending = bytearray()   # the start of an object that goes on in the next container
+        self._need = 0             # that object's size (0: its header is not whole yet)
         self._drop = 0             # bytes still to pass over of an object too large to keep
 
     def _records(self) -> Iterator[Record]:
@@ -262,13 +263,20 @@ class BlfReader(Reader):
 
     def _objects(self, data: bytes) -> Iterator[Record]:
         """The frames of the objects that end in this piece of the stream; the start of the
-        last one, when it goes on in the next piece, is kept for it."""
+        last one, when it goes on in the next piece, is kept for it (and looked at again
+        once the object is whole, however many pieces it comes in)."""
         if self._drop:
             n = min(self._drop, len(data))
             self._drop -= n
             data = data[n:]
-        buf = self._pending + data if self._pending else data
-        self._pending = b""
+        buf = data
+        if self._pending:
+            self._pending += data
+            if len(self._pending) < self._need:
+                return
+            buf = bytes(self._pending)
+            self._pending = bytearray()
+        self._need = 0
         view = memoryview(buf)
         end, pos = len(buf), 0
         while pos < end:
@@ -288,6 +296,8 @@ class BlfReader(Reader):
                     self._drop = size - (end - at)
                     self._skip("", f"a BLF object of {size} bytes passed over")
                     pos = end
+                else:
+                    self._need = size
                 break
             if kind in _FRAME_TYPES:
                 try:
@@ -297,7 +307,7 @@ class BlfReader(Reader):
                 else:
                     yield rec
             pos = at + size
-        self._pending = bytes(view[pos:])
+        self._pending = bytearray(view[pos:])
 
     def _frame(self, obj: memoryview, hsize: int, version: int, kind: int) -> Record:
         p = _OBJ.size
