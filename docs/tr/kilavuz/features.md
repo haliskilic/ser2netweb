@@ -376,7 +376,11 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   *Önyükleyici ve güç* ve *Sistem*. Her alanın, olaylarını işaretleyen ya da temizleyen
   bir **Tümü** kutusu vardır; bir olayın altındaki kısa satır onu açıklar, kişisel veri
   gönderiyorsa hangisini gönderdiğini de söyler.
-  Tekrarlar bastırılır, test mesajı gönderilebilir. Bu olaylar gönderilsin ya da gönderilmesin all.log'a yazılır.
+  Tekrarlar bastırılır (tekrar aralığı içinde yeniden kaybolan ya da geri gelen bir cihaz veya
+  uzak sunucu, durum hâlâ öyleyse aralık bitince gönderilir), dakikada en çok 20 mesaj gider,
+  bunların 15'i istemciler ve hatalı girişler için (gönderilmeyenleri all.log yazar), test
+  mesajı da gönderilebilir. Webhook ve e-posta aynı anda gönderilir: yanıt vermeyen biri
+  diğerini bekletmez. Bu olaylar gönderilsin ya da gönderilmesin all.log'a yazılır.
   Genel URL ayarlıysa (Ayarlar → Reverse proxy) her mesaj onunla biter, JSON biçiminde de
   bir `url` alanı olur. İstemci olayları istemcinin IP adresini, hatalı giriş hesap adını
   (ya da `(unknown user)`) ve IP adresini gönderir; *Kişisel verileri gönderme* seçeneği
@@ -387,6 +391,14 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   PLAIN / LOGIN / CRAM-MD5), adres IDNA ve yüzde kodlamasıyla gönderilir. Webhook adresindeki
   kullanıcı adı ve parola (`https://kullanıcı:parola@sunucu/yol`) HTTP Basic kimlik
   doğrulamasıyla gönderilir.
+  **Microsoft 365** (`smtp.office365.com`, `smtp-mail.outlook.com`): ser2netweb bir posta
+  sunucusuna kullanıcı adı ve parolayla giriş yapar; Microsoft ise bu girişi (Basic kimlik
+  doğrulamalı SMTP AUTH) mevcut kuruluşlarda Ocak 2027 sonundan itibaren adım adım varsayılan
+  olarak kapatıyor. Böyle bir sunucu ayarlıysa Ayarlar → *Bildirimler* ve başlangıç logu bunu
+  söyler. Kuruluşun bir yöneticisi
+  [en çok 50 posta kutusunu](https://techcommunity.microsoft.com/blog/exchange/reminder-smtp-auth-basic-authentication-will-be-disabled-by-default-soon/4583078)
+  31 Mart 2027'ye kadar muaf tutabilir; kalıcı çözüm için kendi posta relay'inizi ya da başka
+  bir posta sunucusunu veya bir webhook'u (örneğin Teams) kullanın.
 
 ## Güvenlik ve hesaplar
 

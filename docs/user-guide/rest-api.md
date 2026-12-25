@@ -228,6 +228,9 @@ mapping, change it and `PUT` all of it back, or use **`PATCH`**: an RFC 7396 JSO
 that changes only what the body names. An object merges into the stored one
 (`{"network":{"port":4002}}` keeps the bind address and the allow-list), a list or a value
 replaces it, and `null` resets a field to its default (`{"network":{"allowed_client_ips":null}}`).
+In a `POST` or `PUT`, `null` leaves a setting unset; a number, a protective switch
+(`mqtt.tls_check_hostname`), `serial.exclusive` and `network.tcp_keepalive` then have their
+default.
 The result is checked like any edit; a refused patch changes nothing (HTTP 400). A change
 is live until it is saved as default (above); a save as default keeps the previous
 configuration in `backups/`.

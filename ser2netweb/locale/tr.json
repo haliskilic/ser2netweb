@@ -5179,5 +5179,8 @@
   "<span class=\"sum-n\">%(num)s</span> <span class=\"sum-k\">with a client</span>": "<span class=\"sum-n\">%(num)s</span> <span class=\"sum-k\">istemcisi bağlı</span>",
   "<span class=\"sum-n\">%(num)s</span> <span class=\"sum-k\">with clients</span>": "<span class=\"sum-n\">%(num)s</span> <span class=\"sum-k\">istemcisi bağlı</span>",
   "<span class=\"sum-n\">%(running)s/%(total)s</span> <span class=\"sum-k\">CAN buses running</span>": "<span class=\"sum-n\">%(running)s/%(total)s</span> <span class=\"sum-k\">CAN hattı çalışıyor</span>",
-  "only for an encrypted key": "yalnızca şifreli bir anahtar için"
+  "only for an encrypted key": "yalnızca şifreli bir anahtar için",
+  "E-mail signs in to a Microsoft mail server with a password. Microsoft 365 turns password sign-in for SMTP off by default for existing organizations, step by step from the end of January 2027; e-mail notifications then stop with a refused sign-in. What helps: a Microsoft 365 admin can exempt the mailbox for a while (until 31 March 2027), or send through a mail relay or another mail server, or use a webhook.": "E-posta, bir Microsoft posta sunucusuna parolayla giriş yapıyor. Microsoft 365, mevcut kuruluşlarda SMTP için parolayla girişi Ocak 2027 sonundan itibaren adım adım varsayılan olarak kapatıyor; o zaman giriş reddedilir, e-posta bildirimleri durur. Yapabileceklerin: bir Microsoft 365 yöneticisi posta kutusunu bir süreliğine (31 Mart 2027'ye kadar) muaf tutabilir; ya da bir posta relay'i veya başka bir posta sunucusu üzerinden gönder, ya da webhook kullan.",
+  "The directory or identity provider gave this account no role at its last sign-in: the token works again once a sign-in gives it one.": "Dizin ya da kimlik sağlayıcı bu hesaba son girişinde rol vermedi: bir giriş yeniden rol verince token da yeniden çalışır.",
+  "suspended": "askıda"
 }

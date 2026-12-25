@@ -91,7 +91,7 @@
       <tr>
         <td class="mono">{{ t.name }}{% if t.expired %} <span class="tag">{{ _("expired") }}</span>{% endif %}<br><span class="muted">{{ _("created %(date)s", date=t.created) }} · {% if t.expires %}{{ _("expires %(date)s", date=t.expires) }}{% else %}{{ _("never expires") }}{% endif %} · {{ _("last used: %(time)s", time=t.last_used) }}</span></td>
         {% if show_user %}<td class="mono">{{ t.user }}</td>{% endif %}
-        <td class="mono">{{ t.role }}{% if t.acts_as and t.acts_as != t.role %} <span class="muted">({{ _("acts as %(role)s", role=t.acts_as) }})</span>{% endif %}</td>
+        <td class="mono">{{ t.role }}{% if t.suspended %} <span class="tag" title="{{ _('The directory or identity provider gave this account no role at its last sign-in: the token works again once a sign-in gives it one.') }}">{{ _("suspended") }}</span>{% endif %}{% if t.acts_as and t.acts_as != t.role %} <span class="muted">({{ _("acts as %(role)s", role=t.acts_as) }})</span>{% endif %}</td>
         <td>
           <form method="post" action="{{ base }}/settings/access-tokens/revoke" class="inline"
                 data-confirm="{{ _('Revoke the token “%(name)s”? Everything that uses it gets 401.', name=t.name) }}">
@@ -766,6 +766,9 @@
       </div>
       {% if notify.smtp_security == 'none' and notify.smtp_username %}
       <div class="banner warn">{{ _("With security “none”, the user name and password go to the mail server unencrypted. Choose STARTTLS or TLS unless the network to it is trusted.") }}</div>
+      {% endif %}
+      {% if notify.microsoft_password %}
+      <div class="banner warn">{{ microsoft_note() }}</div>
       {% endif %}
     </fieldset>
     <div class="row-actions start">

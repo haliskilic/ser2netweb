@@ -542,7 +542,8 @@ def _without_login(text: str) -> str:
         _login, at, rest = m.group(2).rpartition("@")
         first = re.split(r"[/?#]", m.group(2), maxsplit=1)[0]
         if not at or (first and "@" not in first and ":" not in first):
-            return m.group(0)
+            # (a host alone: what follows it may still hold another address, "https://a/,https://…")
+            return m.group(1) + first + _URL_IN_TEXT.sub(shown, m.group(2)[len(first):])
         return f"{m.group(1)}…@{rest}"
     return _URL_IN_TEXT.sub(shown, text)
 
@@ -586,6 +587,10 @@ _FALSE_WORDS = ("false", "0", "off", "no", "")
 # never weakens a hand-edited config whose "false" in quotes kept it on; an edit refuses
 # text in it, so a client sending "false" learns it was not taken (_read_fields)
 _PROTECTIVE = {"protective": True}
+# ... and of a switch that is on by default and keeps something safe without being one of
+# those (the serial port for ser2netweb alone, the check for dead connections): null in
+# these and in a protective switch reads as its default, never as off (_read_fields)
+_NULL_IS_DEFAULT = {"null_is_default": True}
 # Field metadata of a switch that is on only for JSON true: what this release added and
 # checked that way from the start (`is True`: a listener that takes both families, MQTT
 # writes to the device, HSTS through a proxy ...). Any other value reads as false, with a
@@ -609,7 +614,8 @@ def _text_number(text: str) -> Any:
 def _coerce(value: Any, hint: Any) -> tuple[bool, Any]:
     """`value` read as a field of type `hint`: (True, the value) — converted from another
     JSON type when that needs no guess — or (False, None) when it can't be. null is an
-    unset value: false, "", [] or {} (a number: _read_fields takes the field's default).
+    unset value: false, "", [] or {} (a number, and a switch that protects something:
+    _read_fields takes the field's default).
     A list of text takes any value: a text is a one-entry list, anything else becomes
     text, so no entry of an allow-list is ever dropped (unusable ones are reported where
     they are used: client_networks)."""
@@ -709,6 +715,13 @@ def _read_fields(cls, d: dict[str, Any], notes: list[FieldNote], path: str = "",
         value, hint = d[f.name], hints[f.name]
         if value is None and hint in (int, float):  # a number left unset
             out[f.name] = _field_default(f)
+            continue
+        if value is None and hint is bool and (f.metadata.get("protective")
+                                               or f.metadata.get("null_is_default")):
+            # (unset, so never off for that: said when it is on; PATCH reads it so too)
+            out[f.name] = _field_default(f)
+            if out[f.name]:
+                notes.append(FieldNote(path + f.name, "converted", None, True))
             continue
         if f.metadata.get("only_true") and value is not None and not isinstance(value, bool):
             notes.append(FieldNote(path + f.name, "invalid", value, False, "bool"))
@@ -978,7 +991,7 @@ class SerialSettings:
     flowcontrol: str = "none"  # none | rtscts | xonxoff | dsrdtr
     rts_on_open: str = "keep"  # on | off | keep
     dtr_on_open: str = "keep"
-    exclusive: bool = True
+    exclusive: bool = field(default=True, metadata=_NULL_IS_DEFAULT)
     advanced: SerialAdvanced = field(default_factory=SerialAdvanced)
 
     @staticmethod
@@ -1216,7 +1229,7 @@ class NetworkSettings:
     # after keepalive_count unanswered probes. A client that vanished without a
     # FIN/RST (power cut, cable pull, VPN/NAT drop) is then reaped in about
     # idle + interval * count seconds instead of holding its slot forever.
-    tcp_keepalive: bool = True
+    tcp_keepalive: bool = field(default=True, metadata=_NULL_IS_DEFAULT)
     keepalive_idle_s: int = 60
     keepalive_interval_s: int = 10
     keepalive_count: int = 3
@@ -2354,8 +2367,8 @@ class MappingConfig:
     input_notes: list[FieldNote] = field(default_factory=list, repr=False, compare=False)
 
     # what a mapping read back from the REST API has besides its settings (never stored;
-    # live_change, saved: ser2netweb/live.py)
-    _READ_ONLY_KEYS = ("status", "warnings", "live_change", "saved")
+    # live_change, saved: ser2netweb/live.py; changed: a PUT's or PATCH's answer)
+    _READ_ONLY_KEYS = ("status", "warnings", "live_change", "saved", "changed")
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> "MappingConfig":
@@ -3068,8 +3081,9 @@ class _MqttIndex:
         for t in use.published:
             self._published.setdefault((b, t), []).append(m)
 
-    def clashes(self, use: _MqttUse) -> list[MqttClash]:
-        """What a mapping with ``use`` shares with these: one clash per other mapping, the
+    def clashes(self, use: _MqttUse, own: str = "") -> list[MqttClash]:
+        """What a mapping with ``use`` (``own``: its id, itself left out when it is one of
+        these) shares with these: one clash per other mapping, the
         most serious one; of the clashes only warned about ("shared"), just the first,
         when there is nothing worse (mappings that share a topic on purpose would
         otherwise say so to each other over and over)."""
@@ -3078,7 +3092,7 @@ class _MqttIndex:
 
         def note(kind: str, others: list[MappingConfig], what: str) -> None:
             for other in others:
-                if other.id not in found:
+                if other.id not in found and other.id != own:
                     found[other.id] = MqttClash(kind, str(other.name), b, what)
 
         if use.client_id:
@@ -3090,10 +3104,12 @@ class _MqttIndex:
         for t in sorted(use.published):
             note("command", self._commands.get((b, t), []), t)
         if not found:  # a shared base topic shows as its status topic
-            topic = min((t for t in use.published if (b, t) in self._published),
+            topic = min((t for t in use.published
+                         if any(m.id != own for m in self._published.get((b, t), ()))),
                         key=lambda t: (not t.endswith("/status"), t), default=None)
             if topic is not None:
-                note("shared", self._published[(b, topic)][:1], topic)
+                note("shared", [m for m in self._published[(b, topic)] if m.id != own][:1],
+                     topic)
         return list(found.values())
 
 
@@ -3113,6 +3129,41 @@ def mqtt_clashes(mapping: MappingConfig, mappings) -> list[MqttClash]:
         if other is not None and other.broker == use.broker:
             index.add(m, other)
     return index.clashes(use)
+
+
+def mapping_clashes(touched: list[MappingConfig], mappings: list[MappingConfig]) -> str:
+    """Why the first of ``touched`` (an import's new and changed mappings, all in
+    ``mappings``, the mappings after it) that can't be enabled next to the others can't: a
+    serial port (serial_conflict), else, once none does that, what its MQTT broker tells
+    clients apart by (mqtt_clashes, those edits refuse); "" when they all can. The same
+    answers as asking one by one, with each mapping looked at once."""
+    ports: dict[str, list[MappingConfig]] = {}
+    index = _MqttIndex()
+    uses: dict[str, _MqttUse] = {}
+    for m in mappings:
+        if not m.enabled:
+            continue
+        for port in {canonical_device(s.port) for s in m.serial_sides() if s.port}:
+            ports.setdefault(port, []).append(m)
+        try:
+            use = _mqtt_use(m)
+        except Exception:  # a hand-edited value of the wrong type: nothing to compare
+            continue
+        if use is not None:
+            uses[m.id] = use
+            index.add(m, use)
+    for m in touched:
+        near = {id(o) for s in m.serial_sides() if s.port
+                for o in ports.get(canonical_device(s.port), ())}
+        if len(near) > 1 or any(id(m) != n for n in near):
+            if clash := serial_conflict(m, [o for o in mappings if id(o) in near]):
+                return clash
+    for m in touched:
+        if m.enabled and m.id in uses:
+            refused = next((c for c in index.clashes(uses[m.id], m.id) if c.refused), None)
+            if refused is not None:
+                return _("Mapping '{0}': {1}").format(m.name, refused.text())
+    return ""
 
 
 def check_mqtt_clashes(mapping: MappingConfig, mappings) -> None:
@@ -3599,8 +3650,10 @@ class LdapSettings:
 
     @property
     def uses_tls(self) -> bool:
-        """ldaps://, or StartTLS: the bind passwords travel encrypted."""
-        return self.server_uri.strip().lower().startswith("ldaps://") or bool(self.start_tls)
+        """ldaps://, or StartTLS: the bind passwords travel encrypted. A name that begins
+        with "ldaps" typed without a scheme ("ldapserver") is connected to over TLS as well
+        (web/ldap_auth.py)."""
+        return self.server_uri.strip().lower().startswith("ldaps") or bool(self.start_tls)
 
     @property
     def sends_plaintext(self) -> bool:
@@ -3806,6 +3859,11 @@ NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_los
                          "board_power_off")
 WEBHOOK_FORMATS = ("json", "slack", "teams", "discord", "telegram")
 SMTP_SECURITY = ("starttls", "ssl", "none")
+# the servers a mail program signs in to at Microsoft 365 and Outlook.com (the US government
+# clouds' too)
+MICROSOFT_SMTP = ("smtp.office365.com", "smtp-mail.outlook.com", "smtp.outlook.com",
+                  "smtp.live.com", "outlook.office365.com", "outlook.office.com",
+                  "smtp.office365.us", "outlook.office365.us", "smtp.partner.outlook.cn")
 
 
 @dataclass
@@ -3853,6 +3911,14 @@ class NotificationSettings:
     @property
     def recipients(self) -> list[str]:
         return [a.strip() for a in self.email_to.replace(";", ",").split(",") if a.strip()]
+
+    @property
+    def microsoft_password(self) -> bool:
+        """E-mail signs in to one of Microsoft's mail servers (MICROSOFT_SMTP) with a user name
+        and password, which Microsoft 365 turns off by default (notify.microsoft_note)."""
+        host = self.smtp_host.strip().rstrip(".").lower()
+        return bool(self.smtp_username) and (
+            host in MICROSOFT_SMTP or host.endswith(".smtp.office365.com"))
 
     def validate(self) -> None:
         if not self.enabled:
@@ -5009,13 +5075,17 @@ class User:
     role is derived from LDAP groups on each login; no local password).
     `totp_secret` (base32, ser2netweb/web/totp.py): a local account that set up two-factor
     sign-in also gives a code from its authenticator app; "" = off (the default). Written
-    to config.json only when set."""
+    to config.json only when set.
+    `no_role` (3.12.1; written only when set): the directory or identity provider said at the
+    last sign-in that this LDAP / OIDC account's groups give no role any more: its access
+    tokens are suspended (AppConfig.token_owner) until a sign-in gives one again."""
     username: str = ""
     password_hash: str = ""
     role: str = "admin"
     pwd_version: int = 0
     source: str = "local"
     totp_secret: str = ""
+    no_role: bool = False
 
     @property
     def totp_on(self) -> bool:
@@ -5027,6 +5097,8 @@ class User:
         d = asdict(self)
         if not d["totp_secret"]:  # a config.json without two-factor sign-in stays as it was
             del d["totp_secret"]
+        if not d["no_role"]:
+            del d["no_role"]
         return d
 
     @property
@@ -5740,6 +5812,14 @@ class AppConfig:
                 "private CA (Active Directory Certificate Services) or a self-signed "
                 "certificate, set Settings → LDAP / Active Directory → CA certificate file "
                 "(ldap.ca_file). Local accounts are not affected.")
+        uri = cfg.ldap.server_uri.strip()
+        if cfg.ldap.enabled and cfg.ldap.tls_verify and "://" not in uri \
+                and uri.lower().startswith("ldaps"):
+            cfg.load_notes.append(
+                f"LDAP: the server URI {_shown(uri)} has no ldap:// or ldaps:// in front. A name "
+                "that begins with \"ldaps\" is connected to over TLS, and the server's "
+                "certificate is checked: write ldaps:// in front of it, or ldap:// for a "
+                "connection without TLS (Settings → LDAP / Active Directory)")
         for raw, m, read_id in zip(_objects(d, "mappings"), cfg.mappings, read_ids, strict=True):
             old_id = (raw or {}).get("id")
             if old_id and old_id != read_id:
@@ -5843,20 +5923,27 @@ class AppConfig:
         the mappings. An id that is not valid, or that a bus before it has, is replaced by
         one derived from it: the same at every load, so the bus keeps its files even when
         config.json is not saved again."""
-        for i, item in enumerate(_objects(d, "can_buses")):
-            bus = _can.CanBusConfig.from_dict(item)
+        read = [(item, _can.CanBusConfig.from_dict(item)) for item in _objects(d, "can_buses")]
+        taken = {bus.id for _item, bus in read}   # (also those after it: a copy never takes one)
+        seen: set[str] = set()
+        for i, (item, bus) in enumerate(read):
             label = f"CAN bus '{bus.label()}'"
             old_id = item.get("id")
             if old_id and old_id != bus.id:
                 self.load_notes.append(
                     f"{label}: its id {_shown(old_id)} is not a valid id (1-64 letters, digits "
                     f"or '_'), so it is now {bus.id}: its log and files start afresh under it")
-            if any(b.id == bus.id for b in self.can_buses):
-                new_id = _mapping_id_from(f"can_buses[{i}] {bus.id}")
+            if bus.id in seen:
+                new_id, n = _mapping_id_from(f"can_buses[{i}] {bus.id}"), 0
+                while new_id in taken:
+                    n += 1
+                    new_id = _mapping_id_from(f"can_buses[{i}] {bus.id} {n}")
+                taken.add(new_id)
                 self.load_notes.append(
                     f"{label}: its id {bus.id} is the id of a CAN bus before it, so it is now "
                     f"{new_id}: its log and files start afresh under it")
                 bus.id = new_id
+            seen.add(bus.id)
             self._note_fields(label, bus.input_notes)
             self.unknown_keys += [f"can_buses[{i}].{n.path}" for n in bus.input_notes
                                   if n.kind == "unknown"]
@@ -5944,10 +6031,12 @@ class AppConfig:
 
     def token_owner(self, token: PersonalToken) -> Optional[User]:
         """The account a personal token acts as: None when it is gone, has another sign-in
-        method now, or can't sign in (LDAP/OIDC switched off). Whether personal tokens are
-        switched on is the caller's to check (auth.acting_token)."""
+        method now, can't sign in (LDAP/OIDC switched off) or was refused by its directory or
+        identity provider since (User.no_role). Whether personal tokens are switched on is
+        the caller's to check (auth.acting_token)."""
         user = self.get_user(token.user)
-        if user is None or user.source != token.source or not self.source_enabled(user):
+        if user is None or user.source != token.source or not self.source_enabled(user) \
+                or (user.no_role and user.source != "local"):
             return None
         return user
 
@@ -6033,6 +6122,7 @@ class AppConfig:
         elif u.role != role or u.source != source:
             u.role, u.source = role, source
             u.pwd_version += 1
+        u.no_role = False   # (a role again: its access tokens work again)
         return u
 
     def get_mapping(self, mapping_id: str) -> Optional[MappingConfig]:
@@ -7093,6 +7183,14 @@ class ConfigStore:
                 os.fsync(fh.fileno())
                 written = _stat_key(os.fstat(fh.fileno()))
             aside = self._set_aside() if unread is not None else ""
+            if unread is None and (late := self._edited_since(current_seen, data)) is not None:
+                # (put in place while this save made its backup and wrote its file)
+                text, current_seen = late
+                outside, replaces = True, None
+                kept_as = self._add_backup(text, author={
+                    "via": "file", "time": (current_seen.key[0] / 1e9 if current_seen.key
+                                            else 0.0)} if author is not None else None)
+                kept = kept and bool(kept_as)
             try:
                 replace_when_free(tmp, self.path)
             except OSError:
@@ -7117,6 +7215,21 @@ class ConfigStore:
         elif unread is not None:
             self._replaced(unread, "", aside)
         return kept
+
+    def _edited_since(self, seen: Optional[_Seen], data: str) -> Optional[tuple[str, _Seen]]:
+        """config.json as it is now (_read_disk), when it holds neither what the save under
+        way read (`seen`; None: there was none) nor `data`, what it is about to write; None
+        otherwise, also when it can't be read. A stat in the usual case."""
+        try:
+            if seen is not None and _stat_key(os.stat(self.path)) == seen.key:
+                return None
+            text, now_seen = self._read_disk()
+        except OSError:
+            return None
+        known = seen or self._seen
+        if text == data or (known is not None and now_seen.digest == known.digest):
+            return None
+        return text, now_seen
 
     def _set_aside(self) -> str:
         """Move a config.json this account can't read (put in place by root) into backups/,

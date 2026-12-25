@@ -50,15 +50,10 @@ var CAN = (function () {
     var headers = {"Accept": "application/json"};
     if (method !== "GET") headers["X-CSRF-Token"] = csrf();
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    return fetch(base() + "/api/can" + path, {
+    return csrfFetch(base() + "/api/can" + path, {
       method: method, credentials: "same-origin", headers: headers, cache: "no-store",
       body: body === undefined ? undefined : JSON.stringify(body)
     }).then(function (r) {
-      var fresh = r.headers.get("X-CSRF-Token");   // (a sign-in in another tab renewed it)
-      if (fresh) {
-        var m = document.querySelector('meta[name="csrf-token"]');
-        if (m) m.setAttribute("content", fresh);
-      }
       return r.text().then(function (text) {
         var data = null;
         try { data = JSON.parse(text); } catch (e) {}
@@ -73,7 +68,7 @@ var CAN = (function () {
   }
   // a file as the body of a call under /api/can (a database, a log file): the same answer
   function upload(method, path, file) {
-    return fetch(base() + "/api/can" + path, {
+    return csrfFetch(base() + "/api/can" + path, {
       method: method, credentials: "same-origin", cache: "no-store", body: file,
       headers: {"Accept": "application/json", "X-CSRF-Token": csrf(),
                 "Content-Type": "application/octet-stream"}

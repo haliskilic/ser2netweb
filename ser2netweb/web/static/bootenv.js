@@ -55,12 +55,10 @@
     var headers = {"Accept": "application/json"};
     if (method !== "GET") headers["X-CSRF-Token"] = meta("csrf-token");
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    return fetch(meta("ser2net-base") + "/api" + path, {
+    return csrfFetch(meta("ser2net-base") + "/api" + path, {
       method: method, credentials: "same-origin", headers: headers, cache: "no-store",
       body: body === undefined ? undefined : JSON.stringify(body)
     }).then(function (r) {
-      var tok = r.headers.get("X-CSRF-Token");
-      if (tok) { var m = document.querySelector('meta[name="csrf-token"]'); if (m) m.setAttribute("content", tok); }
       return r.text().then(function (text) {
         var data = null;
         try { data = JSON.parse(text); } catch (e) {}

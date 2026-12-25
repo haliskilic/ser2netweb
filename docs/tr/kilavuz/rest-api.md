@@ -242,7 +242,9 @@ dönüşür). Bu yüzden ya eşlemeyi `GET` ile alın, değiştirin ve tamamın�
 gönderin, ya da **`PATCH`** kullanın: yalnızca gövdenin adını verdiği alanları değiştiren bir
 RFC 7396 JSON merge patch. Bir nesne kayıtlı olanla birleşir (`{"network":{"port":4002}}` bind
 adresini ve izin listesini korur), bir liste ya da değer eskisinin yerine geçer, `null` ise
-alanı varsayılanına döndürür (`{"network":{"allowed_client_ips":null}}`). Sonuç her düzenleme
+alanı varsayılanına döndürür (`{"network":{"allowed_client_ips":null}}`). Bir `POST` ya da
+`PUT`'ta `null` ayarı boş bırakır; bir sayı, koruyan bir anahtar (`mqtt.tls_check_hostname`),
+`serial.exclusive` ve `network.tcp_keepalive` o zaman varsayılanını alır. Sonuç her düzenleme
 gibi denetlenir; reddedilen bir patch hiçbir şeyi değiştirmez (HTTP 400). Bir değişiklik
 varsayılan olarak kaydedilene kadar canlıdır (yukarıda); varsayılan olarak kaydetme önceki
 yapılandırmayı `backups/` içinde tutar.

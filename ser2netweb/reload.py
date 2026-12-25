@@ -188,9 +188,12 @@ async def apply_changes(state, before: Before, renew_tls: bool = False) -> Appli
     done.can_changed = [b.label() for bid, b in buses.items()
                         if bid in before.can_buses and before.can_buses[bid] != b.to_dict()]
     can = await state.can.apply(cfg.can_buses)
-    for why in can.failed:   # ("label: why")
-        bid = next((bid for bid, b in buses.items() if why.startswith(f"{b.label()}: ")), "")
-        done.failures.append((live.CAN_BUS, bid, why))
+    for why in dict.fromkeys(can.failed):   # ("label: why")
+        # (names need not be unique: of the buses called so, those that should run and don't)
+        named = [bid for bid, b in buses.items() if why.startswith(f"{b.label()}: ")]
+        down = [bid for bid in named if buses[bid].enabled and state.can.hub(bid) is None]
+        for bid in (down if len(named) > 1 and down else named[:1]) or [""]:
+            done.failures.append((live.CAN_BUS, bid, why))
     now_parts = _parts(cfg)
     # (a part written only when it is not empty or not its default, which a change can take
     # out of the file: api_tokens, pools, updates ...)
@@ -342,9 +345,8 @@ async def _reload(state, author: dict[str, Any], user: str = "",
 
     def refused(make: Callable[[], str]) -> tuple[bool, Said]:
         return False, _said(lang, make)
-    from .history.capture import Later   # (the mappings' lines: live-change, via reload)
     cur = state.config
-    events = Later(state)
+    events = live.RebaseEvents(state)   # (the mappings' lines: live-change, via reload)
     async with state.config_lock:
         try:
             text, seen = await asyncio.to_thread(state.store.read_current)
@@ -358,7 +360,8 @@ async def _reload(state, author: dict[str, Any], user: str = "",
         except OSError as e:
             unread = str(e.strerror or e)
             return refused(lambda: _("{0} can't be read: {1}").format(path, unread))
-        except (ValueError, TypeError, AttributeError, ConfigError) as e:
+        except (ValueError, TypeError, AttributeError, ConfigError, OverflowError,
+                RecursionError) as e:   # (a number too large, nested too deeply)
             wrong = str(e)
 
             def invalid() -> str:
@@ -425,15 +428,18 @@ async def _reload(state, author: dict[str, Any], user: str = "",
         state.store.replaced_edit = None
         # the defaults it set are a version of the configuration: kept in backups/ as a
         # save keeps what it writes, so the change history (changes.py) has it, at this time
-        await asyncio.to_thread(state.store.backup_current, author, text)
+        try:
+            await asyncio.to_thread(state.store.backup_current, author, text)
+        except Exception as e:   # (the file is in use now: what runs is brought in line anyway)
+            state.log(f"WARNING: the reloaded config.json could not be kept in backups/: {e!r}")
         if cur.bootenv_migrated:   # (a file of a release before 3.8.0: saved at once, as
             try:                   # the start does; the save audits it — or the next one)
                 await state.write_config(validate=False)
-            except OSError as e:
+            except Exception as e:   # (likewise)
                 state.log(f"WARNING: the mappings' bootloader settings moved from the "
                           f"profiles could not be saved ({e}): they are saved with the next "
                           "change")
-    events.emit()
+    await events.write()
     done = await apply_changes(state, before, renew_tls=True)
     await live.delete_dropped(state, dropped)  # (deleted live, and now in neither layer)
     notes: list[Said] = []
