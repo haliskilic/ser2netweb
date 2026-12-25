@@ -23,8 +23,17 @@
     }
     var s = texts ? texts[key] : undefined;
     if (s === undefined || s === null) s = fallback === undefined ? key : fallback;
+    return words(Array.isArray(s) ? s[1] : s, arguments, 2);
+  }
+  // a text with a count `n` ({0}): its key holds [the form for 1, the form for other numbers]
+  function tn(key, n) {
+    t(key);   // (the texts are read)
+    var forms = texts ? texts[key] : undefined;
+    return words(Array.isArray(forms) ? forms[n === 1 ? 0 : 1] : key, arguments, 1);
+  }
+  function words(s, values, from) {
     s = String(s);
-    for (var i = 2; i < arguments.length; i++) s = s.split("{" + (i - 2) + "}").join(arguments[i]);
+    for (var i = from; i < values.length; i++) s = s.split("{" + (i - from) + "}").join(values[i]);
     return s;
   }
   // a link from the page's texts: only a web page (http:, https:, any host; a path of this
@@ -122,6 +131,12 @@
     return d.toLocaleString();
   }
   function enc(s) { return encodeURIComponent(s); }
+  // a poll that got no good answer goes on, with growing pauses (a reverse proxy's 502, a
+  // short network loss): what it says meanwhile, and the pause before the next one. Only a
+  // 404 ends it (`gone`): the server does not know the job any more
+  function gone(r) { return r.status === 404; }
+  function retrying(r) { return (r.status && r.status < 500 ? why(r) + " " : "") + t("retrying"); }
+  function pause(fails) { return Math.min(15000, 1000 * Math.pow(2, Math.min(fails, 4) - 1)); }
 
   // ------------------------------------------------------------ shared views
   // a difference: the board → what is wanted, or (`headA`, `headB`) two snapshots
@@ -171,11 +186,11 @@
     if (b.method) facts.push(t("res_method", "", b.method));
     if (b.op === "apply" || b.op === "factory" || b.op === "set") {
       if (st.state === "done") facts.push(b.persistent ? t("res_stored") : t("res_not_stored"));
-      if (b.verify) facts.push(b.verify.ok ? t("res_verified") : t("res_mismatch", "", b.verify.mismatch.length));
+      if (b.verify) facts.push(b.verify.ok ? t("res_verified") : tn("res_mismatch", b.verify.mismatch.length));
       if (b.reboot && b.reboot.ok) facts.push(t("res_reboot"));
     }
     if (b.op === "get") facts.push(b.value === null || b.value === undefined ? t("res_unset", "", b.name) : t("res_value", "", b.name, b.value));
-    if (b.op === "pull" && b.vars) facts.push(t("res_vars", "", Object.keys(b.vars).length));
+    if (b.op === "pull" && b.vars) facts.push(tn("res_vars", Object.keys(b.vars).length));
     if (b.backup) facts.push(t("res_backup", "", b.backup));
     if (facts.length) box.appendChild(el("p", "", facts.join(" · ")));
     if (b.warnings && b.warnings.length) {
@@ -193,25 +208,42 @@
       box.appendChild(diffTable(b.diff));
     } else if (b.op === "pull" && b.vars) {
       var det = el("details");
-      det.appendChild(el("summary", "", t("count_vars", "", Object.keys(b.vars).length)));
+      det.appendChild(el("summary", "", tn("count_vars", Object.keys(b.vars).length)));
       det.appendChild(varsTable(b.vars));
       box.appendChild(det);
     }
     return box;
   }
+  // an action's refusal said in `note` (and no older one left there); `onOk` when it went through
+  function refusedIn(note, call, onOk) {
+    return call.then(function (r) {
+      note.textContent = r.ok ? "" : why(r);
+      note.hidden = r.ok;
+      if (r.ok && onOk) onOk();
+    });
+  }
   // a job's status, polled until it ends; `onEnd(status)`
   function follow(box, jid, onEnd) {
-    var line = el("p", "muted", t("loading"));
-    var stop = btn(t("stop"), "danger", function () { api("POST", "/bootenv/jobs/" + jid + "/stop"); });
+    var line = el("p", "muted", t("loading")), last = "", fails = 0;
+    var said = el("p", "err");
+    said.hidden = true;
+    var stop = btn(t("stop"), "danger", function () { refusedIn(said, api("POST", "/bootenv/jobs/" + jid + "/stop")); });
     var link = el("a", "", t("transcript"));
     link.href = meta("ser2net-base") + "/api/bootenv/jobs/" + jid + "/transcript";
     box.appendChild(row(line, stop, link));
+    box.appendChild(said);
     var out = el("div");
     box.appendChild(out);
     function tick() {
       if (!document.body.contains(box)) return;
       api("GET", "/bootenv/jobs/" + jid + "?transcript=0").then(function (r) {
-        if (!r.ok) { line.textContent = why(r); return; }
+        if (!r.ok && gone(r)) { line.textContent = why(r); stop.hidden = true; return; }
+        if (!r.ok) {
+          line.textContent = (last ? last + " — " : "") + retrying(r);
+          setTimeout(tick, pause(++fails));
+          return;
+        }
+        fails = 0;
         var st = r.data, pr = st.progress || {};
         var running = st.state === "running" || st.state === "queued";
         var text = t("state_" + st.state, st.state);
@@ -221,7 +253,7 @@
           // (a webhook reset waiting in the reset queue for its PDU)
           if (typeof pr.queue === "number" && pr.queue > 0) text += " · " + t("queue_pos", "", pr.queue);
         }
-        line.textContent = text;
+        line.textContent = last = text;
         stop.hidden = !running;
         if (running) { setTimeout(tick, 1000); return; }
         out.innerHTML = "";
@@ -304,8 +336,9 @@
     showDefault();
   }
   function showDefault(withDiff) {
+    var mine = P;   // (another board's pane opened meanwhile: this answer is not its default)
     api("GET", "/mappings/" + enc(P.mid) + "/bootenv/default").then(function (r) {
-      if (!P) return;
+      if (mine !== P) return;
       P.info.innerHTML = "";
       if (!r.ok) { P.info.appendChild(el("p", "err", why(r))); return; }
       var d = r.data;
@@ -319,9 +352,12 @@
       if (d.dirty) {
         var warn = el("p", "warn", t("dirty", "", d.dirty.detail || ""));
         P.info.appendChild(warn);
-        if (P.admin) P.info.appendChild(row(btn(t("dirty_clear"), "", function () {
-          api("DELETE", "/mappings/" + enc(P.mid) + "/bootenv/dirty").then(function () { showDefault(withDiff); });
-        })));
+        if (P.admin) {
+          var kept = el("span", "err");
+          P.info.appendChild(row(btn(t("dirty_clear"), "", function () {
+            refusedIn(kept, api("DELETE", "/mappings/" + enc(P.mid) + "/bootenv/dirty"), function () { showDefault(withDiff); });
+          }), kept));
+        }
       }
       if (!d.default) { P.info.appendChild(el("p", "muted", t("default_none"))); return; }
       P.info.appendChild(el("p", "", t("default_is", "", d.default.profile, d.default.mode)));
@@ -400,8 +436,10 @@
       box.appendChild(row(reboot.label, first.label, nosave.label, P.admin ? force.label : null));
       box.appendChild(row(ack.label, P.admin ? fresh_board.label : null));
       load();
+      var res = el("div");
       var go = btn(t("start"), "primary", function () {
         go.disabled = true;
+        res.innerHTML = "";
         var body = {profile: pick.value, mode: mode.value, method: method.value, values: params.values()};
         if (reboot.box.checked) body.verify = "reboot";
         if (nosave.box.checked) body.save = false;
@@ -409,12 +447,14 @@
         if (first.box.checked) body.reset_first = true;
         if (ack.box.checked) body.ack_unsaved = true;
         if (fresh_board.box.checked) body.new_board = true;
-        var res = el("div");
-        box.appendChild(res);
         api("POST", "/mappings/" + enc(P.mid) + "/bootenv/" + (mode.value === "factory" ? "factory" : "apply"), body)
-          .then(function (r2) { started(res, r2, function () { showDefault(true); }); });
+          .then(function (r2) {
+            if (!r2.ok) go.disabled = false;   // (put right, it can be started again)
+            started(res, r2, function () { showDefault(true); });
+          });
       });
       box.appendChild(row(go));
+      box.appendChild(res);
     });
   }
   function varForm() {
@@ -491,13 +531,23 @@
   }
   function bulkView(box, bid) {
     var table = el("table", "grid");
-    var stop = btn(t("stop_all"), "danger", function () { api("POST", "/bootenv/bulks/" + bid + "/stop"); });
+    var said = el("p", "err"), trouble = el("p", "warn"), fails = 0;
+    said.hidden = trouble.hidden = true;
+    var stop = btn(t("stop_all"), "danger", function () { refusedIn(said, api("POST", "/bootenv/bulks/" + bid + "/stop")); });
     box.appendChild(row(el("h4", "", t("results")), stop));
+    box.appendChild(said);
+    box.appendChild(trouble);
     box.appendChild(table);
     function tick() {
       if (!document.body.contains(box)) return;
       api("GET", "/bootenv/bulks/" + bid).then(function (r) {
-        if (!r.ok) return;
+        trouble.textContent = r.ok ? "" : gone(r) ? why(r) : retrying(r);
+        trouble.hidden = r.ok;
+        if (!r.ok) {
+          if (gone(r)) stop.hidden = true; else setTimeout(tick, pause(++fails));
+          return;
+        }
+        fails = 0;
         table.innerHTML = "";
         var head = el("tr");
         [t("mapping"), t("state"), t("detail")].forEach(function (h) { head.appendChild(el("th", "", h)); });
@@ -536,7 +586,7 @@
       snaps.slice(0, 200).forEach(function (s) {
         var tr = el("tr");
         tr.appendChild(el("td", "", when(s.taken)));
-        tr.appendChild(el("td", "", t("k_" + s.kind, s.kind) + " · " + t("count_vars", "", s.count)));
+        tr.appendChild(el("td", "", t("k_" + s.kind, s.kind) + " · " + tn("count_vars", s.count)));
         tr.appendChild(el("td", "mono", (s.identity || {})["serial#"] || ""));
         var acts = el("td", "be-acts");
         acts.appendChild(btn(t("view"), "", function () {
@@ -681,52 +731,77 @@
     var box = view(t("jobs"));
     var mid = P.mid;
     var scope = select([["one", t("this_board")], ["all", t("all_boards")]], "one");
-    var list = el("div"), details = el("div");
+    var list = el("div"), details = el("div"), said = el("p", "err"), trouble = el("p", "warn");
+    said.hidden = trouble.hidden = true;
     box.appendChild(row(field(t("show"), scope)));
+    box.appendChild(said);
+    box.appendChild(trouble);
     box.appendChild(list);
     box.appendChild(details);
-    var timer = null;
+    var timer = null, fails = 0, drawn = "";
     function load() {
       clearTimeout(timer);
       if (!alive(box)) return;
       var all = scope.value === "all";
       api("GET", "/bootenv/jobs" + (all ? "" : "?mapping=" + enc(mid))).then(function (r) {
         if (!alive(box) || all !== (scope.value === "all")) return;
-        list.innerHTML = "";
-        if (!r.ok) { list.appendChild(el("p", "err", why(r))); return; }
-        var jobs = r.data.jobs.slice(0, 50);
-        if (!jobs.length) { list.appendChild(el("p", "muted", t("none"))); return; }
-        var table = el("table", "grid");
-        jobs.forEach(function (j) {
-          var tr = el("tr");
-          var running = j.state === "running" || j.state === "queued";
-          tr.appendChild(el("td", "", when(j.started)));
-          if (all) tr.appendChild(el("td", "", j.mapping_name || j.mapping || ""));
-          tr.appendChild(el("td", "", j.title));
-          var res = j.result || {};
-          tr.appendChild(el("td", j.state === "failed" ? "err" : "", t("state_" + j.state, j.state) + (res.detail ? " — " + res.detail : "")));
-          var acts = el("td", "be-acts");
-          acts.appendChild(btn(t("details"), "", function () {
-            details.innerHTML = "";
-            details.appendChild(el("h4", "", (j.mapping_name || "") + " — " + j.title));
-            var inner = el("div");
-            details.appendChild(inner);
-            follow(inner, j.id, load);
-          }));
-          var a = el("a", "", t("transcript"));
-          a.href = meta("ser2net-base") + "/api/bootenv/jobs/" + enc(j.id) + "/transcript";
-          acts.appendChild(a);
-          if (running) acts.appendChild(btn(t("stop"), "danger", function () {
-            api("POST", "/bootenv/jobs/" + enc(j.id) + "/stop").then(load);
-          }));
-          tr.appendChild(acts);
-          table.appendChild(tr);
-        });
-        var wrap = el("div", "table-scroll");
-        wrap.appendChild(table);
-        list.appendChild(wrap);
-        if (r.data.jobs.some(function (j) { return j.state === "running" || j.state === "queued"; })) timer = setTimeout(load, 3000);
+        trouble.textContent = r.ok ? "" : retrying(r);
+        trouble.hidden = r.ok;
+        if (!r.ok) { timer = setTimeout(load, pause(++fails)); return; }
+        fails = 0;
+        // (drawn again when a job changed, and not under a pressed pointer or a selection
+        // (app.js busyIn): the next poll draws it; the focus stays on a job's control)
+        var jobs = r.data.jobs.slice(0, 50), key = JSON.stringify([all, jobs]);
+        var held = key !== drawn && typeof busyIn === "function" && busyIn(list);
+        if (key !== drawn && !held) {
+          var had = document.activeElement, id = had && had.id && list.contains(had) ? had.id : "";
+          drawn = key;
+          draw(jobs, all);
+          var again = id ? document.getElementById(id) : null;
+          if (again && list.contains(again)) again.focus({preventScroll: true});
+        }
+        if (held || r.data.jobs.some(function (j) { return j.state === "running" || j.state === "queued"; })) timer = setTimeout(load, 3000);
       });
+    }
+    function draw(jobs, all) {
+      list.innerHTML = "";
+      if (!jobs.length) { list.appendChild(el("p", "muted", t("none"))); return; }
+      var table = el("table", "grid");
+      jobs.forEach(function (j) {
+        var tr = el("tr"), jid = "be-job-" + j.id;
+        var running = j.state === "running" || j.state === "queued";
+        tr.appendChild(el("td", "", when(j.started)));
+        if (all) tr.appendChild(el("td", "", j.mapping_name || j.mapping || ""));
+        tr.appendChild(el("td", "", j.title));
+        var res = j.result || {};
+        tr.appendChild(el("td", j.state === "failed" ? "err" : "", t("state_" + j.state, j.state) + (res.detail ? " — " + res.detail : "")));
+        var acts = el("td", "be-acts");
+        var more = btn(t("details"), "", function () {
+          details.innerHTML = "";
+          details.appendChild(el("h4", "", (j.mapping_name || "") + " — " + j.title));
+          var inner = el("div");
+          details.appendChild(inner);
+          follow(inner, j.id, load);
+        });
+        more.id = jid + "-details";
+        acts.appendChild(more);
+        var a = el("a", "", t("transcript"));
+        a.href = meta("ser2net-base") + "/api/bootenv/jobs/" + enc(j.id) + "/transcript";
+        a.id = jid + "-transcript";
+        acts.appendChild(a);
+        if (running) {
+          var stop = btn(t("stop"), "danger", function () {
+            refusedIn(said, api("POST", "/bootenv/jobs/" + enc(j.id) + "/stop")).then(load);
+          });
+          stop.id = jid + "-stop";
+          acts.appendChild(stop);
+        }
+        tr.appendChild(acts);
+        table.appendChild(tr);
+      });
+      var wrap = el("div", "table-scroll");
+      wrap.appendChild(table);
+      list.appendChild(wrap);
     }
     scope.addEventListener("change", load);
     load();
@@ -815,10 +890,11 @@
                           field(t("queue_wait_max"), waitMax)));
       if (r.data.power_store_unreadable) {   // (an alarm: every job refused until an admin says so)
         box.appendChild(el("p", "err", t("power_unreadable", "", r.data.power_store_unreadable)));
+        var refused = el("span", "err");
         if (G.admin) box.appendChild(row(btn(t("power_ack"), "danger", function () {
           if (!window.confirm(t("q_power_ack"))) return;
-          api("DELETE", "/bootenv/power-on/unreadable").then(function () { loadSettings(); });
-        })));
+          refusedIn(refused, api("DELETE", "/bootenv/power-on/unreadable"), loadSettings);
+        }), refused));
       }
       var pending = r.data.power_on_pending || {};
       Object.keys(pending).forEach(function (mid) {
@@ -855,7 +931,7 @@
         var name = el("td", "mono", p.name);
         if (p.problem) name.appendChild(el("span", "err", " — " + p.problem));
         tr.appendChild(name);
-        tr.appendChild(el("td", "", p.type + " · " + t("count_vars", "", Object.keys(p.vars || {}).length)
+        tr.appendChild(el("td", "", typeName(p.type) + " · " + tn("count_vars", Object.keys(p.vars || {}).length)
                           + (p.used_by && p.used_by.length ? " · " + t("used_by", "", (p.used_by_names || p.used_by).join(", ")) : "")));
         var acts = el("td", "be-acts");
         acts.appendChild(btn(G.admin ? t("edit") : t("view"), "", function () { editor(p); }));
@@ -894,15 +970,19 @@
   function varsToText(vars) {
     return Object.keys(vars || {}).map(function (k) { return k + "=" + vars[k]; }).join("\n");
   }
-  function textToVars(text) {
+  // a line that is no name=value goes into `bad` (but empty lines, # comments and the line
+  // printenv ends with)
+  function textToVars(text, bad) {
     var out = {};
     text.split(/\r?\n/).forEach(function (line) {
-      if (!line.trim() || line.charAt(0) === "#") return;
+      if (!line.trim() || line.charAt(0) === "#" || /^Environment size: /.test(line)) return;
       var i = line.indexOf("=");
       if (i > 0) out[line.slice(0, i)] = line.slice(i + 1);
+      else bad.push(line);
     });
     return out;
   }
+  function typeName(type) { return type === "uboot" ? "U-Boot" : type === "custom" ? t("type_custom", "custom") : type; }
   // a profile's own options (how it is written); the board's connection settings (prompt,
   // pacing, autoboot, reset, Linux login, a custom dialect, secrets) are the mapping's since
   // 3.8.0 (mapping → Edit → Bootloader): a profile from 3.7 keeps its own in config.json,
@@ -922,7 +1002,7 @@
     if (p && p.legacy_board) box.appendChild(el("p", "warn", t("legacy_board")));
     var name = input("text", p ? p.name : "", {maxlength: "64", autocapitalize: "none", spellcheck: "false"});
     name.disabled = !!p || ro;
-    var type = select([["uboot", "U-Boot"], ["custom", "custom"]], p ? p.type : "uboot");
+    var type = select([["uboot", typeName("uboot")], ["custom", typeName("custom")]], p ? p.type : "uboot");
     var desc = input("text", p ? p.description : "", {maxlength: "500"});
     var vars = input("textarea", p ? varsToText(p.vars) : "", {rows: "10", spellcheck: "false", "class": "mono"});
     var params = input("textarea", JSON.stringify(p ? p.params : [], null, 1), {rows: "3", spellcheck: "false", "class": "mono"});
@@ -936,9 +1016,14 @@
     box.appendChild(field(t("options_json"), options));
     var res = el("p", "");
     if (G.admin) box.appendChild(row(btn(t("save"), "primary", function () {
-      var body;
+      var body, bad = [], given = textToVars(vars.value, bad);
+      if (bad.length) {
+        res.className = "err";
+        res.textContent = t("vars_bad", "", bad.slice(0, 5).join(" · ") + (bad.length > 5 ? " …" : ""));
+        return;
+      }
       try {
-        body = {type: type.value, description: desc.value, vars: textToVars(vars.value),
+        body = {type: type.value, description: desc.value, vars: given,
                 params: JSON.parse(params.value || "[]"),
                 // (what a 3.7 profile carries for the board goes back unchanged)
                 options: Object.assign(pick(p && p.options, PROFILE_OPTIONS, false),
