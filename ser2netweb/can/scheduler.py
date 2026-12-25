@@ -320,6 +320,8 @@ class TxScheduler:
         self._retry_ns = 0
         self._recheck_ns = 0
         self._job_seq = 0
+        # the hub's reader has read what the adapter received up to here (time.time_ns())
+        self.read_ts = 0
         self._stop = False
         self._thread: Optional[threading.Thread] = None
         self.sent = 0
@@ -531,28 +533,16 @@ class TxScheduler:
             self._cv.notify_all()
         return entry, lost, changed
 
-    def echoes_lost(self) -> tuple[list[TxOutcome], bool]:
+    def echoes_lost(self) -> None:
         """The layer below lost received frames (a socket or adapter that ran over): the
-        echoes of what is in flight now may be among them. Such a frame that gets no echo in
-        its time fails as `lost`; it does not mean that nobody acknowledges. A path that is
-        stuck already goes on: the loss is told only with the next frame that gets through.
-        Returns the outcomes (for the caller to emit) and whether the stuck state ended."""
-        lost: list[TxOutcome] = []
-        changed = False
+        echoes of what is in flight now may be among them. Such a frame fails as `lost` once
+        its time is over and the reader has read past it (read_ts); it does not mean that
+        nobody acknowledges. That also ends a stuck state that began before the loss was
+        told (it is told only with the next frame that gets through)."""
         with self._cv:
-            if not self._confirms:
-                return lost, changed
             for p in self._in_flight:
                 p.unsure = p is not self._over
-            if self._stuck_since:
-                now = _now_ns()
-                while self._in_flight and self._in_flight[0].unsure and \
-                        self._overdue(self._in_flight[0], now):
-                    lost.append(self._lose_first(now).outcome("failed", "lost"))
-                if lost:
-                    self._stuck_since, self._stuck_frame, changed = 0.0, None, True
-                    self._cv.notify_all()
-        return lost, changed
+            self._cv.notify_all()
 
     def check(self) -> None:
         """For the hub's reader, now and then: while the adapter is still taking a frame (its
@@ -823,24 +813,34 @@ class TxScheduler:
                 self._host.log.exception("CAN transmit: reporting a result failed")
 
     def _check_stuck(self, now: int, out: list[TxOutcome], taken: list[int]) -> bool:
-        """Whether the path got stuck now. A frame whose echo may have been lost on the way
-        (echoes_lost()) fails instead."""
-        while self._in_flight and not self._stuck_since:
-            oldest = self._in_flight[0]
-            if not self._confirms:
-                if self._over is None:
-                    return False      # (no echoes to miss)
-                oldest = self._over   # (... but an adapter that never takes a frame)
-            if not self._overdue(oldest, now):
-                return False
-            if not oldest.unsure:
-                self._ok = 0
-                self._stuck_since = time.time()
-                self._stuck_frame = oldest.describe()
-                return True
-            self._taking(self._lose_first(now), taken)
-            out.append(oldest.outcome("failed", "lost"))
-        return False
+        """Whether the path got stuck now, or is no longer. A frame whose echo was lost on the
+        way (echoes_lost()) fails instead."""
+        changed = False
+        while self._in_flight and self._echo_lost(self._in_flight[0], now):
+            p = self._lose_first(now)
+            self._taking(p, taken)
+            out.append(p.outcome("failed", "lost"))
+            if self._stuck_since:
+                self._stuck_since, self._stuck_frame, changed = 0.0, None, True
+        if self._stuck_since or not self._in_flight:
+            return changed
+        oldest = self._in_flight[0]
+        if not self._confirms:
+            if self._over is None:
+                return changed    # (no echoes to miss)
+            oldest = self._over   # (... but an adapter that never takes a frame)
+        if not self._overdue(oldest, now):
+            return changed
+        self._ok = 0
+        self._stuck_since = time.time()
+        self._stuck_frame = oldest.describe()
+        return True
+
+    def _echo_lost(self, p: Pending, now: int) -> bool:
+        """Received frames were lost while `p` was in flight, and those that came up to its
+        time have been read (a reader far behind may still find the echo)."""
+        return p.unsure and self._overdue(p, now) and \
+            time.time_ns() - self.read_ts <= now - p.sent_ns - self._stuck_ns(p)
 
     def _stuck_ns(self, p: Pending) -> int:
         """How long a frame in flight may go without its echo before the path counts as

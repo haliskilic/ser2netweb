@@ -1278,6 +1278,8 @@ class CanHub:
                     batch = backend.recv(self.recv_s)
                     if batch:
                         self._handle(batch)
+                    else:
+                        self.sched.read_ts = time.time_ns()   # (nothing waits to be read)
                     self.sched.check()   # (a send() that does not return)
                     if told and time.monotonic() - opened >= QUICK_FAIL_S:
                         told = ""   # it stays open this time
@@ -1449,10 +1451,6 @@ class CanHub:
                 if raw.dropped:
                     stats.dropped += raw.dropped
                     below += raw.dropped
-                    # (echoes of our own frames may be among them)
-                    lost, changed = self.sched.echoes_lost()
-                    outcomes += lost
-                    unstuck = unstuck or changed
                 can_id = raw.can_id
                 if can_id & CAN_ERR_FLAG:
                     seq += 1
@@ -1548,6 +1546,10 @@ class CanHub:
                 hist.outcomes(outcomes)
             if estimated is not None:
                 self.sched.handed(p.sid for p in estimated if p is not None)
+        if estimated is None:
+            self.sched.read_ts = batch[-1].ts
+            if below:
+                self.sched.echoes_lost()   # (echoes of our own frames may be among them)
         if new_link is not None:
             self._note_error_frame(*new_link)
         if bus_off or restarted:

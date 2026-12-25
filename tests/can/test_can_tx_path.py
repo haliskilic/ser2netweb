@@ -248,27 +248,33 @@ def test_echo_lost_with_received_frames():
         assert _wait(lambda: len(adapter.taken) == 1)
         if late:
             assert _wait(s.stuck)
-        outcomes, changed = s.echoes_lost()
-        assert changed is late and len(outcomes) == int(late), (late, outcomes, changed)
-        assert all((o.ref, o.result, o.error) == (1, "failed", "lost") for o in outcomes)
-        assert _wait(lambda: len(adapter.taken) == 2), (late, s.snapshot())
-        if not late:
-            assert _wait(lambda: (1, "failed", "lost") in host.results()), host.results()
-        # nobody acknowledges the next one: stuck, as before
+        s.echoes_lost()
+        # the reader is far behind: the echo may still come, the path counts as stuck
         assert _wait(s.stuck), s.snapshot()
+        time.sleep(0.05)
+        assert not host.results() and len(adapter.taken) == 1, host.results()
+
+        def read_on():
+            s.read_ts = time.time_ns()
+            return len(adapter.taken) == 2
+        assert _wait(read_on), (late, s.snapshot())
+        assert _wait(lambda: host.results() == [(1, "failed", "lost")]), host.results()
+        # nobody acknowledges the next one: stuck, as before
+        assert _wait(lambda: read_on() and s.stuck()), s.snapshot()
         assert s.snapshot()["stuck_frame"]["id"] == "101" and s.snapshot()["failed"] == 1
         s.stop()
     # an echo that did come is `sent` all the same
     adapter = Takes()
-    host, s = _rig(adapter, window=1, stuck_ms=5000)
+    host, s = _rig(adapter, window=1, stuck_ms=50)
     s.submit(_session(1), [_req(0x100, b"\x01", 1)])
     assert _wait(lambda: len(adapter.taken) == 1)
     s.echoes_lost()
-    entry, lost, _c = s.on_echo(0x100, 0, 1, b"\x01")
-    assert entry.ref == 1 and not lost and s.snapshot()["sent"] == 1
+    assert _wait(s.stuck)
+    entry, lost, changed = s.on_echo(0x100, 0, 1, b"\x01")
+    assert entry.ref == 1 and not lost and changed and s.snapshot()["sent"] == 1
     s.stop()
     print("received frames lost: a frame without its echo fails as `lost`, the next goes; "
-          "one nobody acknowledges is still found  OK")
+          "one nobody acknowledges is still found, a late echo still counts  OK")
 
 
 def test_echo_ends_the_windows_sleep():
