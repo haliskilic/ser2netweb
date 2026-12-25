@@ -501,6 +501,9 @@ class Receiver:
         d = bytes(raw.data)
         if raw.can_id != 0x7E0 or not d:
             return
+        if d[0] >> 4 == 0:
+            self.pdus.append(d[1:1 + d[0]])
+            return
         if d[0] >> 4 == 1:
             self.need = ((d[0] & 15) << 8) | d[1]
             self.data, self.cfs = d[2:], 0
@@ -520,13 +523,16 @@ class Receiver:
 
 def test_isotp_long_transfers():
     """Transfers that take longer than a frame may wait in the hub, more frames than the
-    rate limit takes at once, blocks that take longer than N_Bs, two PDUs in a row."""
+    rate limit takes at once (also with no gap asked for, and the PDUs after them), blocks
+    that take longer than N_Bs, two PDUs in a row."""
     old = scd.N_BS_S
     scd.N_BS_S = 0.5
     try:
         for label, bs, stmin, tx, sizes in (
                 ("longer than max_age_ms", 0, 20, {"max_age_ms": 200}, (300,)),
                 ("under a rate limit", 0, 60, {"rate_limit": 20}, (200,)),
+                ("above the rate limit", 0, 0, {"rate_limit": 40}, (500, 5, 40)),
+                ("above the rate limit, in blocks", 8, 0, {"rate_limit": 40}, (400,)),
                 ("blocks longer than N_Bs", 8, 100, {}, (110,)),
                 ("two in a row", 0, 40, {}, (150, 30))):
             peer = Receiver(bs, stmin)
@@ -550,8 +556,8 @@ def test_isotp_long_transfers():
                 bench.close()
     finally:
         scd.N_BS_S = old
-    print("socketcand ISO-TP: transfers longer than tx.max_age_ms, under tx.rate_limit, in "
-          "blocks longer than N_Bs and two in a row arrive  OK")
+    print("socketcand ISO-TP: transfers longer than tx.max_age_ms, under and above "
+          "tx.rate_limit, in blocks longer than N_Bs and two in a row arrive  OK")
 
 
 class StandIn:
@@ -575,7 +581,10 @@ class StandIn:
         self.out = 0
         self.sent: list[bytes] = []
 
-    def submit(self, reqs):
+    def rate_limit(self):
+        return 0
+
+    def submit(self, reqs, again=""):
         self.calls.append(list(reqs))
         codes = self.codes.pop(0) if self.codes else ["queued"] * len(reqs)
         for code in codes:

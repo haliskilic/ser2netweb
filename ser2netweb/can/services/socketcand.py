@@ -513,6 +513,11 @@ class SocketcandClient(TcpClient):
         hub = self.service.hub
         return max(1, hub.bus.tx.max_age_ms if hub is not None else 1) * 1_000_000
 
+    def rate_limit(self) -> int:
+        """The frames a second the bus takes from this client (tx.rate_limit; 0: any)."""
+        hub = self.service.hub
+        return max(0, hub.bus.tx.rate_limit) if hub is not None else 0
+
     def stopped(self) -> None:
         if self.mode == "bcm":
             self._bcm_clear()
@@ -525,10 +530,10 @@ class _IsoTp:
     single / first + consecutive frames paced by the receiver's flow control (STmin as the
     gap the hub keeps between frames of the session). The consecutive frames are handed to
     the hub a few at a time, as the results of those before them come (on_tx): a long
-    transfer neither waits in the hub past a frame's maximum age nor takes the rate limit's
-    share of many seconds at once, and the wait for a flow control starts when the frame it
-    answers is on the bus. A frame that was not sent ends the transfer, with an error for
-    the client. Frames from the other end are put
+    transfer doesn't wait in the hub past a frame's maximum age, and the wait for a flow
+    control starts when the frame it answers is on the bus. Frames above the bus's rate
+    limit are handed over once it takes them again (_hand_over). A frame that was not sent
+    ends the transfer, with an error for the client. Frames from the other end are put
     together by decode.isotp.IsoTpDecoder, with a flow control from here after each first
     frame and block. At most ISOTP_QUEUE PDUs wait (room()): a client that sends faster
     than the bus takes them is held back by TCP, not kept in memory."""
@@ -553,6 +558,9 @@ class _IsoTp:
         self._open: set[int] = set()         # frames of the PDU in the hub, no result yet
         self._failed = ""                    # why one of them was not sent
         self._progress = asyncio.Event()
+        # once the rate limit has refused a frame: how many it surely takes, as of when
+        self._tokens: Optional[float] = None
+        self._tokens_t = 0.0
         self._rx_left = 0
         self._rx_cfs = 0
         self._expiry: Optional[asyncio.TimerHandle] = None
@@ -580,13 +588,35 @@ class _IsoTp:
         frame = self._pad(frame)
         return TxRequest(0, self.tx_id, 0, len(frame), frame, gap_ns, max_age_ns)
 
-    def _hand_over(self, reqs: list[TxRequest]) -> str:
-        """Frames of the PDU to the hub, their results awaited (_sent); "" or the first
-        refusal's code."""
-        codes = self.client.submit(reqs)
-        first = self.client.last_ref - len(reqs) + 1
-        self._open.update(first + i for i, code in enumerate(codes) if code == "queued")
-        return next((code for code in codes if code != "queued"), "")
+    async def _hand_over(self, reqs: list[TxRequest]) -> str:
+        """Frames of the PDU to the hub, their results awaited (_sent), those above the rate
+        limit as soon as it takes them; "" or why the transfer can't go on."""
+        clock = asyncio.get_running_loop().time
+        while reqs:
+            rate, n = self.client.rate_limit(), len(reqs)
+            if rate and self._tokens is not None:
+                now = clock()
+                self._tokens = min(float(rate), self._tokens + (now - self._tokens_t) * rate)
+                self._tokens_t = now
+                if self._tokens < 1:
+                    await asyncio.sleep((1 - self._tokens) / rate)
+                    if self._failed:
+                        return self._failed
+                    continue
+                n = min(n, int(self._tokens))
+            codes = self.client.submit(reqs[:n], "rate-limit" if rate else "")
+            first = self.client.last_ref - n + 1
+            self._open.update(first + i for i, code in enumerate(codes) if code == "queued")
+            problem = next((code for code in codes if code != "queued"), "")
+            if problem and not (rate and problem == "rate-limit"):
+                return problem
+            taken = codes.index(problem) if problem else n
+            reqs = reqs[taken:]
+            if problem:     # (above the limit: so are all after it)
+                self._tokens, self._tokens_t = 0.0, clock()
+            elif self._tokens is not None:
+                self._tokens -= taken
+        return ""
 
     def on_tx(self, info: dict[str, Any]) -> None:
         """The result of a frame this client sent."""
@@ -631,15 +661,14 @@ class _IsoTp:
     async def _send_pdu(self, pdu: bytes) -> str:
         room = 8 - len(self.prefix)
         n = len(pdu)
-        if n <= room - 1:
-            code = self.client.submit([self._req(self.prefix + bytes([n]) + pdu)])[0]
-            return "" if code == "queued" else code
-        loop = asyncio.get_running_loop()
         self._open.clear()
         self._failed = ""
+        if n <= room - 1:
+            return await self._hand_over([self._req(self.prefix + bytes([n]) + pdu)])
+        loop = asyncio.get_running_loop()
         self._fc = loop.create_future()   # (now: the answer may overtake the result)
         head = self.prefix + bytes([0x10 | (n >> 8), n & 0xFF]) + pdu[:room - 2]
-        problem = self._hand_over([self._req(head)]) or await self._sent(0)
+        problem = await self._hand_over([self._req(head)]) or await self._sent(0)
         if problem:
             return problem
         pos, sn, waits = room - 2, 1, 0
@@ -675,7 +704,7 @@ class _IsoTp:
                     pos += len(chunk)
                     sn = (sn + 1) & 0x0F
                     count -= 1
-                problem = self._hand_over(reqs) or await self._sent(ahead - 1, gap)
+                problem = await self._hand_over(reqs) or await self._sent(ahead - 1, gap)
                 if problem:
                     return problem
             problem = await self._sent(0, gap * ahead)
