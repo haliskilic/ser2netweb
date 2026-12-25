@@ -368,7 +368,8 @@ gibi çalışır (`config.json`'da `api_token_hash` / `api_token_role`); adlı t
 `/updates/approve`'a ulaşır ([*Filo güncellemeleri*](fleet-updates.md#filo-güncellemeleri), *Otomatik ve filo güncellemeleri* sayfasında); diğer her yol
 onları reddeder. `scoped_api_tokens`'ta tutulurlar; 3.5.0 öncesi bir sürüm bu anahtarı atar:
 orada çalışmaz olurlar. İki kapsam daha (3.6.0): **Geçmiş: okuma** (History: read)
-yalnızca trafik geçmişinin okuma çağrılarına (aşağıda) ve `GET /api/v1/info`'ya ulaşır;
+yalnızca trafik geçmişinin okuma çağrılarına (aşağıda), `GET /api/v1/info`'ya ve 3.13.0'dan
+beri [MCP uç noktasının](ai-assistants.md) okuma araçlarına ulaşır;
 **Önyükleyici: uygula** (`bootenv-apply`) yalnızca [önyükleyici ortamı](bootloader.md)
 çağrılarına (`/api/v1/bootenv/...`, `/api/v1/mappings/<id>/bootenv...`) ulaşır ve orada her
 modda bir yöneticinin yaptığı gibi uygular. 3.6.0 öncesi bir sürüm yalnızca bunlara sahip

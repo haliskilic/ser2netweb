@@ -342,8 +342,9 @@ was last used (since ser2netweb started; never written to disk). The first token
 also `POST /api/v1/updates`, `/updates/install` and `/updates/approve` ([*Fleet updates*](fleet-updates.md#fleet-updates)
 on the *Automatic and fleet updates* page); every other route refuses them. They are kept in `scoped_api_tokens`,
 which a release before 3.5.0 drops: there they stop working. Two more scopes (3.6.0):
-**History: read** reaches the traffic history's reading calls only (below) and
-`GET /api/v1/info`; **Bootloader: apply** (`bootenv-apply`) reaches only the
+**History: read** reaches the traffic history's reading calls only (below),
+`GET /api/v1/info` and, since 3.13.0, the reading tools of the
+[MCP endpoint](ai-assistants.md); **Bootloader: apply** (`bootenv-apply`) reaches only the
 [bootloader environment](bootloader.md)'s calls (`/api/v1/bootenv/...`,
 `/api/v1/mappings/<id>/bootenv...`) and applies there as an admin does, in every mode. A
 release before 3.6.0 ignores a token with only these (it stops working there; see below).

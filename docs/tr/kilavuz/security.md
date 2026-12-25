@@ -150,6 +150,14 @@ Düz metindir (satır sonları korunur, en fazla 2000 karakter, HTML olmaz;
 ziyaretçiler onu üst bardaki *Bilgilendirme* bağlantısında bulur. Değişiklikler denetim
 kaydına yazılır (`login_notice_set`). Varsayılan olarak hiçbiri yoktur.
 
+**Yapay zekâ asistanları (MCP):** `/mcp` varsayılan olarak kapalıdır (*Ayarlar → Yapay zekâ
+asistanları*, `admin_ui.mcp`; denetim kaydında `mcp_set`). Yalnızca REST API token'larını kabul eder,
+oturumu etmez; başka sitelerin sayfalarını (`Origin`, `Sec-Fetch-Site`) ve bu makinenin ya da genel
+URL'nin olmayan host adlarını (DNS rebinding) reddeder. Araçları token'ın rolüyle yalnızca okur. Bir
+cihazın gönderdikleri veri olarak işaretlenir, kaçış dizilerinden ve görünmez karakterlerden
+arındırılır; bu, prompt injection riskini azaltır ama bitirmez:
+[Yapay zekâ asistanları](ai-assistants.md#kullanmadan-önce).
+
 **Başka sitelerden gelen istekler:** tarayıcı bir değişikliği (web arayüzüne giden her
 POST, PUT, PATCH ya da DELETE) başka bir sitenin sayfasının gönderdiğini söylüyorsa istek
 403 ile reddedilir: `Sec-Fetch-Site` `same-origin` (ya da adres çubuğuna yazılınca gelen
