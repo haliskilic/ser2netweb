@@ -41,7 +41,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from tests._asgi import App
 from tests._server import free_port
 from tests.serial.test_console_feed import FakeRunner, FakeSocket, Harness
-from tests._server import free_port
 from tests.serial.test_console_rest import (ADMIN_T, CSRF, OP_T, A, B, MB, RO, Client, audit,
                                             config)
 
