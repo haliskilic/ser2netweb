@@ -1369,7 +1369,7 @@ class ArchiveManager(_Changes):
 
     def status(self, dest_id: str) -> dict[str, Any]:
         """What a destination did last (for the page, the REST API and the metrics): state
-        (idle | uploading | ok | partial | failing | host-key | unavailable | off), last_ok
+        (idle | uploading | ok | waiting | partial | failing | host-key | unavailable | off), last_ok
         / last_try (unix time), error, failures (in a row), next_try / next_due (unix
         time), files / bytes / restarts (since the start), missed (kept over a restart:
         archive-missed.json) and missed_acknowledged (of them, what an admin acknowledged:
