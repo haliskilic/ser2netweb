@@ -616,7 +616,9 @@ class Job:
         if self._restore is not None and self._config_session is not None:
             try:
                 result = self.hub.settings_set(self._config_session, self._restore)
-                failed = "" if result.get("ok", True) else str(result.get("warning") or "failed")
+                # (refused, but the adapter runs them anyway: no step had been applied)
+                failed = "" if result.get("ok", True) or not result.get("differs", True) else \
+                    str(result.get("warning") or "failed")
             except Exception as e:
                 failed = str(e) or type(e).__name__
             if failed:
