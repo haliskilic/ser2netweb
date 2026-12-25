@@ -118,6 +118,8 @@ async def test_callback_error():
             await asyncio.sleep(0.05)
             said = [m for m in logs if "no will today" in m]
             assert len(said) == 1 and "unexpected error in on_disconnect" in said[0], logs
+            # (the loss itself is told all the same)
+            assert await until(lambda: pub.state["state"] != "connected"), pub.state
         finally:
             await pub.aclose()
     print("an error in a paho callback: logged once, and connected again  OK")

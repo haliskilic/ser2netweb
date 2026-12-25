@@ -50,7 +50,7 @@ var CAN = (function () {
     var headers = {"Accept": "application/json"};
     if (method !== "GET") headers["X-CSRF-Token"] = csrf();
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    return csrfFetch(base() + "/api/can" + path, {
+    return (window.csrfFetch || fetch)(base() + "/api/can" + path, {
       method: method, credentials: "same-origin", headers: headers, cache: "no-store",
       body: body === undefined ? undefined : JSON.stringify(body)
     }).then(function (r) {
@@ -68,7 +68,7 @@ var CAN = (function () {
   }
   // a file as the body of a call under /api/can (a database, a log file): the same answer
   function upload(method, path, file) {
-    return csrfFetch(base() + "/api/can" + path, {
+    return (window.csrfFetch || fetch)(base() + "/api/can" + path, {
       method: method, credentials: "same-origin", cache: "no-store", body: file,
       headers: {"Accept": "application/json", "X-CSRF-Token": csrf(),
                 "Content-Type": "application/octet-stream"}

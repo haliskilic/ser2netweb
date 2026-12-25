@@ -52,7 +52,7 @@
     var headers = {"Accept": "application/json"};
     if (method !== "GET") headers["X-CSRF-Token"] = csrf();
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    return csrfFetch(base() + "/api/console" + path, {
+    return (window.csrfFetch || fetch)(base() + "/api/console" + path, {
       method: method, credentials: "same-origin", headers: headers, cache: "no-store",
       body: body === undefined ? undefined : JSON.stringify(body)
     }).then(answer, function () { return {ok: false, status: 0, data: null, text: ""}; });
@@ -935,7 +935,7 @@
         files.forEach(function (f) { payload.append("file", f, f.name); });
       }
       ev.target.disabled = true;
-      csrfFetch(url, {
+      (window.csrfFetch || fetch)(url, {
         method: "POST", credentials: "same-origin", cache: "no-store", body: payload, headers: headers
       }).then(answer, function () { return {ok: false, status: 0, data: null, text: ""}; }).then(function (r) {
         ev.target.disabled = false;

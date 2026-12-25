@@ -55,7 +55,7 @@
     var headers = {"Accept": "application/json"};
     if (method !== "GET") headers["X-CSRF-Token"] = meta("csrf-token");
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    return csrfFetch(meta("ser2net-base") + "/api" + path, {
+    return (window.csrfFetch || fetch)(meta("ser2net-base") + "/api" + path, {
       method: method, credentials: "same-origin", headers: headers, cache: "no-store",
       body: body === undefined ? undefined : JSON.stringify(body)
     }).then(function (r) {

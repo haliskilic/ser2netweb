@@ -573,6 +573,47 @@ def late_panel(page, base, bad):
 
 
 @check
+def save_beside_failed_edit(page, base, bad):
+    """A save that works closes its form, also when another row's Edit was asked for (and
+    refused) while it ran."""
+    page.goto(base + "/")
+    page.wait_for_selector(f"#m-{ALPHA}-edit", state="attached")
+    open_form(page, BETA)
+    page.fill("#form-panel input[name=name]", "beta2")
+    held = hold(page, "**/api/mappings/save")
+    page.click("#form-panel button.primary[type=submit]")
+    wait(page, lambda: bool(held))
+    path = f"**/api/mappings/{ALPHA}/form"
+    page.once("dialog", lambda d: d.accept())
+    reply(page, path, "No such mapping.", 404, "text/plain")
+    page.evaluate("id => document.getElementById(id).click()", f"m-{ALPHA}-edit")
+    until(page, "() => document.getElementById('ui-alert').textContent.trim()")
+    with page.expect_response("**/api/mappings/save"):
+        held[0].fulfill(status=200, content_type="text/html; charset=utf-8", body="")
+    if not until(page, "() => !document.querySelector('#form-panel form.mform')", 3000):
+        bad.append("a save that worked left its form open after another row's failed Edit")
+    page.unroute(path)
+    page.unroute("**/api/mappings/save")
+    page.evaluate(CLEAN)
+
+
+@check
+def old_csrf_token(page, base, bad):
+    """A script's call with a token the browser no longer has: made again with the current
+    one, which the page and its forms take."""
+    page.goto(base + "/")
+    page.wait_for_selector("#sum-problem")
+    got = page.evaluate("""async base => {
+        const meta = document.querySelector('meta[name="csrf-token"]'), was = meta.content;
+        meta.setAttribute("content", "old");
+        const r = await csrfFetch(base + "/api/can/buses", {method: "POST", credentials: "same-origin",
+          headers: {"X-CSRF-Token": "old", "Content-Type": "application/json"}, body: "[]"});
+        return [r.status, meta.content === was]; }""", base)
+    if got[0] == 403 or not got[1]:
+        bad.append(f"a call with an old CSRF token: (status, page has the new one) {got}")
+
+
+@check
 def console_stays(page, base, bad):
     page.goto(base + "/")
     page.wait_for_selector(f"#m-{ALPHA}-console")

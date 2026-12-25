@@ -10,6 +10,8 @@ comes while ser2netweb saves.
   * "changed" of a PUT's answer sent back is no unknown setting;
   * a config.json put in place while a save is under way is kept in backups/ and reported;
   * an account request and the expiry of unused accounts undo on any failure of the save;
+  * a reload whose version can't be kept is applied all the same, a line it adds gets its
+    event; an edit refuses an MQTT broker that is no host name;
   * all.log's rotation with an older file held open loses none of the others at the next try;
     half a surrogate pair in an audit record or a log line is written as its escape;
   * mapping_clashes says what serial_conflict and mqtt_clashes say one by one.
@@ -31,8 +33,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from tests import _server  # noqa: F401  (puts lib/ on sys.path)
 
 from ser2netweb import config as c
+from ser2netweb import live
 from ser2netweb import state as state_mod
 from ser2netweb.config import AppConfig, ConfigStore, MappingConfig, User
+from ser2netweb.reload import reload_config
 from ser2netweb.web.auth import hash_password
 
 
@@ -166,6 +170,56 @@ async def test_saves_that_fail():
     print("a save that fails in any way is undone and answered; surrogates are written  OK")
 
 
+async def test_reload_goes_on():
+    """A reload whose version can't be kept in backups/ is applied all the same, and a line it
+    adds gets its live-change once its traffic history is open."""
+    tmp = tempfile.mkdtemp(prefix="s2n-reload-")
+    try:
+        store = ConfigStore(os.path.join(tmp, "config.json"))
+        cfg = AppConfig(users=[User("root", "x", "admin")])
+        store.save(cfg)
+        st = state_mod.AppState(store, cfg)
+        doc = {**cfg.to_dict(), "log_max_age_days": 9, "mappings": [
+            {"id": "aaaaaaaaaaa1", "name": "new", "enabled": False,
+             "serial": {"port": "/dev/none"}, "network": {"port": 4999}}]}
+        with open(store.path, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+
+        def broken(*_a, **_k):
+            raise UnicodeDecodeError("utf-8", b"x", 0, 1, "odd")
+        store.backup_current = broken  # type: ignore[method-assign]
+        order: list = []
+
+        async def ensure(key):
+            order.append(("open", key))
+        real, st.history = live.record_event, types.SimpleNamespace(
+            ensure=ensure, store=lambda _k: None)
+        live.record_event = lambda _s, key, what, user="", **d: order.append(
+            (what, key, d["change"], d["via"]))
+        try:
+            ok, said = await reload_config(st, "SIGHUP")
+        finally:
+            live.record_event = real
+        assert ok and cfg.log_max_age_days == 9 and "mappings added: new" in said, (ok, said)
+        assert order[:2] == [("open", "m-aaaaaaaaaaa1"),
+                             ("live-change", "m-aaaaaaaaaaa1", "added", "reload")], order
+    finally:
+        _close(tmp)
+    print("a reload goes on without its backup; an added line's event  OK")
+
+
+def test_broker_host():
+    m = _mapping(1, mqtt={"host": "mqtt..example.com"})
+    try:
+        m.validate_input()
+        raise AssertionError("an edit took mqtt..example.com")
+    except c.ConfigError as e:
+        assert "not a host name" in str(e), e
+    m.validate()   # (a stored one keeps loading)
+    _mapping(1, mqtt={"host": "::1"}).validate_input()
+    print("an MQTT broker that is no host name: refused by an edit only  OK")
+
+
 def _close(tmp: str) -> None:
     from tests._asgi import _close_loggers
     _close_loggers()
@@ -237,6 +291,8 @@ def main():
     test_can_copies()
     test_edit_during_a_save()
     asyncio.run(test_saves_that_fail())
+    asyncio.run(test_reload_goes_on())
+    test_broker_host()
     test_rotation_with_one_held()
     test_mapping_clashes()
     print("\nPASS: nulls, copies and races of config.json")

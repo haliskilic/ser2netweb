@@ -77,7 +77,8 @@ document.addEventListener("htmx:afterRequest", function (e) {
   if (xhr && xhr.status) takeCsrf(xhr.getResponseHeader("X-CSRF-Token"));
 });
 // ... and with the answer to a script's call (fetch, with the token in options.headers): one
-// refused for its old token is made once more with the new one (nothing was done yet)
+// refused for its old token is made once more with the new one (nothing was done yet). A
+// page's own script may run before this one: it uses fetch until then
 window.csrfFetch = function (url, options) {
   return fetch(url, options).then(function (r) {
     var t = r.headers.get("X-CSRF-Token"), h = options.headers || {};
