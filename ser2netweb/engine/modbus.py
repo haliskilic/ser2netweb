@@ -85,6 +85,28 @@ def rtu_reply_length(head: bytes | bytearray) -> Optional[int]:
     return None
 
 
+# a request's whole RTU length by its function code (unit + PDU + CRC): fixed ...
+_FIXED_REQUEST = {1: 8, 2: 8, 3: 8, 4: 8, 5: 8, 6: 8, 7: 4, 8: 8, 11: 4, 12: 4, 17: 4,
+                  22: 10, 24: 6}
+# ... or a byte count at this offset of the frame, plus what comes around it
+_COUNTED_REQUEST = {15: (6, 9), 16: (6, 9), 23: (10, 13), 20: (2, 5), 21: (2, 5)}
+
+
+def rtu_request_length(head: bytes | bytearray) -> Optional[int]:
+    """The length of the RTU request that starts with `head` (unit id first), as far as
+    its function code tells it: the whole frame's once the byte count is in `head`, else
+    the least it can be. None for a function whose request length is not known."""
+    if len(head) < 2:
+        return 4
+    fc = head[1]
+    if fc in _FIXED_REQUEST:
+        return _FIXED_REQUEST[fc]
+    if fc in _COUNTED_REQUEST:
+        at, extra = _COUNTED_REQUEST[fc]
+        return extra + head[at] if len(head) > at else at + 3
+    return None
+
+
 # write requests whose reply is their echo: the whole request, or its first 5 bytes
 # (function, start address, quantity)
 _ECHO_REPLY = frozenset({5, 6, 22})
@@ -205,6 +227,92 @@ def take_tcp_adu(buf: bytearray) -> tuple[int, int, bytes] | None:
     pdu = bytes(buf[MBAP_LEN:total])
     del buf[:total]
     return txn, unit, pdu
+
+
+def take_rtu_request(buf: bytearray, quiet: bool = False) -> tuple[int, bytes] | None:
+    """Pop one RTU request (RTU over TCP: a master's bytes, its frames with their CRC) from a
+    streaming buffer: (unit, pdu), or None if it is not whole yet. Its function code gives its
+    length; one of a function whose request length is not known ends where the master pauses
+    (``quiet``: nothing has come for a while). Raises ValueError for one whose CRC is wrong or
+    that is longer than any frame, so the caller can drop the peer: nothing tells where the
+    next one begins."""
+    if len(buf) < 4:
+        return None
+    length = rtu_request_length(buf)
+    if length is None:
+        if not quiet and len(buf) <= MAX_ADU:
+            return None
+        length = len(buf)
+    if length > MAX_ADU:
+        raise ValueError(f"an RTU request of {length} bytes")
+    if len(buf) < length:
+        return None
+    frame = bytes(buf[:length])
+    unit, pdu = rtu_unwrap(frame)
+    del buf[:length]
+    return unit, pdu
+
+
+def request_framing(buf: bytes | bytearray, quiet: bool = False) -> str:
+    """Whether a connection's first request is Modbus/TCP ("tcp") or RTU over TCP ("rtu"), or
+    "" while its bytes don't tell. RTU is tried first: a CRC that is right at the length the
+    function code gives is no coincidence (1 in 65536), while the RTU request 01 03 00 00 00 02
+    C4 0B also reads as a Modbus/TCP one. ``quiet``: the master has paused. Raises ValueError
+    for bytes that are neither."""
+    if len(buf) < 4:
+        return ""
+    length = rtu_request_length(buf)
+    end = len(buf) if length is None else length
+    if end <= min(len(buf), MAX_ADU):
+        try:
+            rtu_unwrap(bytes(buf[:end]))
+            return "rtu"
+        except ValueError:
+            pass
+    # may more bytes still make it an RTU request?
+    rtu_open = (len(buf) <= MAX_ADU if length is None else len(buf) < length <= MAX_ADU)
+    tcp_open = len(buf) < 6 or (buf[2] == buf[3] == 0
+                                and 2 <= int.from_bytes(buf[4:6], "big") <= MAX_PDU + 1)
+    tcp_whole = (tcp_open and len(buf) >= 6
+                 and len(buf) >= 6 + int.from_bytes(buf[4:6], "big"))
+    if tcp_whole and (quiet or not rtu_open or length is None):
+        return "tcp"
+    if not tcp_open and (not rtu_open or (quiet and length is None)):
+        raise ValueError("neither Modbus/TCP nor RTU with a right CRC")
+    if len(buf) > MAX_ADU + MBAP_LEN:
+        raise ValueError("neither Modbus/TCP nor RTU")
+    return ""
+
+
+class RequestReader:
+    """A master's requests from the bytes of its connection. ``framing``: "tcp" (Modbus/TCP),
+    "rtu" (RTU over TCP), or "auto": told by its first request, then for good."""
+
+    def __init__(self, framing: str = "tcp") -> None:
+        self.framing = "" if framing == "auto" else framing
+        self.buf = bytearray()
+
+    def take(self, quiet: bool = False) -> tuple[int | None, int, bytes] | None:
+        """The next whole request, (transaction id, unit, pdu) (None for the id: RTU), or
+        None. ``quiet``: the master has sent nothing for RTU_PAUSE_S. Raises ValueError for a
+        framing error (the peer can only be dropped)."""
+        if not self.framing:
+            self.framing = request_framing(self.buf, quiet)
+        if self.framing == "tcp":
+            return take_tcp_adu(self.buf)
+        request = take_rtu_request(self.buf, quiet) if self.framing == "rtu" else None
+        return None if request is None else (None, *request)
+
+    @property
+    def wants_pause(self) -> bool:
+        """Whether a pause of the master would end what it has sent so far."""
+        return bool(self.buf) and self.framing != "tcp"
+
+    def answer(self, txn: int | None, unit: int, pdu: bytes) -> bytes:
+        return rtu_wrap(unit, pdu) if txn is None else build_tcp_adu(txn, unit, pdu)
+
+
+RTU_PAUSE_S = 0.05  # RTU over TCP: a pause this long ends a request of unknown length
 
 
 def exception_pdu(function: int, code: int) -> bytes:

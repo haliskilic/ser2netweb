@@ -67,6 +67,7 @@ NO_DATA_MAX_S = 7 * 86400
 # Modbus gateway response timeout: the default, and what an edit may set
 MODBUS_TIMEOUT_DEFAULT_S = 1.0
 MODBUS_TIMEOUT_RANGE_S = (0.01, 60.0)
+MODBUS_FRAMINGS = ("tcp", "rtu", "auto")   # options.modbus_client_framing
 # options.modbus_urgent: whose requests go ahead of the others that wait for the line
 MODBUS_URGENT = ("", "writes", "priority-masters", "both")
 MODBUS_HOLDOFF_MAX_S = 600  # options.modbus_holdoff_s: 0 (off) or 1 to this
@@ -1724,6 +1725,10 @@ class MappingOptions:
     # too), "priority-masters" (those of network.priority_client_ips) or "both". Read through
     # modbus_urgent().
     modbus_urgent: str = ""
+    # Modbus gateway (3.13): what its masters speak: "tcp" (Modbus/TCP), "rtu" (RTU over TCP:
+    # RTU frames with their CRC, as to a serial device server) or "auto" (told for each
+    # connection by its first request). Read through modbus_client_framing().
+    modbus_client_framing: str = "tcp"
     # Serial-to-network mappings (not a Modbus gateway): send poll_string to the device
     # every poll_interval_s seconds while its port is open (0 = off), e.g. a scale's or an
     # analyzer's query, so its answers reach MQTT, a trace or a UDP target without a
@@ -1837,6 +1842,13 @@ def modbus_holdoff(opts: MappingOptions) -> int:
 def modbus_urgent(opts: MappingOptions) -> str:
     """options.modbus_urgent as it is used ("" also for a stored value the edits refuse)."""
     return opts.modbus_urgent if opts.modbus_urgent in MODBUS_URGENT else ""
+
+
+def modbus_client_framing(opts: MappingOptions) -> str:
+    """options.modbus_client_framing as it is used ("tcp" also for a stored value the edits
+    refuse)."""
+    framing = opts.modbus_client_framing
+    return framing if framing in MODBUS_FRAMINGS else "tcp"
 
 
 def modbus_unit_map(opts: MappingOptions) -> dict[int, int]:
@@ -2640,6 +2652,9 @@ class MappingConfig:
             if self.options.modbus_holdoff_s != 0 and not modbus_holdoff(self.options):
                 raise ConfigError(_("The pause for a unit that doesn’t answer must be 0 (off) or "
                                     "1 to {0} seconds.").format(MODBUS_HOLDOFF_MAX_S))
+            if self.options.modbus_client_framing not in MODBUS_FRAMINGS:
+                raise ConfigError(_("What the masters speak must be one of {0}.").format(
+                    _choices(MODBUS_FRAMINGS)))
             if self.options.modbus_urgent not in MODBUS_URGENT:
                 raise ConfigError(_("The requests that go first must be one of {0}.").format(
                     ", ".join(repr(v) for v in MODBUS_URGENT)))

@@ -5265,5 +5265,10 @@
   "Writes": "Yazmalar",
   "Those of high-priority masters": "Yüksek öncelikli master’larınkiler",
   "They don’t wait behind the reads of other masters and the poll. Writes: from MQTT too. High-priority masters: Clients and access.": "Diğer master’ların okumalarını ve poll’u beklemezler. Yazmalar: MQTT’den gelenler de. Yüksek öncelikli master’lar: İstemciler ve erişim.",
-  "Both": "İkisi de"
+  "Both": "İkisi de",
+  "What the masters speak must be one of {0}.": "Master’ların dili şunlardan biri olmalı: {0}.",
+  "Masters speak": "Master’lar ne konuşuyor",
+  "RTU over TCP": "TCP üzerinden RTU",
+  "Either: told by the first request": "İkisi de: ilk istekten anlaşılır",
+  "RTU over TCP: software that sends RTU frames with their CRC over the network, as to a serial device server.": "TCP üzerinden RTU: ağdan, bir seri port sunucusuna gönderir gibi CRC’li RTU çerçeveleri yollayan yazılımlar."
 }

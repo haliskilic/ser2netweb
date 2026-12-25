@@ -32,7 +32,7 @@ its byte counts are those of the whole connection. A history turned on starts wi
 | `tls` | the same over TLS (`protocol` says which) | — (`tls_subject`) |
 | `connect-out` | the link of a connect-out mapping to its target | — |
 | `udp` | each sender of a UDP mapping (ends after 2 minutes without a datagram, or the peer timeout); at most 20 new senders a second get a session of their own, the datagrams of the others share one (`many senders`, their number counted) | — |
-| `modbus-tcp` | a Modbus/TCP master of a Modbus gateway | — |
+| `modbus-tcp` | a master of a Modbus gateway (Modbus/TCP, or RTU over TCP: `framing` `rtu`) | — |
 | `mqtt`, `sparkplug` | the writes from MQTT (`<base_topic>/tx`, a point's `/set`) or Sparkplug B DCMDs | — (the broker's clients are the broker's to know) |
 | `console` | the web console (may write: operators and admins) | the signed-in user |
 | `web` | a hex view, or the mapping form's Modbus test read | the signed-in user |

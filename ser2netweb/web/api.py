@@ -1036,6 +1036,7 @@ _ENUMS = {
     ("SerialAdvanced", "local_echo"): config.LOCAL_ECHO,
     ("NetworkSettings", "mode"): config.NET_MODES,
     ("NetworkSettings", "protocol"): config.PROTOCOLS,
+    ("MappingOptions", "modbus_client_framing"): config.MODBUS_FRAMINGS,
     ("MappingOptions", "modbus_urgent"): config.MODBUS_URGENT,
     ("MqttSettings", "qos"): (0, 1, 2),
     ("MqttSettings", "payload_format"): config.MQTT_FORMATS,
@@ -1091,6 +1092,10 @@ _NOTES = {
                                             "it get exception 0x0B at once for this many "
                                             "seconds (1-600), then the next one asks it "
                                             "again; 0 = off.",
+    ("MappingOptions", "modbus_client_framing"): "Modbus gateway: what its masters speak: tcp "
+                                                 "(Modbus/TCP), rtu (RTU over TCP: RTU "
+                                                 "frames with their CRC) or auto (told for "
+                                                 "each connection by its first request).",
     ("MappingOptions", "modbus_urgent"): "Modbus gateway: the requests that go ahead of the "
                                          "others waiting for the line: writes (whatever is "
                                          "not a read, MQTT's too), priority-masters (from "

@@ -445,6 +445,9 @@
       <label>{{ _("Requests that go first") }}
         <select name="opt_modbus_urgent">{% for value, label in [("", _("None: in the order they come")), ("writes", _("Writes")), ("priority-masters", _("Those of high-priority masters")), ("both", _("Both"))] %}<option value="{{ value }}" {% if value == mapping.options.modbus_urgent %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
         <span class="hint">{{ _("They don’t wait behind the reads of other masters and the poll. Writes: from MQTT too. High-priority masters: Clients and access.") }}</span></label>
+      <label>{{ _("Masters speak") }}
+        <select name="opt_modbus_client_framing">{% for value, label in [("tcp", "Modbus/TCP"), ("rtu", _("RTU over TCP")), ("auto", _("Either: told by the first request"))] %}<option value="{{ value }}" {% if value == mapping.options.modbus_client_framing %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+        <span class="hint">{{ _("RTU over TCP: software that sends RTU frames with their CRC over the network, as to a serial device server.") }}</span></label>
     </div>
     {% endif %}
     {% endif %}

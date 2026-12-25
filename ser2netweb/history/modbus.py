@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Optional
 
-from ..engine.modbus import MAX_ADU, rtu_reply_length
+from ..engine.modbus import MAX_ADU, rtu_reply_length, rtu_request_length
 
 FUNCTIONS = {
     1: "Read Coils", 2: "Read Discrete Inputs", 3: "Read Holding Registers",
@@ -50,11 +50,6 @@ EXCEPTIONS = {
     8: "Memory Parity Error", 10: "Gateway Path Unavailable",
     11: "Gateway Target Device Failed to Respond",
 }
-# a request's whole RTU length by its function code (unit + PDU + CRC): fixed ...
-_FIXED_REQUEST = {1: 8, 2: 8, 3: 8, 4: 8, 5: 8, 6: 8, 7: 4, 8: 8, 11: 4, 12: 4, 17: 4,
-                  22: 10, 24: 6}
-# ... or a byte count at this offset of the frame, plus what comes around it
-_COUNTED_REQUEST = {15: (6, 9), 16: (6, 9), 23: (10, 13), 20: (2, 5), 21: (2, 5)}
 # pieces of one RTU frame are put together while they come within this time of each other
 PIECE_GAP_NS = 100_000_000
 # values listed in a summary at most (the dict has them all)
@@ -90,21 +85,6 @@ def crc_ok(frame: bytes) -> bool:
 
 def function_name(fc: int) -> str:
     return FUNCTIONS.get(fc, f"FC {fc}")
-
-
-def rtu_request_length(head: bytes) -> Optional[int]:
-    """The length of the RTU request that starts with `head` (unit id first), as far as
-    its function code tells it: the whole frame's once the byte count is in `head`, else
-    the least it can be. None for a function whose request length is not known."""
-    if len(head) < 2:
-        return 4
-    fc = head[1]
-    if fc in _FIXED_REQUEST:
-        return _FIXED_REQUEST[fc]
-    if fc in _COUNTED_REQUEST:
-        at, extra = _COUNTED_REQUEST[fc]
-        return extra + head[at] if len(head) > at else at + 3
-    return None
 
 
 def _u16(b: bytes, i: int) -> int:

@@ -148,6 +148,7 @@ PORTABLE = [
     "modbus/test_modbus_poll.py",
     "modbus/test_modbus_unit_health.py",
     "modbus/test_modbus_urgent.py",      # urgent requests ahead of the others on the line
+    "modbus/test_modbus_rtu_clients.py", # masters that speak RTU over TCP
     "modbus/test_modbus_holdoff.py",     # the pause for a unit that does not answer
     "web/test_ldap.py",
     "web/test_oidc.py",

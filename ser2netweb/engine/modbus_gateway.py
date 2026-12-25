@@ -71,7 +71,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from ..config import (MODBUS_PULSE_MS, MODBUS_SAFE_AFTER_S, MappingConfig, ModbusPoint,
-                      canonical_ip, host_port, local_echo, modbus_holdoff,
+                      canonical_ip, host_port, local_echo, modbus_client_framing, modbus_holdoff,
                       modbus_response_timeout, modbus_unit_map, modbus_urgent,
                       point_order, point_scale, poll_block_gap)
 from ..history.capture import NULL_LINE, RefusalLimiter, Session
@@ -381,6 +381,7 @@ class ModbusGatewayRunner:
         # the pause for units that don't answer (modbus_holdoff_s), and how each has answered
         # on the port that is open (its reader)
         self._holdoff = modbus_holdoff(mapping.options)
+        self._framing = modbus_client_framing(mapping.options)   # what masters speak
         self._silences: dict[int, _Silence] = {}
         self._silences_on: Any = None
         self._notes: dict[tuple[str, int], tuple[float, int]] = {}  # see _note
@@ -499,7 +500,9 @@ class ModbusGatewayRunner:
             self._on_client, netguard.listen_hosts(net), net.port, ssl=server_ssl(net),
             allowed=self._allowed_tls, log=self._log)
         self._log(f"modbus gateway listening on {netguard.listen_where(net, self._server.sockets)}"
-                  f" ({'TLS, ' if net.tls else ''}{sockopts.describe(net)})")
+                  f" ({'TLS, ' if net.tls else ''}{sockopts.describe(net)})"
+                  + {"rtu": "; masters speak RTU over TCP",
+                     "auto": "; masters speak Modbus/TCP or RTU over TCP"}.get(self._framing, ""))
         if self._stop.is_set():  # stopped while the listener came up: it found none to close,
             await self.stop()    # and no serial port, MQTT client or polling is started
             return
@@ -2107,52 +2110,71 @@ class ModbusGatewayRunner:
         master.session = Session(
             self.history, "modbus-tcp", peer, tls=bool(net.tls), may_write=not net.read_only,
             tls_subject=tls.subject(writer.get_extra_info("peercert")) if net.tls else "",
-            priority=master.priority)
+            priority=master.priority,
+            **({"framing": "rtu"} if self._framing == "rtu" else {}))
         opts = self.mapping.options
         deadline = (time.monotonic() + opts.max_connection_time_s
                     if opts.max_connection_time_s > 0 else None)
         reason = "closed by master"
-        buf = bytearray()
+        requests = modbus.RequestReader(self._framing)
         served = 0
+        quiet = False   # the master has paused (RTU over TCP: that may end a request)
         try:
             while not self._stop.is_set():
+                timer = _next_timer(opts.idle_timeout_s, deadline)
+                pause = (requests.wants_pause and not quiet
+                         and (timer is None or timer > modbus.RTU_PAUSE_S))
                 try:
                     data = await asyncio.wait_for(
-                        reader.read(READ_CHUNK), timeout=_next_timer(opts.idle_timeout_s, deadline))
+                        reader.read(READ_CHUNK), timeout=modbus.RTU_PAUSE_S if pause else timer)
+                    quiet = False
+                    if not data:
+                        break
                 except asyncio.TimeoutError as e:
                     if getattr(e, "errno", None) is not None:
                         raise  # a socket error (e.g. keepalive ETIMEDOUT), not our timer
-                    if deadline is not None and time.monotonic() >= deadline:
+                    if pause:
+                        data, quiet = b"", True
+                    elif deadline is not None and time.monotonic() >= deadline:
                         reason = ("max connection time reached "
                                   f"({fmt_duration(opts.max_connection_time_s)})")
+                        break
                     else:
                         reason = f"idle timeout ({fmt_duration(opts.idle_timeout_s)} without traffic)"
-                    break
-                if not data:
-                    break
-                buf += data
+                        break
+                requests.buf += data
                 while True:
+                    known = requests.framing
                     try:
-                        frame = modbus.take_tcp_adu(buf)
+                        frame = requests.take(quiet)
                     except ValueError as e:
-                        self._log(f"bad Modbus/TCP framing from {peer}: {e}")
-                        reason = "bad Modbus/TCP framing"
+                        spoke = {"tcp": "Modbus/TCP", "rtu": "RTU"}.get(
+                            requests.framing, "Modbus")
+                        self._log(f"bad {spoke} framing from {peer}: {e}"
+                                  + self._framing_hint(requests))
+                        reason = f"bad {spoke} framing"
                         return
+                    if requests.framing == "rtu" and not known:
+                        self._log(f"modbus master {peer} speaks RTU over TCP")
                     if frame is None:
                         break
                     txn, unit, pdu = frame
-                    master.bytes_in += len(pdu) + 7  # (the MBAP header and the PDU)
+                    # (the MBAP header and the PDU; RTU: the unit, the PDU and the CRC)
+                    master.bytes_in += len(pdu) + (3 if txn is None else 7)
                     if net.read_only and not (modbus.is_read_request(pdu)
                                               and modbus.read_request_whole(pdu)):
                         rpdu = self._refuse(master, pdu)
                     else:
-                        _REQUESTER.set((master.session, {"unit": unit, "tid": txn}))
+                        _REQUESTER.set((master.session, {
+                            "unit": unit, **({} if txn is None else {"tid": txn})}))
                         rpdu = await self._transaction(self._unit_map.get(unit, unit), pdu,
                                                        master=master)
-                    adu = modbus.build_tcp_adu(txn, unit, rpdu)
-                    writer.write(adu)
-                    master.bytes_out += len(adu)
-                    await writer.drain()
+                    # (RTU over TCP: nobody answers a broadcast, as on a serial line)
+                    if txn is not None or self._unit_map.get(unit, unit) != modbus.BROADCAST:
+                        adu = requests.answer(txn, unit, rpdu)
+                        writer.write(adu)
+                        master.bytes_out += len(adu)
+                        await writer.drain()
                     served += 1
                     if served % MASTER_BURST == 0:  # (none of the awaits may have waited)
                         await asyncio.sleep(0)
@@ -2171,7 +2193,19 @@ class ModbusGatewayRunner:
             self._log(f"modbus master disconnected: {peer} after {held} — {reason}{refused} "
                       f"({len(self._clients)} total)")
             master.session.close(reason, bytes_in=master.bytes_in, bytes_out=master.bytes_out,
-                                 **({"refused": master.refused} if master.refused else {}))
+                                 **({"refused": master.refused} if master.refused else {}),
+                                 **({"framing": "rtu"} if requests.framing == "rtu" else {}))
+
+    def _framing_hint(self, requests: modbus.RequestReader) -> str:
+        """For the log: a Modbus/TCP gateway got what reads as RTU over TCP, or the reverse."""
+        if self._framing == "auto":
+            return ""
+        with contextlib.suppress(ValueError):
+            speaks = modbus.request_framing(requests.buf, True)
+            if speaks and speaks != self._framing:
+                return ("; it reads as " + {"rtu": "RTU over TCP", "tcp": "Modbus/TCP"}[speaks]
+                        + ": see what the mapping's masters speak (modbus_client_framing)")
+        return ""
 
     def _refusals_held(self, details: dict) -> None:
         """The minute's refusals held back past the line's cap, recorded when it is over

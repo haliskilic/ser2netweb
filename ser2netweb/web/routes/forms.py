@@ -297,6 +297,7 @@ _OPTIONAL_FORM_FIELDS = {
     # ... and the ones forms before 3.13.0 don't have
     "opt_modbus_holdoff_s": ("options", ("modbus_holdoff_s",)),
     "opt_modbus_urgent": ("options", ("modbus_urgent",)),
+    "opt_modbus_client_framing": ("options", ("modbus_client_framing",)),
     # UDP only: where the device's output goes
     "network_udp_peer_timeout_s": ("network", ("udp_peer_host", "udp_peer_port",
                                                "udp_peer_timeout_s")),
@@ -526,6 +527,8 @@ def _build_mapping_dict(form: Form, strict: bool) -> dict:
                                        if form.get("opt_modbus_holdoff_s", "").strip() else 0)
     if "opt_modbus_urgent" in form:
         options["modbus_urgent"] = form.get("opt_modbus_urgent", "").strip()
+    if "opt_modbus_client_framing" in form:
+        options["modbus_client_framing"] = form.get("opt_modbus_client_framing", "tcp").strip()
     if "opt_modbus_response_timeout_s" in form:  # blank: the default
         options["modbus_response_timeout_s"] = (
             _num(form, "opt_modbus_response_timeout_s", MODBUS_TIMEOUT_DEFAULT_S,
@@ -947,7 +950,7 @@ FORM_BLOCKS_SINCE = {
     "failover": (3, 1, 0),          # other connect-out targets, back to the first
     "content_rules": (3, 6, 0),     # content rules: notifications on traffic content
     "usb_rebind": (3, 12, 1),       # an edit keeps the bound USB adapter; its box ticked anew
-    "modbus_line": (3, 13, 0),      # a gateway's pause for silent units, urgent requests
+    "modbus_line": (3, 13, 0),      # a gateway's pause for silent units, urgent requests, RTU
     "local_echo": (3, 13, 0),       # an RS-485 adapter that echoes what is sent
 }
 

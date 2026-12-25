@@ -326,6 +326,32 @@ silent slave up to the response timeout (see *Units that don't answer*). With po
 one master, nothing is gained. A master that sends its requests one after the other over one
 connection gets them answered in that order.
 
+### Masters that speak RTU over TCP
+
+Some software sends RTU frames with their CRC over the network (Home Assistant's
+`rtuovertcp`, programs made for a serial device server). **Masters speak** in *Data handling*
+(`options.modbus_client_framing`):
+
+| Value | Masters |
+|---|---|
+| **Modbus/TCP** (`tcp`, the default) | Modbus/TCP only |
+| **RTU over TCP** (`rtu`) | RTU frames with their CRC only |
+| **Either** (`auto`) | told for each connection by its first request, then kept |
+
+Both kinds use the line side by side; the unit map, read-only, the exceptions the gateway
+gives (`0x0B` for a slave that doesn't answer, `0x0A` while the port is gone) and everything
+else are the same. A broadcast gets no answer over RTU, as on a serial line. A frame with a
+wrong CRC ends the connection. The log says when a master speaks RTU, and the traffic
+history's session has `framing` `rtu`; a **Modbus/TCP** gateway that gets RTU frames says so in
+its log.
+
+Limits: RTU has no transaction id, so a master that gives up and asks again may take the late
+answer for the new one: set its timeout longer than the gateway's response timeout, and add
+the time it waits for the other masters. A request with a function code whose length is not
+known ends when the master pauses for 50 ms: send no other request right behind it. With
+**Either**, about one Modbus/TCP connection in 65,536 could begin with bytes that are a right RTU
+frame too; choose **Modbus/TCP** when no master speaks RTU. RTU over UDP is not supported.
+
 ## A Modbus gateway over the REST API
 
 ```bash

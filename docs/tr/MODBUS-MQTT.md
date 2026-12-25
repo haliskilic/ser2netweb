@@ -327,6 +327,31 @@ slave'de yanıt süresine kadar bekler (bkz. *Yanıt vermeyen unit'ler*). Yalnı
 master varsa bir şey kazandırmaz. İsteklerini tek bağlantıdan art arda gönderen bir master'ın
 yanıtları yine o sırayla gelir.
 
+### TCP üzerinden RTU konuşan master'lar
+
+Bazı yazılımlar ağdan CRC'li RTU çerçeveleri gönderir (Home Assistant'ın `rtuovertcp` türü,
+seri port sunucuları için yazılmış programlar). *Veri işleme* bölümündeki **Master'lar ne
+konuşuyor** (`options.modbus_client_framing`):
+
+| Değer | Master'lar |
+|---|---|
+| **Modbus/TCP** (`tcp`, varsayılan) | yalnızca Modbus/TCP |
+| **TCP üzerinden RTU** (`rtu`) | yalnızca CRC'li RTU çerçeveleri |
+| **İkisi de** (`auto`) | her bağlantıda ilk istekten anlaşılır, sonra öyle kalır |
+
+İki tür de hattı yan yana kullanır; unit map, salt okunur, ağ geçidinin verdiği exception'lar
+(yanıt vermeyen slave için `0x0B`, port yokken `0x0A`) ve geri kalan her şey aynıdır. RTU'da bir
+broadcast, seri hatta olduğu gibi yanıtsız kalır. CRC'si yanlış bir çerçeve bağlantıyı kapatır.
+Bir master RTU konuşuyorsa bunu log yazar ve trafik geçmişindeki oturumunda `framing` `rtu`
+olur; **Modbus/TCP** seçili bir ağ geçidi de RTU çerçevesi alınca bunu log'una yazar.
+
+Sınırlar: RTU'da transaction id yoktur; vazgeçip yeniden soran bir master geç gelen yanıtı
+yenisinin yanıtı sanabilir. Zaman aşımını ağ geçidinin yanıt süresinden uzun tut ve diğer
+master'ları bekleyeceği süreyi de ekle. Uzunluğu bilinmeyen bir fonksiyon kodunun isteği, master
+50 ms durunca biter: hemen arkasından başka istek gönderme. **İkisi de** seçiliyken yaklaşık
+65.536 Modbus/TCP bağlantısından biri, doğru bir RTU çerçevesi de olan baytlarla başlayabilir;
+RTU konuşan master yoksa **Modbus/TCP**'yi seç. UDP üzerinden RTU desteklenmez.
+
 ## REST API ile bir Modbus ağ geçidi
 
 ```bash
