@@ -13,9 +13,14 @@
     the adapter's tdco limit, brp 1 or 2), a bit rate no setting gives; tq rounded the way
     Linux reads it back;
   * an adapter's own limits (LinkInfo.detail) as a controller;
+  * the tq in whole ns that Linux reports for its settings (rounded down) and that the
+    calculator gives (rounded up), read back as the same prescaler;
   * the bit-rate scan on the simulated bus: finds the rate the nodes use, in listen-only
     mode, puts the settings and the settings lock back (or keeps the one found), and
-    refuses without the right to configure or while somebody else holds the lock.
+    refuses without the right to configure or while somebody else holds the lock; a step
+    whose settings the adapter did not take counts nothing (it still runs its old bit
+    rate) and is said, and a scan none of whose steps was taken ends with the reason; CAN
+    FD without data bit rates scans at the bus's own.
 
 Pure Python. Run: python3 tests/test_can_bittiming.py
 """
@@ -30,9 +35,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from ser2netweb.can import bittiming as bt
 from ser2netweb.can import jobs
+from ser2netweb.can.backend import BackendError, NotPermitted
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.hub import CanHub
-from ser2netweb.can.sim import SimBus, SimNode
+from ser2netweb.can.sim import SimBackend, SimBus, SimNode
 
 LOG = logging.getLogger("test_can_bittiming")
 
@@ -188,11 +194,40 @@ def test_adapter_limits():
     print("an adapter's reported limits (bittiming_const) make a controller  OK")
 
 
-def _hub(name, rate, tx=None):
+def test_linux_tq_read_back():
+    """tq is told in whole ns: `ip -details link show` rounds it down (2 clock periods at 24
+    MHz: 83), Timing.settings() rounds it up; either is read as the prescaler it came from."""
+    r = bt.from_registers("kvaser-flexc", {"tq": "83", "prop_seg": 4, "phase_seg1": 4,
+                                           "phase_seg2": 3}, clock=24_000_000)
+    assert (r["brp"], r["bitrate"]) == (2, 1_000_000), r
+    wrong, seen = [], 0
+    for name, clocks in (("kvaser-flexc", (24_000_000,)), ("kvaser-kcan", (80_000_000,)),
+                         ("bxcan", (36_000_000, 42_000_000, 45_000_000)),
+                         ("flexcan", (30_000_000, 40_000_000, 60_000_000)),
+                         ("mcp2515", (8_000_000, 20_000_000)), ("sja1000", (24_000_000,))):
+        c = bt.controller(name)
+        for clock in clocks:
+            for rate in (1_000_000, 800_000, 500_000, 125_000, 83_333, 50_000):
+                t = bt.linux_calc(c.nominal, c.can_clock(clock), rate)
+                if t is None:
+                    continue
+                for tq in (int(t.tq_ns + 1e-9), t.settings()["tq"]):
+                    seen += 1
+                    back = bt.decode(name, {"tq": tq, "prop_seg": t.prop_seg, "phase_seg1":
+                                            t.phase_seg1, "phase_seg2": t.tseg2}, clock=clock)
+                    if back.brp != t.brp:
+                        wrong.append((name, clock, rate, tq, t.brp, back.brp))
+    assert seen > 100 and not wrong, (len(wrong), seen, wrong[:5])
+    print("tq in whole ns, as Linux reports it and as the calculator gives it: read back as "
+          "the same prescaler  OK")
+
+
+def _hub(name, rate, tx=None, backend=None, **bus):
     d = {"name": name, "adapter": {"backend": "sim", "channel": name},
-         "bus": {"bitrate": rate, "listen_only": False, "berr_reporting": False},
+         "bus": {"bitrate": rate, "listen_only": False, "berr_reporting": False, **bus},
          "tx": {"enabled": True, **(tx or {})}}
-    hub = CanHub(CanBusConfig.from_dict(d), log=LOG)
+    factory = None if backend is None else (lambda b: backend(b, lambda text: None))
+    hub = CanHub(CanBusConfig.from_dict(d), log=LOG, backend_factory=factory)
     hub.reopen_s = 0.1
     hub.start()
     deadline = time.monotonic() + 5
@@ -266,13 +301,123 @@ def test_bitrate_scan():
           "held  OK")
 
 
+class _Talking:
+    """Two nodes on a simulated bus at `rate`, one sending all the time."""
+
+    def __init__(self, name, rate):
+        self.name = name
+        self.nodes = [SimNode(name, "acker", rate), SimNode(name, "talker", rate)]
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._talk, daemon=True)
+        self.thread.start()
+
+    def _talk(self):
+        while not self.stop.wait(0.005):
+            try:
+                self.nodes[1].send(0x100, b"\x01\x02")
+            except BackendError:
+                pass
+
+    def close(self):
+        self.stop.set()
+        self.thread.join(5)
+        for node in self.nodes:
+            node.close()
+        SimBus.discard(self.name)
+
+
+class _NoHelper(SimBackend):
+    """SocketCAN without CAP_NET_ADMIN and without the helper: the adapter keeps the bit
+    rate it was set up with."""
+
+    def apply(self, settings):
+        raise NotPermitted("Changing the settings of can0 needs the ser2netweb helper.")
+
+
+class _Mcp2515(SimBackend):
+    """A controller with an 8 MHz crystal: above 500 kbit/s it has no timing, and the
+    interface comes up again with the one before."""
+
+    def apply(self, settings):
+        if settings.bitrate > 500_000:
+            raise BackendError("Changing the settings of can0 failed: Invalid argument.")
+        super().apply(settings)
+
+
+def test_scan_steps_not_applied():
+    name = "bt-scan-refused"
+    params = {"bitrates": [1_000_000, 800_000, 500_000, 250_000], "dwell_ms": 150,
+              "settle_ms": 10}
+    # nothing can be set: no rate is found by what the adapter goes on hearing at its own
+    hub = _hub(name, 500_000, backend=_NoHelper)
+    bus = _Talking(name, 500_000)
+    job = jobs.make_job("bitrate-scan", hub, params, user="adm", role="admin")
+    job.start()
+    assert job.wait(30)
+    st = job.status()
+    r = st["result"]
+    assert (r["found"], r["best"]) == ([], None), r["found"]
+    assert [(s["applied"], s["frames"]) for s in r["steps"]] == [(False, 0)] * 4, r["steps"]
+    assert st["state"] == "error" and st["error"]["code"] == "not-applied", st["error"]
+    assert "needs the ser2netweb helper" in st["error"]["detail"], st["error"]
+    assert st["summary"] == "4 bit rates could not be set on the adapter.", st["summary"]
+    assert hub.snapshot()["settings"]["wanted"]["bitrate"] == 500_000, "put back"
+    hub.stop()
+    bus.close()
+    # the rates the controller has no timing for are passed over: the right one is found, kept
+    name = "bt-scan-mcp2515"
+    hub = _hub(name, 125_000, backend=_Mcp2515)
+    bus = _Talking(name, 500_000)
+    job = jobs.make_job("bitrate-scan", hub, {**params, "stop_at_first": True,
+                                              "keep_found": True}, user="adm", role="admin")
+    job.start()
+    assert job.wait(30)
+    st = job.status()
+    r = st["result"]
+    assert [(s["bitrate"], s["applied"], s["frames"] > 0) for s in r["steps"]] == [
+        (1_000_000, False, False), (800_000, False, False), (500_000, True, True)], r["steps"]
+    assert r["kept"]["bitrate"] == 500_000 and hub.link().settings.bitrate == 500_000, r
+    assert st["summary"] == ("Valid frames at 500000 bit/s. 2 bit rates could not be set on "
+                             "the adapter."), st["summary"]
+    hub.stop()
+    bus.close()
+    print("bit-rate scan on an adapter that refuses settings: such a step counts nothing and "
+          "is said, the right rate kept; every step refused: the job ends with the reason  OK")
+
+
+def test_scan_fd_without_data_bitrates():
+    """CAN FD ticked, its data bit rates left blank (the form's default): scanned at the
+    bus's own data bit rate."""
+    name = "bt-scan-fd"
+    hub = _hub(name, 250_000, fd=True, data_bitrate=4_000_000)
+    bus = _Talking(name, 500_000)
+    job = jobs.make_job("bitrate-scan", hub, {
+        "bitrates": [250_000, 500_000], "fd": True, "data_bitrates": [], "dwell_ms": 200,
+        "settle_ms": 10, "keep_found": True}, user="adm", role="admin")
+    job.start()
+    assert job.wait(30)
+    st = job.status()
+    r = st["result"]
+    assert st["state"] == "done" and st["error"] is None, st["error"]
+    assert (r["best"]["bitrate"], r["best"]["data_bitrate"]) == (500_000, 4_000_000), r["best"]
+    assert "500000 bit/s (data phase 4000000 bit/s)" in st["summary"], st["summary"]
+    s = hub.link().settings
+    assert (s.bitrate, s.fd, s.data_bitrate) == (500_000, True, 4_000_000), s
+    hub.stop()
+    bus.close()
+    print("bit-rate scan with CAN FD and no data bit rates: at the bus's own, kept  OK")
+
+
 def main():
     logging.basicConfig(level=logging.ERROR)
     test_linux_calc()
     test_vendor_registers()
     test_listing_and_best()
     test_adapter_limits()
+    test_linux_tq_read_back()
     test_bitrate_scan()
+    test_scan_steps_not_applied()
+    test_scan_fd_without_data_bitrates()
     print("\nPASS: CAN bit timing")
 
 
