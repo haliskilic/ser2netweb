@@ -388,6 +388,8 @@ PORTABLE = [
     "can/test_can_mqtt_edges.py",   # CAN on MQTT at its edges: stand-in publisher; Sparkplug DCMDs, primary host
     "can/test_can_record.py",       # CAN recordings: ring export, captures/triggers, rotation, retention, loss
     "can/test_can_record_edge.py",  # CAN recordings: trace files, specs, ring, captures, failures, the manager
+    "can/test_can_record_triggers.py",  # CAN captures: serial text, roles, slow regex, the clock, what they keep
+    "can/test_can_record_files.py",  # CAN recording files: one name twice, a failing disk, the clock set back
     "can/test_can_replay.py",       # CAN log replay: timing, speed, loops, step, pause, filters, policy
     "can/test_can_replay_edge.py",  # CAN log replay: settings, unreadable files, no ack, the bus gone, uploads
     "can/test_can_timeline.py",     # serial + CAN timeline: merge, taps, cross triggers, export

@@ -40,7 +40,9 @@ from .errors import STATES, reported_state
 from .frame import CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_TX, Frame, fmt_id
 from .hub import ROLE_RANK
 from .jobs import FINISHED, HubPort, JobError
-from .record import CaptureSpec, Trigger, _bool, _known_keys, _number, _text
+from .record import CaptureSpec, Trigger, _bool, _known_keys, _number, _plain_text, _text
+from .textregex import WORKER, RegexTimeout, RegexUnavailable
+from .textregex import check as check_regex
 
 if TYPE_CHECKING:
     from .record import RecordManager
@@ -51,6 +53,7 @@ EXPORT_FORMATS = ("text", "csv", "json")
 PATTERN_MAX = 500
 RULES_MAX = 32
 SOURCES_MAX = 16
+CAPTURES_KEPT = 20        # captures a rule names (the newest)
 
 
 def _call_in_loop(loop: Any, fn: Callable[..., Any], *args: Any) -> None:
@@ -158,23 +161,88 @@ class SerialTap:
 
 class TextMatcher:
     """A text or regular expression in a serial stream: matched in each line as it grows
-    (lines end with \\n; a line longer than MAX_LINE keeps its last MAX_LINE characters),
-    once per line and direction. UTF-8, undecodable bytes replaced."""
+    (lines end with CR LF, CR or LF: Enter on a terminal sends CR alone; a line longer than
+    MAX_LINE keeps its last MAX_LINE characters), once per line and direction. UTF-8,
+    undecodable bytes replaced.
+
+    A regular expression is searched in a worker process (textregex.py; from the first
+    feed() to close()). A line on which it takes too long is passed over; after SLOW_MAX of
+    them it is not looked for any more. notice() says such things once."""
 
     MAX_LINE = 4096
+    SLOW_MAX = 3
 
     def __init__(self, pattern: str, *, regex: bool = False, direction: str = "rx",
                  ignore_case: bool = False) -> None:
         if not pattern or len(pattern) > PATTERN_MAX:
             raise ValueError(f"a pattern of 1 to {PATTERN_MAX} characters")
-        flags = re.IGNORECASE if ignore_case else 0
-        self.regex = re.compile(pattern if regex else re.escape(pattern), flags)
+        self.pattern = pattern
+        self.regex = regex
+        self._search = ("(?i)" if ignore_case else "") + pattern
+        self._plain = re.compile(re.escape(pattern), re.IGNORECASE if ignore_case else 0)
+        if regex:
+            check_regex(self._search)
+        self.slow = 0              # lines it took too long on
+        self.off = False           # ... too many of them: not looked for any more
+        self._held = False         # the worker process is kept for it
+        self._unavailable = False  # (said once per streak)
+        self._notices: list[str] = []
         self.directions = {"rx": (FROM_DEVICE,), "tx": (TO_DEVICE,),
                            "both": (FROM_DEVICE, TO_DEVICE)}[direction]
         self._decoders = {d: codecs.getincrementaldecoder("utf-8")("replace")
                           for d in (FROM_DEVICE, TO_DEVICE)}
         self._line = {FROM_DEVICE: "", TO_DEVICE: ""}
         self._hit = {FROM_DEVICE: False, TO_DEVICE: False}
+        self._cr = {FROM_DEVICE: False, TO_DEVICE: False}   # the text so far ended with CR
+
+    def close(self) -> None:
+        """Lets go of the worker process."""
+        if self._held:
+            self._held = False
+            WORKER.__exit__()
+
+    def notice(self) -> str:
+        """What there is to say about the expression since the last call ("" nothing)."""
+        notices, self._notices = self._notices, []
+        return "; ".join(notices)
+
+    def describe(self, mapping_id: str, direction: int, line: str) -> str:
+        """A match as text for those who may not see what is sent to a device (viewers, the
+        bus's log): what the device sent is quoted, what was sent to it (a password typed at
+        a prompt) is not, only the pattern that was found."""
+        if direction == TO_DEVICE:
+            return (f"{mapping_id}: {'regex' if self.regex else 'text'} {self.pattern!r} in "
+                    "what was sent to it")
+        return f"{mapping_id}: {line}"
+
+    def _found(self, line: str) -> Optional[bool]:
+        """None: passed over (it took too long)."""
+        if not self.regex:
+            return self._plain.search(line) is not None
+        if self.off:
+            return False
+        if not self._held:
+            self._held = True
+            WORKER.__enter__()
+        try:
+            found = WORKER.search(self._search, line)
+        except RegexTimeout:
+            self.slow += 1
+            if self.slow >= self.SLOW_MAX:
+                self.off = True
+                self._notices.append(f"the regular expression {self.pattern!r} took too long "
+                                     f"on {self.slow} lines: it is not looked for any more")
+            return None
+        except RegexUnavailable as e:
+            if not self._unavailable:
+                self._unavailable = True
+                self._notices.append(f"the regular expression {self.pattern!r} can't be "
+                                     f"looked for now: {e}")
+            return False
+        except ValueError:
+            return False
+        self._unavailable = False
+        return found
 
     def feed(self, direction: int, data: bytes) -> list[str]:
         """The lines (as far as they came) in which the pattern was found now."""
@@ -183,13 +251,20 @@ class TextMatcher:
         text = self._decoders[direction].decode(data)
         if not text:
             return []
+        ended_cr, self._cr[direction] = self._cr[direction], text.endswith("\r")
+        if ended_cr and text[0] == "\n":     # (the LF of a CR LF cut between two reads)
+            text = text[1:]
+            if not text:
+                return []
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
         parts = (self._line[direction] + text).split("\n")
         out = []
-        for i, part in enumerate(parts):
-            line = part.rstrip("\r")
-            if not self._hit[direction] and self.regex.search(line):
-                out.append(line[-200:])
-                self._hit[direction] = True
+        for i, line in enumerate(parts):
+            if not self._hit[direction]:
+                found = self._found(line)
+                if found:
+                    out.append(line[-200:])
+                self._hit[direction] = found is not False
             if i < len(parts) - 1:
                 self._hit[direction] = False
         rest = parts[-1]
@@ -199,18 +274,23 @@ class TextMatcher:
 
 class SerialTrigger:
     """A capture's "serial" trigger (record.Trigger kind serial): a SerialTap and a
-    TextMatcher with a thread of their own; on_match(line) for each match (at most one per
-    holdoff_s)."""
+    TextMatcher with a thread of their own; on_match(text) for each match (at most one per
+    holdoff_s; TextMatcher.describe: nothing of what was sent to the device); on_notice(text)
+    for what there is to say about its regular expression."""
 
     def __init__(self, supervisor: Any, loop: Any, trigger: Trigger,
-                 on_match: Callable[[str], None], holdoff_s: float = 1.0) -> None:
+                 on_match: Callable[[str], None], holdoff_s: float = 1.0,
+                 on_notice: Optional[Callable[[str], None]] = None) -> None:
         try:
             self.matcher = TextMatcher(trigger.pattern, regex=trigger.regex,
                                        direction=trigger.direction)
-        except (ValueError, re.error) as e:
+        except ValueError as e:
             raise JobError("bad-request", f"serial trigger: {e}") from None
+        except RegexUnavailable as e:
+            raise JobError("unavailable", f"serial trigger: {e}") from None
         self.tap = SerialTap(supervisor, loop, trigger.mapping)
         self.on_match = on_match
+        self.on_notice = on_notice
         self.holdoff_s = holdoff_s
         self.matches = 0
         self._last = 0.0
@@ -229,18 +309,31 @@ class SerialTrigger:
         self.tap.stop()
 
     def _run(self) -> None:
+        try:
+            self._watch()
+        finally:
+            self.matcher.close()
+
+    def _watch(self) -> None:
         while not self._quit.is_set():
             if not self.tap.ready.wait(0.5):
                 continue
             for _ts, direction, data in self.tap.take():
-                for line in self.matcher.feed(direction, data):
+                if self._quit.is_set():
+                    return
+                lines = self.matcher.feed(direction, data)
+                notice = self.matcher.notice()
+                if notice and self.on_notice is not None:
+                    self.on_notice(notice)
+                for line in lines:
                     now = time.monotonic()
                     if now - self._last < self.holdoff_s:
                         continue
                     self._last = now
                     self.matches += 1
                     try:
-                        self.on_match(f"{self.tap.mapping_id}: {line}")
+                        self.on_match(self.matcher.describe(self.tap.mapping_id, direction,
+                                                            line))
                     except Exception:
                         pass
 
@@ -324,7 +417,8 @@ class Rule:
     id: str = ""
     fired: int = 0
     last_fired: str = ""
-    captures: list[str] = field(default_factory=list)
+    captures: list[str] = field(default_factory=list)   # the newest CAPTURES_KEPT job ids
+    refused: dict[str, int] = field(default_factory=dict)   # "<bus>: <code>" -> how often
 
     KEYS = ("kind", "label", "mapping", "pattern", "regex", "direction", "bus", "trigger",
             "mark", "annotate", "capture", "capture_bus", "holdoff_ms")
@@ -338,6 +432,8 @@ class Rule:
         mark = d.get("mark") or []
         if not isinstance(mark, list) or not all(isinstance(x, str) for x in mark):
             raise JobError("bad-request", f"{what}.mark must be a list of sources.")
+        for source in mark:
+            _plain_text(source, f"{what}.mark")
         capture = d.get("capture")
         if capture is not None:
             if not isinstance(capture, dict):
@@ -369,7 +465,8 @@ class Rule:
         d["trigger"] = self.trigger.to_dict() if self.trigger is not None else None
         d["mark"] = list(self.mark)
         d.update({"id": self.id, "fired": self.fired, "last_fired": self.last_fired,
-                  "captures": list(self.captures)})
+                  "captures": self.captures + [k + (f" × {n}" if n > 1 else "")
+                                               for k, n in list(self.refused.items())]})
         return d
 
 
@@ -413,6 +510,12 @@ class TimelineSpec:
         if len(lists["buses"]) + len(lists["mappings"]) > SOURCES_MAX:
             raise JobError("bad-request", f"A timeline has at most {SOURCES_MAX} sources.")
         rules = d.get("rules") or []
+        with WORKER:       # (one process for all their expressions)
+            return cls._read(d, w, lists, rules)
+
+    @classmethod
+    def _read(cls, d: dict[str, Any], w: str, lists: dict[str, list[str]],
+              rules: Any) -> TimelineSpec:
         if not isinstance(rules, list) or len(rules) > RULES_MAX:
             raise JobError("bad-request", f"{w}.rules must be a list of at most {RULES_MAX}.")
         max_items = d.get("max_items", 100_000)
@@ -540,8 +643,10 @@ class Timeline:
                 try:
                     self._matchers[rule.id] = TextMatcher(rule.pattern, regex=rule.regex,
                                                           direction=rule.direction)
-                except (ValueError, re.error) as e:
+                except ValueError as e:
                     raise JobError("bad-request", f"rule {rule.id}: {e}") from None
+                except RegexUnavailable as e:
+                    raise JobError("unavailable", f"rule {rule.id}: {e}") from None
             elif rule.trigger is not None:
                 test = rule.trigger.frame_test(rule.bus)
                 if test is not None:
@@ -602,6 +707,9 @@ class Timeline:
             error = {"code": "internal", "detail": str(e) or type(e).__name__}
         finally:
             self._detach_all()
+            for matcher in self._matchers.values():
+                matcher.close()
+            self.hubs = {}      # (a hub that stopped meanwhile goes, with its ring)
         if error is not None:
             self._set_state("error", error)
         else:
@@ -639,8 +747,14 @@ class Timeline:
                 self.counts[source] = self.counts.get(source, 0) + 1
                 for rule in self.spec.rules:
                     if rule.kind == "serial" and rule.mapping == mid:
-                        for line in self._matchers[rule.id].feed(direction, data):
-                            self._fire(rule, ts, f"{mid}: {line}", new)
+                        matcher = self._matchers[rule.id]
+                        for line in matcher.feed(direction, data):
+                            self._fire(rule, ts, f"{mid}: {line}", new,
+                                       matcher.describe(mid, direction, line))
+                        notice = matcher.notice()
+                        if notice:
+                            new.append(Item(ts, source, "mark", "", None, b"",
+                                            f"{rule.label or rule.id}: {notice}"))
             dropped = tap.dropped - self._tap_dropped.get(mid, 0)
             if dropped:
                 self._tap_dropped[mid] = tap.dropped
@@ -679,7 +793,10 @@ class Timeline:
                 continue
             self._fire(rule, ts, f"bus state {state}", new)
 
-    def _fire(self, rule: Rule, ts: int, detail: str, new: list[Item]) -> None:
+    def _fire(self, rule: Rule, ts: int, detail: str, new: list[Item],
+              public: Optional[str] = None) -> None:
+        """`public`: the detail as a capture may show it (its bus's viewers, the log; the
+        timeline and the trace files are not for viewers)."""
         now = time.monotonic()
         if now - self._fired_at.get(rule.id, -1e9) < rule.holdoff_ms / 1000:
             return
@@ -700,7 +817,8 @@ class Timeline:
                 if target.startswith("serial:"):
                     self._annotate(target[len("serial:"):], f"CAN timeline mark: {text}")
         if rule.capture is not None:
-            self._start_captures(rule, ts, text)
+            self._start_captures(rule, ts, text if public is None else
+                                 f"{rule.label or rule.id}: {public}")
 
     def _annotate(self, mapping_id: str, text: str) -> None:
         def note() -> None:
@@ -723,10 +841,11 @@ class Timeline:
                 job = records.capture(bid, spec, user=self.user, role=self.role,
                                       peer=self.peer, wait=False)   # (its own thread)
             except JobError as e:
-                rule.captures.append(f"{bid}: {e.code}")
+                why = f"{bid}: {e.code}"
+                rule.refused[why] = rule.refused.get(why, 0) + 1
                 continue
             job.fire("timeline", text, ts=ts)
-            rule.captures.append(job.id)
+            rule.captures = [*rule.captures[1 - CAPTURES_KEPT:], job.id]
 
     def _check_hubs(self) -> None:
         """A bus whose hub started afresh: take its frames again."""
@@ -791,15 +910,14 @@ class Timeline:
             final = self._final
             first = final[0][0] if final else self._seq + 1
             start = max(0, after - first + 1)
-            out = []
-            for i in range(start, len(final)):
-                seq, it, late = final[i]
-                if sources is None or it.source in sources:
-                    out.append(item_json(seq, it, late))
-                    if len(out) >= limit:
-                        break
-            return {"items": out, "first_seq": first, "last_seq": self._seq,
-                    "dropped": self.dropped}
+            # (islice: a deque's item by its index is a walk from an end each time)
+            rest = itertools.islice(final, start, None)
+            found = list(itertools.islice(
+                rest if sources is None else (e for e in rest if e[1].source in sources),
+                limit))
+            last, dropped = self._seq, self.dropped
+        return {"items": [item_json(seq, it, late) for seq, it, late in found],
+                "first_seq": first, "last_seq": last, "dropped": dropped}
 
     def window(self, start_ns: int = 0, end_ns: int = 0,
                sources: Optional[list[str]] = None) -> list[tuple[int, Item, bool]]:
