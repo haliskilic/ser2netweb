@@ -85,7 +85,8 @@ from .segment import (BLOCK_HEAD_LEN, FORMAT, SEGMENT_FILE_MAX, ZERO_CHAIN, Bloc
                       block_records, build_block, build_footer, build_header, chain_next,
                       encode_session_index, file_reader, footer_blocks, list_segments,
                       meta_int, NO_MAX, parse_header, read_footer, read_manifest, resync,
-                      scan_blocks, scan_resync, segment_name, session_index, write_manifest)
+                      scan_blocks, scan_resync, segment_name, session_index, split_footer,
+                      write_manifest)
 from .pool import WriterPool, default_pool
 
 MB = 1024 * 1024
@@ -846,9 +847,9 @@ class HistoryStore:
             with open(path, "rb") as fh:
                 size = os.fstat(fh.fileno()).st_size
                 head = parse_header(fh.read(4096))
-                foot = read_footer(file_reader(fh), size, head.length)
-                if foot is not None:
-                    m = foot.meta
+                got = split_footer(file_reader(fh), size, head.length)
+                if got is not None:
+                    foot, m = got[0], got[0].meta
                     return _Seg(seq, path, size, head.prev_chain, meta_int(m, "min_ts"),
                                 meta_int(m, "max_ts"), foot.body_end), m
                 fh.seek(0)
@@ -2179,10 +2180,10 @@ def dormant_oldest(folder: str, keep_one: bool) -> Optional[float]:
         with open(kept[0][1], "rb") as fh:
             size = os.fstat(fh.fileno()).st_size
             head = parse_header(fh.read(4096))
-            foot = read_footer(file_reader(fh), size, head.length)
+            got = split_footer(file_reader(fh), size, head.length)
     except (OSError, FormatError):
         return float("-inf")
-    ts = meta_int(foot.meta, "min_ts") if foot is not None else head.created_ns
+    ts = meta_int(got[0].meta, "min_ts") if got is not None else head.created_ns
     return float(ts if ts is not None else head.created_ns)
 
 

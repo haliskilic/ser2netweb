@@ -110,9 +110,9 @@ to the mapping's **Log** and **Trace files**; *Open on a page of its own* gives
 
 Every download is recorded in the audit log (`history_export`, `api_history_export`: who, the
 line, the format, the range, the filters). A download that can't be read to its end (a block
-that is damaged, a segment the limit deleted meanwhile) breaks off: the browser or client
-reports an incomplete download, never a whole one, and all.log says `broken off`;
-`ser2netweb history export` exits with 2 and deletes the file it had begun.
+that is damaged, a segment that can't be opened or that the limit deleted meanwhile) breaks
+off: the browser or client reports an incomplete download, never a whole one, and all.log
+says `broken off`; `ser2netweb history export` exits with 2 and deletes the file it had begun.
 
 Reading the history never holds up the bridges: pages, chain checks and downloads run in
 threads of their own, at most 2 reads (pages, chain checks) and 2 downloads per user at a
