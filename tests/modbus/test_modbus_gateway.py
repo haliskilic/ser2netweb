@@ -582,6 +582,8 @@ async def closed_by_gateway(reader, timeout=3.0):
     """True once the gateway has closed (or reset) this master's connection."""
     try:
         return await asyncio.wait_for(reader.read(1), timeout) == b""
+    except asyncio.TimeoutError:   # (an OSError since Python 3.11: it is open still)
+        return False
     except (ConnectionError, OSError):
         return True
 

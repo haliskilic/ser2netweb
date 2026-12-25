@@ -102,6 +102,8 @@ def test_apply():
         accounts.apply(cfg, {"action": "set_password", "username": "Admin", "password_hash": h})
     except accounts.AccountError as e:
         assert "there is a local account 'admin' (another letter case)" in str(e), e
+    else:
+        raise AssertionError("accounts.apply: not refused")
     assert [u.username for u in cfg.users] == ["admin", "jdoe"]
     print("apply: set (+1 version) / create admin / undo; LDAP account (any letter case), a "
           "name differing only in case, bad name or hash refused; new session key  OK")

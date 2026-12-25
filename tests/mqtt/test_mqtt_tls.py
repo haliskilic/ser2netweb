@@ -141,6 +141,8 @@ def test_edits(pki):
         m.check_mqtt_tls_files()
     except ConfigError as e:
         assert str(e).startswith(f"MQTT CA dosyası {missing} okunamıyor: "), e
+    else:
+        raise AssertionError("m.check_mqtt_tls_files: not refused")
     finally:
         i18n.reset(token)
     for change in ({"tls": False}, {"enabled": False}):

@@ -121,6 +121,8 @@ def test_odd_names(folder: str) -> None:
             certinfo.read(cert)
         except certinfo.CertReadError as e:
             assert e.code == "undecodable" and "RuntimeError: odd" in str(e), (e.code, e)
+        else:
+            raise AssertionError("certinfo.read: not refused")
         assert "can't be decoded (RuntimeError: odd)" in runtime.tls_certificate_note(cert)
         c = certwatch.read_all([certwatch.Certificate("admin", "", cert)])[0]
         assert c.info is None and "can't be decoded" in c.problem, c

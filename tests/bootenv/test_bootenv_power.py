@@ -335,6 +335,8 @@ def test_retry_loop():
                 await power.retry("m1", {})
             except powermod.PowerOnFailed as e:
                 assert str(e) == "no answer (OSError)", e
+            else:
+                raise AssertionError("power.retry: not refused")
             assert env.store.get("m1")["tries"] == 2
             # a record replaced while its try was under way: the new one is left as it is
             pdu.error = None
@@ -502,16 +504,22 @@ def test_admin_actions():
                 await power.adopt("m1", "other", "d")
             except powermod.PowerOnStale as e:
                 assert "replaced meanwhile" in str(e)
+            else:
+                raise AssertionError("power.adopt: not refused")
             env.set_board("m1", {"vars": {}})
             try:
                 await power.adopt("m1", token, "d")
             except powermod.PowerOnFailed as e:
                 assert "no two-step webhook reset any more" in str(e), e
+            else:
+                raise AssertionError("power.adopt: not refused")
             env.set_board("m1", two_step("/on-new"))
             try:
                 await power.adopt("m1", token, "d")
             except powermod.PowerOnStale as e:
                 assert "changed since the page showed them" in str(e), e
+            else:
+                raise AssertionError("power.adopt: not refused")
             digest = power.pending("m1", admin=True)["current_digest"]
             old, new = await power.adopt("m1", token, digest)
             assert old == new == "http://pdu.test:8080", (old, new)

@@ -170,6 +170,8 @@ async def test_endless_subnegotiation(folder):
             while await asyncio.wait_for(r.read(4096), timeout=2):
                 pass
             closed = True
+        except asyncio.TimeoutError:   # (an OSError since Python 3.11: it is open still)
+            closed = False
         except (ConnectionError, OSError):
             closed = True
         assert closed, "the client was not disconnected"
