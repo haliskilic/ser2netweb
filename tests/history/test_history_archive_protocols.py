@@ -300,9 +300,10 @@ def test_sftp_rsa_pin_round():
             for change, offered in (
                     (None, True), ({"name": "renamed"}, True),
                     ({"host_key": P.key_line(other), **pw}, False),
-                    # (the form sends the confirmed key back with another port)
+                    # (the form sends the confirmed key back with another port, where it is
+                    # to be confirmed again)
                     ({"port": port + 1, "host_key": P.key_line(other), **pw}, False)):
-                arch._open = lambda d, *_k, change=change: Racing(change)
+                arch._open = lambda d, *_a, change=change, **_k: Racing(change)
                 try:
                     assert _round(a, dest) is False
                 finally:
@@ -313,7 +314,8 @@ def test_sftp_rsa_pin_round():
                 else:
                     assert st["state"] != "host-key" and st["host_key"] is None, (change, st)
                     assert st["next_try"] is None, "tried at the next check, as it is now"
-                    assert arch.destination(dest.id).host_key == P.key_line(other)
+                    assert arch.destination(dest.id).host_key == (
+                        "" if "port" in change else P.key_line(other)), change
                 dest = arch.destination(dest.id)
         finally:
             server.close()
@@ -554,7 +556,7 @@ def test_webdav():
             methods = [r[0] for r in server.requests]
             assert "MKCOL" in methods and "MOVE" in methods, methods
             puts = [r[1] for r in server.requests if r[0] == "PUT"]
-            assert re.search(r"/\.PLC_000001\.csv\.[0-9a-f]{8}\.part$", puts[0]), puts
+            assert re.search(r"/\.PLC_000001\.csv\.[0-9a-f]{8}\.tmp$", puts[0]), puts
             data = open(os.path.join(root, files[0]), "rb").read()
             _sidecar_ok(data, open(os.path.join(root, files[1]), "rb").read(), "PLC_000001.csv")
             # MOVE never writes over a file: the name taken meanwhile is refused
