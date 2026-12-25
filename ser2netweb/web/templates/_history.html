@@ -89,7 +89,7 @@
   <p class="muted history-cover-hint" data-h-cover-hint hidden><span data-h-cover-text></span>{% if h.is_admin %} <button type="button" class="btn sm" data-h-resize>{{ _("Change the size…") }}</button>{% endif %}</p>
   <p class="banner warn" data-h-notice hidden></p>
 
-  <form class="history-download mform" id="h-download-{{ h.key }}" data-h-download hidden>
+  <form class="history-download" id="h-download-{{ h.key }}" data-h-download hidden>
     <div class="send-grid">
       <label>{{ _("Format") }}
         <select name="format" data-h-format>

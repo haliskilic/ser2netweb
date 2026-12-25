@@ -22,12 +22,16 @@ Checked:
     archive_behind are offered and off by default;
   * (#294) the reasons with a text in the page's language (the SSH host key ones) are shown
     in it: the archive page's status, Settings' summary, a Test connection's answer to the
-    page; the REST API's status keeps the English.
+    page; the REST API's status keeps the English;
+  * Settings' summary warns of a destination some of whose lines fail or are about to drop
+    history; the session search offers every recorded kind of a CAN session.
 
 Run: python3 tests/history/test_history_archive_web.py
 """
 import json
 import os
+import re
+import time
 
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -591,6 +595,49 @@ def test_reason_in_page_language(a, sessions):
           "summary and in Test connection's answer, English in the REST API  OK")
 
 
+def test_settings_summary(a, sessions):
+    """Settings' summary of a destination: some lines failed, or history about to be dropped
+    before it was sent, are warnings there too; the last upload is green only without them."""
+    arch = a.state.archive
+    d = a.loop.run_until_complete(arch.save_destination(
+        {"name": "half box", "protocol": "folder", "folder": os.path.join(a.tmp, "half-box")}))
+    real = arch.status
+
+    def item(**status):
+        arch.status = lambda did: dict(real(did), **status) if did == d.id else real(did)
+        try:
+            st, page, _ = ui(a, sessions["admin"], "GET", "/settings")
+        finally:
+            arch.status = real
+        assert st == 200, st
+        return page.split(f"/settings/archive/{d.id}", 1)[1].split("</li>", 1)[0]
+
+    now = time.time()
+    out = item(state="partial", last_ok=now)
+    assert "⚠ some lines failed" in out and "last upload" in out and "tag-ok" not in out, out
+    out = item(state="ok", last_ok=now, behind=["m-a00000000001"])
+    assert "not got yet: m-a00000000001" in out and "tag-ok" not in out, out
+    out = item(state="failing", error="disk full", last_ok=now, behind=["m-a00000000001"])
+    assert "⚠ disk full" in out and "not got yet: m-a00000000001" in out, out
+    out = item(state="ok", last_ok=now, behind=[])
+    assert "tag-ok" in out and "⚠" not in out, out
+    a.loop.run_until_complete(arch.delete_destination(d.id))
+    print("Settings' summary warns of failed lines and of history about to be dropped  OK")
+
+
+def test_session_kinds(a, sessions):
+    """The session search's Kind list offers every CAN service's kind and the ones recorded
+    for the pcap downloads, the adapter tools and the signals."""
+    from ser2netweb.can.services import cannelloni, pcap, slcan, socketcand
+    st, page, _ = ui(a, sessions["admin"], "GET", "/history")
+    kinds = page.split('<select name="kind">', 1)[1].split("</select>", 1)[0]
+    offered = set(re.findall(r'<option value="([^"]+)"', kinds))
+    want = {"signals", "tool", "job", pcap.PcapService.name, slcan.SlcanService.name,
+            cannelloni.CannelloniService.name, socketcand.SocketcandService.name}
+    assert st == 200 and want <= offered, sorted(want - offered)
+    print("the session search offers every recorded kind of a CAN session  OK")
+
+
 if __name__ == "__main__":
     with App(config()) as a:
         sessions = {u: sign_in(a, u) for u in ("admin", "op", "view")}
@@ -601,4 +648,6 @@ if __name__ == "__main__":
         test_missed_acknowledged(a, sessions)
         test_restore_keeps_archive(a, sessions)
         test_reason_in_page_language(a, sessions)
+        test_settings_summary(a, sessions)
+        test_session_kinds(a, sessions)
     print("\nPASS: the archive destinations in the web layer")

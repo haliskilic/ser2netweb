@@ -68,7 +68,7 @@
       <label>{{ _("Kind") }}
         <select name="kind">
           <option value="">{{ _("all") }}</option>
-          {% for k in ['raw', 'telnet', 'rfc2217', 'tls', 'connect-out', 'udp', 'console', 'web', 'api', 'modbus-tcp', 'mqtt', 'sparkplug', 'cluster', 'job', 'native', 'socketcand', 'slcan', 'cannelloni'] %}<option value="{{ k }}">{{ k }}</option>{% endfor %}
+          {% for k in ['raw', 'telnet', 'rfc2217', 'tls', 'connect-out', 'udp', 'console', 'web', 'api', 'modbus-tcp', 'mqtt', 'sparkplug', 'cluster', 'job', 'tool', 'signals', 'native', 'socketcand', 'slcan', 'cannelloni', 'pcap'] %}<option value="{{ k }}">{{ k }}</option>{% endfor %}
         </select></label>
       <label class="wide">{{ _("Sessions from") }} <input type="datetime-local" name="from" step="1"></label>
       <label class="wide">{{ _("Sessions until") }} <input type="datetime-local" name="to" step="1"></label>

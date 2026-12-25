@@ -346,7 +346,8 @@
   <ul class="archive-summary">
     {% for d in archive_view.destinations %}
     <li><a href="{{ base }}/settings/archive/{{ d.id }}">{{ d.name|softbreak }}</a> <span class="muted mono">{{ d.where }}</span>
-      {% if not d.enabled %}<span class="tag">{{ _("switched off") }}</span>{% elif d.status.state in ['failing', 'host-key', 'unavailable'] %}<span class="tag-warn">⚠ {{ archive_reason(d.status.error) }}</span>{% elif d.status.last_ok %}<span class="tag-ok">{{ _("last upload %(ago)s ago", ago=d.status.last_ok|since) }}</span>{% endif %}</li>
+      {% if not d.enabled %}<span class="tag">{{ _("switched off") }}</span>{% elif d.status.state in ['failing', 'host-key', 'unavailable'] %}<span class="tag-warn">⚠ {{ archive_reason(d.status.error) }}</span>{% else %}{% set warn = d.status.state == 'partial' or d.status.behind %}{% if d.status.state == 'partial' %}<span class="tag-warn">⚠ {{ _("some lines failed") }}</span> {% endif %}{% if d.status.last_ok %}<span class="{{ 'muted' if warn else 'tag-ok' }}">{{ _("last upload %(ago)s ago", ago=d.status.last_ok|since) }}</span>{% endif %}{% endif %}
+      {%- if d.enabled and d.status.behind %}<div class="warn-small">⚠ {{ _("About to drop history this destination has not got yet: %(lines)s", lines=d.status.behind|join(', ')) }}</div>{% endif %}</li>
     {% endfor %}
   </ul>
   {% endif %}
@@ -1000,7 +1001,7 @@
   </form>
   {% endwith %}
   <form method="post" action="{{ base }}/settings/tls/generate" class="inline mt-sm"{% if admin.tls_cert %}
-        data-confirm="{{ _('Replace the certificate %(cert)s with a new self-signed one, from the next restart? Browsers warn about a new certificate until they are told to trust it.', cert=admin.tls_cert) }}"{% endif %}>
+        data-confirm="{{ _('Replace the certificate %(cert)s with a new self-signed one? New connections to this UI use it at once, and browsers warn about it until they are told to trust it.', cert=admin.tls_cert) }}"{% endif %}>
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <button class="btn" type="submit">{{ _("Generate a self-signed certificate") }}</button>
   </form>
@@ -1048,7 +1049,7 @@
   <div class="panel-head"><h2>{{ _("REST API token") }}</h2></div>
   {{ feedback('api-token') }}
   <p class="muted mb-sm">{{ _('A bearer token for the JSON API at <span class="mono">/api/v1</span> (automation, Ansible, fleet tools). Send it as <span class="mono">Authorization: Bearer &lt;token&gt;</span>. Spec: <a href="%(url)s">openapi.json</a>.', url=base ~ '/api/v1/openapi.json') }}</p>
-  <p class="muted mb-sm">{{ _('These tokens belong to no account and are viewer or operator at most. A token that acts as you, admin included (scripts, the ser2netweb-can client), is made under <a href="#access-tokens">Access tokens</a>.') }}</p>
+  <p class="muted mb-sm">{{ _('The token here has the role you choose, admin unless you pick another; the ones under More tokens are viewer or operator at most. None of them belongs to an account. A token that acts as you, admin included (scripts, the ser2netweb-can client), is made under <a href="#access-tokens">Access tokens</a>.') }}</p>
   {% if new_api_token %}
   <div class="banner ok">{{ _("New token (copy now — shown only once):") }}
     <div class="mono token-box">{{ new_api_token }}</div>
@@ -1330,7 +1331,7 @@
     {% for bk in backups %}
       <tr>
         <td class="mono">{{ bk.time }}</td>
-        <td>{{ _("%(mappings)s mappings, %(users)s users", mappings=bk.mappings if bk.mappings is not none else '?', users=bk.users if bk.users is not none else '?') }}<br><span class="muted">{{ _("written by ser2netweb %(version)s", version=bk.written_by) if bk.written_by else _("written by 2.8.1 or older") }}</span>{% if bk.file_time %}<br><span class="muted">{{ _("saved at %(time)s UTC, when the clock was behind the newest backup", time=bk.file_time) }}</span>{% endif %}{% if bk.current %} <span class="tag">{{ _("in use") }}</span>{% endif %}{% if bk.kept %} <span class="tag tag-ok">{{ _("kept") }}</span>{% if bk.kept.note %}<br><span>{{ bk.kept.note }}</span>{% endif %}{% endif %}
+        <td>{{ ngettext("%(num)s mapping", "%(num)s mappings", bk.mappings) if bk.mappings is not none else _("%(num)s mappings", num='?') }}, {{ ngettext("%(num)s user", "%(num)s users", bk.users) if bk.users is not none else _("%(num)s users", num='?') }}<br><span class="muted">{{ _("written by ser2netweb %(version)s", version=bk.written_by) if bk.written_by else _("written by 2.8.1 or older") }}</span>{% if bk.file_time %}<br><span class="muted">{{ _("saved at %(time)s UTC, when the clock was behind the newest backup", time=bk.file_time) }}</span>{% endif %}{% if bk.current %} <span class="tag">{{ _("in use") }}</span>{% endif %}{% if bk.kept %} <span class="tag tag-ok">{{ _("kept") }}</span>{% if bk.kept.note %}<br><span>{{ bk.kept.note }}</span>{% endif %}{% endif %}
           {% if bk.accounts %}<details class="muted"><summary>{{ _("Accounts") }}</summary><span class="mono">{% for a in bk.accounts %}{{ a.username }} ({{ a.role }}{% if a.source != 'local' %}, {{ a.source|upper }}{% endif %}){% if not loop.last %}, {% endif %}{% endfor %}</span></details>{% endif %}</td>
         <td class="col-actions">
           <div class="row-actions">

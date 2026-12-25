@@ -2873,6 +2873,20 @@ def test_bootenv_dom():
           "changed; the revision; another type's default; profiles that can't be used)  OK")
 
 
+def test_no_text_key_twice():
+    """A key written twice in a template's dictionary: the later text silently wins."""
+    from jinja2 import nodes
+    env = make_templates().env
+    twice, seen = [], 0
+    for name in env.list_templates(extensions=["html"]):
+        for d in env.parse(env.loader.get_source(env, name)[0]).find_all(nodes.Dict):
+            keys = [i.key.value for i in d.items if isinstance(i.key, nodes.Const)]
+            seen += len(keys)
+            twice += [f"{name}: {k}" for k in sorted({k for k in keys if keys.count(k) > 1})]
+    assert seen > 300 and not twice, (seen, twice)
+    print("no key twice in a template's dictionary  OK")
+
+
 def main():
     test_softbreak()
     test_mappings_table()
@@ -2918,6 +2932,7 @@ def main():
     test_console_commands_panel()
     test_bootenv_pane()
     test_bootenv_dom()
+    test_no_text_key_twice()
     print("\nPASS: UI markup contract")
 
 
