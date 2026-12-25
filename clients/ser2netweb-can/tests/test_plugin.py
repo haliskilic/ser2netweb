@@ -389,6 +389,23 @@ class Plugin(unittest.TestCase):
         self.srv.inject(0x120, b"")
         self.assertEqual(self.recv(bus).arbitration_id, 0x120)
 
+    def test_a_gap_behind_more_filters_than_the_server_takes(self) -> None:
+        srv = FakeServer(ring_max=10)
+        srv.start()
+        self.addCleanup(srv.stop)
+        many = [{"can_id": i, "can_mask": 0x7FF} for i in range(0x100, 0x100 + 65)]
+        bus = self.bus(url=srv.url, can_filters=many)
+        srv.inject(0x100, b"")
+        self.recv(bus)
+        srv.inject_quietly(30)                    # (none of them passes the filters)
+        with self.assertLogs("ser2netweb_can", logging.WARNING) as logs:
+            srv.kick(abort=True)
+            until(lambda: bus.recv(0.1) or bus._client.stats["gaps"], what="the gap")
+            bus.recv(0.3)
+        self.assertIn("up to 20", " ".join(logs.output))
+        self.assertEqual(bus.lost, 0)
+        bus.shutdown()
+
     def test_an_adapter_that_does_not_run_what_was_asked(self) -> None:
         can = self.can
         snapshot = self.srv.snapshot

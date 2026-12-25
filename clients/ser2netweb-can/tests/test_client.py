@@ -688,6 +688,11 @@ class Streaming(unittest.TestCase):
         got = merged_settings(base, {"bitrate": 250000, "tq": 250})
         self.assertEqual((got["tq"], got["prop_seg"]), (250, 6))
         self.assertEqual(merged_settings(base, {"restart_ms": 5})["tq"], 125)
+        # named, but what the bus has already
+        got = merged_settings({**base, "sample_point": 0.8},
+                              {"bitrate": 500000, "sample_point": 0.8, "fd": True})
+        self.assertEqual([got[k] for k in ("tq", "prop_seg", "phase_seg1", "phase_seg2")],
+                         [125, 6, 7, 2])
 
     def test_a_cancellation_is_not_lost_to_a_frame(self) -> None:
         # (Python before 3.12: asyncio.wait_for gives the frame and forgets the cancellation)

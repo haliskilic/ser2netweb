@@ -262,7 +262,7 @@ class Ser2netwebBus(BusABC):
             if isinstance(item, Frame):
                 if item.error or matches(self._sw_filters, item.can_id):
                     return self._message(item), True
-            elif item.kind == "gap" and item.data.get("filtered"):
+            elif item.kind == "gap" and (item.data.get("filtered") or self._sw_filters):
                 # (frames the filter would have left out are among them: not "lost")
                 log.warning("ser2netweb bus %s: the server no longer had some frames of the "
                             "bus, up to %s that the filters let through", self.channel,

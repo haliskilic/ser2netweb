@@ -249,8 +249,9 @@ def merged_settings(base: Dict[str, Any], changes: Dict[str, Any]) -> Dict[str, 
     merged = {**{k: v for k, v in base.items() if k in SETTINGS_KEYS}, **changes}
     for prefix in ("", "data_"):
         segments = [prefix + key for key in SEGMENTS]
-        if (prefix + "bitrate" in changes or prefix + "sample_point" in changes) and not any(
-                key in changes for key in segments):
+        new_rate = any(key in changes and changes[key] != base.get(key)
+                       for key in (prefix + "bitrate", prefix + "sample_point"))
+        if new_rate and not any(key in changes for key in segments):
             merged.update({key: 0 for key in segments if merged.get(key)})
     if changes.get("fd") is False:
         for key, value in FD_ONLY.items():
