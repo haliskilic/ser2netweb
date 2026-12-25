@@ -103,7 +103,8 @@ sürülen komut satırı). U-Boot ve diğer için şunları gösterir:
 
 **Gizli alanlar** asla gösterilmez: form birinin **belirlendi**ğini söyler, boş bırakılan alan
 onu korur, **Kayıtlı değeri sil** onu siler. Bu ayarlar eşleme uygulandığında — **Uygula**
-ya da **Uygula ve varsayılan olarak kaydet**, yeni bir eşlemede de — **hemen kaydedilir** ve
+ya da **Uygula ve varsayılan olarak kaydet**, yeni bir eşlemede **Eşleme oluştur** ya da
+**Oluştur ve varsayılan olarak kaydet** — **hemen kaydedilir** ve
 **eşlemenin canlı ve varsayılan ayarlarının parçası değildir**
 ([Canlı ve varsayılan ayarlar](live-settings.md)): *Varsayılana dön* ve yeniden
 başlatma onları korur. Her değişiklikleri [değişiklik geçmişinde](change-history.md) bir
@@ -141,7 +142,8 @@ bir metinden kaydedilir — o zaman değerleri tam olarak yazdıklarını anlat�
 parantezleri `{{…}}` olarak yazılır); olduğu gibi uygulanan bir metnin ya da dosyanın
 parametresi yoktur. Seçenekleri nasıl yazılacağını
 söyler: yöntem, yöntem A için RAM adresi (varsayılan
-`${loadaddr}`; yoksa `${kernel_addr_r}`, `${scriptaddr}`), korunan değişkenler, saveenv ve
+`${loadaddr}`; yoksa `${kernel_addr_r}`, `${scriptaddr}`, `${pxefile_addr_r}`), korunan
+değişkenler, saveenv ve
 sıfırlamadan sonraki denetim. **Karta nasıl ulaşılacağı eşlemenindir** (3.8.0, eşleme →
 **Diğer** → **Düzenle** → **Önyükleyici**, yukarıda; 3.7'ye kadar profilindi): komut
 istemi (boşsa öğrenilir), karakter ve satır başına duraklamalar, yansıma (echo) denetimi,
@@ -451,8 +453,9 @@ aynı serial#'ı bildiren iki kartın ikisi de durur (kopyalanmış ortamlar).
 | Bir eşlemenin önyükleyici ayarlarını okumak (gizli alanlar olmadan; REST API) | – | evet | evet |
 | Bir eşlemenin önyükleyici ayarları (tür, sıfırlama, otomatik açılış, oturum, gizli alanlar) | – | – | evet |
 
-**Önyükleyici: uygula** kapsamlı bir REST API token'ı (Ayarlar → API token'ları, bir
-yönetici oluşturur) yalnızca bu çağrılara ulaşır ve orada her modda bir yöneticinin yaptığı
+**Önyükleyici: uygula** kapsamlı bir REST API token'ı (Ayarlar → REST API token'ı →
+Diğer token'lar, bir yönetici oluşturur) yalnızca bu çağrılara ulaşır ve orada her modda bir
+yöneticinin yaptığı
 gibi uygular — hazırlık (provisioning) betikleri için; profilleri, varsayılanları ya da bir
 eşlemenin önyükleyici ayarlarını düzenlemez. Bir operatörün `expect`'i yöneticinin varsayılan
 ortama verdiği kimliğe eklenir, onun yerine geçmez. Her iş, kim çalıştırırsa çalıştırsın ve

@@ -57,11 +57,12 @@ that programs on other computers connect to.
    changes** (in **Serial line**) keeps the right adapter when it comes back as another
    `ttyUSB` or COM number.
 4. **Limit who may connect:** in the form's **Clients and access**, the mapping's **Allowed
-   client IPs** (IPs or CIDRs), **Max connections**, and **Read-only** when the clients only
+   client IPs** (IPs or CIDRs), **Max connections** (1 by default), and **Read-only** when the
+   clients only
    watch the device. For an encrypted link, give the mapping a TLS certificate and key in
    **TLS** (per-mapping TLS; with a client CA file it takes only clients with a
    certificate).
-5. **Keep it:** **Apply and save as default**. A change is live until it is saved as
+5. **Keep it:** **Create and save as default**. A change is live until it is saved as
    default, and a restart goes back to the default.
 6. **Windows only — open the firewall** for other hosts (the service never gets the
    firewall's prompt):

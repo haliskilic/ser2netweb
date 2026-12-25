@@ -29,11 +29,12 @@ from the browser — with a record of who used them.
    `4002`, … **More → Copy** on a row makes a disabled copy on the next free port: change
    its serial port and name, then start it.
 2. **Access** (the form's **Clients and access**): **Allowed client IPs**; **Max
-   connections**; **Kick old client** lets a new client take the place of the oldest one (a
+   connections** (1 by default); **Kick old client** lets a new client take the place of the
+   oldest one (a
    session somebody left open) — with no allowed client IPs set, anybody who reaches the
    port can take it over, so set them; **Writer client IPs / CIDRs** let everybody else only
    watch.
-3. **Apply and save as default.**
+3. **Create and save as default.**
 4. **Connect with a telnet client** to the computer's address and the console's port. A
    BREAK: PuTTY's *Special Command → Break*, or `send brk` in telnet (it lasts 0.25 s).
 5. **Or use the browser:** **Console** on the row opens a terminal (xterm.js). Operators

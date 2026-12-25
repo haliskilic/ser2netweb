@@ -103,7 +103,8 @@ For U-Boot and other it shows:
 
 **Secret fields** are never shown: the form says whether one is **set**, a blank field keeps
 it, **Remove the stored value** clears it. These settings are **saved at once** when the
-mapping is applied — **Apply** or **Apply and save as default**, of a new mapping too — and
+mapping is applied — **Apply** or **Apply and save as default**, for a new
+mapping **Create mapping** or **Create and save as default** — and
 are **no part of the mapping's live and default settings** ([Live and default
 settings](live-settings.md)): *Back to default* and a restart keep them. Each
 change of them is a version of the [change history](change-history.md), shown under the
@@ -135,7 +136,8 @@ profile is written by hand, imported from a text (`fw_printenv` output as it is;
 `printenv` — recognised by its last line, "Environment size" — and `env export -t` escape a
 backslash as `\\`: the latter needs the export format) or saved from a snapshot or a text — then its values mean exactly what they say
 (their braces are written `{{…}}`); a text or file applied as it is has no parameters. Its options say how it is written: the method, the RAM address
-for method A (default `${loadaddr}`; without one, `${kernel_addr_r}`, `${scriptaddr}`), the
+for method A (default `${loadaddr}`; without one, `${kernel_addr_r}`, `${scriptaddr}`,
+`${pxefile_addr_r}`), the
 protected variables, saveenv and the check after a reset. **How the board is reached is the
 mapping's** (3.8.0, mapping → **More** → **Edit** → **Bootloader**, above; up to 3.7 a profile's):
 the prompt (learnt when empty), pauses per character and line, the echo
@@ -435,8 +437,9 @@ waited for), and two boards that report the same one both stop (cloned environme
 | Read a mapping's bootloader settings (no secret fields; the REST API) | – | yes | yes |
 | A mapping's bootloader settings (type, reset, autoboot, login, secret fields) | – | – | yes |
 
-A REST API token with the scope **Bootloader: apply** (Settings → API tokens, made by an
-admin) reaches only these calls and applies there as an admin does, in every mode — for
+A REST API token with the scope **Bootloader: apply** (Settings → REST API token →
+More tokens, made by an admin) reaches only these calls and applies there as an admin does, in
+every mode — for
 provisioning scripts; it doesn't edit profiles, defaults or a mapping's bootloader
 settings. An operator's `expect` adds to the identity an admin gave a default environment,
 never replaces it. Every job uses the mapping's own bootloader settings (its reset, webhook

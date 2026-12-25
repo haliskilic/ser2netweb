@@ -31,7 +31,8 @@ same gateway polls chosen registers and publishes them to an MQTT broker.
 2. **Data handling:** the **Response timeout** (1 s by default, 0.01–60 s; it starts once the
    request has gone out on the line). Optional **Unit map**: `255=1, 0=1` sends a master's
    requests for unit 255 and unit 0 to RTU unit 1.
-3. **Masters** (**Clients and access**): **Allowed client IPs**, **Max connections**;
+3. **Masters** (**Clients and access**): **Allowed client IPs**; **Max connections**
+   (1 by default: set it to the number of masters, a further one is disconnected at once);
    **Read-only** answers every request that is not a read with exception `0x01`, without
    putting it on the bus.
 4. **Poll points** (edge mode, **Modbus register polling → MQTT**): the points JSON of the
@@ -48,7 +49,7 @@ same gateway polls chosen registers and publishes them to an MQTT broker.
    `plant/line3`), the QoS, the **Value format** (`text` or `json`) and optionally **Publish
    each unit's state**. For Sparkplug B instead, **Payload format** *Sparkplug B (edge node)*
    with a **Sparkplug group ID** (default `ser2net`) and **Sparkplug edge node ID**.
-6. **Apply and save as default.** Then, in the edit form of the running gateway, **Read
+6. **Create and save as default.** Then, in the edit form of the running gateway, **Read
    these points now** reads the points as typed, without saving or publishing them.
 
 The same gateway in one REST API call (`$TOKEN`: a REST API token):
@@ -58,7 +59,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
   http://ser2netweb.example.com:8080/api/v1/mappings -d '{
   "name": "line-3-plc",
   "serial": {"port": "/dev/ttyUSB0", "baudrate": 19200, "parity": "E"},
-  "network": {"mode": "server", "protocol": "modbus", "bind_ip": "0.0.0.0", "port": 1502},
+  "network": {"mode": "server", "protocol": "modbus", "bind_ip": "0.0.0.0", "port": 1502,
+              "max_connections": 4},
   "options": {"modbus_response_timeout_s": 0.5, "modbus_unit_map": {"255": 1}},
   "mqtt": {"enabled": true, "host": "broker.example.com", "port": 8883, "tls": true,
            "username": "line3", "password": "change-me", "base_topic": "plant/line3",
