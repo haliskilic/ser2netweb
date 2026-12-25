@@ -265,7 +265,7 @@ class SlcanClient(TcpClient):
                 flags |= F_WARNING | F_PASSIVE
             elif state == "bus-off":
                 flags |= F_WARNING | F_PASSIVE | F_BUS_ERROR
-            if hub.snapshot()["tx"].get("stuck"):
+            if hub.sched.stuck():
                 flags |= F_TX_FULL
         if self.overrun:
             flags |= F_OVERRUN

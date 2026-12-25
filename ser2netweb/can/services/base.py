@@ -315,7 +315,7 @@ class Endpoint:
         self.frames_out = 0
         self.errors = 0
         self._pending: set[int] = set()       # refs of transmissions queued in the hub
-        self._ref = 0
+        self.last_ref = 0                     # the ref of the last frame handed over
 
     def open_session(self, hub: Any, want_errors: bool,
                      filters: tuple[tuple[int, int], ...] = ()) -> None:
@@ -356,8 +356,8 @@ class Endpoint:
             return ["stopped"] * len(requests)
         reqs = []
         for r in requests:
-            self._ref += 1
-            reqs.append(r._replace(ref=self._ref))
+            self.last_ref += 1
+            reqs.append(r._replace(ref=self.last_ref))
         codes = hub.submit(self.session, reqs)
         for r, code in zip(reqs, codes, strict=True):
             if code == "queued":
@@ -551,6 +551,9 @@ class TcpClient(Endpoint):
                     self.close("closed by the client")
                     return
                 self.received(data)
+                # (read() doesn't wait while more has come already: the rest of the
+                # server has its turn between two parts of one client's input)
+                await asyncio.sleep(0)
         except (ConnectionError, OSError) as e:
             self.close(f"connection lost: {e}")
         except asyncio.CancelledError:
