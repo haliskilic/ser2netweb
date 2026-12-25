@@ -301,7 +301,9 @@ are asked through their REST API with the token this node keeps for them.
 **Scan the network…** looks for nodes on this site's own network: a range of at most 256
 addresses (a `/24`, or a `/120` of IPv6) of a private, link-local or loopback network
 (10.x, 172.16–31.x, 192.168.x, fd00::/8, …; a public range is refused: add such a node by its
-address), on up to four ports (default 8080, 8443, 443). Each address is asked
+address; an IPv6 link-local one, fe80::, is refused too: its addresses can't be reached
+without naming a network interface), on up to four ports (default 8080, 8443, 443). Each
+address is asked
 `GET /api/v1/health` — no token, no password — over HTTPS, then HTTP, with short timeouts and
 at most 32 connections at a time; what answers as ser2netweb is listed with its protocol and
 certificate, each with **Add**. It runs only when an admin starts it, never by itself, and

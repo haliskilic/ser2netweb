@@ -485,7 +485,8 @@ def scan_targets(cidr: str, ports: list[int]) -> list[tuple[str, int]]:
     """(address, port) of each probe of a scan of `cidr` on `ports`: at most
     SCAN_ADDRESSES_MAX addresses (a /24 or a smaller IPv4 range, a /120 or a smaller IPv6
     one), not a public range (a scan is for this site's own network: enter a node
-    elsewhere by its address), at most SCAN_PORTS_MAX ports. The network's own address
+    elsewhere by its address) nor an IPv6 link-local one (its addresses need an
+    interface), at most SCAN_PORTS_MAX ports. The network's own address
     and its broadcast address are left out of an IPv4 range larger than a /31. Raises
     ScanRefused."""
     try:
@@ -499,9 +500,13 @@ def scan_targets(cidr: str, ports: list[int]) -> list[tuple[str, int]]:
     if net.version == 6 and not net.is_loopback and any(net.overlaps(n) for n in _STANDS_FOR_IPV4):
         raise ScanRefused(f"{net} stands for IPv4 addresses (IPv4-mapped, 6to4, Teredo, "
                           "NAT64): scan the IPv4 range itself")
+    if net.version == 6 and net.is_link_local:
+        raise ScanRefused(f"{net} is an IPv6 link-local range: its addresses are reached "
+                          "through a network interface, which a scan can't name. Scan a "
+                          "range of the nodes' other addresses (IPv4, or IPv6 of fd00::/8)")
     if net.is_global or net.is_multicast or net.is_unspecified or net.is_reserved \
             or any(net.overlaps(n) for n in _NO_HOSTS if n.version == net.version):
-        raise ScanRefused(f"{net} is not a private, link-local or loopback range: a scan "
+        raise ScanRefused(f"{net} is not a private, link-local (IPv4) or loopback range: a scan "
                           "covers this site's own network only")
     if not ports or len(ports) > SCAN_PORTS_MAX or any(not 1 <= p <= 65535 for p in ports):
         raise ScanRefused(f"1 to {SCAN_PORTS_MAX} ports of 1..65535")
