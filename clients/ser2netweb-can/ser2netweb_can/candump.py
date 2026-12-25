@@ -91,10 +91,15 @@ def format_frame(frame: Union[Frame, Outgoing]) -> str:
     return head + data + raw_text
 
 
+NAME_MAX = 15       # an interface name of can-utils (IFNAMSIZ - 1)
+
+
 def format_line(frame: Frame, interface: str, seconds: float) -> str:
     """One line of candump's log format: "(1700000000.123456) lab 123#DEADBEEF R" (R a
-    received frame, T one the server's adapter sent)."""
-    name = "".join(c if c.isalnum() or c in "-_." else "_" for c in interface) or "can"
+    received frame, T one the server's adapter sent). The name as canplayer takes one: at
+    most 15 ASCII characters."""
+    name = "".join(c if c.isascii() and c.isalnum() or c in "-_." else "_"
+                   for c in interface)[:NAME_MAX] or "can"
     return f"({seconds:.6f}) {name} {format_frame(frame)} {'T' if frame.flags & F_TX else 'R'}"
 
 

@@ -62,12 +62,19 @@ class TlsOptions:
         return parse_fingerprint(self.fingerprint) if self.fingerprint else None
 
     def context(self) -> ssl.SSLContext:
+        """ValueError for a CA file that is missing or none."""
         if self.fingerprint and not self.ca_file:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE  # the pin is checked after the handshake
             return ctx
-        return ssl.create_default_context(cafile=self.ca_file or None)
+        if not self.ca_file:
+            return ssl.create_default_context()
+        try:
+            return ssl.create_default_context(cafile=self.ca_file)
+        except OSError as e:     # (ssl.SSLError too)
+            raise ValueError(f"the CA file {self.ca_file}: "
+                             f"{e.strerror or e} (a PEM certificate is wanted)") from None
 
 
 class PinnedHTTPSConnection(http.client.HTTPSConnection):

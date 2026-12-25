@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 from typing import Any
+from unittest import mock
 
 from fakeserver import ADMIN, OPERATOR, VIEWER, FakeServer
 from support import PACKAGE_ROOT, python_can, until
@@ -36,6 +37,17 @@ can.util.CONFIG_FILES = [conf]
 with can.Bus(config_context="lab") as bus2:
     print("CONTEXT", type(bus2).__name__, bus2.channel_info, bus2.receive_own_messages, flush=True)
 print("DETECT", [c["channel"] for c in can.detect_available_configs("ser2netweb")], flush=True)
+"""
+
+
+FORGOTTEN = r"""
+import sys, time
+start = time.monotonic()
+import can
+from ser2netweb_can.plugin import Ser2netwebBus
+bus = Ser2netwebBus("lab-can", url=sys.argv[1], token=sys.argv[2])
+bus.send_periodic(can.Message(arbitration_id=0x123, is_extended_id=False), 0.05)
+print(time.monotonic() - start, flush=True)
 """
 
 
@@ -248,11 +260,15 @@ class Plugin(unittest.TestCase):
         self.assertIsNone(watcher.recv(0.3), "the frame is still sent")
         # a task for a time: its count goes on as it was
         task = bus.send_periodic(can.Message(arbitration_id=0x556, data=b"\x01",
-                                             is_extended_id=False), 0.03, duration=0.3)
-        time.sleep(0.1)
+                                             is_extended_id=False), 0.2, duration=2.0)
+
+        def beats_now() -> list:
+            return [f for f in list(self.srv.ring) if f.can_id == 0x556]
+
+        until(beats_now, what="its first beat")
         task.modify_data(can.Message(arbitration_id=0x556, data=b"\x02", is_extended_id=False))
-        time.sleep(0.6)
-        beats = [f for f in self.srv.ring if f.can_id == 0x556]
+        until(lambda: not any(s.jobs for s in self.srv.sessions.values()), what="its end")
+        beats = beats_now()
         self.assertEqual(len(beats), 10)
         self.assertEqual(beats[-1].data, b"\x02")
         # its time is over: new data changes nothing, as with python-can's own tasks
@@ -337,6 +353,106 @@ class Plugin(unittest.TestCase):
         with self.assertRaises(can.CanOperationError) as e:
             off.send(can.Message(arbitration_id=0x5, is_extended_id=False))
         self.assertIn("transmission is off", str(e.exception))
+
+    def test_transmission_switched_on_later(self) -> None:
+        can = self.can
+        self.srv.tx_enabled = False
+        bus = self.bus()
+        msg = can.Message(arbitration_id=0x5, is_extended_id=False)
+        with self.assertRaises(can.CanOperationError):
+            bus.send(msg)
+        self.srv.tx_enabled = True          # (no event says so)
+        bus.send(msg)
+        until(lambda: self.srv.sent, what="the frame")
+
+    def test_a_detected_bus_opens(self) -> None:
+        can = self.can
+        from ser2netweb_can.plugin import Ser2netwebBus
+        with mock.patch.dict(os.environ, SER2NETWEB_URL=self.srv.url, SER2NETWEB_TOKEN=OPERATOR):
+            found = Ser2netwebBus._detect_available_configs()
+            self.assertEqual([c["channel"] for c in found], ["lab-can"])
+            kwargs = {k: v for k, v in found[0].items() if k != "interface"}
+            bus = self.bus(**kwargs)
+        self.assertEqual(bus.channel, "lab-can")
+        with self.assertRaises(can.CanInitializationError):
+            self.bus(state="running")
+
+    def test_more_filters_than_the_server_takes(self) -> None:
+        many = [{"can_id": i, "can_mask": 0x7FF} for i in range(0x100, 0x100 + 65)]
+        bus = self.bus(can_filters=many)
+        self.srv.inject(0x99, b"")
+        self.srv.inject(0x140, b"")
+        self.assertEqual(self.recv(bus).arbitration_id, 0x140)
+        bus.set_filters([{"can_id": 0x99, "can_mask": 0x7FF}])
+        bus.set_filters(many)
+        self.srv.inject(0x99, b"")
+        self.srv.inject(0x120, b"")
+        self.assertEqual(self.recv(bus).arbitration_id, 0x120)
+
+    def test_a_gap_behind_more_filters_than_the_server_takes(self) -> None:
+        srv = FakeServer(ring_max=10)
+        srv.start()
+        self.addCleanup(srv.stop)
+        many = [{"can_id": i, "can_mask": 0x7FF} for i in range(0x100, 0x100 + 65)]
+        bus = self.bus(url=srv.url, can_filters=many)
+        srv.inject(0x100, b"")
+        self.recv(bus)
+        srv.inject_quietly(30)                    # (none of them passes the filters)
+        with self.assertLogs("ser2netweb_can", logging.WARNING) as logs:
+            srv.kick(abort=True)
+            until(lambda: bus.recv(0.1) or bus._client.stats["gaps"], what="the gap")
+            bus.recv(0.3)
+        self.assertIn("up to 20", " ".join(logs.output))
+        self.assertEqual(bus.lost, 0)
+        bus.shutdown()
+
+    def test_an_adapter_that_does_not_run_what_was_asked(self) -> None:
+        can = self.can
+        snapshot = self.srv.snapshot
+
+        def stuck() -> dict:
+            snap = snapshot()
+            snap["settings"]["actual"]["bitrate"] = 500000
+            snap["settings"]["differs"] = snap["settings"]["wanted"]["bitrate"] != 500000
+            return snap
+
+        self.srv.snapshot = stuck
+        with self.assertRaises(can.CanInitializationError) as e:
+            self.bus(bitrate=250000)
+        self.assertIn("bitrate 500000 instead of 250000", str(e.exception))
+
+    def test_a_gap_behind_a_filter_is_not_counted_as_lost(self) -> None:
+        srv = FakeServer(ring_max=10)
+        srv.start()
+        self.addCleanup(srv.stop)
+        bus = self.bus(url=srv.url, can_filters=[{"can_id": 0x10, "can_mask": 0x7FF}])
+        srv.inject(0x10, b"")
+        self.recv(bus)
+        srv.inject_quietly(30)
+        with self.assertLogs("ser2netweb_can", logging.WARNING) as logs:
+            srv.kick(abort=True)
+            until(lambda: bus.recv(0.1) or bus._client.stats["gaps"], what="the gap")
+            bus.recv(0.3)
+        self.assertIn("up to 20", " ".join(logs.output))
+        self.assertEqual(bus.lost, 0)
+        bus.shutdown()
+
+    def test_send_periodic_as_older_python_can_calls_it(self) -> None:
+        # (before it had `autostart`: the modifier_callback in its place)
+        bus = self.bus()
+        msg = self.can.Message(arbitration_id=0x555, is_extended_id=False)
+        task = bus._send_periodic_internal([msg], 0.05, None, None)
+        until(lambda: any(s.jobs for s in self.srv.sessions.values()), what="the job")
+        task.stop()
+
+    def test_a_forgotten_shutdown_does_not_hold_the_exit(self) -> None:
+        env = dict(os.environ, PYTHONPATH=PACKAGE_ROOT)
+        started = time.monotonic()
+        proc = subprocess.run([sys.executable, "-c", FORGOTTEN, self.srv.url, OPERATOR], env=env,
+                              capture_output=True, text=True, timeout=60)
+        took = time.monotonic() - started - float(proc.stdout.split()[-1])
+        self.assertLess(took, 12, proc.stderr[-800:])
+        self.assertNotIn("Error", proc.stderr)
 
     def test_errors_when_opening(self) -> None:
         can = self.can

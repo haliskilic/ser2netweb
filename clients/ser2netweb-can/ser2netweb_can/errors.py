@@ -2,6 +2,13 @@
 from __future__ import annotations
 
 
+def printable(text: object) -> str:
+    """Text of the server for a terminal or a log line: control characters are written out
+    (\\x1b), so that they do nothing there."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii")
+                   for c in str(text))
+
+
 class CanClientError(Exception):
     """Anything that went wrong talking to a ser2netweb server."""
 
@@ -21,7 +28,7 @@ class ApiError(CanClientError):
         self.status = status
         self.code = code
         self.detail = detail
-        text = detail or code or "error"
+        text = printable(detail or code or "error")
         super().__init__(f"the server answered {status}: {text}" if status else text)
 
 
@@ -44,7 +51,7 @@ class RequestRefused(CanClientError):
         self.op = op
         self.code = code
         self.detail = detail
-        super().__init__(f"{op} refused: {code}" + (f" ({detail})" if detail else ""))
+        super().__init__(printable(f"{op} refused: {code}" + (f" ({detail})" if detail else "")))
 
 
 class ProtocolMismatch(CanClientError):

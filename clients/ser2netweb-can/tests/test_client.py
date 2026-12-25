@@ -14,9 +14,9 @@ import unittest
 from fakeserver import ADMIN, OPERATOR, VIEWER, FakeServer, make_cert
 from support import skip, until
 
-from ser2netweb_can import (AuthError, CanClient, Event, Frame, NotFound, RequestRefused,
-                            SyncCanClient, TlsError, outgoing)
-from ser2netweb_can.client import MATCH_NOTHING
+from ser2netweb_can import (AuthError, CanClient, CanClientError, Event, Frame, NotFound,
+                            RequestRefused, SyncCanClient, TlsError, client, outgoing)
+from ser2netweb_can.client import MATCH_NOTHING, merged_settings
 from ser2netweb_can.frames import CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_FD, F_TX
 from ser2netweb_can.tls import TlsOptions, fingerprint_of, format_fingerprint
 
@@ -125,6 +125,46 @@ class Connecting(unittest.TestCase):
             until(lambda: c.closed, what="the client closed")
         finally:
             c.close()
+
+
+    def test_a_proxys_404_is_not_the_end(self) -> None:
+        # a reverse proxy without its backend (the server restarts) answers 404 of its own
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR) as c:
+            asked = len(self.srv.requests)
+            self.srv.http_answer = (404, b"404 page not found\n")
+            self.srv.kick()
+            events_of(c, "disconnected")
+            until(lambda: len(self.srv.requests) > asked, what="an attempt")
+            self.srv.http_answer = None
+            events_of(c, "reconnected")
+            self.assertFalse(c.closed)
+            # the API's own: the bus is gone
+            self.srv.bus_id = "deleted00000"
+            self.srv.kick()
+            self.assertIn("no CAN bus", events_of(c, "closed").data["reason"])
+
+    def test_a_token_never_shows_in_an_error(self) -> None:
+        for bad in ("s2n_SECRET\r", "s2n_SECRET\n", "s2n_SECRET\u015f"):
+            with self.assertRaises(ValueError) as e:
+                SyncCanClient(self.srv.url, "lab-can", bad)
+            self.assertNotIn("SECRET", str(e.exception) + repr(e.exception))
+
+    def test_an_unexpected_failure_does_not_end_the_reconnecting(self) -> None:
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR) as c:
+            inner, failed = c.client, []
+            real = inner._open_ws
+
+            async def broken() -> object:
+                if not failed:
+                    failed.append(1)
+                    raise KeyError("unexpected")
+                return await real()
+
+            inner._open_ws = broken  # type: ignore[method-assign]
+            with self.assertLogs("ser2netweb_can", "ERROR"):
+                self.srv.kick()
+                events_of(c, "reconnected")
+            self.assertTrue(failed)
 
 
 class Streaming(unittest.TestCase):
@@ -390,10 +430,10 @@ class Streaming(unittest.TestCase):
                 got = frames_of(c, 50)
                 self.assertEqual((got[0].seq, got[-1].seq, len(got)), (151, 200, 50))
                 self.assertEqual((c.stats["gaps"], c.stats["missed"]), (1, 150))
-                # a subscribe asked for later goes the same way
-                c.subscribe(after_seq=100)
-                gap = events_of(c, "gap")
-                self.assertEqual((gap.data["after_seq"], gap.data["missed"]), (100, 50))
+                # what went already on this connection does not come again
+                reply = c.subscribe(after_seq=100)
+                self.assertEqual((reply["replayed"], reply["missed"]), (0, 0))
+                self.assertEqual(quiet(c), [])
             srv.inject_quietly(100)          # the ring: 101..300
             with SyncCanClient(srv.url, "lab-can", OPERATOR, after_seq=10) as c:
                 gap = c.recv(5)
@@ -486,6 +526,193 @@ class Streaming(unittest.TestCase):
                   what="the job added again")
             added = [d for _s, op, d in self.srv.controls if op == "periodic_add"][-1]
             self.assertEqual(added["frame"]["data"], "66")
+
+    def test_after_seq_of_an_earlier_run(self) -> None:
+        # the numbers a log ended with are above the bus's: it started anew in between
+        self.srv.inject_quietly(20)
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR, after_seq=6000) as c:
+            gap = events_of(c, "gap")
+            self.assertEqual((gap.data["reset"], gap.data["after_seq"]), (True, 6000))
+            self.assertEqual([f.seq for f in frames_of(c, 20)], list(range(1, 21)))
+            self.assertEqual(c.client.last_seq, 20)
+            # a break of the connection then is no other start of the bus
+            self.srv.kick(abort=True)
+            events_of(c, "reconnected")
+            self.srv.inject(0x77, b"")
+            self.assertEqual([getattr(i, "seq", i) for i in quiet(c)], [21])
+
+    def test_a_gap_behind_a_filter_is_no_loss(self) -> None:
+        srv = FakeServer(ring_max=10)
+        srv.start()
+        try:
+            with SyncCanClient(srv.url, "lab-can", OPERATOR, filters=[(0x10, 0x7FF)]) as c:
+                srv.inject(0x10, b"\x01")
+                frames_of(c, 1)
+                srv.inject_quietly(30)        # (of another identifier)
+                srv.kick(abort=True)
+                gap = events_of(c, "gap")
+                self.assertEqual((gap.data["filtered"], gap.data["missed"]), (True, 20))
+                self.assertEqual((c.stats["gaps"], c.stats["missed"]), (1, 0))
+        finally:
+            srv.stop()
+
+    def test_refused_filters_change_nothing(self) -> None:
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR, filters=[(0x123, 0x7FF)]) as c:
+            with self.assertRaises(RequestRefused):
+                c.subscribe(filters=[(i, 0x7FF) for i in range(65)], errors=False, own=True)
+            self.assertEqual((c.client.filters, c.client.errors, c.client.own),
+                             (((0x123, 0x7FF),), True, False))
+            self.srv.kick(abort=True)
+            events_of(c, "reconnected")
+            self.srv.inject(0x123, b"\x07")
+            self.assertEqual(frames_of(c, 1)[0].data, b"\x07")
+
+    def test_jobs_removed_or_changed_while_they_are_restored(self) -> None:
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR) as c:
+            jobs = [c.periodic_add(outgoing(0x101 + i, b"\x01"), 0.05) for i in range(4)]
+            self.srv.reply_delay = {"subscribe": 0.2, "periodic_add": 0.2}
+            self.srv.controls.clear()
+            self.srv.kick(abort=True)
+            until(lambda: any(op == "periodic_add" for _s, op, _d in self.srv.controls),
+                  what="the first job on its way")
+            c.periodic_update(jobs[3], outgoing(0x104, b"\x02"))
+            for job in jobs[:3]:
+                c.periodic_remove(job)
+            until(lambda: [j.frame["id"] for s in self.srv.sessions.values()
+                           for j in s.jobs.values()] == ["104"], what="only job 104")
+            until(lambda: self.srv.ring[-1].data == b"\x02", what="its new data")
+
+    def test_a_finished_job_removed_while_the_others_are_restored(self) -> None:
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR) as c:
+            c.periodic_add(outgoing(0x101, b""), 0.05)
+            over = c.periodic_add(outgoing(0x102, b""), 0.01, count=1)
+            self.srv.reply_delay = {"periodic_add": 0.3}
+            self.srv.controls.clear()
+            self.srv.kick(abort=True)
+            until(lambda: any(op == "periodic_add" for _s, op, _d in self.srv.controls),
+                  what="the first job on its way")
+            c.periodic_remove(over)
+            until(lambda: any(s.jobs for s in self.srv.sessions.values()), what="the first job")
+            self.srv.inject(0x55, b"")
+            until(lambda: any(getattr(c.recv(0.1), "can_id", 0) == 0x55 for _ in range(9)),
+                  what="a frame after the reconnect")
+
+    def test_a_job_refused_for_a_moment_comes_back(self) -> None:
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR) as c:
+            job = c.periodic_add(outgoing(0x101, b"\x01"), 0.05)
+            with self.assertLogs("ser2netweb_can", "WARNING"):
+                self.srv.state = "starting"     # (the bus restarts: its adapter is not open)
+                self.srv.kick(abort=True)
+                ev = events_of(c, "periodic")
+                self.assertEqual((ev.data["can_id"], ev.data["state"], ev.data["error"]),
+                                 (0x101, "waiting", "stopped"))
+                c.periodic_update(job, outgoing(0x101, b"\x02"))
+                self.srv.state = "running"
+                self.srv.event("state", state="running")
+                self.assertEqual(events_of(c, "periodic").data["state"], "running")
+            until(lambda: self.srv.ring and self.srv.ring[-1].data == b"\x02",
+                  what="the frame with its new data")
+            # one refused for good is given up, and says so
+            with self.assertLogs("ser2netweb_can", "WARNING"):
+                self.srv.tx_result = "id-not-allowed"
+                self.srv.kick(abort=True)
+                self.assertEqual(events_of(c, "periodic").data["state"], "dropped")
+            with self.assertRaises(RequestRefused):
+                c.periodic_update(job, outgoing(0x101, b"\x03"))
+
+    def test_counted_jobs(self) -> None:
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR) as c:
+            c.periodic_add(outgoing(0x101, b""), 5.0, count=1)
+            c.periodic_add(outgoing(0x102, b""), 3.0, count=2)
+            until(lambda: len(self.srv.ring) >= 2, what="the first beats")
+            self.srv.kick(abort=True)      # (back after 0.5 s)
+            until(lambda: sum(f.can_id == 0x102 for f in self.srv.ring) >= 2, what="the rest")
+            until(lambda: not any(s.jobs for s in self.srv.sessions.values()), what="the end")
+            ids = [f.can_id for f in self.srv.ring]
+            self.assertEqual((ids.count(0x101), ids.count(0x102)), (1, 2))
+            for i in range(20):
+                c.periodic_add(outgoing(0x200 + i, b""), 0.01, count=1)
+            until(lambda: not [j for j in c.client._jobs.values() if j.frame.can_id >= 0x200],
+                  what="the finished jobs gone")
+
+    def test_a_late_reply_is_not_the_next_ones(self) -> None:
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR, request_timeout=0.4,
+                           clock_interval=0) as c:
+            self.srv.reply_delay = {"periodic_add": 0.7}
+            with self.assertRaises(CanClientError):
+                c.periodic_add(outgoing(0x101, b""), 0.05)
+            self.srv.reply_delay = {"periodic_add": 0.35}
+            job = c.periodic_add(outgoing(0x102, b""), 0.05)
+            self.assertEqual(job.server_id, "j2")
+            until(lambda: [j.frame["id"] for s in self.srv.sessions.values()
+                           for j in s.jobs.values()] == ["102"], what="the unknown job removed")
+            self.assertFalse(c.client._controls)
+
+    def test_settings_of_a_bus_that_opens_later(self) -> None:
+        self.srv.settings_known, self.srv.state = False, "starting"
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR) as c:
+            self.assertIsNone(c.snapshot["settings"]["actual"])
+            self.srv.settings_known, self.srv.state = True, "running"
+            self.srv.event("state", state="running")
+            ev = events_of(c, "settings")
+            self.assertEqual(ev.data["settings"]["actual"]["bitrate"], 500000)
+            self.assertEqual(c.snapshot["settings"]["actual"]["bitrate"], 500000)
+
+    def test_a_frame_with_a_long_max_age_is_waited_for(self) -> None:
+        self.srv.tx_silent = True
+        saved, client.STALE_TX_S = client.STALE_TX_S, 0.1
+        try:
+            with SyncCanClient(self.srv.url, "lab-can", OPERATOR) as c:
+                async def deadlines() -> list:
+                    now = time.monotonic()
+                    c.client._submit([outgoing(1, b"", max_age_ms=90_000)], None)
+                    c.client._submit([outgoing(2, b"")], None, wait=120)
+                    c.client._submit([outgoing(3, b"")], None)
+                    return [until - now for _f, _c, until in c.client._tx.values()]
+                aged, waited, plain = c._call(deadlines(), 5)
+                self.assertGreater(aged, 90)
+                self.assertGreater(waited, 120)
+                self.assertLess(plain, 60)
+        finally:
+            client.STALE_TX_S = saved
+
+    def test_new_rates_drop_the_old_segments(self) -> None:
+        base = {"bitrate": 500000, "tq": 125, "prop_seg": 6, "phase_seg1": 7, "phase_seg2": 2,
+                "data_tq": 25, "data_prop_seg": 5}
+        got = merged_settings(base, {"bitrate": 250000})
+        self.assertEqual([got[k] for k in ("tq", "prop_seg", "phase_seg1", "phase_seg2")],
+                         [0, 0, 0, 0])
+        self.assertEqual((got["data_tq"], got["data_prop_seg"]), (25, 5))
+        got = merged_settings(base, {"data_sample_point": 0.8})
+        self.assertEqual((got["tq"], got["data_tq"], got["data_prop_seg"]), (125, 0, 0))
+        got = merged_settings(base, {"bitrate": 250000, "tq": 250})
+        self.assertEqual((got["tq"], got["prop_seg"]), (250, 6))
+        self.assertEqual(merged_settings(base, {"restart_ms": 5})["tq"], 125)
+        # named, but what the bus has already
+        got = merged_settings({**base, "sample_point": 0.8},
+                              {"bitrate": 500000, "sample_point": 0.8, "fd": True})
+        self.assertEqual([got[k] for k in ("tq", "prop_seg", "phase_seg1", "phase_seg2")],
+                         [125, 6, 7, 2])
+
+    def test_a_cancellation_is_not_lost_to_a_frame(self) -> None:
+        # (Python before 3.12: asyncio.wait_for gives the frame and forgets the cancellation)
+        async def go() -> None:
+            c = CanClient(self.srv.url, "lab-can", OPERATOR)
+            c._buffer.bind()
+
+            async def reader() -> None:
+                while True:
+                    await c.recv(5.0)
+
+            for i in range(5):
+                task = asyncio.ensure_future(reader())
+                await asyncio.sleep(0.01)
+                c._buffer.put([Frame(i + 1, 0, 0, 0x123, 0, 0, b"", 0)])
+                task.cancel()
+                done, _pending = await asyncio.wait({task}, timeout=2)
+                self.assertTrue(done, "the cancellation was lost")
+
+        asyncio.run(go())
 
     def test_lost_frames_are_reported(self) -> None:
         with SyncCanClient(self.srv.url, "lab-can", OPERATOR, queue_frames=10) as c:

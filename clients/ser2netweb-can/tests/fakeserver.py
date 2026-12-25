@@ -54,6 +54,8 @@ class Session:
         self.errors = True
         self.own = False
         self.jobs: dict[str, Any] = {}       # id -> _Job
+        self.passed = 0        # the last frame this connection was sent, or that a replay
+        #                        went through (the server's last_sent and skip_through)
 
     def wants(self, f: Frame) -> bool:
         if not self.subscribed:
@@ -83,6 +85,8 @@ class FakeServer:
         self.pace = pace
         self.tx_ms = tx_ms
         self.max_age_ms = 2000         # the bus's tx.max_age_ms
+        self.session_queue = 1000      # the bus's tx.session_queue (with pace)
+        self.waiting: collections.Counter[int] = collections.Counter()   # session -> frames
         self.since = 1764420000.25     # when this run of the bus started
         self._done_at: dict[int, float] = {}   # session -> when its last frame went out
         self.seq = 0
@@ -98,6 +102,11 @@ class FakeServer:
         self.tx_enabled = True
         self.tx_result = ""            # a refusal code every SEND gets ("" = send)
         self.tx_silent = False         # no tx events at all (the client must time out)
+        self.state = "running"         # else no frame and no periodic job is taken
+        self.settings_known = True     # False: an adapter that is not open yet (actual: null)
+        self.differs = False
+        self.http_answer: Optional[tuple[int, bytes]] = None   # to everything (a proxy's)
+        self.reply_delay: dict[str, float] = {}    # an op -> s its replies come late
         self.operators_may_configure = True
         self.unsupported: dict[str, str] = {}   # a bus setting -> the adapter's refusal of it
         self.link_state = "error-active"
@@ -233,11 +242,12 @@ class FakeServer:
 
     def snapshot(self) -> dict[str, Any]:
         first = self.ring[0].seq if self.ring else self.seq + 1
-        return {"id": self.bus_id, "name": self.name, "state": "running", "error": "",
+        return {"id": self.bus_id, "name": self.name, "state": self.state, "error": "",
                 "adapter": {"name": "sim0", "hardware": "simulated", "caps": ["fd"]},
                 "link": {"state": self.link_state, "up": True, "tec": 0, "rec": 0},
-                "settings": {"wanted": dict(self.settings), "actual": dict(self.settings),
-                             "differs": False},
+                "settings": {"wanted": dict(self.settings),
+                             "actual": dict(self.settings) if self.settings_known else None,
+                             "differs": self.differs},
                 "rates": {"rx_fps": 0, "tx_fps": 0, "err_fps": 0, "load_percent": 0.0},
                 "totals": {"rx": self.seq, "tx": 0, "errors": 0, "dropped": 0},
                 "tx": {"enabled": self.tx_enabled, "queued": 0, "in_flight": 0,
@@ -261,6 +271,8 @@ class FakeServer:
     def _broadcast(self, frames: list[Frame]) -> None:
         for s in list(self.sessions.values()):
             mine = [f for f in frames if s.wants(f)]
+            if mine:
+                s.passed = max(s.passed, mine[-1].seq)
             for message in stream.encode_frames(mine):
                 self._send(s, message)
 
@@ -300,6 +312,12 @@ class FakeServer:
         path = url.path
         query = dict(urllib.parse.parse_qsl(url.query))
         self.requests.append((method, path, headers, body))
+        if self.http_answer is not None:
+            status, raw = self.http_answer
+            writer.write(f"HTTP/1.1 {status} X\r\nContent-Type: text/plain\r\n"
+                         f"Content-Length: {len(raw)}\r\nConnection: close\r\n\r\n".encode()
+                         + raw)
+            return writer.close()
         if self.prefix:
             if not path.startswith(self.prefix + "/"):
                 return self._reply(writer, 404, {"error": "not_found", "detail": "no page"})
@@ -347,14 +365,16 @@ class FakeServer:
                                              "locks": self.locks})
         if action == "lock" and method == "DELETE":
             kinds = query.get("kinds", "").split(",") if query.get("kinds") else None
-            self._unlock(user, kinds)
-            return self._reply(writer, 200, {"locks": self.locks})
+            released = self._unlock(user, kinds)
+            return self._reply(writer, 200, {"id": self.bus_id, "released": released,
+                                             "locks": self.locks})
         return self._reply(writer, 404, {"error": "unknown_action", "detail": action})
 
     def _bus_entry(self) -> dict[str, Any]:
         return {"id": self.bus_id, "name": self.name, "enabled": True,
                 "bus": dict(self.settings),
-                "tx": {"enabled": self.tx_enabled, "max_age_ms": self.max_age_ms},
+                "tx": {"enabled": self.tx_enabled, "max_age_ms": self.max_age_ms,
+                       "session_queue": self.session_queue},
                 "status": self.snapshot()}
 
     def _reply(self, writer: asyncio.StreamWriter, status: int, data: Any) -> None:
@@ -385,10 +405,13 @@ class FakeServer:
             self._send(s, stream.encode_event("lock", locks=self.locks))
         return lock
 
-    def _unlock(self, user: str, kinds: Optional[list[str]]) -> None:
+    def _unlock(self, user: str, kinds: Optional[list[str]]) -> list[str]:
+        released = [k for k in ("tx", "config") for lk in self.locks
+                    if lk["user"] == user and k in lk["kinds"]]
         self.locks = [lk for lk in self.locks if lk["user"] != user]
         for s in self.sessions.values():
             self._send(s, stream.encode_event("lock", locks=self.locks))
+        return released
 
     # ------------------------------------------------------------------ WebSocket
     async def _stream(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
@@ -448,6 +471,8 @@ class FakeServer:
     def _refusal(self, s: Session, r: stream.WireRequest) -> str:
         if self.tx_result:
             return self.tx_result
+        if self.state != "running":
+            return "stopped"
         if not self.tx_enabled:
             return "tx-disabled"
         if RANK[s.role] < 1:
@@ -491,17 +516,25 @@ class FakeServer:
             if refusal:
                 self._send(s, stream.encode_event("tx", ref=r.ref, result=refusal))
                 continue
+            if self.waiting[s.id] >= self.session_queue:
+                self._send(s, stream.encode_event("tx", ref=r.ref, result="queue-full"))
+                continue
+            self.waiting[s.id] += 1
             age = (r.max_age_ms or self.max_age_ms) / 1000.0
             start = max(now, self._done_at.get(s.id, 0.0) + r.gap_us / 1e6)
             if start > now + age:
-                self._loop.call_later(age, self._send, s,
-                                      stream.encode_event("tx", ref=r.ref, result="expired"))
+                self._loop.call_later(age, self._expired, s, r)
                 continue
             done = start + self.tx_ms / 1000.0
             self._done_at[s.id] = done
             self._loop.call_at(done, self._went_out, s, r)
 
+    def _expired(self, s: Session, r: stream.WireRequest) -> None:
+        self.waiting[s.id] -= 1
+        self._send(s, stream.encode_event("tx", ref=r.ref, result="expired"))
+
     def _went_out(self, s: Session, r: stream.WireRequest) -> None:
+        self.waiting[s.id] -= 1
         f = self._frame(r.can_id, r.data, (r.flags & (0x03 | F_RAW_DLC)) | F_TX, s.id,
                         r.length)
         self._broadcast([f])
@@ -511,12 +544,20 @@ class FakeServer:
     def _reply_to(self, s: Session, d: dict[str, Any], ok: bool = True, **data: Any) -> None:
         if self.echo_req and "req" in d:
             data["req"] = d["req"]
-        self._send(s, stream.encode_event("reply", op=d.get("op"), ok=ok, **data))
+        message = stream.encode_event("reply", op=d.get("op"), ok=ok, **data)
+        delay = self.reply_delay.get(str(d.get("op")), 0.0)
+        if delay:
+            self._loop.call_later(delay, self._send, s, message)
+        else:
+            self._send(s, message)
 
     def _on_control(self, s: Session, d: dict[str, Any]) -> None:
         op = d.get("op", "")
         self.controls.append((s.id, op, d))
         if op == "subscribe":
+            if len(d.get("filters") or []) > 64:
+                return self._reply_to(s, d, False, error="bad-request",
+                                      detail="filters: a list of at most 64 [id, mask] pairs")
             s.filters = [(int(a), int(b)) for a, b in d.get("filters") or []]
             s.errors = bool(d.get("errors", True))
             s.own = bool(d.get("own", False))
@@ -527,19 +568,26 @@ class FakeServer:
             # (as routes/can_stream.py: at most replay_max frames, `missed` those not sent)
             first = self.ring[0].seq if self.ring else 0
             last = self.ring[-1].seq if self.ring else 0
-            begin = max(after, last - self.replay_max)
+            # (nothing that went already on this connection; a number past the last frame is
+            # one of an earlier run of the bus: everything is after it)
+            reset = after > self.seq
+            start = s.passed if reset else max(after, s.passed)
+            begin = max(start, last - self.replay_max)
             got = [f for f in self.ring if f.seq > begin][:self.replay_max]
-            cut = got[-1].seq if got else max(last, after)
+            cut = got[-1].seq if got else max(last, start)
             lowest = got[0].seq if got else cut + 1
             replay = [f for f in got if s.wants(f)]
             self._reply_to(s, d, replayed=len(replay),
-                           missed=max(0, lowest - after - 1) if first else 0,
-                           first_seq=first, last_seq=cut)
+                           missed=None if reset else
+                           max(0, lowest - start - 1) if first else 0,
+                           first_seq=first, last_seq=cut, reset=reset)
+            s.passed = max(s.passed, cut)
             for message in stream.encode_frames(replay):
                 self._send(s, message)
         elif op == "periodic_add":
-            if RANK[s.role] < 1 or not self.tx_enabled:
-                return self._reply_to(s, d, False, error="not-allowed")
+            refusal = self._refusal(s, stream.WireRequest(0, 0, 0, 0, 0, 0, b""))
+            if refusal:
+                return self._reply_to(s, d, False, error=refusal)
             self._next_job += 1
             job = f"j{self._next_job}"
             self._start_job(s, job, d["frame"], float(d["period_ms"]) / 1000.0,
@@ -570,6 +618,8 @@ class FakeServer:
                                       detail="changing the bus needs admin")
             self._apply_settings(d.get("settings"))
             self._reply_to(s, d, settings=self.snapshot()["settings"])
+        elif op == "status":
+            self._reply_to(s, d, bus=self.snapshot())
         elif op in ("flush", "busrestart"):
             if RANK[s.role] < 1:
                 return self._reply_to(s, d, False, error="forbidden")
@@ -583,7 +633,7 @@ class FakeServer:
 
 
 class _Job:
-    """A periodic frame of a session: beats at start + n * period (absolute: no drift),
+    """A periodic frame of a session: beats at start + n * period from n = 0 (no drift),
     count times (0: until removed); `frame` may change in between (periodic_update)."""
 
     def __init__(self, srv: FakeServer, s: Session, job: str, frame: dict[str, Any],
@@ -592,7 +642,7 @@ class _Job:
         self.period, self.left, self.count = period, count, count
         self.beats = 0
         self.start = srv._loop.time()
-        self.handle = srv._loop.call_at(self.start + period, self.beat)
+        self.handle = srv._loop.call_at(self.start, self.beat)
 
     def beat(self) -> None:
         srv, frame = self.srv, self.frame
@@ -607,7 +657,7 @@ class _Job:
         if self.count and self.beats >= self.count:
             self.s.jobs.pop(self.id, None)
             return
-        self.handle = srv._loop.call_at(self.start + (self.beats + 1) * self.period, self.beat)
+        self.handle = srv._loop.call_at(self.start + self.beats * self.period, self.beat)
 
     def cancel(self) -> None:
         self.handle.cancel()

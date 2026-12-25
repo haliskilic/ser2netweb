@@ -304,7 +304,7 @@ dışında gerektirdikleri:
   listesi), `packaging/can/80-can.network` (systemd-networkd'nin CAN ayarları),
   `packaging/can/helper-usbip.conf`.
 - **İstemci** `clients/ser2netweb-can`, MIT lisanslı ayrı bir Python paketidir (kendi
-  `pyproject.toml`'u, sürüm 0.1.0): ser2netweb'in sdist'inin ya da wheel'inin parçası
+  `pyproject.toml`'u ve sürümü vardır): ser2netweb'in sdist'inin ya da wheel'inin parçası
   değildir ve bir dağıtım onu ayrıca paketleyebilir (`packaging/debian/debian/copyright`
   onun dosyalarını zaten adlandırır).
 
