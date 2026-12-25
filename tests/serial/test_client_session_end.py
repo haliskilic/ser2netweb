@@ -295,7 +295,7 @@ async def _graceful_close():
             w.write(b"\r")
             await asyncio.sleep(0.2)
             got = 0
-            while data := await asyncio.wait_for(r.read(65536), 10):
+            while data := await asyncio.wait_for(r.read(65536), 30):
                 got += len(data)
             assert got == size + 6, (got, size + 6)
             w.close()

@@ -115,8 +115,10 @@ def test_config_that_cannot_be_read_or_kept():
         with env(SER2NETWEB_BIND_IP="127.0.0.1", SER2NETWEB_PORT="9393"):
             _store, cfg = runtime.prepare_config(path)
         assert cfg.admin_ui.port == 9393 and cfg.mappings[0].id == "aa1"
-        note = [n for n in cfg.load_notes if "could not update config.json" in n]
-        assert len(note) == 1 and "mappings[0].name has a character" in note[0], cfg.load_notes
+        # (loading puts U+FFFD in the place of what can't be stored, so the file is updated)
+        note = [n for n in cfg.load_notes if "can't be stored" in n]
+        assert len(note) == 1 and "mappings[0].name" in note[0], cfg.load_notes
+        assert cfg.mappings[0].name == "pump \ufffd", cfg.mappings[0].name
         note[0].encode()
     finally:
         shutil.rmtree(data, ignore_errors=True)

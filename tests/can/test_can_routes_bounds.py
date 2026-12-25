@@ -390,7 +390,7 @@ def main() -> None:
             if only is None or test.__name__ in only:
                 test(lab)
     test_result_text_js()
-    print("ALL OK")
+    print("\nPASS: CAN routes: limits and refusals")
 
 
 if __name__ == "__main__":
