@@ -453,6 +453,7 @@ PORTABLE = [
     "history/test_history_budget.py",   # traffic history: one CPU budget for its heavy work (#226)
     "history/test_history_archive.py",  # traffic history archive: template, crypto, SigV4, watermarks
     "history/test_history_archive_edges.py",  # ... archive runs, crypto and templates at their edges
+    "history/test_history_archive_rounds.py",  # ... its rounds and watcher at awkward moments
     "history/test_history_archive_protocols.py",  # archive over SFTP, FTPS, WebDAV, S3, SMB (mocked)
     "history/test_history_archive_protocols_edges.py",  # ... each kind's failures, quirky servers (SMB mocked)
     "history/test_history_archive_web.py",  # archive destinations: admins only, secrets, forms, REST

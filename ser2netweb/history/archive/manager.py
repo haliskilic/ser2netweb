@@ -103,7 +103,8 @@ from ...config import CONSOLE_ENCODINGS, ConfigError, history_key_kind, node_lab
 from .. import budget
 from .. import export as hx
 from .. import records as R
-from ..reader import anchor_text, write_archive
+from ..reader import HistoryReader, SegInfo, anchor_text, write_archive
+from ..segment import BlockRef, SegHeader, read_manifest
 from . import crypto, template
 from .protocols import (HostKeyUnknown, NameTaken, UploadError, describe, load_protocol,
                         open_destination, reason, unavailable)
@@ -239,6 +240,67 @@ def still_damaged(reader: Any, first_no: int) -> bool:
                 return len(evs) == 1 and hx.damage_of(evs[0]) is not None and \
                     evs[0].attrs.get("kind") == "format"
     return False
+
+
+@dataclass(frozen=True)
+class Segment:
+    """What the archive looks at of a segment: its blocks as one that spans them all (the
+    first and last record, the smallest and largest time), [] when it has none."""
+    seq: int
+    size: int
+    closed: bool
+    header: Optional[SegHeader]
+    blocks: list[BlockRef]
+
+
+class LineIndex:
+    """A line's segments as the watcher and the plans need them (Segment), without the
+    block index a HistoryReader keeps (some 300 bytes a block, and a quiet line has a block
+    a second): a closed segment is read once, of the one being written only what came since
+    the last look. Any thread; the reading holds a place of the CPU budget."""
+
+    def __init__(self, folder: str, cancel: Any = None) -> None:
+        self.folder, self.cancel = folder, cancel
+        self._lock = threading.Lock()
+        self._infos: dict[int, SegInfo] = {}
+        self._gen: Any = None
+
+    def look(self) -> tuple[list[Segment], Optional[dict[str, Any]]]:
+        """(the segments kept, oldest first, the manifest) as they are now. Blocking."""
+        with self._lock, HistoryReader(self.folder, folder=True) as reader:
+            man = reader.manifest()
+            oldest = man["anchor_seq"] if man is not None else 0
+            gen = (man or {}).get("created_ns")
+            if gen != self._gen:   # (a history begun again: other files of the same names)
+                self._gen, self._infos = gen, {}
+            infos: dict[int, SegInfo] = {}
+            for seq, name, size, mtime in reader._src.segments():
+                if seq < oldest:
+                    continue
+                info = self._infos.get(seq)
+                if info is None or info.header is None or info.name != name or \
+                        size < info.size or (
+                            info.closed and (size, mtime) != (info.size, info.mtime)):
+                    info = SegInfo(seq, name, size, mtime)   # (new, or not readable then)
+                    self._read(reader, info)
+                elif not info.closed and size > info.size:
+                    info.size, info.mtime = size, mtime
+                    self._read(reader, info)
+                infos[seq] = info
+            self._infos = infos
+            return [Segment(i.seq, i.size, i.closed, i.header, list(i.blocks))
+                    for i in infos.values()], man
+
+    def _read(self, reader: HistoryReader, info: SegInfo) -> None:
+        with budget.slot("archive", self.cancel):
+            reader._read(info)
+        info.sx = None
+        if len(info.blocks) > 1:
+            first, last = info.blocks[0].first_no, info.blocks[-1].last_no
+            info.blocks = [info.blocks[0]._replace(
+                first_no=first, nrec=last - first + 1,
+                min_ts=min(b.min_ts for b in info.blocks),
+                max_ts=max(b.max_ts for b in info.blocks))]
 
 
 class NotMade(UploadError):
@@ -472,10 +534,6 @@ def _sent_of(mark: Optional[dict[str, Any]]) -> dict[str, Any]:
     sent = (mark or {}).get("sent")
     return {"sent": sent} if isinstance(sent, (int, float)) and not isinstance(sent, bool) \
         else {}
-
-
-def _segments_and_manifest(reader: Any) -> tuple[list, Optional[dict[str, Any]]]:
-    return reader.segments(), reader.manifest()
 
 
 def at_risk(infos: list, after: Optional[int], limit: Optional[int],
@@ -816,6 +874,7 @@ class ArchiveManager(_Changes):
         self._dropped_said: dict[tuple[str, str], dict[str, Any]] = {}
         self._missed_changed = False   # (seen, upto and the counts: archive-missed.json)
         self._missed_unwritten = False   # (its write failed: logged once until one works)
+        self._indexes: dict[str, LineIndex] = {}   # line -> what _look() keeps of it
         self._reserved: dict[str, int] = {}    # dest id -> the bytes its file may take
         self._reserved_lock = threading.Lock()
         self._cancel = threading.Event()       # set at close(): copy loops stop
@@ -1239,6 +1298,22 @@ class ArchiveManager(_Changes):
             keys = [k for k in keys if k in wanted]
         return keys
 
+    def _look(self, key: str) -> tuple[list[Segment], Optional[dict[str, Any]]]:
+        """A line's segments and manifest (LineIndex: not through HistoryManager.reader(),
+        which keeps every block of the lines read last). Blocking."""
+        index = self._indexes.get(key)
+        if index is None:
+            index = self._indexes.setdefault(
+                key, LineIndex(os.path.join(self.folder, key), self._cancel))
+        return index.look()
+
+    def _reader(self, key: str) -> HistoryReader:
+        """A reader to make a line's files from, closed after them (its block index is
+        large: HistoryManager.reader()'s would stay for minutes, for each line)."""
+        reader = HistoryReader(os.path.join(self.folder, key), folder=True)
+        reader.live_index = lambda seq: self.state.history._live_index(key, seq)
+        return reader
+
     def _measure(self, dests: list) -> dict[str, dict[str, dict[str, Any]]]:
         """Blocking: for each destination and line, what it has not got yet (bytes), the
         line's limit and newest segment number, whether its next drops lose some."""
@@ -1251,9 +1326,8 @@ class ArchiveManager(_Changes):
             for key in self._lines_of(dest):
                 if key not in seen:
                     try:
-                        reader = history.reader(key)
-                        seen[key] = (reader.segments(), (reader.manifest() or {}).get(
-                            "created_ns"))
+                        found, man = self._look(key)
+                        seen[key] = (found, (man or {}).get("created_ns"))
                     except Exception:
                         seen[key] = ([], None)
                 infos, gen = seen[key]
@@ -1278,6 +1352,8 @@ class ArchiveManager(_Changes):
                     "risk": at_risk(infos, after, limit, disk_low),
                     "dropped": max(0, first - after) if after is not None else 0,
                     "first": first, "waiting": waiting, "label": self._label(key)}
+        for key in [k for k in list(self._indexes) if k not in seen]:   # (gone, or no
+            self._indexes.pop(key, None)                                # destination's)
         return out
 
     def _disk_low(self) -> bool:
@@ -1572,10 +1648,7 @@ class ArchiveManager(_Changes):
         present = self.state.history.present()
         if key in present:
             return present[key][1]
-        try:
-            man = self.state.history.reader(key).manifest() or {}
-        except Exception:
-            man = {}
+        man = read_manifest(os.path.join(self.folder, key)) or {}
         return str(man.get("label") or key)
 
     def values(self, key: str, seq: int = 1, ext: str = "log",
@@ -1645,6 +1718,13 @@ class ArchiveManager(_Changes):
         return free - storage.floor(total) - others
 
     async def _send_line(self, dest: Any, conn: Any, key: str) -> None:
+        reader = self._reader(key)   # (reads nothing before a file is made)
+        try:
+            await self._send_files(dest, conn, key, reader)
+        finally:
+            await self._in("upload", reader.close)
+
+    async def _send_files(self, dest: Any, conn: Any, key: str, reader: HistoryReader) -> None:
         history = self.state.history
         kind = hx.line_kind(key)
         fmt = dest.can_format if kind == "can" else dest.format
@@ -1657,10 +1737,9 @@ class ArchiveManager(_Changes):
             st_store = history.store(key)
             if st_store is not None:
                 await asyncio.wrap_future(st_store.flush())
-            reader = history.reader(key)
             m = self._marks_of(dest.id)
             mark = m["lines"].get(key)
-            infos, man = await self._in("upload", _segments_and_manifest, reader)
+            infos, man = await self._in("upload", self._look, key)
             gen = (man or {}).get("created_ns")
             if await self._finish_intent(dest, conn, key, mark, gen, infos):
                 continue
@@ -1914,7 +1993,7 @@ class ArchiveManager(_Changes):
         (compressed as it is written, at most the bytes reserved for it now; see the module
         docstring). A text export cut at the limit moves p.upto / p.more. Raises _Replan
         when the line dropped records of the plan while it waited for this thread."""
-        infos = reader.segments()
+        infos, _man = self._look(key)
         first = next((i.blocks[0].first_no for i in infos if i.blocks), None)
         if first is None or first > p.after + 1:
             raise _Replan(p.after)   # (dropped meanwhile: the next plan says them missed)
