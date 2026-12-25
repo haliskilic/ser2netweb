@@ -286,6 +286,7 @@ PORTABLE = [
     "ops/test_activity_log.py",    # SER2NETWEB_LOG_STDOUT, admin_ui.request_log
     "web/test_login_notice.py",    # Settings -> Web UI access -> Sign-in notice
     "config/test_backup_erasure.py",  # deleting backups, a deleted account out of every backup
+    "config/test_config_load_notes.py",  # what loading config.json says, and must not show
     "config/test_config_store_edges.py",  # config.json store: odd backups/authors.json, unreadable files
     "packaging/test_privacy_doc.py",     # docs/PRIVACY.md (+ tr/): numbers and settings match the code
     "packaging/test_docs.py",            # the READMEs name every CLI option and link every guide; links resolve
