@@ -38,6 +38,7 @@ compression) is tests/can/test_can_history_load.py.
 Pure Python on the simulated bus; the vcan part prints a SKIP line without vcan0 (set
 SER2NETWEB_VCAN_TESTS=1 to fail instead). Run: python3 tests/can/test_can_history.py
 """
+import datetime as dt
 import logging
 import os
 import shutil
@@ -47,10 +48,12 @@ import tempfile
 import threading
 import time
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from ser2netweb import envvars
+from ser2netweb.can import history_replay as history_replay_module
 from ser2netweb.can.backend import BusSettings, RawRx
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.formats import open_writer
@@ -1534,12 +1537,33 @@ def test_replay_bad_times_refused():
             raise AssertionError(f"{bad} was taken")
         except JobError as e:
             assert e.code == "bad-request", (bad, e.code)
+    # the last local second of 9999: some platforms and Python versions convert it (before
+    # 3.12 where the local time is UTC), others can't
     try:
-        parse_time("9999-12-31T23:59:59", "from")
+        ns = parse_time("9999-12-31T23:59:59", "from")
     except JobError as e:
-        assert e.code == "bad-request"
+        assert e.code == "bad-request", e.code
     else:
-        raise AssertionError("parse_time: not refused")
+        want = (dt.datetime(9999, 12, 31, 23, 59, 59) - dt.datetime(1970, 1, 1)
+                - dt.datetime(9999, 12, 31, 23, 59, 59).astimezone().utcoffset())
+        assert ns == (want.days * 86400 + want.seconds) * 10**9, ns
+
+    class Refuses(dt.datetime):   # (one that can't, whatever this one does)
+        error = None
+
+        def astimezone(self, tz=None):
+            raise self.error
+
+    for error in (ValueError("year"), OverflowError("time_t"), OSError(22, "Invalid argument")):
+        Refuses.error = error
+        with mock.patch.object(history_replay_module, "datetime",
+                               SimpleNamespace(datetime=Refuses, timezone=dt.timezone)):
+            try:
+                ns = parse_time("9999-12-31T23:59:59", "from")
+            except JobError as e:
+                assert e.code == "bad-request", (error, e.code)
+            else:
+                raise AssertionError(f"parse_time: not refused ({error!r}): {ns}")
     print("replay: a time the platform can't convert is a bad request  OK")
 
 

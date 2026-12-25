@@ -309,8 +309,46 @@ async def _graceful_close():
             w.close()
 
 
+async def _sends_after_the_close():
+    """What the client sends once everything is out for it, before it has read that."""
+    port, logs = SlowPort(), []
+    async with running(mapping(options={"closeon": "LOGOUT"}), port, logs) as runner:
+        await until(lambda: runner._link.is_open)
+        sock = socket.create_connection(("127.0.0.1", port_of(runner)))
+        try:
+            await until(lambda: runner.status.client_count == 1)
+            port.say(b"o" * 100_000 + b"LOGOUT")
+            await until(lambda: next(iter(runner._clients), None) is None
+                        or next(iter(runner._clients)).closing)
+            await asyncio.sleep(0.3)   # (all of it is in the sockets' buffers)
+            for _ in range(3):
+                sock.sendall(b"\r")
+                await asyncio.sleep(0.05)
+            sock.settimeout(5)
+
+            def read():
+                got = 0
+                while data := sock.recv(4096):
+                    got += len(data)
+                return got
+            got = await asyncio.to_thread(read)
+            assert got == 100_006, got
+            # it has seen the end and does not close: its slot is free all the same
+            await until(lambda: runner.status.client_count == 0, 6)
+        finally:
+            sock.close()
+        # one that closes frees it at once
+        r, w = await connect(runner)
+        await until(lambda: runner.status.client_count == 1)
+        port.say(b"LOGOUT")
+        assert await asyncio.wait_for(r.read(), 10) == b"LOGOUT"
+        w.close()
+        await until(lambda: runner.status.client_count == 0, bridge.CLOSE_LINGER_S / 2)
+
+
 def test_graceful_close():
     asyncio.run(_graceful_close())
+    asyncio.run(_sends_after_the_close())
     print("closeon: what is queued is delivered although the client sends something; one "
           "that reads nothing is cut off  OK")
 

@@ -321,8 +321,13 @@ async def broker_checks(pki):
         pub = MqttPublisher(settings(port=plain.port, ca_file=missing, username="u",
                                      password="secret"), logger=logs.append)
         assert pub.connect() is False
-        assert logs == [f"MQTT publishing disabled: TLS can't be set up: the CA file "
-                        f"{missing!r} can't be read: No such file or directory"], logs
+        try:   # (what this system says of a file that is not there)
+            os.stat(missing)
+            raise AssertionError(f"{missing} is there")
+        except FileNotFoundError as e:
+            why = e.strerror
+        assert why and logs == [f"MQTT publishing disabled: TLS can't be set up: the CA file "
+                                f"{missing!r} can't be read: {why}"], logs
         assert pub.state["state"] == "off" and pub.state["error"].startswith("TLS: "), pub.state
         await asyncio.sleep(0.5)
         assert plain.connects == [], "a plaintext CONNECT went out"

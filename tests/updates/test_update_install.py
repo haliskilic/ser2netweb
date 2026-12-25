@@ -2608,6 +2608,8 @@ _AS_OWNER = """
 import contextlib, os, sys
 from ser2netweb import cli
 from ser2netweb.updates import howto, install
+if sys.platform == "win32":   # (there --update never acts as another account, and what
+    from ser2netweb import winservice   # sets a file's access rights loads this)
 found, inside = [], [False]
 def network(event, args):
     if inside[0] and event.startswith(("socket.", "urllib.")):

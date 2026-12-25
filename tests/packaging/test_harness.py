@@ -258,11 +258,17 @@ def test_sigterm_stops_the_running_tests():
         runner = ("import signal, sys; signal.signal(signal.SIGHUP, signal.SIG_DFL); "
                   "from tests import run_all; run_all.HERE = sys.argv[1]; "
                   "run_all.PORTABLE[:] = ['waits.py']; sys.exit(run_all.main(sys.argv[2:]))")
-        for sig, args in ((signal.SIGTERM, []), (signal.SIGTERM, ["-j", "2"]),
-                          (signal.SIGHUP, [])):
+        # as coverage's handler, there before run_all's: it ends the process it is in, alone
+        own = ("import os, signal\n"
+               "def ends(sig, _frame):\n"
+               "    signal.signal(sig, signal.SIG_DFL)\n"
+               "    os.kill(os.getpid(), sig)\n"
+               "signal.signal(signal.SIGTERM, ends)\n")
+        for sig, args, before in ((signal.SIGTERM, [], ""), (signal.SIGTERM, ["-j", "2"], ""),
+                                  (signal.SIGTERM, [], own), (signal.SIGHUP, [], "")):
             log = os.path.join(d, "run.log")
             with open(log, "wb") as fh:
-                proc = subprocess.Popen([sys.executable, "-c", runner, d, *args],
+                proc = subprocess.Popen([sys.executable, "-c", before + runner, d, *args],
                                         cwd=os.path.dirname(HERE), stdin=subprocess.DEVNULL,
                                         stdout=fh, stderr=fh)
             try:

@@ -659,10 +659,10 @@ def run_test(path: str, timeout: float = TEST_TIMEOUT,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                             encoding="utf-8", errors="replace",
                             start_new_session=os.name == "posix")
-    with _RUNNING_LOCK:
-        _RUNNING.add(proc)
-        stopped = _STOP.is_set()
     try:
+        with _RUNNING_LOCK:
+            _RUNNING.add(proc)
+            stopped = _STOP.is_set()
         if stopped:  # (Ctrl+C came while it started: _stop_all did not see it)
             _kill_tree(proc)
         out, err = proc.communicate(timeout=timeout)
@@ -848,14 +848,16 @@ def jobs_from(argv) -> int:
 def _stop_on_signals() -> None:
     """SIGTERM (`timeout`, kill) and SIGHUP (the terminal closed) end the run as Ctrl+C
     does, with the running tests and what they started: those are in sessions of their own
-    and would go on. A signal ignored from outside (nohup) stays ignored."""
+    and would go on. A signal ignored from outside (nohup) stays ignored; a handler that is
+    there already is replaced: under coverage (sigterm = true) that is coverage's own, which
+    saves its data and ends this process alone (the data is saved at the exit too)."""
     def stop(signum, _frame) -> None:
         for sig in caught:   # (one is enough: don't interrupt the clean-up)
             signal.signal(sig, signal.SIG_IGN)
         raise KeyboardInterrupt(signal.Signals(signum).name)
 
     caught = [sig for sig in (signal.SIGTERM, signal.SIGHUP)
-              if signal.getsignal(sig) == signal.SIG_DFL]
+              if signal.getsignal(sig) != signal.SIG_IGN]
     for sig in caught:
         signal.signal(sig, stop)
 

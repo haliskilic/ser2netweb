@@ -254,8 +254,14 @@ def test_unclean_stop_numbers():
         with contextlib.suppress(asyncio.CancelledError):
             _run(a, asyncio.sleep(0))
         arch._workers.clear()
-        _traffic(a, K1, 14_000, seed=4)   # (the limit drops all from before the cut)
-        first = next(i.blocks[0].first_no for i in history.reader(K1).segments() if i.blocks)
+        first = 0
+        for more in range(8):   # (until the limit has dropped all from before the cut: how
+            # many records that takes depends on the clock, equal times take less room)
+            _traffic(a, K1, 14_000 if not more else 4000, seed=4 + more)
+            first = next(i.blocks[0].first_no for i in history.reader(K1).segments()
+                         if i.blocks)
+            if first > steps[0][1]:
+                break
         assert first > steps[0][1], (first, steps)
         lost = (steps[0][0] - mark) + (first - steps[0][1])
         # ... kept over a restart
