@@ -178,6 +178,7 @@ class CertWatch:
         self._read_at: Optional[float] = None    # time.monotonic() of the last read
         self._logged: dict[str, tuple] = {}      # key -> (not_after, threshold) logged
         self._save_failed = False                # logged once
+        self._checked: set[str] = set()          # "<key>|<path>" read at an earlier check
 
     @property
     def notices_path(self) -> str:
@@ -198,7 +199,8 @@ class CertWatch:
         emit("cert_expiring", key, mapping name, detail, sent=..., channels=...) -> bool for
         a notification, to every channel (channels None) or to those that did not take
         that threshold's notice before; remembered in cert-notices.json once a channel
-        took it, with those that did not (Notifier.emit's sent). Returns how many were
+        took it, with those that did not (Notifier.emit's sent). What was said while the
+        clock was wrongly ahead is forgotten once it is right again. Returns how many were
         queued."""
         now = time.time() if now is None else now
         certificates = await self.current(max_age=0)
@@ -215,6 +217,14 @@ class CertWatch:
             if name in notices and notices[name][0] == c.info.not_after:
                 kept[name] = notices[name]
             reached = threshold(c.info, now)
+            # a record of a tighter threshold than the certificate is past now was made by a
+            # clock that was ahead: forgotten, or it would hold back every later notice. (Not
+            # at the first look of a run: the clock of a machine without an RTC may still be
+            # behind then, until time sync sets it.)
+            if name in self._checked and name in kept and (
+                    reached is None or kept[name][1] < reached):
+                del kept[name]
+            self._checked.add(name)
             if reached is None:
                 continue
             text = message(c, c.info, now)

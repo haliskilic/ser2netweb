@@ -14,13 +14,14 @@ all.log's: whatever format all.log uses, the console uses too.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import logging
 import queue
 import threading
 import time
 from logging.handlers import QueueHandler
-from typing import Optional
+from typing import Callable, Optional
 
 # console lines waiting while the console doesn't take them (then dropped and counted)
 CONSOLE_QUEUE_MAX = 5000
@@ -151,7 +152,12 @@ class ConsoleListener:
 
 def console_handler(stream, formatter: logging.Formatter) -> ConsoleQueueHandler:
     """The console copy of a log: ``stream`` (stdout) written with ``formatter`` by a
-    thread of its own (ConsoleQueueHandler)."""
+    thread of its own (ConsoleQueueHandler). A character the stream's encoding does not have
+    (Windows: stdout redirected to a file or a pipe is in the ANSI code page) is written as
+    its escape (\\u2192): the line would be missing otherwise."""
+    if getattr(stream, "errors", None) in ("strict", "surrogateescape"):
+        with contextlib.suppress(Exception):   # (a stand-in without reconfigure())
+            stream.reconfigure(errors="backslashreplace")
     target = logging.StreamHandler(stream)
     target.setFormatter(formatter)
     return ConsoleQueueHandler(target)
@@ -172,7 +178,7 @@ def close_console(logger: logging.Logger) -> None:
 # anywhere one would look).
 # ---------------------------------------------------------------------------
 LIBRARY_REPEAT_S = 60.0   # the same message of a library at most once per this
-LIBRARY_KEYS_MAX = 64     # messages told apart (past that, they share one limit)
+LIBRARY_KEYS_MAX = 64     # messages told apart at a time (past that, they share one limit)
 LIBRARY_LINE_MAX = 2000   # characters of a message kept (as all.log's own lines)
 # asyncio's reports reach all.log through the event loop's exception handler already
 # (runtime._log_loop_errors): only the console gets their full text
@@ -207,7 +213,9 @@ class LibraryLogHandler(logging.Handler):
                 if console is not None:
                     console.handle(self._copy(record, line))
                 return
-            self.logger.handle(self._copy(record, line))
+            out = self._copy(record, line)
+            out.from_library = True   # (ForwardHandler: not a line of AppState.log())
+            self.logger.handle(out)
         except Exception:
             self.handleError(record)
 
@@ -218,9 +226,13 @@ class LibraryLogHandler(logging.Handler):
         """The record as a line of the ser2netweb log, or None while its message is held
         back."""
         key = (record.name, str(record.msg)[:200])
-        if key not in self._next and len(self._next) >= LIBRARY_KEYS_MAX:
-            key = ("", "")
         now = time.monotonic()
+        if key not in self._next and len(self._next) >= LIBRARY_KEYS_MAX:
+            for old in [k for k, until in self._next.items() if until <= now]:
+                del self._next[old]   # (its time is over: it holds nothing back any more)
+                self._held.pop(old, None)
+            if len(self._next) >= LIBRARY_KEYS_MAX:
+                key = ("", "")
         if now < self._next.get(key, 0.0):
             self._held[key] = self._held.get(key, 0) + 1
             return None
@@ -251,3 +263,23 @@ def route_library_logs(logger: logging.Logger) -> LibraryLogHandler:
     handler = LibraryLogHandler(logger)
     root.addHandler(handler)
     return handler
+
+
+class ForwardHandler(logging.Handler):
+    """On the ser2netweb log: hands the lines that do not go through AppState.log() (which
+    forwards its own) to ``forward(message, level)``, the syslog 'system' stream: another
+    library's (LibraryLogHandler), those of a logger below "ser2net" (ser2net.can.jobs, ...)
+    and warnings logged directly. An INFO record of the logger itself is AppState.log()'s,
+    an audit record's copy or the forwarder's own error line."""
+
+    def __init__(self, logger: logging.Logger, forward: Callable[[str, int], object]) -> None:
+        super().__init__(logging.INFO)
+        self.own = logger.name
+        self.forward = forward
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.name == self.own and record.levelno < logging.WARNING and \
+                not getattr(record, "from_library", False):
+            return
+        with contextlib.suppress(Exception):   # (all.log has the line)
+            self.forward(record.getMessage(), record.levelno)

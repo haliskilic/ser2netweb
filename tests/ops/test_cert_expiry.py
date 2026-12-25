@@ -22,6 +22,7 @@ Needs the optional cryptography package (to make certificates); skipped without 
 Run: python3 tests/ops/test_cert_expiry.py
 """
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -162,7 +163,7 @@ def test_thresholds(folder):
         with open(long_cert, "w", encoding="utf-8") as fh:
             fh.write("not a certificate\n")
         before = len(sent)
-        await check(again, now)
+        await check(again, now + 380 * DAY)
         views = {c.key: c.view(now) for c in await again.current()}
         assert views["m1"]["state"] == "unreadable" and views["m1"]["detail"], views["m1"]
         assert views["admin"] == {"use": "admin", "path": admin_cert, "subject": "admin",
@@ -176,6 +177,8 @@ def test_thresholds(folder):
         with open(long_cert, "wb") as fh:
             fh.write(good)
         assert await check(again, now + 380 * DAY) == 0 and len(sent) == before, sent[before:]
+        # (back to today: what was said at that later time is forgotten)
+        await check(again, time.time())
         # a notice that did not get through (the webhook was down) is not kept as sent:
         # the next check sends it again, and once it got through, no more
         flaky_cert, flaky_key = pair(folder, "flaky", 20)
@@ -192,6 +195,45 @@ def test_thresholds(folder):
     print("thresholds: 30 / 7 / 1 days and ended, once each, remembered across restarts once "
           "delivered (one that did not get through goes again); a renewed certificate starts "
           "afresh; one unreadable at a check keeps its record; the admin UI's is watched too  OK")
+
+
+def test_clock_was_ahead(folder):
+    """What was said while the clock was wrongly ahead doesn't hold back the real notices."""
+    cert, key = pair(folder, "ahead", 60)
+    st = State(folder, {"mappings": [tls_mapping("w1", "ahead", cert, key)]})
+    with contextlib.suppress(FileNotFoundError):   # (another test's)
+        os.remove(os.path.join(folder, certwatch.NOTICES_FILE))
+    end = certinfo.read(cert).not_after
+    sent, pending = [], []
+
+    def emit(event, key, mapping, detail, **after):
+        sent.append(detail)
+        pending.append(after["sent"])
+        return True
+
+    async def look(watch, at):
+        before = len(sent)
+        await watch.check(emit, at)
+        while pending:
+            await pending.pop(0)(["webhook"], [])
+        return len(sent) - before
+
+    async def run():
+        watch = certwatch.CertWatch(st)
+        assert await look(watch, end + 900 * DAY) == 1, "the wrong clock"
+        looks = [(59, 0), (20, 1), (19, 0), (5, 1), (0.5, 1), (-1, 1), (-2, 0)]
+        for left, want in looks:
+            assert await look(watch, end - left * DAY) == want, (left, sent)
+        # a machine without an RTC: its clock is behind at the first look after each start,
+        # until time sync sets it; that sends nothing again
+        for _ in range(2):
+            watch = certwatch.CertWatch(st)
+            assert await look(watch, end - 300 * DAY) == 0
+            assert await look(watch, end + DAY) == 0, sent[-1]
+    asyncio.run(run())
+    os.remove(cert)
+    print("a notice of a clock that was ahead is forgotten once the clock is right; a clock "
+          "behind at a start sends nothing twice  OK")
 
 
 def test_event_off(folder):
@@ -452,6 +494,7 @@ def main():
     test_event()
     with tempfile.TemporaryDirectory() as folder:
         test_thresholds(folder)
+        test_clock_was_ahead(folder)
         test_event_off(folder)
         test_kept_once_delivered(folder)
         test_per_channel(folder)
