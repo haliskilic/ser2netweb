@@ -910,7 +910,9 @@ PC'ye takın.
   eşit olması ya da değişmesi, hata çerçevesi oranı; gecikmeler, histerezis ve dakika başına
   bir üst sınırla. Günlüğe yazılırlar ve *CAN hattı alarmı* ile *CAN hattı alarmı geçti*
   bildirimleri olarak gönderilirler (Ayarlar → Bildirimler, *CAN hatları* altında;
-  işaretlenene kadar kapalı).
+  işaretlenene kadar kapalı). Bildirilen bir alarmın bitişi de bildirilir: sınırları
+  değiştirilirken ve hat yeniden başlarken alarm sürer; kuralı silinince ya da alarmlar
+  kapatılınca bittiği bildirilir.
 - **MQTT ve Sparkplug B** (formun *MQTT* bölümü, paho-mqtt ister): çerçeveler
   (`<base>/frames/<id>` ya da `<base>/frames` üzerinde toplu), çözülmüş sinyaller
   (`<base>/signals/<message>/<signal>`), hattın durumu (`<base>/bus`, retained) ve
@@ -920,7 +922,10 @@ PC'ye takın.
   sonra gelen ve bir mesajın adını veren bir komut (`<base>/send` üzerinde ya da bir DCMD)
   veritabanları okunana kadar en çok 10 saniye bekler, sonra her zamanki gibi işlenir;
   ondan sonra gelen komutlar onun arkasında bekler ve geldikleri sırayla gönderilir (en çok
-  500 komut; fazlası reddedilir). MQTT parolaları API'nin hiçbir yanıtında yer almaz.
+  500 komut; fazlası reddedilir). Gönderilecek bir çerçevede REST API'deki gibi `id` ve `data`
+  metin, `fd`, `brs` ve `rtr` ise true ya da false olmalıdır; sayı reddedilir. Yavaş bir broker
+  bağlantısının yetişemediği çerçeveler ile broker'a ulaşılamazken QoS 0 ile gelenler atılır
+  ve sayılır (hattın durumunda ve `<base>/bus` içinde `frames_dropped`). MQTT parolaları API'nin hiçbir yanıtında yer almaz.
   Bağlantı ayarları bir eşlemenin MQTT'sininkilerle aynıdır:
   [MODBUS-MQTT.md](MODBUS-MQTT.md).
 

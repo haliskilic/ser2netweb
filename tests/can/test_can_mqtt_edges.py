@@ -2,13 +2,20 @@
 
   * pure parts: booleans as numbers, a message's signals that are no object or unknown,
     a command's ref that is no scalar, a Sparkplug Double;
+  * a frame of a command with a number as its id or data, or with rtr / fd / brs that are
+    no booleans, is refused (as the REST API does);
   * the plain bridge with a stand-in publisher (no broker, no paho): an mqtt.frame_ids it
     can't read publishes no frame; with mqtt.signals off no signal is published; the bus's
     state goes out again when it changes; frames beyond the queue are dropped and counted;
     a publishing step that fails is logged and the next one runs; a command while the bus
     has no session is answered "stopped"; one whose frame is never acknowledged is
     answered "pending" after RESULT_TIMEOUT_S, one whose frame a settings change drops
-    "failed" with the reason; batches of BATCH_MAX frames go out at once;
+    "failed" with the reason, one whose frame still waits at the stop "stopped"; batches
+    of BATCH_MAX frames go out at once, the last, unfinished one at the stop; while paho
+    still sends what it has, frames wait here (OUT_MAX bytes handed over at a time, the
+    oldest dropped and counted), those that come while the broker is away are counted as
+    dropped; a value published again after a reconnect or a refused DCMD keeps the time
+    of its frame;
   * Sparkplug B through the test broker (paho-mqtt): with a primary host, the node
     subscribes to its STATE topics and births only once it is online (values seen before
     are in the DBIRTH); DCMDs for an unknown device, that can't be decoded, with an unknown
@@ -37,6 +44,7 @@ import os
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._can_db import DBC, RATE, load_db, make_hub
@@ -114,6 +122,19 @@ def test_pure_parts():
         sig.stop()
         hub.stop()
         SimBus.discard(name)
+    # numbers would be read as hex digits, a text "true" as false: refused, as in the REST API
+    for item, why in (({"id": 0x123, "data": "01"}, "id is text"),
+                      ({"data": "01"}, ""),
+                      ({"id": "123", "data": 10}, "data is hex text"),
+                      ({"id": "123", "rtr": "true"}, "rtr is true or false"),
+                      ({"id": "123", "data": "01", "fd": "true"}, "fd is true or false"),
+                      ({"id": "123", "data": "01", "fd": True, "brs": 1},
+                       "brs is true or false")):
+        _refused(lambda item=item: cm.parse_frame(item, None, 1), why)
+    req = cm.parse_frame({"id": "123", "data": None, "fd": None, "rtr": False}, None, 3)
+    assert (req.can_id, req.data, req.flags) == (0x123, b"", 0), req
+    sent = cm.frame_dict(Frame(1, 5, 0, 0x123, 0, 2, b"\x01\x02", 0))   # (one read, sent back)
+    assert cm.parse_frame(sent, None, 4).data == b"\x01\x02"
     ref, items, single = cm.parse_command(b'{"ref": {"a": 1}, "id": "1"}')
     assert ref is None and single and items == [{"ref": {"a": 1}, "id": "1"}], \
         "a ref that is no scalar is dropped"
@@ -271,10 +292,136 @@ async def batch_bridge():
         assert [[f["data"] for f in b] for b in batches] == [["00", "01", "02"],
                                                               ["03", "04", "05"]], batches
         await asyncio.sleep(0.2)
-        assert len(bridge.pub.payloads("b/frames")) == 2, "the 7th waits for batch_ms"
+        pub = bridge.pub
+        assert len(pub.payloads("b/frames")) == 2, "the 7th waits for batch_ms"
         await bridge.stop()
+        batches = pub.json("b/frames")
+        assert [f["data"] for f in batches[-1]] == ["06"], ("lost at the stop", len(batches))
+        assert bridge.counts["frames"] == 7 and not bridge.counts["frames_dropped"], \
+            bridge.counts
     finally:
         cm.BATCH_MAX = saved
+        hub.stop()
+        SimBus.discard(name)
+
+
+async def slow_connection():
+    """paho still has something to send (want_write()): the frames wait here, bounded."""
+    name = "mqtte-slow"
+    hub = make_hub(name, mqtt={"enabled": True, "host": "h", "base_topic": "s",
+                               "frames": "json", "frame_ids": "100", "status": False})
+    bridge = cm.CanMqttBridge(hub, publisher_factory=FakePub)
+    saved = cm.FRAME_QUEUE
+    cm.FRAME_QUEUE = 1000
+
+    def frames(n, can_id=0x100):
+        return [Frame(i, 0, 0, can_id, 0, 1, b"\x01", 0) for i in range(n)]
+    try:
+        assert await bridge.start()
+        pub, busy = bridge.pub, [True]
+        pub._client = SimpleNamespace(want_write=lambda: busy[0])
+        await asyncio.sleep(0.2)
+        for _ in range(30):
+            bridge.frames(frames(100))
+        await asyncio.sleep(0.3)      # (a few publishing steps)
+        assert not pub.payloads("s/frames/100"), (
+            "handed to a paho that still sends", len(pub.payloads("s/frames/100")))
+        assert bridge.counts["frames_dropped"] == 2000 and not bridge.counts["frames"], \
+            bridge.counts
+        busy[0] = False
+        assert await until(lambda: bridge.counts["frames"] == 1000), bridge.counts
+        assert len(pub.payloads("s/frames/100")) == 1000
+        # at most OUT_MAX bytes at a time
+        saved_max, cm.OUT_MAX = cm.OUT_MAX, 1000
+        try:
+            pub._client = SimpleNamespace(want_write=lambda: len(pub.out) > 1000)
+            bridge.frames(frames(100))
+            assert await until(lambda: len(pub.out) > 1000)
+            await asyncio.sleep(0.2)
+            size = sum(len(p) for p in pub.payloads("s/frames/100")[1000:])
+            assert 1000 <= size < 1300, size
+            pub._client = SimpleNamespace(want_write=lambda: False)
+            assert await until(lambda: bridge.counts["frames"] == 1100), bridge.counts
+        finally:
+            cm.OUT_MAX = saved_max
+        # the broker away: dropped and counted (those of frame_ids), not "published"
+        pub.state["state"] = "down"
+        bridge.frames(frames(40))
+        bridge.frames(frames(40, 0x200))
+        assert await until(lambda: bridge.counts["frames_dropped"] == 2040), bridge.counts
+        await asyncio.sleep(0.2)
+        assert bridge.counts["frames"] == 1100 and bridge.counts["frames_dropped"] == 2040, \
+            bridge.counts
+        await bridge.stop()
+    finally:
+        cm.FRAME_QUEUE = saved
+        hub.stop()
+        SimBus.discard(name)
+
+
+async def commands_at_the_stop():
+    """Commands whose frames have no result yet when the bridge stops are answered."""
+    name = "mqtte-cmdstop"
+    peer = SimNode(name, "peer", RATE)
+    hub = make_hub(name, mqtt={"enabled": True, "host": "h", "base_topic": "t",
+                               "commands": True, "status": False}, tx={"window": 1})
+    bridge = cm.CanMqttBridge(hub, publisher_factory=FakePub)
+    try:
+        assert await bridge.start()
+        pub = bridge.pub
+        peer.close()                  # (nobody acknowledges)
+        pub.command({"ref": 1, "id": "123", "data": "01"})
+        pub.command({"ref": 2, "frames": [{"id": "124", "ref": "a"}, {"id": "zz"}]})
+        await asyncio.sleep(0.1)
+        assert not pub.json("t/send/result"), pub.json("t/send/result")
+        await bridge.stop("MQTT was switched off for this CAN bus")
+        got = {r["ref"]: r for r in pub.json("t/send/result")}
+        why = "MQTT was switched off for this CAN bus"
+        assert set(got) == {1, 2}, ("never answered", {1, 2} - set(got))
+        assert got[1] == {"ref": 1, "ok": False, "result": "stopped", "error": why}, got[1]
+        assert got[2]["results"][0] == {"ref": "a", "result": "stopped", "error": why}, got[2]
+        assert got[2]["results"][1]["result"] == "bad-request" and not got[2]["ok"], got[2]
+        assert len(pub.json("t/send/result")) == 2, "answered once"
+    finally:
+        hub.stop()
+        SimBus.discard(name)
+
+
+async def values_keep_their_time():
+    """What is published again after a reconnect, or reported back after a refused DCMD,
+    has the time of its frame."""
+    name = "mqtte-ts"
+    peer = SimNode(name, "peer", RATE)
+    hub = make_hub(name, mqtt={"enabled": True, "host": "h", "base_topic": "t",
+                               "value_format": "json", "status": False, "signals_ms": 0})
+    sig = sg.BusSignals(hub)
+    sig.start()
+    sig.attach_models([("bus.dbc", load_db())])
+    assert sig.wait_loaded(10)
+    bridge = cm.CanMqttBridge(hub, signals=sig, publisher_factory=FakePub)
+    try:
+        assert await bridge.start()
+        pub = bridge.pub
+        db = load_db()
+        peer.send(0x100, dbc.encode(db, "Fast", {"Counter": 1, "Speed": 10, "Mode": 1,
+                                                 "Crc": 0}))
+        assert await until(lambda: pub.json("t/signals/Fast/Speed"))
+        first = pub.json("t/signals/Fast/Speed")[-1]
+        await asyncio.sleep(0.1)
+        n = len(pub.payloads("t/signals/Fast/Speed"))
+        pub.on_connect()              # (the connection came back)
+        assert await until(lambda: len(pub.payloads("t/signals/Fast/Speed")) > n)
+        again = pub.json("t/signals/Fast/Speed")[-1]
+        assert again == first, ("another time", again["ts"] - first["ts"], "ms later")
+        reported = []
+        bridge._sparkplug_values = lambda due, keys=(): reported.append(due)
+        bridge._read_back(db.message("Fast"), ("Fast/Speed",))
+        assert reported[0]["Fast"].ts // 1_000_000 == first["ts"], (
+            "reported back with another time", reported[0]["Fast"].ts, first["ts"])
+        del bridge._sparkplug_values
+        await bridge.stop()
+    finally:
+        sig.stop()
         hub.stop()
         SimBus.discard(name)
 
@@ -282,9 +429,13 @@ async def batch_bridge():
 def test_plain_bridge():
     asyncio.run(plain_bridge())
     asyncio.run(batch_bridge())
+    asyncio.run(slow_connection())
+    asyncio.run(commands_at_the_stop())
+    asyncio.run(values_keep_their_time())
     print("the plain bridge: unreadable frame_ids, signals off, the bus's state again, the "
           "queue's drops, a failing step, commands stopped / pending / failed with the "
-          "reason, batches of BATCH_MAX  OK")
+          "reason, batches of BATCH_MAX and the last one at the stop, a slow or absent "
+          "broker's frames bounded and counted, values with their frame's time  OK")
 
 
 # ------------------------------------------------------------------ Sparkplug B
