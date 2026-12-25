@@ -462,9 +462,11 @@ def _unread_segments(reader: Any) -> list[tuple[Any, Any, dict[int, str]]]:
     if not isinstance(reader, HistoryReader):
         return []
     man = reader.manifest() or {}
+    with reader._lock:
+        known = reader._infos
     infos = reader.segments()
-    failed = [i.seq for i in infos if i.problem]
-    if failed:   # (a reader kept for long: perhaps it can be read by now, so from its start)
+    failed = [i.seq for i in infos if i.problem and known.get(i.seq) is i]
+    if failed:   # (a kept reader's, from an earlier listing: read again, from the start)
         with reader._lock:
             for seq in failed:
                 reader._infos.pop(seq, None)
@@ -521,14 +523,15 @@ def _check_segments(reader: Any, key: str, start: Optional[int], end: Optional[i
 
 
 def _lost_sessions(reader: Any, start: Optional[int], end: Optional[int]
-                   ) -> tuple[Optional[tuple[int, int, str]], set[int]]:
+                   ) -> tuple[Optional[tuple[int, int, str]], set[int], set[int]]:
     """The sessions that began or may have ended in a segment that can't be read, also one
     of another time than [start, end]: (the id, the segment, why) of one that was open at
-    some time in the range (None: none), and the ids of those that began after it (the
-    reader does not know when). The sessions open at the end of the segment before it are
+    some time in the range (None: none), the ids of those that began after it (the reader
+    does not know when), and the segments looked at so. The sessions open at the end of the segment before it are
     compared with those the SNAPSHOT after it lists."""
     later: set[int] = set()
     gaps = _unread_segments(reader)
+    seen = {seq for _prev, _after, bad in gaps for seq in bad}
     infos = reader.segments() if gaps else []
     for prev, after, bad in gaps:
         if prev is None and after is not None and (not infos or infos[0].seq >= after.seq):
@@ -551,8 +554,8 @@ def _lost_sessions(reader: Any, start: Optional[int], end: Optional[int]
             if end is not None and opened is not None and opened > end:
                 later.add(sid)
             elif start is None or closed is None or closed >= start:
-                return (sid, *min(bad.items())), later
-    return None, later
+                return (sid, *min(bad.items())), later, seen
+    return None, later, seen
 
 
 def _events(line: _Line, start: Optional[int], end: Optional[int],
@@ -1135,10 +1138,12 @@ def iter_sessions(reader: Any, start: Optional[int] = None, end: Optional[int] =
                            "the line")
 
     _check_segments(reader, str((reader.manifest() or {}).get("key") or "the line"), start, end)
-    lost, later = _lost_sessions(reader, start, end)
+    lost, later, unread = _lost_sessions(reader, start, end)
     if lost is not None:
         raise failed(f"session {lost[0]} began or may have ended in segment {lost[1]}", lost[2])
     for n, info in enumerate(reader.segments()):
+        if info.problem and info.seq in unread:
+            continue   # (nothing of this list is in it)
         # (a closed segment's sessions are in its footer's index)
         for ref in (info.blocks if not info.closed else
                     [info.blocks[0]] if n == 0 and info.blocks else ()):
