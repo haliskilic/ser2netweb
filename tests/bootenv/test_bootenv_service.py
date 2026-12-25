@@ -9,6 +9,7 @@ on the U-Boot simulator wired straight to an engine Session (as test_bootenv_con
   * what an apply writes: a profile that can't run, no default environment; refusals of
     jobs (no mapping, a bulk of nothing or of too many), the bulks kept, a snapshot that
     can't be written (said in the job's transcript);
+  * the refusals a page shows, in its language;
   * a profile's regular expressions checked before it is saved (a custom read regex, the
     parameters' patterns, the regex worker unavailable);
   * a job's work on the simulator: a printenv without -a, the port's settings from the
@@ -33,6 +34,7 @@ from tests._bootenv_boards import board, boards
 from tests._server import free_port
 from tests.bootenv.test_bootenv_console import Board, SimLink
 
+from ser2netweb import i18n
 from ser2netweb.bootenv import envtext, service
 from ser2netweb.bootenv import section as sect
 from ser2netweb.bootenv.board import merged
@@ -163,6 +165,40 @@ def test_bookkeeping():
           "resolve, refused jobs, bulks kept, a snapshot that can't be written  OK")
 
 
+def test_refusals_translated():
+    """What a page shows of a bulk's, one variable's and the default environment's refusals
+    is in the page's language (the REST API and the logs stay English)."""
+    bootenv = {"profiles": {"ok": {"vars": {"x": "1"}}}, "boards": boards([A, B]),
+               "mappings": {A: {"profile": "gone", "values": {}, "mode": "merge"}}}
+    with App(config(bootenv)) as a:
+        env = a.state.bootenv
+
+        def texts():
+            out = []
+            for text in ("a\n1", "mapping;x\nzz;1", "serial#;z\n1;2", "serial#;x\n;1",
+                         "serial#\nA\nA"):
+                out.append(str(raises(lambda t=text: service.parse_rows_csv(
+                    t, {"x"}, lambda _ref: None), SequenceError)))
+            out.append(str(raises(lambda: env.start_var(A, WHO, "a;b"), JobRefused)))
+            out.append(str(raises(lambda: env.start_var(A, WHO, "a", "1\x03", op="set"),
+                                  JobRefused)))
+            e = a.loop.run_until_complete(araises(env.start_bulk(
+                WHO, Source("profile", "ok"), [Target("nope"), Target(B), Target(B)]),
+                JobRefused))
+            out += [str(e), *(row["error"] for row in e.rows)]
+            out += [env.default_problem(A), env.default_diff(B, {})[1]]
+            return out
+        english = texts()
+        token = i18n.set_language("tr")
+        try:
+            turkish = texts()
+        finally:
+            i18n.reset(token)
+        same = [x for x, y in zip(english, turkish, strict=True) if x == y]
+        assert not same and len(english) == 12, (same, english)
+    print("service: the refusals a page shows are translated  OK")
+
+
 def test_profile_regexes():
     async def main():
         # an empty pattern is no pattern; a custom read regex and parameters' patterns
@@ -289,6 +325,7 @@ def test_jobs_on_the_simulator():
 
 def main():
     test_bookkeeping()
+    test_refusals_translated()
     test_profile_regexes()
     test_jobs_on_the_simulator()
 

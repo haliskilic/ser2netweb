@@ -514,6 +514,7 @@ SERIAL = [
 DURATIONS = {
     "bootenv/test_bootenv_resetq.py": 144, "bootenv/test_bootenv_sim.py": 134,
     "bootenv/test_bootenv_sim2.py": 133, "bootenv/test_bootenv_resetq2.py": 79,
+    "bootenv/test_bootenv_review.py": 75, "bootenv/test_bootenv_console2.py": 30,
     "bootenv/test_bootenv_sim3.py": 73, "history/test_history_bounds.py": 69,
     "history/test_history_replay.py": 67, "web/test_admin_limits.py": 66,
     "history/test_history_nodes.py": 46, "modbus/test_modbus_pulse_safe.py": 44,
