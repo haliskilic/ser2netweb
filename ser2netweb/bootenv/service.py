@@ -828,7 +828,10 @@ class BootEnv:
         if len(targets) > BULK_MAX:
             raise JobRefused("invalid", f"at most {BULK_MAX} mappings at once")
         rows, seen = [], set()
+        # (a bulk by serial#: its boards share the rows, checked once)
+        checked: dict[int, Optional[SequenceError]] = {}
         for n, t in enumerate(targets):
+            await asyncio.sleep(0)   # (many boards: the others get their turn)
             problem = ""
             usable, why_not = self.board_or_why(t.mapping)
             if self.state.config.get_mapping(t.mapping) is None:
@@ -841,11 +844,13 @@ class BootEnv:
                 try:
                     if t.by_serial is not None:
                         item, _v, _w, _e = self.resolve(t.mapping, source, {}, partial=True)
-                        for serial, vals in t.by_serial.items():
-                            if source.kind == "profile":
-                                path = f"serial {serial}"
-                                await check_patterns(item, resolve_values(item, vals, path),
-                                                     path)
+                        if source.kind == "profile":
+                            key = id(t.by_serial)
+                            if key not in checked:
+                                checked[key] = await _rows_problem(item, t.by_serial)
+                            bad = checked[key]
+                            if bad is not None:
+                                raise bad
                     else:
                         item, vals, _w, _e = self.resolve(t.mapping, source, t.values)
                         await check_patterns(item, vals)
@@ -1668,10 +1673,23 @@ class _Run:
                 single, reset_first)
         if bulk:
             self.step("reach", waiting=True)
-            async with self.env.gate():
-                self.gated = True
+            self.gated = True
+            try:
+                await self._take_turn()
                 return await self._apply(*args)
+            finally:
+                self._end_turn()
         return await self._apply(*args)
+
+    async def _take_turn(self) -> None:
+        """One of the bulk's turns (BootEnv.gate); a stop ends the wait."""
+        await self.s.race(self.env.gate().acquire())
+        self.holds_gate = True
+
+    def _end_turn(self) -> None:
+        if self.holds_gate:
+            self.holds_gate = False
+            self.env.gate().release()
 
     async def _apply(self, wanted: dict[str, str], mode: str, method: str,
                      reboot_verify: Optional[bool], save: Optional[bool], force: bool,
@@ -1683,7 +1701,10 @@ class _Run:
         req = method if method and method != "auto" else (o.get("method") or "auto")
         # (auto: whatever answers; a board that runs Linux gets method C)
         reached = await self._reach({"A": "uboot", "B": "uboot", "C": "linux"}.get(req, "any"))
-        if reset_first and self.con.mode == "uboot":
+        if reset_first and self.con.mode == "linux":
+            self.out["warnings"].append("no reset first: the board runs Linux, and it is "
+                                        "written from there")
+        elif reset_first:
             if not self.con.can_reset():
                 raise StepFailed("precheck", "a reset first was asked for, but the mapping's "
                                              "bootloader settings have no way to reset the "
@@ -1730,12 +1751,16 @@ class _Run:
                                  if serial else "the board has no serial#: its row can't be "
                                                 "found")
             await self._claim(serial)
-            vals = resolve_values(self.item, row) if self.item.get("params") else {}
-            await check_patterns(self.item, vals)
-            wanted = resolved_vars(self.item, vals)
-            self.con.values = vals
-            self.job.params = vals
-            expect = {**(expect or {}), "serial#": serial}
+            if self.out["source"] != "file":   # (a text is written as it is)
+                # (the default environment's own values, the row's on top)
+                vals = resolve_values(self.item, {**self.values, **row}
+                                      if self.out["source"] == "default" else row)
+                await check_patterns(self.item, vals)
+                wanted = resolved_vars(self.item, vals)
+                self.con.values = vals
+                self.job.params = vals
+            # (the identity an admin gave the default environment is never replaced)
+            expect = {"serial#": serial, **(expect or {})}
         self.step("check")
         plan: Plan = make_plan(wanted, mode, before.vars, probe, o, method=method,
                                ram_addr=ram_addr, force=force, expect=expect,
@@ -1891,17 +1916,23 @@ class _Run:
         self.claimed = True
         self.claims.arrive(self.job.mapping_id, serial)   # (gone() after it changes nothing)
         self.job.progress = {"phase": "backup", "waiting": "the other boards' identity"}
-        gate = self.env.gate() if self.gated else None
-        if gate is not None:
-            gate.release()
+        # (the outlets too: another board of the bulk may share one, and waits for it)
+        outlets = bool(self.held_outlets)
+        self._end_turn()
+        self._release_outlets()
         try:
             await self.s.race(self.claims.all_in.wait(), timeout=CLAIM_WAIT_S)
         except asyncio.TimeoutError:
             raise StepFailed("identity", "the other boards of the bulk did not report their "
                                          f"serial# within {CLAIM_WAIT_S:g} s") from None
-        finally:
-            if gate is not None:
-                await gate.acquire()
+        # (the outlets first, then the turn: the order every job takes them in)
+        await self._hold_outlets()
+        if self.gated:
+            await self._take_turn()
+        if outlets and not await self.con.find_prompt():
+            raise StepFailed("prompt", "the board left its prompt while the other boards of "
+                                       "the bulk were read (a reset of the outlet they "
+                                       "share?): nothing was written")
         others = self.claims.others(self.job.mapping_id, serial)
         if others:
             raise StepFailed("identity", f"{', '.join(others)} also report(s) the serial# "
@@ -2051,16 +2082,39 @@ class _Run:
         mismatch = verify(plan, after.vars)
         self.out["reboot"] = {"ok": not mismatch, "mismatch": mismatch}
         if mismatch:
+            # (the board's newest snapshot: what it holds, not what was read before)
+            await self.env.snapshot(self.job.mapping_id, "after", after, self.job,
+                                    self.probe.version if self.probe else "")
             raise StepFailed("verify", "after the reset the board does not hold what was "
                                        "stored (" + ", ".join(m["name"] for m in mismatch[:5])
                              + ")")
 
 
+async def _rows_problem(item: dict[str, Any], rows: dict[str, dict[str, str]]
+                        ) -> Optional[SequenceError]:
+    """What is not right in the values of a bulk by serial# (the first row's), None when
+    all are: in a worker thread (there may be thousands), the patterns in the regex
+    worker."""
+    params = params_of(item)
+
+    def resolve() -> dict[str, dict[str, str]]:
+        return {serial: resolve_values(item, vals, f"serial {serial}", params=params)
+                for serial, vals in rows.items()}
+    try:
+        values = await asyncio.to_thread(resolve)
+        if any(p.pattern for p in params):
+            for serial, vals in values.items():
+                await check_patterns(item, vals, f"serial {serial}", params)
+    except SequenceError as e:
+        return e
+    return None
+
+
 async def check_patterns(item: dict[str, Any], values: dict[str, str],
-                         path: str = "values") -> None:
+                         path: str = "values", params: Optional[list[Any]] = None) -> None:
     """The values against their parameters' patterns, in the regex worker (an admin's
     expressions never run in the server process). Raises SequenceError."""
-    params = params_of(item)
+    params = params_of(item) if params is None else params
     if any(p.pattern for p in params):
         await check_params(Sequence(name="profile", params=params), values, path)
 

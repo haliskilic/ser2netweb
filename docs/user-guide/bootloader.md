@@ -185,7 +185,8 @@ the queue. A two-step reset queues its power-off and power-on requests separatel
 board's wait is outside the queue, so other boards' requests go out meanwhile. Two mappings
 whose resets switch the same outlet (the same resolved URLs: one board with two consoles)
 never get in each other's way: a job on a mapping whose bootloader settings reset it by
-webhook holds that outlet for its **whole run**, so a job on the other
+webhook holds that outlet for its **whole run** (in a bulk by serial# not while it waits for
+the other boards' serial numbers), so a job on the other
 mapping waits until it ended ("another job on a mapping that switches the same outlet is
 running") and can't cut the power while the first one writes or saves. (A mapping whose
 reset is no webhook holds nothing: give both consoles' mappings the same webhook reset.)

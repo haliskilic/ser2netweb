@@ -194,7 +194,8 @@ gösterir. İki adımlı bir sıfırlama güç kapatma ve güç açma isteklerin
 koyar — kartın beklemesi kuyruğun dışındadır, böylece arada başka kartların istekleri
 gider. Sıfırlamaları aynı prizi açıp kapatan (çözülmüş URL'leri aynı: iki konsollu tek bir
 kart) iki eşleme birbirine karışmaz: önyükleyici ayarları onu webhook ile sıfırlayan bir
-eşlemedeki iş o prizi **tüm çalışması boyunca** tutar; böylece öteki
+eşlemedeki iş o prizi **tüm çalışması boyunca** tutar (serial# ile çok kartlı bir işte
+öteki kartların seri numaralarını beklerken tutmaz); böylece öteki
 eşlemedeki iş o bitene kadar bekler ("aynı prizi açıp kapatan bir eşlemedeki başka bir iş
 çalışıyor") ve ilki yazarken ya da kaydederken gücü kesemez. (Sıfırlaması webhook olmayan
 bir eşleme hiçbir şey tutmaz: iki konsolun eşlemesine de aynı webhook sıfırlamasını verin.)
