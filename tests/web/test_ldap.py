@@ -15,6 +15,7 @@ SER2NETWEB_OPTIONAL_TESTS=1 the test fails instead. Run: python3 tests/test_ldap
 import dataclasses
 import os
 import sys
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -486,6 +487,49 @@ def test_nested_groups():
     print("authenticate: nested groups (AD, opt-in) in every bind mode; OpenLDAP unchanged  OK")
 
 
+def test_search_bind_log():
+    """Search + bind: a user the search doesn't find and a refused service account are told
+    apart from a wrong password in the log, without the name typed."""
+    def attempt(user="jdoe", pw="pw-jdoe", **kw):
+        logs: list[str] = []
+        s = LdapSettings(enabled=True, server_uri=d.uri, **{
+            "bind_dn": SVC, "bind_password": "pw-svc", "user_search_base": "OU=People," + BASE,
+            "user_search_filter": "(sAMAccountName={username})", **kw})
+        assert ldap_auth.authenticate(s, user, pw, logs.append) is None
+        assert len(logs) == 1 and "jdoe" not in logs[0], logs
+        return logs[0]
+
+    with ad_directory() as d:
+        line = attempt(user_search_filter="(uid={username})")
+        assert f"no entry under 'OU=People,{BASE}' matches the user search filter " \
+               "'(uid={username})'" in line, line
+        line = attempt(bind_password="expired")
+        assert f"the service account '{SVC}' (ldap.bind_dn) was refused" in line \
+            and "invalidCredentials" in line, line
+        line = attempt(pw="wrong")
+        assert line.startswith("LDAP authentication failed: LDAPBindError"), line
+    print("search + bind: a user not found, a refused service account and a wrong password "
+          "each have a log line of their own  OK")
+
+
+def test_slow_answer():
+    """An answer may take longer than connecting to the directory (5 s)."""
+    import ldap3
+    given: list[tuple] = []
+
+    class Connection(ldap3.Connection):
+        def __init__(self, server, **kw):
+            given.append((server.connect_timeout, kw.get("receive_timeout")))
+            super().__init__(server, **kw)
+
+    with ad_directory() as d, mock.patch.object(ldap3, "Connection", Connection):
+        s = LdapSettings(enabled=True, server_uri=d.uri, user_dn_template="{username}@corp.local",
+                         nested_groups=True)
+        assert ldap_auth.authenticate(s, "jdoe", "pw-jdoe") == [OPS, PLANT]
+    assert given == [(5, ldap_auth.ANSWER_TIMEOUT_S)] and given[0][1] >= 15, given
+    print("authenticate: 5 s to connect, more for each answer  OK")
+
+
 def main():
     test_role_for_groups()
     test_whole_names_only()
@@ -502,6 +546,8 @@ def main():
         test_ad_sign_in_names()
         test_ad_lookup_problems()
         test_nested_groups()
+        test_search_bind_log()
+        test_slow_answer()
     print("\nPASS: LDAP/AD authentication")
 
 
