@@ -14,6 +14,7 @@ import dataclasses
 import functools
 import json
 import re
+import types
 import typing
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -53,6 +54,9 @@ LIVE_BODY_MAX = 256 * 1024
 # a JSON body larger than this is checked (ApiRequest) in a worker thread: going through a
 # list of tens of thousands of frames takes as long as parsing it
 BODY_CHECK_INLINE = 64 * 1024
+# openapi.json is kept for this many base paths: "/" and the public URL's, which an admin
+# may change now and then
+SPECS_KEPT = 4
 # the values a true/false query parameter may have
 _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "no": False}
 
@@ -181,9 +185,12 @@ def _settings_view(mapping: MappingConfig, state: AppState,
     the export. Operator/admin tokens see the real value, so a GET -> PUT round trip
     keeps working for them (a PUT that sends the mask back keeps the stored TLS key
     password). The role is the calling token's (GuardMiddleware puts it on the request)."""
-    view = mapping.to_dict()
-    token = getattr(request.state, "api_token", None) if request is not None else None
-    role = token.role if token is not None else state.config.api_token_role
+    return _masked(mapping.to_dict(), state.config.api_token_role if request is None
+                   else _token_role(request, state))
+
+
+def _masked(view: dict, role: str) -> dict:
+    """A mapping's to_dict() as a token with `role` may see it (_settings_view)."""
     if ROLE_RANK.get(role, 0) < ROLE_RANK["operator"]:
         for section, secret in (("mqtt", "password"), ("mqtt", "client_key_password"),
                                 ("network", "tls_key_password")):
@@ -321,8 +328,25 @@ def live_ids(body: Any, key: str) -> Optional[tuple[str, ...]] | str:
 
 
 def build_api_routes(state: AppState) -> list[Route]:
-    async def list_mappings(request: Request) -> JSONResponse:
-        return JSONResponse({"mappings": [_mapping_view(m, state, request) for m in state.config.mappings]})
+    async def list_mappings(request: Request) -> Response:
+        """GET /mappings: each mapping's _mapping_view. On copies of the lists, off the event
+        loop, as the dashboard's table (common.LiveTable): with 100 mappings it takes 40 ms
+        and more, and every bridge would wait at each poll."""
+        mappings, saved = list(state.config.mappings), list(state.saved.mappings)
+        statuses, role = state.supervisor.all_status(), _token_role(request, state)
+
+        def answer() -> Response:
+            defaults = {m.id: m for m in saved}
+            # (equal: no live change, the usual case, which needs no to_dict() of the default)
+            changes, _gone = ops.mapping_changes(
+                [m for m in mappings if m != defaults.get(m.id)], saved)
+            # one mapping at a time: the JSON encoder keeps the interpreter to itself until
+            # it is done, and all of them would hold up the event loop from here too
+            rows = [JSONResponse({**_masked(m.to_dict(), role), "status": statuses.get(m.id),
+                                  "live_change": changes.get(m.id)}).body for m in mappings]
+            return Response(b'{"mappings":[' + b",".join(rows) + b"]}",
+                            media_type="application/json")
+        return await asyncio.to_thread(answer)
 
     async def get_mapping(request: Request) -> JSONResponse:
         m = state.config.get_mapping(request.path_params["mid"])
@@ -533,8 +557,12 @@ def build_api_routes(state: AppState) -> list[Route]:
 
     # ---------------- live and default settings (ser2netweb/live.py; 1.7.0) ----------------
     async def live_changes(request: Request) -> JSONResponse:
-        """GET /live-changes: what differs from the defaults now (live.LiveChanges)."""
-        return JSONResponse(live.live_changes(state).to_json())
+        """GET /live-changes: what differs from the defaults now (live.LiveChanges). Compared
+        on copies of the lists, off the event loop, as list_mappings()."""
+        now: Any = types.SimpleNamespace(
+            config=live.SavedLayer(list(state.config.mappings), list(state.config.can_buses)),
+            saved=live.SavedLayer(list(state.saved.mappings), list(state.saved.can_buses)))
+        return JSONResponse((await asyncio.to_thread(live.live_changes, now)).to_json())
 
     async def mapping_default(request: Request) -> JSONResponse:
         """GET .../default: the mapping as config.json has it (what the next start runs),
@@ -887,8 +915,23 @@ def build_api_routes(state: AppState) -> list[Route]:
                                         "scope": auth.token_scope(token),
                                         "scopes": list(auth.token_scopes(token))}})
 
-    async def openapi(request: Request) -> JSONResponse:
-        return JSONResponse(openapi_spec(state.config.admin_ui, proxy.base(request)))
+    specs: dict[str, bytes] = {}   # openapi.json's bytes by the base path it was asked under
+    making_spec = asyncio.Lock()
+
+    async def openapi(request: Request) -> Response:
+        """GET /openapi.json, for which nobody needs a token. Nothing but the base path
+        changes the document, so it is made once for each, in a worker thread (it takes 40 ms
+        and more, for which every bridge on the event loop would wait), and kept."""
+        base = proxy.base(request)
+        if base not in specs:
+            async with making_spec:   # (several ask at once: the first makes it for all)
+                if base not in specs:
+                    made = await asyncio.to_thread(
+                        lambda: JSONResponse(openapi_spec(None, base)).body)
+                    if len(specs) >= SPECS_KEPT:
+                        specs.clear()
+                    specs[base] = bytes(made)
+        return Response(specs[base], media_type="application/json")
 
     routes = [
         Route(f"{API_PREFIX}/health", health, methods=["GET"]),
@@ -1252,7 +1295,8 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     """The OpenAPI 3.0 description of the REST API, written by hand (Starlette has no
     auto-generation) except for the mapping schemas (mapping_schemas). Every route in
     build_api_routes is in it (tests/test_rest_patch.py checks). `base`: the path prefix
-    the request came under (ser2netweb/web/proxy.py)."""
+    the request came under (ser2netweb/web/proxy.py), the only thing it may depend on: GET
+    /openapi.json makes it once for each."""
     schemas = mapping_schemas()
     schemas.update(can_openapi.schemas(_field_schema))
     schemas.update(can_lend.openapi_schemas())
