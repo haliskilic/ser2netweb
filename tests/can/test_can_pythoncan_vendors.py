@@ -208,7 +208,31 @@ def test_slcan_fd():
         b, info = opened()
         assert "fd" not in info.caps and not info.detail["warnings"], info.detail
         b.close()
+        # classic CAN: the rate of the segments too, with and without the clock
+        for segments, field, want in ((nom250, 500_000, "S5"), (nom500, 250_000, "S6"),
+                                      (nom250, 0, "S5"), ({**nom250, **data5}, 500_000, "S5")):
+            b, info = opened(bitrate=field, **segments)
+            assert [w for w in written if w[:1] in ("S", "Y")] == [want], (written, segments)
+            assert len(info.detail["warnings"]) == 1 and "segments give" in \
+                info.detail["warnings"][0], info.detail
+            b.close()
     print("SLCAN: the CAN FD data bit rate reaches the adapter, one it can't set is said  OK")
+
+
+def test_send_does_not_wait():
+    """neoVI (until somebody acknowledges) and NI-XNET (until there is room) wait without a
+    limit when python-can is given none."""
+    for interface, want in (("neovi", 0), ("nixnet", 0), ("virtual", None)):
+        b = _backend("virtual", f"wait-{interface}", bitrate=500_000)
+        b.open()
+        got = []
+        with mock.patch.object(b._bus, "send", lambda msg, timeout: got.append(timeout)):
+            b.interface = interface
+            b.send(0x100, 0, 1, b"\x01")
+        b.interface = "virtual"
+        b.close()
+        assert got == [want], (interface, got)
+    print("neoVI and NI-XNET: a frame is handed over without waiting  OK")
 
 
 # ---------------------------------------------------------------------------- Vector, IXXAT
@@ -465,6 +489,7 @@ def main():
         return
     test_pcan()
     test_slcan_fd()
+    test_send_does_not_wait()
     test_picked_device()
     test_search_that_fails()
     test_gs_usb()
