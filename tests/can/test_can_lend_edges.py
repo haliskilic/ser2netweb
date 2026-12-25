@@ -18,7 +18,11 @@ process) are those of tests/can/test_can_lend.py.
   * an attach: no helper, the helper refusing (adapter missing: "no device", else "not
     available"), a reply without the device record (the lease's own), the lease ending
     while the helper exports it (given back at once); without require_lease: no helper,
-    a device that is lent out already, a hub that won't stop;
+    a device that is lent out already, a hub that won't stop; an attach that fails there
+    (the helper refusing, or the lending busy for longer than the attach waits) leaves no
+    lease: the bus runs again and the next try works;
+  * a lease extended in its last seconds, or attached again at the end of
+    lend.reattach_seconds, while the watch looks: it goes on;
   * the watch: a failing look at the leases is logged and the watch goes on.
 
 All but the pure parts are Linux only, as in test_can_lend.py (else SKIP).
@@ -32,10 +36,11 @@ import shutil
 import socket
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from tests.can.test_can_lend import (ADMIN_TOKEN, OP_TOKEN, Lab, app_config, attach, bus,
+from tests.can.test_can_lend import (ADMIN_TOKEN, OP_TOKEN, Attached, Lab, app_config, attach, bus,
                                      devlist, pw_hash)
 
 from ser2netweb.can import helperclient as hc
@@ -400,6 +405,134 @@ def test_attach_without_lease():
           "a hub that won't stop  OK")
 
 
+def test_failed_attach_without_lease_ends():
+    with Lab(bus(require_lease=False)) as lab:
+        can = lab.state.can
+
+        def runs_again():
+            async def look():
+                deadline = time.monotonic() + 10
+                while lab.lend.lease("lab") is not None or can.hub("lab") is None:
+                    if time.monotonic() > deadline:
+                        return False
+                    await asyncio.sleep(0.01)
+                return True
+            return lab.run(look())
+        real_export, real_helper = lab.helper.usb_export, lab.lend.helper
+
+        def refuse(sock, **kw):
+            raise hc.HelperError("Read-only file system")
+        lab.helper.usb_export = refuse
+        a = attach(lab, "1-2")
+        assert a.status == usbip.ST_NA, a.status
+        a.close()
+        assert runs_again(), ("the bus stays lent, nobody has it", lab.lend.lease("lab"))
+        assert not [c for c in lab.helper.calls if c[0] == "release"], lab.helper.calls
+        # the helper gone in between: the same
+        lab.helper.usb_export = real_export
+        asked = []
+
+        def once():
+            asked.append(1)
+            return lab.helper if len(asked) == 1 else None
+        lab.lend.helper = once
+        a = attach(lab, "1-2")
+        assert a.status == usbip.ST_NA, a.status
+        a.close()
+        lab.lend.helper = real_helper
+        assert runs_again(), ("the bus stays lent, nobody has it", lab.lend.lease("lab"))
+        # the lending is busy for longer than the attach waits: nothing begins afterwards
+        saved, lend_mod.IMPLICIT_WAIT_S = lend_mod.IMPLICIT_WAIT_S, 0.3
+        try:
+            async def busy():
+                async with lab.lend._ops_lock():
+                    got = await asyncio.to_thread(Attached, lab.port, "1-2")
+                got.close()
+                async with lab.lend._ops_lock():   # (whoever waited had its turn)
+                    return got.status
+            assert lab.run(busy()) == usbip.ST_NODEV
+            assert runs_again(), ("a lease nobody waits for", lab.lend.lease("lab"))
+            # ... or the bus takes longer to stop: what began ends again
+            real_begin = can.begin_lend
+
+            async def slow_begin(bus_id):
+                await asyncio.sleep(1.0)
+                await real_begin(bus_id)
+            can.begin_lend = slow_begin
+            a = attach(lab, "1-2")
+            can.begin_lend = real_begin
+            assert a.status == usbip.ST_NODEV, a.status
+            a.close()
+
+            async def settled():
+                async with lab.lend._ops_lock():
+                    pass
+            lab.run(settled())
+            assert runs_again(), ("a lease nobody waits for", lab.lend.lease("lab"))
+        finally:
+            lend_mod.IMPLICIT_WAIT_S = saved
+        a = attach(lab, "1-2")
+        try:
+            assert a.status == 0 and lab.lend.lease("lab").state == "attached", a.status
+        finally:
+            a.close()
+    print("without require_lease: an attach that fails or gives up leaves no lease, the bus "
+          "runs again, the next try works  OK")
+
+
+def test_ends_wait_for_an_extension():
+    with Lab(bus(reattach_seconds=60)) as lab:
+        status, got = lab.take({"minutes": 1})
+        name = got["lease"]["attach_busid"]
+        a = attach(lab, name)
+        assert status == 201 and a.status == 0
+        gate, real = threading.Event(), lab.helper.usb_renew
+
+        def slow(*args, **kw):
+            assert gate.wait(20)
+            return real(*args, **kw)
+
+        async def extend_and_look():
+            ext = asyncio.ensure_future(lab.lend.take(
+                "lab", user=lab.lend.lease("lab").user, client="127.0.0.1", minutes=40))
+            await asyncio.sleep(0.1)        # (it waits for the helper)
+            lab.clock.t += 2                # (the old end passes)
+            look = asyncio.ensure_future(lab.lend.tick())
+            await asyncio.sleep(0.2)
+            gate.set()
+            lease, _new = await ext
+            await look
+            return lease
+        lab.clock.t += 59
+        lab.helper.usb_renew = slow
+        try:
+            lease = lab.run(extend_and_look())
+        finally:
+            gate.set()
+            lab.helper.usb_renew = real
+        assert lab.lend.lease("lab") is lease and lease.state == "attached", (
+            "extended, then ended all the same", [c[0] for c in lab.helper.calls])
+        a.close()
+        # attached again while the watch waits to end it for not being so
+        lab.helper.peer_gone("1-2")
+        lab.clock.t += 3
+        lab.run(lab.lend.tick())
+        assert lease.state == "detached", lease.state
+
+        async def attach_and_look():
+            async with lab.lend._ops_lock():
+                lab.clock.t += 61
+                look = asyncio.ensure_future(lab.lend.tick())
+                await asyncio.sleep(0.1)
+                got = await asyncio.to_thread(Attached, lab.port, name)
+            await look
+            return got
+        b = lab.run(attach_and_look())
+        assert b.status == 0 and lab.lend.lease("lab") is lease, (b.status, "ended")
+        b.close()
+    print("a lease extended or attached again while the watch is about to end it goes on  OK")
+
+
 def test_watch_goes_on():
     saved = lend_mod.TICK_S
     lend_mod.TICK_S = 0.05   # (the watch's pace; what it does is the same)
@@ -456,6 +589,8 @@ def main():
         test_helper_failures()
         test_attach_failures()
         test_attach_without_lease()
+        test_failed_attach_without_lease_ends()
+        test_ends_wait_for_an_extension()
         test_watch_goes_on()
     else:
         # (as in test_can_lend.py: lending over USB/IP is a Linux feature)
