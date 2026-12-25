@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
+import io
 import json
 import logging
 import os
@@ -31,13 +33,16 @@ from ._version import __version__
 from .client import MATCH_NOTHING, CanClient, SyncCanClient, _settings_of, merged_settings
 from .config import config_file, load_settings
 from .errors import (ApiError, AuthError, CanClientError, ConnectError, Forbidden, NotFound,
-                     ProtocolMismatch, RequestRefused, TlsError)
-from .frames import Event, Frame, Outgoing
+                     ProtocolMismatch, RequestRefused, TlsError, printable)
+from .frames import Event, Frame, Outgoing, TxResult
 from .rest import RestClient, bus_status
 
 log = logging.getLogger("ser2netweb_can")
 EXIT_FAILED, EXIT_USAGE, EXIT_SERVER = 1, 2, 3
 MAX_AGE_MS = 2000      # the server's tx.max_age_ms when the bus does not tell its own
+SESSION_QUEUE = 1000   # likewise its tx.session_queue
+SEND_AHEAD = 500       # `send` hands over at most this many frames at a time
+ECHO_MS = 3.0          # from a frame's end on the bus to its result, for a frame with a gap
 
 
 class UsageError(Exception):
@@ -98,6 +103,9 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--after", type=int, default=None, metavar="SEQ",
                    help="first the frames after sequence number SEQ the server still keeps "
                    "(0: all of them)")
+    c.add_argument("--interface", metavar="NAME",
+                   help="the interface name in the lines of the candump format (default: the "
+                   "bus's name, its first 15 characters: canplayer takes no more)")
     c.add_argument("--clock", choices=("server", "local"), default="server",
                    help="time stamps on the server's clock (as stamped at the adapter, "
                    "default) or moved onto this computer's clock")
@@ -251,6 +259,15 @@ def _rate(v: Any) -> str:
         f"{n / 1e6:g}M" if n % 100_000 == 0 else str(n))
 
 
+def _clean(data: Any) -> Any:
+    """The server's answer with every text of it safe to write to a terminal."""
+    if isinstance(data, str):
+        return printable(data)
+    if isinstance(data, dict):
+        return {k: _clean(v) for k, v in data.items()}
+    return [_clean(v) for v in data] if isinstance(data, list) else data
+
+
 def _known(value: Any) -> str:
     """A status number as text: "-" when the adapter does not tell it."""
     return "-" if value is None else str(value)
@@ -292,17 +309,20 @@ def _settings_text(s: Dict[str, Any]) -> str:
 
 
 def _event_text(ev: Event) -> str:
-    d = ev.data
+    d = _clean(ev.data)
     if ev.kind == "lost":
         return f"lost {d.get('count')} frame(s) ({d.get('where', 'server')})"
     if ev.kind == "gap":
+        up_to, note = ("up to ", " (counted before the filter)") if d.get("filtered") else ("", "")
         if d.get("reset"):
             text = (f"the bus started anew after #{d.get('after_seq')}: its frames are "
                     "numbered from 1 again")
             if d.get("missed"):
-                text += f"; the server no longer had {d.get('missed')} frame(s) of the new run"
+                text += (f"; the server no longer had {up_to}{d.get('missed')} frame(s) of the "
+                         f"new run{note}")
             return text
-        return f"the server no longer had {d.get('missed')} frame(s) after #{d.get('after_seq')}"
+        return (f"the server no longer had {up_to}{d.get('missed')} frame(s) after "
+                f"#{d.get('after_seq')}{note}")
     if ev.kind in ("disconnected", "closed"):
         return f"{ev.kind}: {d.get('reason', '')}"
     if ev.kind == "reconnected":
@@ -316,6 +336,7 @@ def cmd_buses(ctx: Context) -> int:
     if ctx.args.json:
         ctx.out.write(json.dumps(buses, indent=2, default=str) + "\n")
         return 0
+    buses = _clean(buses)
     rows = [("ID", "NAME", "STATE", "LINK", "BIT RATE", "MODE", "RX/S", "LOAD", "CLIENTS")]
     for b in buses:
         st = bus_status(b)
@@ -350,6 +371,7 @@ def cmd_status(ctx: Context) -> int:
     if ctx.args.json:
         ctx.out.write(json.dumps(st, indent=2, default=str) + "\n")
         return 0
+    bus, st = _clean(bus), _clean(st)
     w = ctx.out.write
 
     def part(key: str) -> Dict[str, Any]:
@@ -405,7 +427,7 @@ async def _dump(ctx: Context) -> int:
     count = 0
     try:
         await client.open()
-        name = client.bus_name
+        name = args.interface or client.bus_name
         async for item in client.stream():
             if isinstance(item, Frame):
                 ns = client.to_local_ns(item.ts) if args.clock == "local" else item.ts
@@ -433,7 +455,7 @@ def _ended(ctx: Context, client: CanClient, count: int) -> int:
     """The exit status when the server ended the stream for good (dump, pcap): 3 when the
     token, the bus or the server can no longer be used, else 1. Not done either way."""
     ctx.err.write(f"ser2netweb-can: the stream ended after {count} frame(s): "
-                  f"{client.closed_reason or 'closed'}\n")
+                  f"{printable(client.closed_reason or 'closed')}\n")
     ctx.err.flush()
     if isinstance(client.closed_error, (AuthError, Forbidden, NotFound, ConnectError,
                                         ProtocolMismatch)):
@@ -459,8 +481,7 @@ async def _send(ctx: Context) -> int:
     client = ctx.client(filters=MATCH_NOTHING, errors=False)
     try:
         await client.open()
-        todo, took_s = _paced(todo, client)
-        results = await client.send(todo, timeout=args.timeout + took_s)
+        results = await _feed(client, todo, args.timeout)
     finally:
         await client.close()
     failed = 0
@@ -480,45 +501,78 @@ async def _send(ctx: Context) -> int:
     return EXIT_FAILED if failed else 0
 
 
-def _paced(todo: List[Outgoing], client: CanClient) -> Tuple[List[Outgoing], float]:
-    """The frames with max ages that cover the gaps before them, and the time they take
-    in all at most (seconds). The bus's max age counts from when a frame reaches the
-    server, and the frames of one call reach it at once: without this, the frames whose
-    turn comes later than that would expire."""
-    tx = _part(client.bus_info, "tx")
-    base = tx.get("max_age_ms")
-    if isinstance(base, bool) or not isinstance(base, int) or base <= 0:
-        base = MAX_AGE_MS
+async def _feed(client: CanClient, todo: List[Outgoing], timeout: float) -> List[TxResult]:
+    """Hands the frames over as results come back: the server keeps only so many of a client
+    waiting (tx.session_queue). Each gets a max age that covers the frames and gaps before
+    it: the bus's own counts from when a frame reaches the server, and those whose turn comes
+    later than that would expire. Ends when no frame went out for `timeout` seconds longer
+    than the ones handed over take."""
+    base = client.tx_option("max_age_ms", MAX_AGE_MS)
+    most = max(1, min(SEND_AHEAD, client.tx_option("session_queue", SESSION_QUEUE) // 2))
     bitrate = _settings_of(client.snapshot).get("bitrate")
     if isinstance(bitrate, bool) or not isinstance(bitrate, (int, float)) or bitrate <= 0:
         bitrate = 10_000          # (not told: the slowest usual one)
-    out: List[Outgoing] = []
-    gaps_ms = took_ms = 0.0
-    for f in todo:
-        gaps_ms += f.gap_us / 1000.0
-        took_ms += f.gap_us / 1000.0
-        if gaps_ms:     # (no gap before it: the bus's own max age)
-            f = f._replace(max_age_ms=min(base + int(took_ms) + 1, 0xFFFFFFFF))
-        out.append(f)
-        took_ms += (80 + 10 * f.length) * 1000.0 / bitrate   # its time on the bus, at most
-    return out, took_ms / 1000.0
+    results: List[TxResult] = []
+    waiting: Dict[asyncio.Future[TxResult], Tuple[int, float]] = {}   # -> index, ms it takes
+    done: Dict[int, TxResult] = {}
+    ahead_ms = 0.0                # what the frames in `waiting` take, at most
+    went_out = time.monotonic()
+    handed = 0
+    while handed < len(todo) or waiting:
+        batch: List[Outgoing] = []
+        costs: List[float] = []
+        while handed + len(batch) < len(todo) and len(waiting) + len(batch) < most:
+            f = todo[handed + len(batch)]
+            gap_ms = f.gap_us / 1000.0
+            if ahead_ms or gap_ms:     # (nothing before it: the bus's own max age)
+                f = f._replace(max_age_ms=min(base + int(ahead_ms + gap_ms) + 1, 0xFFFFFFFF))
+            costs.append(gap_ms + (ECHO_MS if gap_ms else 0.0)
+                         + (80 + 10 * f.length) * 1000.0 / bitrate)   # its bits, at most
+            ahead_ms += costs[-1]
+            batch.append(f)
+        for i, fut in enumerate(client.submit(batch)):
+            waiting[fut] = (handed, costs[i])
+            handed += 1
+        left = went_out + timeout + ahead_ms / 1000.0 - time.monotonic()
+        ended, _pending = await asyncio.wait(waiting, timeout=max(0.0, left),
+                                             return_when=asyncio.FIRST_COMPLETED)
+        if not ended:
+            break
+        for fut in ended:
+            index, cost = waiting.pop(fut)
+            ahead_ms = max(0.0, ahead_ms - cost)
+            done[index] = fut.result()
+            if done[index].ok:
+                went_out = time.monotonic()
+        if not waiting:
+            ahead_ms = 0.0
+    for i in range(len(todo)):
+        results.append(done.get(i) or (TxResult(0, "timeout") if i < handed else TxResult(
+            0, "not-tried", detail="the frames before it were not confirmed")))
+    return results
 
 
 def cmd_pcap(ctx: Context) -> int:
-    if ctx.args.output:
-        with open(ctx.args.output, "wb") as sink:
-            return asyncio.run(_pcap(ctx, sink))
-    if ctx.out.isatty():
+    if not ctx.args.output and ctx.out.isatty():
         raise UsageError("pcapng is binary: pipe it (| wireshark -k -i -) or use -o FILE")
-    return asyncio.run(_pcap(ctx, getattr(ctx.out, "buffer", ctx.out)))
+    return asyncio.run(_pcap(ctx))
 
 
-async def _pcap(ctx: Context, sink: Any) -> int:
+def _sink(ctx: Context) -> Any:
+    if ctx.args.output:
+        return open(ctx.args.output, "wb")
+    return getattr(ctx.out, "buffer", ctx.out)
+
+
+async def _pcap(ctx: Context) -> int:
     from .pcapng import PcapngWriter
     args = ctx.args
     client = ctx.client(filters=_filters(args.filter), errors=not args.no_errors)
+    sink: Any = None
     try:
         await client.open()
+        # (only now: an earlier capture stays when the bus can't be read)
+        sink = _sink(ctx)
         writer = PcapngWriter(sink, client.bus_name,
                               f"ser2netweb {ctx.settings.url} bus {client.bus_name}",
                               f"ser2netweb-can {__version__}")
@@ -535,7 +589,7 @@ async def _pcap(ctx: Context, sink: Any) -> int:
                     if args.count and count >= args.count:
                         return 0
                 else:
-                    if item.kind in ("lost", "gap"):
+                    if item.kind in ("lost", "gap") and not item.data.get("filtered"):
                         dropped += int(item.data.get("count") or item.data.get("missed") or 0)
                     ctx.err.write(f"# {_event_text(item)}\n")
                     ctx.err.flush()
@@ -546,7 +600,11 @@ async def _pcap(ctx: Context, sink: Any) -> int:
             writer.end()
             sink.flush()
     finally:
-        await client.close()
+        try:
+            if args.output and sink is not None:
+                sink.close()
+        finally:
+            await client.close()
 
 
 def cmd_set(ctx: Context) -> int:
@@ -573,12 +631,13 @@ def cmd_set(ctx: Context) -> int:
     answer = rest.put_settings(bus_id, merged_settings(
         _settings_of(st, "wanted") or _settings_of(st), changes))
     after = rest.status(bus_id)
-    ctx.out.write(f"{bus.get('name') or bus_id}: {_settings_text(_settings_of(after))}\n")
+    ctx.out.write(f"{printable(bus.get('name') or bus_id)}: "
+                  f"{_settings_text(_settings_of(after))}\n")
     # (the server's answer: {"settings": {"ok": false, "warning": why}} when the adapter
     # refused them, a mode it lacks for one: the bus then keeps what it had)
     result = answer.get("settings") if isinstance(answer, dict) else None
     if isinstance(result, dict) and result.get("ok") is False:
-        ctx.out.write(f"  not applied: {result.get('warning') or 'refused'}\n")
+        ctx.out.write(f"  not applied: {printable(result.get('warning') or 'refused')}\n")
         return EXIT_FAILED
     s = after.get("settings")
     if isinstance(s, dict) and s.get("differs"):
@@ -599,7 +658,7 @@ def cmd_lock(ctx: Context) -> int:
     until = lock.get("until") if isinstance(lock, dict) else None
     when = (time.strftime("%H:%M", time.localtime(float(until)))
             if isinstance(until, (int, float)) else f"in {ctx.args.minutes:g} min")
-    ctx.out.write(f"{bus.get('name') or bus['id']}: locked ({', '.join(kinds)}) until {when}\n")
+    ctx.out.write(f"{printable(bus.get('name') or bus['id'])}: locked ({', '.join(kinds)}) until {when}\n")
     return 0
 
 
@@ -607,9 +666,21 @@ def cmd_unlock(ctx: Context) -> int:
     rest = ctx.rest()
     bus = rest.bus(ctx.bus)
     kinds = _kinds(ctx.args.kind)
-    rest.unlock(str(bus["id"]), None if ctx.args.kind == "all" else kinds)
-    ctx.out.write(f"{bus.get('name') or bus['id']}: unlocked ({', '.join(kinds)})\n")
-    return 0
+    answer = _clean(rest.unlock(str(bus["id"]), None if ctx.args.kind == "all" else kinds))
+    name = printable(bus.get("name") or bus["id"])
+    released = answer.get("released") if isinstance(answer, dict) else None
+    if not isinstance(released, list):     # (a server that does not tell)
+        released = kinds
+    if released:
+        ctx.out.write(f"{name}: unlocked ({', '.join(str(k) for k in released)})\n")
+    others = [lk for lk in _items(answer if isinstance(answer, dict) else {}, "locks")
+              if isinstance(lk, dict) and set(lk.get("kinds") or []) & set(kinds)]
+    for lk in others:
+        ctx.out.write(f"{name}: still locked ({', '.join(lk.get('kinds') or [])}) by "
+                      f"{lk.get('user')}\n")
+    if not released and not others:
+        ctx.out.write(f"{name}: was not locked\n")
+    return EXIT_FAILED if others else 0
 
 
 def cmd_attach(ctx: Context) -> int:
@@ -636,7 +707,7 @@ def cmd_attach(ctx: Context) -> int:
         except BridgeError as e:
             ctx.err.write(f"ser2netweb-can: {e}\n")
             return EXIT_FAILED
-        ctx.err.write(f"bus {client.bus_name} <-> {port.name}: "
+        ctx.err.write(f"bus {printable(client.bus_name)} <-> {port.name}: "
                       f"{_settings_text(_settings_of(client.snapshot))}; Ctrl+C ends it\n")
         ctx.err.flush()
         next_stats = time.monotonic() + a.stats if a.stats > 0 else None
@@ -667,6 +738,10 @@ COMMANDS = {"buses": cmd_buses, "status": cmd_status, "set": cmd_set, "lock": cm
 
 def main(argv: Optional[Sequence[str]] = None, out: Optional[TextIO] = None,
          err: Optional[TextIO] = None) -> int:
+    for stream in ([] if out else [sys.stdout]) + ([] if err else [sys.stderr]):
+        # a name the terminal's code page lacks (Windows, redirected) is written as \\u...
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
     out = out or sys.stdout
     err = err or sys.stderr
     parser = build_parser()
@@ -696,10 +771,15 @@ def main(argv: Optional[Sequence[str]] = None, out: Optional[TextIO] = None,
         return EXIT_FAILED
     except KeyboardInterrupt:
         return 130
-    except BrokenPipeError:     # (| head): the reader is gone
-        with _devnull() as fh:
-            os.dup2(fh.fileno(), sys.stdout.fileno())
-        return 0
+    except OSError as e:
+        # (| head): the reader is gone; Windows calls that EINVAL
+        if isinstance(e, BrokenPipeError) or (e.errno == errno.EINVAL and not e.filename
+                                              and not getattr(args, "output", None)):
+            with _devnull() as fh:
+                os.dup2(fh.fileno(), sys.stdout.fileno())
+            return 0
+        err.write(f"ser2netweb-can: {e}\n")      # (the file of pcap -o, a full disk)
+        return EXIT_FAILED
 
 
 def _devnull() -> Any:

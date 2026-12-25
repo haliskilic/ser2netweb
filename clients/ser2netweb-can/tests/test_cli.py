@@ -2,16 +2,19 @@
 token come from, the exit status, and the pcapng it writes. Binds 127.0.0.1 only."""
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
 import shutil
 import struct
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from typing import Any, List, Tuple
+from unittest import mock
 
 from fakeserver import OPERATOR, VIEWER, FakeServer
 from support import until
@@ -217,6 +220,94 @@ class Cli(unittest.TestCase):
         code, _out, err = box[0]
         self.assertEqual(code, 3, err)
         self.assertIn("no CAN bus", err)
+
+    def test_dump_interface_name(self) -> None:
+        self.srv.name = "gearbox-test-bench-3"
+        self.srv.inject(0x10, b"")
+        for argv, want in (((), "gearbox-test-be"), (("--interface", "can0"), "can0")):
+            code, out, err = self.run_cli("dump", self.srv.bus_id, "--after", "0", "--count",
+                                          "1", *argv)
+            self.assertEqual((code, out.split()[1]), (0, want), err)
+
+    def test_names_the_terminals_code_page_lacks(self) -> None:
+        self.srv.name = "\u015fasi-can"
+        self.srv.inject(0x10, b"")
+        raw = io.BytesIO()
+        args = ["--config", self.cfg, "--url", self.srv.url, "--token", OPERATOR]
+        with mock.patch.object(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252")):
+            self.assertEqual(cli.main([*args, "buses"]), 0)
+            self.assertEqual(cli.main([*args, "dump", "--after", "0", "--count", "1",
+                                       self.srv.name]), 0)
+            sys.stdout.flush()
+            text = raw.getvalue().decode("cp1252")
+        self.assertIn("\\u015fasi-can", text)
+        self.assertIn(" _asi-can 010#", text)
+
+    def test_control_characters_of_others_are_written_out(self) -> None:
+        self.srv.locks = [{"kinds": ["tx"], "user": "op", "until": time.time() + 60,
+                           "note": "x\x1b]0;title\x07\x1b[2J"}]
+        code, out, _e = self.run_cli("status", "lab-can")
+        self.assertEqual(code, 0)
+        self.assertIn("x\\x1b]0;title\\x07\\x1b[2J", out)
+        self.assertNotIn("\x1b", out)
+
+    def test_unlock_says_what_stays_locked(self) -> None:
+        code, out, _e = self.run_cli("unlock", "lab-can")
+        self.assertEqual((code, out), (0, "lab-can: was not locked\n"))
+        self.srv.locks = [{"kinds": ["tx", "config"], "user": "op", "until": time.time() + 60,
+                           "note": ""}]
+        code, out, _e = self.run_cli("unlock", "lab-can")
+        self.assertEqual((code, out), (1, "lab-can: still locked (tx, config) by op\n"))
+
+    def test_errors_of_files_are_one_line(self) -> None:
+        missing = os.path.join(self.dir, "no", "x.pcapng")
+        code, _o, err = self.run_cli("pcap", "lab-can", "-o", missing)
+        self.assertEqual((code, len(err.splitlines())), (1, 1), err)
+        code, _o, err = self.run_cli("--ca-file", missing, "--url", "https://127.0.0.1:1",
+                                     "status", "lab-can", url=False)
+        self.assertEqual((code, len(err.splitlines())), (2, 1), err)
+        self.assertIn("the CA file", err)
+
+    def test_a_reader_that_is_gone(self) -> None:
+        # (Windows: writing to a closed pipe fails with EINVAL)
+        class Gone(Out):
+            def write(self, _text: str) -> int:
+                raise OSError(errno.EINVAL, "Invalid argument")
+
+        err = io.StringIO()
+        with mock.patch.object(cli.os, "dup2"):
+            code = cli.main(["--config", self.cfg, "--url", self.srv.url, "--token", OPERATOR,
+                             "buses"], Gone(), err)
+        self.assertEqual((code, err.getvalue()), (0, ""))
+
+    def test_pcap_keeps_the_file_when_the_bus_cannot_be_read(self) -> None:
+        path = os.path.join(self.dir, "kept.pcapng")
+        with open(path, "wb") as fh:
+            fh.write(b"an earlier capture")
+        self.assertEqual(self.run_cli("pcap", "nope", "-o", path)[0], 3)
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), b"an earlier capture")
+
+    def test_send_more_frames_than_the_server_keeps_waiting(self) -> None:
+        srv = FakeServer(pace=True, tx_ms=0.2)
+        srv.session_queue = 40
+        srv.start()
+        try:
+            out, err = Out(), io.StringIO()
+            code = cli.main(["--config", self.cfg, "--url", srv.url, "--token", OPERATOR, "send",
+                             "lab-can", "100#01", "--repeat", "300", "--gap", "1"], out, err)
+            lines = out.text().splitlines()
+            self.assertEqual((code, len(lines)), (0, 300), lines[-1:])
+        finally:
+            srv.stop()
+
+    def test_send_gives_up_when_nothing_goes_out(self) -> None:
+        self.srv.tx_silent = True
+        code, out, _e = self.run_cli("send", "lab-can", "100#01", "--repeat", "502",
+                                     "--timeout", "0.3")
+        self.assertEqual(code, 1)
+        self.assertEqual((out.count("NOT CONFIRMED"), out.count("NOT SENT: not-tried")),
+                         (500, 2))
 
     def test_send_with_gaps_longer_than_the_max_age(self) -> None:
         # 12 frames 100 ms apart take 1.1 s; the bus gives a frame 500 ms: each one's max
