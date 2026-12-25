@@ -67,6 +67,11 @@ from . import (
     ROLLED_BACK, STAGED_FILE, WINDOWS_EXE, WINDOWS_SERVICE, InstallError, Installer, file_path,
     new_outcome, read_json, remove, staged_dir, updates_dir, valid_request, write_json,
 )
+from . import neutral_dir as _neutral_dir
+from .onefile import LAUNCHER_ARCHIVE as _LAUNCHER_ARCHIVE
+from .onefile import point_at as _point_at
+from .onefile import running_archive
+from .onefile import same_file as _same_file
 
 ASSET_KEY = "windows-x64"          # this platform's file in a release's manifest
 LOG_NAME = "update.log"            # the installer's own log, in <data>/updates/
@@ -83,7 +88,6 @@ CREATE_NO_WINDOW = 0x08000000
 # finds them start anew all the same
 _LAUNCHER_PREFIXES = ("_PYI_", "_MEIPASS")
 _LAUNCHER_RESET = "PYINSTALLER_RESET_ENVIRONMENT"
-_LAUNCHER_ARCHIVE = "_PYI_ARCHIVE_FILE"
 _LIB_OVERRIDE = ("SER2NETWEB_LIB_OVERRIDE", "SER2NET_LIB_OVERRIDE")
 # (as ser2netweb.datalock: the locked byte is far past the holder's process id)
 _LOCK_OFFSET = 1 << 30
@@ -103,13 +107,6 @@ def _frozen() -> bool:
 
 def _executable() -> str:
     return os.path.abspath(sys.executable)
-
-
-def _same_file(a: str, b: str) -> bool:
-    try:
-        return os.path.samefile(a, b)
-    except OSError:
-        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
 # --------------------------------------------------------------------------
@@ -325,13 +322,6 @@ def clean_environment(environ: Optional[Any] = None) -> dict[str, str]:
            if not k.upper().startswith(_LAUNCHER_PREFIXES) and k.upper() not in _LIB_OVERRIDE}
     env[_LAUNCHER_RESET] = "1"
     return env
-
-
-def _neutral_dir() -> Optional[str]:
-    """A working directory that is neither replaced nor another account's: System32."""
-    root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
-    folder = os.path.join(root, "System32")
-    return folder if os.path.isdir(folder) else None
 
 
 def command(exe: str, data_dir: str, service_name: str) -> list[str]:
@@ -569,35 +559,6 @@ def folder_problem(folder: str) -> str:
         why = e.strerror or str(e)
     _probed[folder] = (now, why)
     return why
-
-
-def running_archive(exe: str) -> Any:
-    """PyInstaller's reader of the modules inside the running one-file exe, when it reads
-    them from `exe` by that path: it opens the file again for each module that is loaded
-    later, so a process whose exe was renamed and replaced would read the new file with the
-    old one's table. None for anything else (not such a build, a PyInstaller that works
-    another way): then the exe is not replaced while it runs."""
-    try:
-        import pyimod02_importers
-    except ImportError:
-        return None
-    reader = getattr(pyimod02_importers, "pyz_archive", None)
-    path = getattr(reader, "_filename", None)
-    if not isinstance(path, str) or not callable(getattr(reader, "extract", None)) \
-            or not _same_file(path, exe):
-        return None
-    return reader
-
-
-def _point_at(reader: Any, path: str, launcher: Optional[str]) -> None:
-    """The running process reads its modules from `path`, its exe under a new name. With
-    `launcher` (what PyInstaller's launcher is to find in the environment as this process's
-    exe) a ser2netweb exe this process starts by the old path, as the CAN database parser,
-    is not taken for a part of this process: the launcher compares the two, and one that is
-    another version must unpack its own files."""
-    reader._filename = path
-    if launcher is not None:
-        os.environ[_LAUNCHER_ARCHIVE] = launcher
 
 
 def _replace(src: str, dst: str) -> None:

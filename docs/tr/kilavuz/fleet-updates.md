@@ -312,8 +312,9 @@ düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
 **Ağı tara…** bu yerin kendi ağındaki düğümleri arar: özel, link-local ya da loopback bir
 ağın en çok 256 adreslik bir aralığı (bir `/24` ya da IPv6'nın bir `/120`'si; 10.x,
 172.16–31.x, 192.168.x, fd00::/8, …; genel bir aralık reddedilir: böyle bir düğümü adresiyle
-ekleyin), en çok dört portta (varsayılan 8080, 8443, 443). Her adrese `GET /api/v1/health`
-sorulur — token yok, parola yok — önce HTTPS, sonra HTTP ile, kısa zaman aşımlarıyla ve aynı
+ekleyin; IPv6'nın link-local bir aralığı, fe80::, da reddedilir: adreslerine bir ağ arayüzü
+belirtilmeden ulaşılamaz), en çok dört portta (varsayılan 8080, 8443, 443). Her adrese
+`GET /api/v1/health` sorulur — token yok, parola yok — önce HTTPS, sonra HTTP ile, kısa zaman aşımlarıyla ve aynı
 anda en çok 32 bağlantıyla; ser2netweb olarak yanıt veren her biri protokolü ve sertifikasıyla,
 yanında **Ekle** ile listelenir. Yalnızca bir admin başlatınca çalışır, asla kendiliğinden
 çalışmaz; log'a ve denetim kaydına yazılır (`fleet_scan`: kim, aralık, portlar). Bir düğüm bir

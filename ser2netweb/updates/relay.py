@@ -456,6 +456,8 @@ class Peers:
             try:
                 return fut.result(1.0)
             except concurrent.futures.TimeoutError:
+                if fut.done():   # (it ended meanwhile, or with a TimeoutError of its own:
+                    return fut.result()   # the same class since Python 3.11)
                 if not self.loop.is_running() or (end is not None and time.monotonic() > end):
                     fut.cancel()
                     raise FetchError("no answer in time") from None

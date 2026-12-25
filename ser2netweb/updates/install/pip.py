@@ -13,7 +13,8 @@ or a site-packages folder that is root's), and not a folder pip was given with -
 There the command the update check shows stays.
 
 pip replaces the package's files; the running ser2netweb goes on with the code it has
-loaded until it is restarted (restarts = False), and the new version checks itself at its
+loaded until it is restarted (restarts = False) - all of its own modules: those it had not
+used yet are loaded before pip runs (_load_all) -, and the new version checks itself at its
 first start.
 
 The way back. Before pip runs, the version that runs is kept as a wheel in
@@ -45,10 +46,12 @@ import contextlib
 import csv
 import dataclasses
 import hashlib
+import importlib
 import importlib.metadata
 import importlib.util
 import json
 import os
+import pkgutil
 import re
 import secrets
 import shutil
@@ -63,10 +66,11 @@ import zipfile
 from typing import Any, Callable, ContextManager, Optional
 
 from ... import layout
+from ..howto import _word
 from ..manifest import NAME
 from ..version import pep440
-from . import (FORMAT, JSON_MAX_BYTES, PIP, InstallError, Installer, remove, staged_dir,
-               updates_dir)
+from . import (FORMAT, JSON_MAX_BYTES, PIP, InstallError, Installer, neutral_dir, remove,
+               staged_dir, updates_dir)
 
 PIP_TIMEOUT_S = 900.0   # pip may have dependencies to download
 ROLLBACK_TIMEOUT_S = 120.0   # the kept copy, from this machine, no dependency: well within
@@ -74,7 +78,17 @@ TAIL_CHARS = 1500       # of pip's output, in the reason of a failed installatio
 PREVIOUS_DIR = "previous"        # <data>/updates/previous/: the version before, as a wheel
 KEPT_FILE = "previous.json"      # ... and what it is
 STARTS_MAX = 3   # this start of a new version, after unfinished ones before it: back
-_PROBE = "import importlib.metadata as m; print(m.version('ser2netweb'))"
+# What `python -c` runs first: the working directory is no place to load modules from.
+_NO_CWD = "import sys\nsys.path[:] = [p for p in sys.path if p]\n"
+_PROBE = _NO_CWD + "import importlib.metadata as m; print(m.version('ser2netweb'))"
+# `python -m pip`, which a service's stop does not end halfway: systemd sends SIGTERM to
+# every process of the unit, and pip has no way back from that (the package would be left
+# incomplete). ser2netweb waits for it to end.
+_PIP = _NO_CWD + ("import runpy, signal\n"
+                  "for name in ('SIGTERM', 'SIGHUP'):\n"
+                  "    if hasattr(signal, name):\n"
+                  "        signal.signal(getattr(signal, name), signal.SIG_IGN)\n"
+                  "runpy.run_module('pip', run_name='__main__', alter_sys=True)\n")
 # what pip writes into an installation's .dist-info for itself, not a wheel's
 _INSTALLERS_OWN = ("RECORD", "INSTALLER", "REQUESTED", "direct_url.json")
 _TAG = re.compile(r"[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+")
@@ -85,8 +99,9 @@ def _run(cmd: list[str], timeout: float) -> tuple[int, str]:
     killed then), 127 when it could not be started. pip is never stopped halfway by an
     interrupt: it runs in a session (Windows: a process group) of its own, which a Ctrl-C
     at the terminal does not reach, and a KeyboardInterrupt of this process waits for it
-    to end before it goes on."""
-    extra: dict[str, Any] = {}
+    to end before it goes on. Its working directory is a neutral one: a file of the folder
+    ser2netweb was started in is never taken for a module."""
+    extra: dict[str, Any] = {"cwd": neutral_dir()}
     if sys.platform == "win32":   # (a service has no console: none is opened for pip)
         extra["creationflags"] = subprocess.CREATE_NO_WINDOW | \
             subprocess.CREATE_NEW_PROCESS_GROUP
@@ -117,6 +132,17 @@ def _run(cmd: list[str], timeout: float) -> tuple[int, str]:
     if interrupted is not None:
         raise interrupted
     return code, said
+
+
+def _load_all() -> None:
+    """Load ser2netweb's own modules that this process has not used yet, while their files
+    are still this version's (best effort: some need packages or a system that are not
+    there)."""
+    for m in list(pkgutil.walk_packages([layout.PACKAGE_DIR], "ser2netweb.",
+                                        onerror=lambda _name: None)):
+        if m.name.rpartition(".")[2] != "__main__" and m.name not in sys.modules:
+            with contextlib.suppress(Exception):
+                importlib.import_module(m.name)
 
 
 def _has_pip() -> bool:
@@ -496,10 +522,11 @@ def back_command(data_dir: str, version: str, python: str = "") -> str:
     from the index pip is configured with."""
     kept = read_kept(data_dir)
     python = python or sys.executable
+    command = f"{_word(python)} -m pip install"
     if kept is None or kept["version"] != version:
-        return f"{python} -m pip install ser2netweb=={pep440(version)}"
+        return f"{command} ser2netweb=={pep440(version)}"
     path = os.path.join(previous_dir(data_dir), kept["name"])
-    return f"{python} -m pip install --force-reinstall --no-deps \"{path}\""
+    return f"{command} --force-reinstall --no-deps {_word(path)}"
 
 
 @dataclasses.dataclass
@@ -552,7 +579,7 @@ class PipInstaller(Installer):
 
     def command(self, wheel: str) -> list[str]:
         """What installs the wheel `wheel` into this environment."""
-        return [self._python(), "-m", "pip", "install", "--upgrade", "--no-input",
+        return [self._python(), "-c", _PIP, "install", "--upgrade", "--no-input",
                 "--disable-pip-version-check", *(["--user"] if self._user_site() else []),
                 wheel]
 
@@ -596,7 +623,7 @@ class PipInstaller(Installer):
         """pip installs the wheel file `wheel` (`name`) of `version`; `again`: the version
         before, from its copy (--force-reinstall --no-deps --no-index). Raises
         InstallError."""
-        cmd = [self._python(), "-m", "pip", "install", "--force-reinstall", "--no-deps",
+        cmd = [self._python(), "-c", _PIP, "install", "--force-reinstall", "--no-deps",
                "--no-index", "--no-input", "--disable-pip-version-check",
                *(["--user"] if self._user_site() else []), wheel] if again \
             else self.command(wheel)
@@ -659,6 +686,8 @@ class PipInstaller(Installer):
                 self.notes.append(f"WARNING: {request.get('from')} could not be kept for the "
                                   f"way back ({said}): should {request['version']} not run as "
                                   "it did, it is not rolled back")
+            if self.as_owner is None and _same(self._package(), layout.PACKAGE_DIR):
+                _load_all()   # (the server; `ser2netweb --update` ends after this)
             self._installs(wheel, name, request["version"], again=False)
         finally:
             shutil.rmtree(folder, ignore_errors=True)

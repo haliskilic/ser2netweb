@@ -212,6 +212,19 @@ def test_where_and_reasons():
                 "x" * 300):
         e = raises("unreachable", fleetnet.where, bad)
         assert str(e).startswith("not an http(s) address: ") and len(str(e)) <= 224, str(e)
+    # a host or a path no request can be made with: said, not a UnicodeError later
+    for bad, why in (("https://192.168.1..5:8443", "empty"), ("https://node..plant.local", "empty"),
+                     ("https://" + "x" * 64 + ".example", "longer than 63"),
+                     ("http://10.0.0.5:8080/a\u011f", "percent-encoded"),
+                     ("http://a\x7fb:8080", "control character")):
+        for call in (fleetnet.where, fleetnet.certificate,
+                     lambda u: fleetnet.call(u, "GET", "/api/v1/info", plain_ok=True),
+                     lambda u: fleetnet.open_stream(u, "/x", token="t", plain_ok=True)):
+            e = raises("unreachable", call, bad)
+            assert why in str(e), (bad, str(e))
+    assert fleetnet.where("https://m\u00fcnchen.example/a%C4%9F").host == "m\u00fcnchen.example"
+    e = raises("unreachable", fleetnet.call, "http://127.0.0.1:9", "GET", "/a\u011f",
+               plain_ok=True)   # (a path of the caller's)
     # the reasons, in English
     cert = ssl.SSLCertVerificationError(1, "verify failed")
     cert.verify_message = "self-signed certificate"

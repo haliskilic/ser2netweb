@@ -66,6 +66,7 @@ from ser2netweb import __version__, cli, i18n, layout
 from ser2netweb.config import AppConfig, UpdateSettings, UpdateSource
 from ser2netweb.state import AppState
 from ser2netweb.updates import MANIFEST, SUMS, guards, howto, install, selfcheck, service, stage
+from ser2netweb.updates.howto import _word
 from ser2netweb.updates.install import pip as pipmod
 from ser2netweb.updates.version import parse as parse_v
 from ser2netweb.web import auth
@@ -309,7 +310,7 @@ def test_pip():
             # pip is given a private copy of the staged wheel, checked (the data folder's
             # file can't change under it), which goes afterwards
             copy = runs[0][0][-1]
-            assert runs[0] == ([python, "-m", "pip", "install", "--upgrade", "--no-input",
+            assert runs[0] == ([python, "-c", pipmod._PIP, "install", "--upgrade", "--no-input",
                                 "--disable-pip-version-check", copy], pipmod.PIP_TIMEOUT_S), runs
             assert os.path.basename(copy) == name and copy != path and installed == [content]
             assert not os.path.exists(os.path.dirname(copy)), "the copy goes"
@@ -554,7 +555,7 @@ def test_pip_way_back():
             back = inst.roll_back(data_dir, pending)
             assert back == os.path.join(folder, keep["name"])
             copy = runs[0][-1]
-            assert runs[0] == [python, "-m", "pip", "install", "--force-reinstall", "--no-deps",
+            assert runs[0] == [python, "-c", pipmod._PIP, "install", "--force-reinstall", "--no-deps",
                                "--no-index", "--no-input", "--disable-pip-version-check",
                                copy], runs
             assert copy != back and os.path.basename(copy) == keep["name"]
@@ -562,9 +563,9 @@ def test_pip_way_back():
                 assert given == [fh.read()]
             assert not os.path.exists(copy), "the copy goes"
             assert pipmod.back_command(data_dir, "9.9.8", python) == \
-                f'{python} -m pip install --force-reinstall --no-deps "{back}"'
+                f"{_word(python)} -m pip install --force-reinstall --no-deps {_word(back)}"
             assert pipmod.back_command(data_dir, "9.9.7", python) == \
-                f"{python} -m pip install ser2netweb==9.9.7", "no copy of that one"
+                f"{_word(python)} -m pip install ser2netweb==9.9.7", "no copy of that one"
 
             def refused(*words, req=pending, pops=0):
                 before = len(runs)

@@ -82,7 +82,8 @@ no path and no switch from the request or from its environment.
 A binary run by hand (not the unit's) replaces itself: begin() copies the staged file next
 to the program the same way (checked against the request ser2netweb made from the release
 it verified), keeps the running one as <name>.previous, and whoever runs ser2netweb
-restarts it.
+restarts it. Until then the running process reads the modules it loads for the first time
+from <name>.previous (onefile.py), and no other release is put in place.
 
 Standard library only.
 """
@@ -123,6 +124,7 @@ from . import (FAILED, FORMAT, HEALTH_TIMEOUT_S, INSTALLED, JSON_MAX_BYTES, LINU
                LINUX_SYSTEMD, OUTCOME_FILE, PENDING_FILE, REQUEST_FILE, RESULT_FILE,
                ROLLED_BACK, STAGED_DIR, UPDATES_DIR, InstallError, Installer, new_outcome,
                new_pending, valid_pending, valid_request)
+from .onefile import LAUNCHER_ARCHIVE, point_at, running_archive, same_file
 
 # what ser2netweb-install.sh installs (packaging/systemd/ser2netweb-update.service has the same paths)
 BINARY = howto.INSTALL_SCRIPT_EXECUTABLE
@@ -140,7 +142,7 @@ LOCK_WAIT_S = 300.0          # a run that finds another update in progress waits
 BUSY_EXIT = 75               # ... and then ends with this (EX_TEMPFAIL): the unit's command
                              # never hands such a run over to the binary before
 COOL_DOWN_S = 30.0           # ... and one that could not take the request away, before it ends
-SYSTEMCTL_TIMEOUT_S = 150.0  # a restart (the service's stop may take its 90 s)
+SYSTEMCTL_TIMEOUT_S = 240.0  # a restart: the unit's TimeoutStopSec (180 s), and the start
 TRUST_PATH_MAX, TRUST_URL_MAX = 1024, 2048
 # the note of an update between its swap and its end, beside the program (module docstring)
 NOTE_FILE = posixpath.join(posixpath.dirname(BINARY), f".{posixpath.basename(BINARY)}.update")
@@ -802,15 +804,20 @@ class _Program:
             if aside:
                 self._rename(self.before, self.previous)
             raise
-        os.fsync(self.fd)
+        self._sync()
 
-    def commit(self) -> None:
-        """The update holds: the .previous of the update before goes."""
-        _unlink_at(self.fd, self.before)
+    def _sync(self) -> None:
+        """The folder's changes onto the disk, best effort: they are made by now, so a
+        failure here must not be taken for one of theirs."""
         try:
             os.fsync(self.fd)
         except OSError:
             pass
+
+    def commit(self) -> None:
+        """The update holds: the .previous of the update before goes."""
+        _unlink_at(self.fd, self.before)
+        self._sync()
 
     def roll_back(self) -> None:
         """The program before back into place (atomic), and its own .previous back under
@@ -818,7 +825,7 @@ class _Program:
         self._rename(self.previous, self.name)
         if self.exists(self.before):
             self._rename(self.before, self.previous)
-        os.fsync(self.fd)
+        self._sync()
 
     # ---- the note of an update under way (module docstring) ----
     def note(self, doc: dict[str, Any]) -> None:
@@ -839,10 +846,7 @@ class _Program:
     def forget(self) -> None:
         """The update has ended: its note goes."""
         _unlink_at(self.fd, self.note_name)
-        try:
-            os.fsync(self.fd)
-        except OSError:
-            pass
+        self._sync()
 
     def _digest(self, name: str) -> tuple[int, str]:
         """(size, SHA-256) of a regular file of the folder. Raises OSError."""
@@ -877,7 +881,7 @@ class _Program:
             previous = None
         if previous is None and self.exists(self.before):
             self._rename(self.before, self.previous)
-        os.fsync(self.fd)
+        self._sync()
 
 
 # ---------------------------------------------------------------------------------------
@@ -1614,6 +1618,9 @@ class SystemdInstaller(Installer):
                                f"in {data_dir}: update it with {INSTALL_SCRIPT}")
 
 
+_replaced: list[str] = []   # the version this process put in its binary's place
+
+
 @dataclasses.dataclass
 class ExeInstaller(Installer):
     """The binary run by hand: replaced in place, restarted by whoever runs it."""
@@ -1630,6 +1637,9 @@ class ExeInstaller(Installer):
         exe = self._executable()
         if not exe:
             return False, "this is not the standalone binary"
+        if _replaced:
+            return False, (f"ser2netweb {_replaced[0]} is in place already and runs from the "
+                           "next start: restart ser2netweb first")
         folder = os.path.dirname(exe)
         if not os.path.isfile(exe) or os.path.islink(exe):
             return False, f"{exe} is not a regular file: replace it by hand"
@@ -1639,6 +1649,9 @@ class ExeInstaller(Installer):
                                f"or with {INSTALL_SCRIPT} of the new release")
             return False, (f"this account can't write {folder}: replace {exe} with the new "
                            "release's file by hand")
+        if running_archive(exe) is None:
+            return False, ("this build can't replace its program file while it runs: stop "
+                           f"ser2netweb and put the new file in place of {exe}")
         return True, ""
 
     def begin(self, data_dir: str, request: dict[str, Any]) -> None:
@@ -1653,10 +1666,13 @@ class ExeInstaller(Installer):
         if asked is None or not NAME.fullmatch(asked["asset"]["name"]):
             raise InstallError("the request does not name a release file")
         asset = asked["asset"]
+        exe = self._executable()
+        reader, launcher = running_archive(exe), os.environ.get(LAUNCHER_ARCHIVE)
+        named = launcher is not None and same_file(launcher, exe)   # (while the file is there)
         try:
-            program = _Program(self._executable())
+            program = _Program(exe)
         except OSError as e:
-            raise InstallError(f"{self._executable()}: {_why(e)}") from None
+            raise InstallError(f"{exe}: {_why(e)}") from None
         try:
             src = -1
             try:
@@ -1671,6 +1687,9 @@ class ExeInstaller(Installer):
                     os.close(at)
                 program.copy(src, asset["size"], asset["sha256"])
                 program.swap()
+                was = os.path.join(program.folder, program.previous)
+                point_at(reader, was, was if named else None)
+                _replaced.append(asked["version"])
                 program.commit()
             except _Refused as e:
                 raise InstallError(str(e)) from None

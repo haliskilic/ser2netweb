@@ -108,9 +108,28 @@ def where(url: str) -> Where:
         host, port, parts = None, None, None
     if parts is None or not host or parts.scheme.lower() not in ("http", "https"):
         raise NodeError("unreachable", f"not an http(s) address: {url[:200]}")
+    problem = _unsendable(host, parts.path)
+    if problem:
+        raise NodeError("unreachable", f"not an address that can be asked ({problem}): "
+                        f"{url[:200]}")
     scheme = parts.scheme.lower()
     return Where(scheme, host, port or (443 if scheme == "https" else 80),
                  parts.path.rstrip("/"))
+
+
+def _unsendable(host: str, path: str) -> str:
+    """Why no request can be made to this host and path ("" when one can): what the name
+    lookup and http.client refuse with an error that is no OSError."""
+    if any(ord(c) <= 32 or ord(c) == 127 for c in host + path):
+        return "a space or a control character in it"
+    try:
+        host.encode("idna")
+    except UnicodeError:
+        return "a part of the host name is empty, longer than 63 characters or has a " \
+               "character no name can have"
+    if not path.isascii():
+        return "its path has other than ASCII characters: write them percent-encoded"
+    return ""
 
 
 def _no_check() -> ssl.SSLContext:
@@ -311,7 +330,7 @@ def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional
                 if k.lower() in ("content-type", "content-disposition")}
     except NodeError:
         raise
-    except (OSError, http.client.HTTPException, ssl.SSLError) as e:
+    except (OSError, http.client.HTTPException, UnicodeError) as e:
         raise NodeError("unreachable", _reason(e), fingerprint=seen) from None
     finally:
         conn.close()
@@ -413,7 +432,7 @@ def open_stream(url: str, path: str, *, token: str, pin: str = "", plain_ok: boo
     except NodeError:
         conn.close()
         raise
-    except (OSError, http.client.HTTPException, ssl.SSLError) as e:
+    except (OSError, http.client.HTTPException, UnicodeError) as e:
         conn.close()
         raise NodeError("unreachable", _reason(e), fingerprint=seen) from None
 
@@ -466,7 +485,8 @@ def scan_targets(cidr: str, ports: list[int]) -> list[tuple[str, int]]:
     """(address, port) of each probe of a scan of `cidr` on `ports`: at most
     SCAN_ADDRESSES_MAX addresses (a /24 or a smaller IPv4 range, a /120 or a smaller IPv6
     one), not a public range (a scan is for this site's own network: enter a node
-    elsewhere by its address), at most SCAN_PORTS_MAX ports. The network's own address
+    elsewhere by its address) nor an IPv6 link-local one (its addresses need an
+    interface), at most SCAN_PORTS_MAX ports. The network's own address
     and its broadcast address are left out of an IPv4 range larger than a /31. Raises
     ScanRefused."""
     try:
@@ -480,9 +500,13 @@ def scan_targets(cidr: str, ports: list[int]) -> list[tuple[str, int]]:
     if net.version == 6 and not net.is_loopback and any(net.overlaps(n) for n in _STANDS_FOR_IPV4):
         raise ScanRefused(f"{net} stands for IPv4 addresses (IPv4-mapped, 6to4, Teredo, "
                           "NAT64): scan the IPv4 range itself")
+    if net.version == 6 and net.is_link_local:
+        raise ScanRefused(f"{net} is an IPv6 link-local range: its addresses are reached "
+                          "through a network interface, which a scan can't name. Scan a "
+                          "range of the nodes' other addresses (IPv4, or IPv6 of fd00::/8)")
     if net.is_global or net.is_multicast or net.is_unspecified or net.is_reserved \
             or any(net.overlaps(n) for n in _NO_HOSTS if n.version == net.version):
-        raise ScanRefused(f"{net} is not a private, link-local or loopback range: a scan "
+        raise ScanRefused(f"{net} is not a private, link-local (IPv4) or loopback range: a scan "
                           "covers this site's own network only")
     if not ports or len(ports) > SCAN_PORTS_MAX or any(not 1 <= p <= 65535 for p in ports):
         raise ScanRefused(f"1 to {SCAN_PORTS_MAX} ports of 1..65535")

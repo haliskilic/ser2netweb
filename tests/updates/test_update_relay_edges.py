@@ -367,6 +367,28 @@ def test_peers_find():
           "to it, none, no signed answer, the cluster off, a node that never answers  OK")
 
 
+def test_own_timeout():
+    """A TimeoutError of the coroutine's own (the data folder on a network file system:
+    ETIMEDOUT) ends the call; since Python 3.11 it is the class the wait itself raises."""
+    async def fails():
+        raise TimeoutError(110, "Connection timed out")
+    got = []
+    with loop_thread() as loop:
+        peers = relay.Peers(Cluster([]), loop)
+
+        def call():
+            try:
+                got.append(peers._call(fails(), None))
+            except Exception as e:
+                got.append(e)
+        t = threading.Thread(target=call, daemon=True)
+        t.start()
+        t.join(10)
+        assert got, "still waiting for a call that has ended"
+        assert isinstance(got[0], TimeoutError) and got[0].errno == 110, repr(got[0])
+    print("Peers: a download that fails with a TimeoutError of its own ends  OK")
+
+
 def test_peers_download():
     files, manifest, _sums = release_files(MINOR)
     asset = parse(manifest).asset("linux-x64")
@@ -414,6 +436,7 @@ def main():
     test_open_file_changed()
     test_keep_link_and_space()
     test_peers_find()
+    test_own_timeout()
     test_peers_download()
     print("\nPASS: the cluster relay's edges")
 
