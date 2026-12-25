@@ -49,6 +49,7 @@ import collections
 import contextlib
 import copy
 import os
+import secrets
 import shutil
 import sys
 import threading
@@ -70,6 +71,7 @@ from .store import HistoryStore, _fsync_dir
 MB = 1024 * 1024
 SYNC_S = 2.0
 OPEN_AT_ONCE = 4      # stores opened at the same time (each reads its newest segment)
+DELETED = ".deleted-"  # + key-random: a line's folder while it is deleted (no line's name)
 REMOVE_RETRY_S = 3.0  # Windows: a folder whose files a reader has open, tried again so long
 ANCHOR_S = 3600.0     # how often the chain heads that moved go to anchors.log
 ANCHORS = "anchors.log"
@@ -278,6 +280,7 @@ class HistoryManager:
         except Exception as e:  # (no anchor to check against: said, never silently)
             self.anchors_problem = f"the chain heads in {ANCHORS} can't be read: {e}"
             self.state.log(f"history: {self.anchors_problem}")
+        await asyncio.to_thread(self._finish_deletes)
         await self.sync()
         self._anchor_due = time.monotonic() + ANCHOR_S
         self._task = asyncio.create_task(self._follow(), name="history-sync")
@@ -959,7 +962,7 @@ class HistoryManager:
         on): "cleared". The folder of a line that is gone, or whose history is off, is
         deleted whole (a gone line's settings entry with it): "deleted". An audit record
         either way. Raises ConfigError for a line without a history, OSError when its files
-        can't be deleted (Windows: a download has one open)."""
+        can't be deleted (Windows: a download has one open): nothing is deleted then."""
         if history_key_kind(key) is None:
             raise ConfigError(_("There is no mapping or CAN bus with the traffic history key "
                                 "{0}.").format(key))
@@ -981,10 +984,7 @@ class HistoryManager:
                     r = self._readers.pop(key, None)
                 if r is not None:
                     r.close()
-                # (the reset first: a folder made again later is not checked against its old
-                # heads, also after a stop between the two; OSError: nothing deleted)
-                await asyncio.to_thread(self._anchor_reset, key, "deleted")
-                await asyncio.to_thread(self._remove, folder)
+                await asyncio.to_thread(self._delete_folder, key, folder)
                 if key not in self.present() and key not in self._default_keys() and \
                         key in self.state.config.history.lines:   # (gone from the default too)
                     async with self.state.edit_config():
@@ -1004,9 +1004,51 @@ class HistoryManager:
             except Exception as e:  # (never in the way of the delete)
                 self.state.log(f"history {key}: an on_clear callback failed: {e!r}")
 
-    def _remove(self, folder: str) -> None:
+    def _delete_folder(self, key: str, folder: str) -> None:
+        """Delete a line's folder whole (blocking), or raise OSError with nothing deleted: it
+        gets another name first, which fails as a whole where one of its files is open
+        (Windows). The chain heads are reset before its files go, so a folder made again
+        later is not checked against the old ones (_finish_deletes: also after a stop in
+        between)."""
+        aside = os.path.join(self.folder, f"{DELETED}{key}-{secrets.token_hex(4)}")
         with self.pool.room_lock:
-            _remove_tree(folder)
+            try:
+                _retried(os.rename, folder, aside)
+            except FileNotFoundError:
+                if os.path.lexists(folder):
+                    raise
+            try:
+                self._anchor_reset(key, "deleted")
+                before = _names(aside)
+                try:
+                    _remove_tree(aside)
+                except OSError as e:
+                    if _names(aside) == before:
+                        raise
+                    # (part of it is gone: it is no history any more)
+                    self.state.log(f"history {key}: deleted, but files of it are left in "
+                                   f"{aside}: {e}; tried again at the next start")
+            except OSError:
+                if os.path.lexists(aside):
+                    _retried(os.rename, aside, folder)
+                raise
+
+    def _finish_deletes(self) -> None:
+        """At start (blocking): what a deletion that was cut short left behind."""
+        with self.pool.room_lock:
+            for name in _names(self.folder) or ():
+                key = name[len(DELETED):].rpartition("-")[0]
+                if not name.startswith(DELETED) or history_key_kind(key) is None:
+                    continue
+                try:
+                    # (no folder since: the stop may have come before the reset)
+                    if key in self._anchors and not os.path.isdir(
+                            os.path.join(self.folder, key)):
+                        self._anchor_reset(key, "deleted")
+                    shutil.rmtree(os.path.join(self.folder, name))
+                except OSError as e:
+                    self.state.log(f"history {key}: files of its deleted history are left in "
+                                   f"{name}: {e}")
 
     def settle(self, key: str) -> None:
         """What a capture point collected for the line (Line.settle) goes to its store now,
@@ -1034,15 +1076,26 @@ def _describe(entry: dict[str, Any]) -> str:
     return f"{entry['mb']} MB" if "mb" in entry else "default"
 
 
+def _names(folder: str) -> Optional[list[str]]:
+    try:
+        return sorted(os.listdir(folder))
+    except OSError:
+        return None
+
+
 def _remove_tree(folder: str) -> None:
-    """Delete a line's folder; on Windows, while a reader has one of its files open, tried
-    again for up to REMOVE_RETRY_S. Raises OSError."""
+    """Delete a folder (_retried); one that is gone is no error. Raises OSError."""
+    with contextlib.suppress(FileNotFoundError):
+        _retried(shutil.rmtree, folder)
+
+
+def _retried(op: Callable[..., Any], *args: Any) -> None:
+    """op(*args); on Windows, while a reader has one of a folder's files open, tried again
+    for up to REMOVE_RETRY_S."""
     end = time.monotonic() + REMOVE_RETRY_S
     while True:
         try:
-            shutil.rmtree(folder)
-            return
-        except FileNotFoundError:
+            op(*args)
             return
         except PermissionError:
             if sys.platform != "win32" or time.monotonic() >= end:
