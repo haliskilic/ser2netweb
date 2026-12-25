@@ -158,10 +158,12 @@ class LoopSink:
     """The bridge to asyncio: a bounded buffer the hub fills and a coroutine empties.
 
     Holds at most `maxlen` frames; beyond that the oldest are dropped, counted (`lost`)
-    and reported where they were, as a ("event", "lost", {"count": n}) item. Events are
+    and reported before what is left, as a ("event", "lost", {"count": n}) item. Events are
     kept (at most `max_events`; beyond that the oldest are dropped and counted in the same
     item as "events"). The loop is woken with call_soon_threadsafe once per batch that
-    finds the buffer empty."""
+    finds the buffer empty. Taking a batch or an event costs the same however full the
+    buffer is (the hub's reader fills it): frames and events have a queue each, and a
+    common number says which came first."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop, maxlen: int = 20000,
                  max_batch: int = 4096, max_events: int = 20000) -> None:
@@ -170,9 +172,11 @@ class LoopSink:
         self.max_batch = max(1, max_batch)
         self.max_events = max(1, max_events)
         self._mutex = threading.Lock()
-        self._items: deque[list[Any]] = deque()   # ["frames", list] | ["event", kind, data]
+        self._batches: deque[tuple[int, list[Frame]]] = deque()         # (number, frames)
+        self._events: deque[tuple[int, str, dict[str, Any]]] = deque()  # (number, kind, data)
+        self._number = 0
         self._frames = 0
-        self._events = 0
+        self._untold = [0, 0]   # frames, events dropped and not reported yet
         self._wake_pending = False
         self._ready = asyncio.Event()
         self.lost = 0
@@ -182,10 +186,18 @@ class LoopSink:
         if not batch:
             return
         with self._mutex:
-            self._items.append(["frames", batch])
+            self._number += 1
+            self._batches.append((self._number, batch))
             self._frames += len(batch)
-            if self._frames > self.maxlen:
-                self._trim()
+            while self._frames > self.maxlen:
+                excess = self._frames - self.maxlen
+                number, oldest = self._batches.popleft()
+                if len(oldest) > excess:   # (never cut in place: sinks share a batch)
+                    self._batches.appendleft((number, oldest[excess:]))
+                n = min(excess, len(oldest))
+                self._frames -= n
+                self.lost += n
+                self._untold[0] += n
             wake = not self._wake_pending
             self._wake_pending = True
         if wake:
@@ -193,10 +205,12 @@ class LoopSink:
 
     def event(self, kind: str, data: dict[str, Any]) -> None:
         with self._mutex:
-            self._items.append(["event", kind, data])
-            self._events += 1
-            if self._events > self.max_events:
-                self._trim()
+            self._number += 1
+            self._events.append((self._number, kind, data))
+            if len(self._events) > self.max_events:
+                self._events.popleft()
+                self.lost_events += 1
+                self._untold[1] += 1
             wake = not self._wake_pending
             self._wake_pending = True
         if wake:
@@ -225,63 +239,23 @@ class LoopSink:
             return self._frames
 
     def _pop(self) -> Optional[tuple[Any, ...]]:
-        if not self._items:
-            return None
-        item = self._items.popleft()
-        if item[0] == "event":
-            self._events -= 1
-            return ("event", item[1], item[2])
-        out: list[Frame] = item[1]
-        while (self._items and self._items[0][0] == "frames"
-               and len(out) + len(self._items[0][1]) <= self.max_batch):
-            out = out + self._items.popleft()[1]
+        frames, events = self._untold
+        if frames or events:
+            self._untold = [0, 0]
+            return ("event", "lost", {"count": frames, **({"events": events} if events else {})})
+        batches = self._batches
+        before = self._events[0][0] if self._events else self._number + 1
+        if not batches or batches[0][0] > before:
+            if not self._events:
+                return None
+            _number, kind, data = self._events.popleft()
+            return ("event", kind, data)
+        out = batches.popleft()[1]
+        while (batches and batches[0][0] < before
+               and len(out) + len(batches[0][1]) <= self.max_batch):
+            out = out + batches.popleft()[1]
         self._frames -= len(out)
         return ("frames", out)
-
-    def _trim(self) -> None:
-        """Drops the oldest frames (and events) beyond the bounds; one `lost` item in
-        front says how many. A batch is never changed in place (sinks share them)."""
-        items = self._items
-        frames = events = 0
-        before_frames = before_events = 0   # of earlier `lost` items merged into this one
-        kept: list[list[Any]] = []
-        while items and self._frames > self.maxlen:
-            item = items.popleft()
-            if item[0] == "frames":
-                excess = self._frames - self.maxlen
-                n = len(item[1])
-                if n > excess:
-                    items.appendleft(["frames", item[1][excess:]])
-                    n = excess
-                frames += n
-                self._frames -= n
-            elif item[1] == "lost":
-                before_frames += item[2].get("count", 0)
-                before_events += item[2].get("events", 0)
-                self._events -= 1
-            else:
-                kept.append(item)
-        items.extendleft(reversed(kept))
-        if self._events > self.max_events:
-            rest: deque[list[Any]] = deque()
-            for item in items:
-                if item[0] == "event" and self._events > self.max_events:
-                    self._events -= 1
-                    if item[1] == "lost":
-                        before_frames += item[2].get("count", 0)
-                        before_events += item[2].get("events", 0)
-                    else:
-                        events += 1
-                    continue
-                rest.append(item)
-            self._items = items = rest
-        self.lost += frames
-        self.lost_events += events
-        data = {"count": before_frames + frames}
-        if before_events + events:
-            data["events"] = before_events + events
-        items.appendleft(["event", "lost", data])
-        self._events += 1
 
     def _call_wake(self) -> None:
         try:
@@ -653,7 +627,8 @@ class CanHub:
         self._threads: list[threading.Thread] = []
         self._since = 0.0
         self._job_session: Optional[Session] = None
-        self._tx_audit: dict[int, list[Any]] = {}   # session id -> [count, ids]
+        # session id -> [count, ids, user, peer] (the session may be gone when it is written)
+        self._tx_audit: dict[int, list[Any]] = {}
         self._last_summary: dict[str, Any] = {}
         # the bus's traffic history (history.BusHistory; CanManager gives it before start)
         self.history: Optional[BusHistory] = None
@@ -743,13 +718,21 @@ class CanHub:
                      sink: Optional[FrameSink], *, want_own: bool = False,
                      want_errors: bool = True,
                      filters: tuple[tuple[int, int], ...] = ()) -> Session:
+        """A new session. On a hub that stops or has stopped (the caller looked it up just
+        before) it is closed already, and its sink gets the `closed` event."""
         with self._lock:
             s = Session(self._next_sid, kind, user, role if role in ROLE_RANK else "viewer",
                         peer, bool(may_tx) and role != "viewer", want_own=want_own,
                         want_errors=want_errors, filters=tuple(filters), sink=sink)
             self._next_sid += 1
-            self._sessions[s.id] = s
-            self._subscribers = tuple(x for x in self._sessions.values() if x.sink is not None)
+            s.closed = self._stop.is_set()   # (stop() closes the ones it finds, once)
+            if not s.closed:
+                self._sessions[s.id] = s
+                self._subscribers = tuple(x for x in self._sessions.values()
+                                          if x.sink is not None)
+        if s.closed:
+            self._call_event(s, "closed", {"reason": "stopped"})
+            return s
         hist = self.history
         if hist is not None:
             hist.session_open(s)
@@ -858,7 +841,7 @@ class CanHub:
         ok = [r for r, c in zip(requests, codes, strict=True) if c == "queued"]
         if ok:
             with self._lock:
-                entry = self._tx_audit.setdefault(s.id, [0, set()])
+                entry = self._tx_audit.setdefault(s.id, [0, set(), s.user, s.peer])
                 entry[0] += len(ok)
                 if len(entry[1]) < 16:
                     entry[1].update(r.can_id for r in ok)
@@ -1914,14 +1897,9 @@ class CanHub:
             if only is not None:
                 pending = ({only.id: self._tx_audit.pop(only.id)}
                            if only.id in self._tx_audit else {})
-                who: dict[int, Optional[Session]] = {only.id: only}
             else:
                 pending, self._tx_audit = self._tx_audit, {}
-                who = {sid: self._sessions.get(sid) for sid in pending}
-        for sid, (count, ids) in pending.items():
-            s = who.get(sid)
-            user = s.user if s is not None else ""
-            peer = s.peer if s is not None else ""
+        for count, ids, user, peer in pending.values():
             shown = ", ".join(fmt_id(i) for i in sorted(ids, key=lambda x: x & ~CAN_EFF_FLAG)[:8])
             more = " …" if len(ids) > 8 else ""
             self._audit_record(user, "can_send", f"{count} frame(s), ids {shown}{more}", peer)
