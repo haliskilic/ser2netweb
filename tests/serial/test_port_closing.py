@@ -8,6 +8,8 @@
     serial-to-serial bridge;
   - an error while the hint for a failed open is worked out ends neither the retries nor a
     stop; a task that died is named by the stop, which goes on;
+  - open on connect: the port stays open after the linger until the device has taken what
+    the last client sent; one that takes nothing is closed, what it dropped is counted.
 Skipped on Windows: the parts on PTYs.
 
 Run: python3 tests/serial/test_port_closing.py
@@ -22,7 +24,8 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from tests._device import FakeSerial, until
+from tests import _slowport
+from tests._device import FakeSerial, port_of, until
 
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine import serial_io, serial_link
@@ -289,10 +292,42 @@ def test_hint_and_dead_task():
           "and goes on  OK")
 
 
+# ------------------------------------------------------------ open on connect
+async def _on_demand_slow_line():
+    port, logs = _slowport.SlowPort(), []
+    async with _slowport.running(mapping(open_on_connect=True, port_linger_s=0.2), port,
+                                 logs) as runner:
+        st = runner.status
+        job = os.urandom(40000)
+        _r, w = await asyncio.open_connection("127.0.0.1", port_of(runner))
+        w.write(job)
+        await until(lambda: st.bytes_out == len(job))
+        port.pace(9000)  # (4.4 s for the job)
+        w.close()
+        await until(lambda: st.waiting, 20)
+        assert bytes(port.heard) == job, (len(port.heard), logs)
+        assert st.bytes_dropped == 0, st.bytes_dropped
+        # a device that takes nothing: closed all the same, and the rest is counted
+        port.pace(0)
+        _r, w = await asyncio.open_connection("127.0.0.1", port_of(runner))
+        w.write(b"x" * 5000)
+        await until(lambda: len(port.waiting) == 5000)
+        w.close()
+        await until(lambda: st.waiting, 20)
+        assert st.bytes_dropped == 5000, st.bytes_dropped
+
+
+def test_on_demand_slow_line():
+    asyncio.run(_on_demand_slow_line())
+    print("open on connect: the port closes once the device has taken what the last client "
+          "sent  OK")
+
+
 def main():
     test_stop_while_a_port_closes()
     test_fails_at_once()
     test_hint_and_dead_task()
+    test_on_demand_slow_line()
     print("\nPASS: ports close, fail and are retried as they should")
 
 

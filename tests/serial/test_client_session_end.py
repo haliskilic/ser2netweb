@@ -14,7 +14,10 @@ clients over loopback:
   - many BREAKs in one go are one, and end with the client;
   - a port that goes away while a client's data waits for it leaves the client connected;
   - a graceful close (closeon) delivers what is queued although the client sends something
-    meanwhile, and cuts off one that reads nothing.
+    meanwhile, and cuts off one that reads nothing;
+  - RFC 2217: what a client wrote goes out at its own settings: the port is put back
+    (rfc2217_restore_on_disconnect), and the next client's setting made, once it has; a
+    client that comes by kicking the one before it finds the mapping's settings too.
 
 Run: python3 tests/serial/test_client_session_end.py
 """
@@ -309,6 +312,87 @@ def test_graceful_close():
           "that reads nothing is cut off  OK")
 
 
+def baud(rate):
+    return sb(1, *struct.pack("!I", rate))
+
+
+async def _restore_after_the_data():
+    port, logs = SlowPort(), []
+    async with running(mapping("rfc2217", options={
+            "rfc2217_restore_on_disconnect": True, "closestr": "BYE"}), port, logs) as runner:
+        await until(lambda: runner._link.is_open)
+        _r, w = await connect(runner)
+        w.write(baud(19200) + b"d" * 3000)
+        await until(lambda: len(port.waiting) == 3000)
+        w.close()
+        await until(lambda: runner.status.client_count == 0)
+        await asyncio.sleep(0.3)
+        assert port.serial.baudrate == 19200, "put back under the client's data"
+        port.pace(8000)
+        await until(lambda: port.serial.baudrate == 9600)
+        assert port.events[-1] == ("baudrate", 9600, 0), port.events
+        await until(lambda: port.heard.endswith(b"dBYE"))
+        # the device takes nothing: the next client is not kept waiting for long
+        port.pace(0)
+        _r, w = await connect(runner)
+        w.write(baud(19200) + b"d" * 3000)
+        await until(lambda: len(port.waiting) == 3000)
+        w.close()
+        await until(lambda: runner.status.client_count == 0)
+        _r, w = await connect(runner)
+        w.write(b"next")
+        await until(lambda: port.waiting.endswith(b"next"), bridge.SETTLE_MAX_S + 3)
+        assert port.serial.baudrate == 9600, port.serial.baudrate
+        w.close()
+
+
+async def _next_clients_setting():
+    port, logs = SlowPort(), []
+    async with running(mapping("rfc2217"), port, logs) as runner:
+        await until(lambda: runner._link.is_open)
+        _r, w = await connect(runner)
+        w.write(b"d" * 3000)
+        await until(lambda: len(port.waiting) == 3000)
+        w.close()
+        await until(lambda: runner.status.client_count == 0)
+        port.pace(4000)
+        _r, w = await connect(runner)
+        w.write(baud(57600))
+        await until(lambda: port.serial.baudrate == 57600)
+        assert port.events[-1] == ("baudrate", 57600, 0), port.events
+        w.close()
+
+
+async def _restore_for_a_kicking_client():
+    port, logs = SlowPort(), []
+    async with running(mapping("rfc2217", options={"rfc2217_restore_on_disconnect": True},
+                               kick_old_user=True), port, logs) as runner:
+        await until(lambda: runner._link.is_open)
+        _r, a = await connect(runner)
+        a.write(baud(57600))
+        await until(lambda: port.serial.baudrate == 57600)
+        r, b = await connect(runner)
+        b.write(baud(0))  # (asks for the rate)
+        reply = bytes([IAC, 250, 44, 101]) + struct.pack("!I", 9600)
+        got = b""
+        while reply not in got:
+            data = await asyncio.wait_for(r.read(4096), 5)
+            assert data, got
+            got += data
+            assert struct.pack("!I", 57600) not in got, "the kicked client's rate"
+        assert port.serial.baudrate == 9600
+        a.close()
+        b.close()
+
+
+def test_rfc2217_settings_and_data():
+    asyncio.run(_restore_after_the_data())
+    asyncio.run(_next_clients_setting())
+    asyncio.run(_restore_for_a_kicking_client())
+    print("RFC 2217: a client's data goes out at its own settings, also when it leaves or "
+          "another one takes its place; then the mapping's are back  OK")
+
+
 def main():
     test_idle_in_transfer()
     test_job_and_close()
@@ -317,6 +401,7 @@ def main():
     test_many_breaks()
     test_unplugged_mid_write()
     test_graceful_close()
+    test_rfc2217_settings_and_data()
     print("\nPASS: a client's session ends when the client does")
 
 

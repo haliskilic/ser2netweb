@@ -55,7 +55,7 @@ Session = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]
 # closing a port: what is still waiting to be written to the device gets this long to go
 # out (then it is dropped), and so does the close itself after that
 SERIAL_CLOSE_TIMEOUT_S = 2.0
-_SENT_POLL_S = 0.05  # how often a close looks whether the port has sent everything
+SENT_POLL_S = 0.05  # how often a close looks whether the port has sent everything
 # while something keeps failing in the same way (a port that can't be opened, a connect-out)
 # the log says so again this often, instead of at every attempt (FailureLog)
 FAILING_SUMMARY_S = 900.0
@@ -513,7 +513,7 @@ async def _sent_within(transport: Any, ser: Any, seconds: float) -> int:
         left = _unsent(transport, ser)
         if not left or transport.is_closing() or loop.time() >= deadline:
             return left
-        await asyncio.sleep(_SENT_POLL_S)
+        await asyncio.sleep(SENT_POLL_S)
 
 
 def _unsent(transport: Any, ser: Any) -> int:
