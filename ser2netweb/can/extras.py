@@ -216,9 +216,7 @@ class BusExtras:
                               "dropped": sig.dropped}
         rb = self.restbus
         if rb is not None and rb.running:
-            snap = rb.snapshot()
-            out["restbus"] = {"running": True, "user": snap["user"], "nodes": snap["nodes"],
-                              "since": snap["since"], "messages": len(snap["messages"])}
+            out["restbus"] = rb.summary()
         elif rb is not None and rb.error:
             out["restbus"] = {"running": False, "error": rb.error}
         if self.alerts is not None:

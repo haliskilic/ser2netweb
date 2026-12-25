@@ -80,9 +80,9 @@ class FakeRestBus:
     def configure(self):
         _maybe_fail("restbus", "configure")
 
-    def snapshot(self):
-        return {"user": "restbus", "nodes": ["ECU1"], "since": 12.5,
-                "messages": [{"id": 1}, {"id": 2}]}
+    def summary(self):
+        return {"running": self.running, "user": "restbus", "nodes": ["ECU1"], "since": 12.5,
+                "messages": 2}
 
     def close(self):
         _maybe_fail("restbus", "close")

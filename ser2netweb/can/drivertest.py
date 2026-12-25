@@ -59,6 +59,7 @@ GIVE_UP_S = 3.0          # a generator waits this long for results that don't co
 # a generator without a gap: a pass at most every PASS_S, of so many frames per second (more
 # than any CAN bus carries), however fast an adapter without a real bus confirms them
 PASS_S, PASS_FPS = 0.001, 32_000
+T_MS_MAX = 1e12          # an expected frame's time after the start (ms)
 NO_FRAMES = ((CAN_ERR_FLAG, CAN_ERR_FLAG),)   # a filter no data frame passes (errors do)
 
 
@@ -489,11 +490,12 @@ class CanfdtestHost(_Base):
         self._publish(result, True)
         if len(problems):
             self.verdict = "fail"
-        elif e.completed and not self.stopping():
-            self.verdict = "pass"
+        elif e.completed and not self.stopping() and e.completed >= p.count:
+            self.verdict = "pass"      # (the count not reached in its time: no verdict)
 
     def _result(self, e: _Echo, problems: Problems, dropped0: int) -> dict[str, Any]:
         return {**e.stats(), "problems": problems.describe(), "host_lost": self.p.lost,
+                "short_of_count": max(0, self.params.count - e.completed),
                 "hub_dropped": self._dropped() - dropped0,
                 "ping_id": fmt_id(self.ping), "pong_id": fmt_id(self.pong)}
 
@@ -502,10 +504,11 @@ class CanfdtestHost(_Base):
         if not r:
             return ""
         n = r.get("completed", 0)
-        return ngettext("{0} round trip: {1} good, {2} lost, {3} corrupt, {4} out of order.",
+        text = ngettext("{0} round trip: {1} good, {2} lost, {3} corrupt, {4} out of order.",
                         "{0} round trips: {1} good, {2} lost, {3} corrupt, {4} out of order.",
                         n).format(n, r.get("ok", 0), r.get("lost", 0) + r.get("no_echo", 0),
                                   r.get("corrupt", 0), r.get("out_of_order", 0))
+        return text + _short_of(self, r)
 
 
 # ---------------------------------------------------------------------------- sequence
@@ -644,8 +647,8 @@ class SequenceCheck(_Base):
             self.verdict = "fail"
         elif len(problems):
             self.verdict = "fail"
-        elif not self.stopping():
-            self.verdict = "pass"
+        elif not self.stopping() and counts["received"] >= p.count:
+            self.verdict = "pass"      # (the count not reached: no verdict)
 
     def _result(self, counts: dict[str, int], problems: Problems, intervals: list[float],
                 clocks: dict[str, int], state: dict[int, list[Any]], dropped0: int,
@@ -655,7 +658,8 @@ class SequenceCheck(_Base):
                 "ids": {fmt_id(k): {"first": v[2], "last": v[1], "wraps": v[3]}
                         for k, v in list(state.items())[:64]},
                 "interval_ms": summarise(intervals), "clock": dict(clocks),
-                "host_lost": host, "idle": idle}
+                "host_lost": host, "idle": idle,
+                "short_of_count": max(0, self.params.count - counts["received"])}
 
     def summary(self) -> str:
         r = self.result_data
@@ -670,7 +674,17 @@ class SequenceCheck(_Base):
             text += " " + ngettext("{0} frame was lost on this side: that gap is not the "
                                    "DUT's.", "{0} frames were lost on this side: those gaps "
                                    "are not the DUT's.", r["host_lost"]).format(r["host_lost"])
-        return text
+        return text + _short_of(self, r)
+
+
+def _short_of(job: Job, result: dict[str, Any]) -> str:
+    """For the summary of a job that ended before the number of frames asked for came."""
+    n = result.get("short_of_count", 0)
+    if not n or not job.finished or job.verdict:
+        return ""
+    return " " + ngettext("{0} frame is missing to the count asked for: no verdict.",
+                          "{0} frames are missing to the count asked for: no verdict.",
+                          n).format(n)
 
 
 # ---------------------------------------------------------------------------- id sweep
@@ -1668,19 +1682,22 @@ def parse_frame(item: Any, name: str = "frame") -> Expected:
 def _ms(value: Any, name: str) -> Optional[float]:
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or \
+            not abs(value) <= T_MS_MAX:      # (nor NaN, nor infinite)
         raise bad(f"{name}: t_ms must be a number.")
     return float(value)
 
 
 def read_expected(source: Any, *, timing: bool = True, limit: int = 10_000,
-                  fmt: Optional[str] = None) -> tuple[list[dict[str, Any]], bool]:
+                  fmt: Optional[str] = None, unreadable: Optional[dict[str, Any]] = None
+                  ) -> tuple[list[dict[str, Any]], bool]:
     """The frames of a log file (a path or a binary file object, of any format
     formats.open_reader knows) as `expected` items, error frames left out, with their times
     after the file's first frame when `timing`; and whether it stopped before the end. It
     reads only as far as it needs: `limit` frames, or SCAN_FACTOR x `limit` records (error
     frames count too), never the whole file first. FormatError for a file it got no frame
-    from because something in it could not be read (the reason)."""
+    from because something in it could not be read (the reason); `unreadable` gets the
+    `count` of what could not be read and the `first` reason otherwise."""
     from .formats import FormatError, open_reader
     out: list[dict[str, Any]] = []
     t0: Optional[int] = None
@@ -1698,6 +1715,9 @@ def read_expected(source: Any, *, timing: bool = True, limit: int = 10_000,
                 break
     if not out and reader.problems:
         raise FormatError(f"no CAN frame in it ({reader.problems[0]})")
+    if unreadable is not None:
+        unreadable.update(count=reader.skipped,
+                          first=reader.problems[0] if reader.problems else "")
     return out, truncated
 
 
@@ -1713,11 +1733,13 @@ def _first(values: Iterator[Any], keep: int) -> list[Any]:
 
 def compare(expected: list[Expected], received: list[Frame], *, t0_ns: int = 0,
             ordered: bool = True, tolerance_ms: float = 10.0, others: Sequence[Frame] = (),
-            others_count: int = 0, keep: int = EXPECT_KEPT) -> dict[str, Any]:
+            others_count: int = 0, keep: int = EXPECT_KEPT,
+            from_first: bool = False) -> dict[str, Any]:
     """Expected frames against received ones: matched, missing, extra, different bytes,
     timing. Pure (the ring buffer's frames can be checked with it too). Of the missing,
     different, extra and timed frames the first `keep` each are listed (of the timed ones
-    those out of tolerance first), all are counted. `others_count` frames came besides
+    those out of tolerance first), all are counted. The times count from t0_ns or, with
+    `from_first`, so that the first matched frame with a time comes at it. `others_count` frames came besides
     `received` whose identifiers nobody expects, extra ones (`others`: the first of them)."""
     used = [False] * len(received)
     pairs: list[tuple[int, int]] = []          # (expected index, received index)
@@ -1761,6 +1783,9 @@ def compare(expected: list[Expected], received: list[Frame], *, t0_ns: int = 0,
             else:
                 missing.append(i)
         pairs.sort()
+    if from_first:
+        t0_ns = next((received[j].ts - round(expected[i].t_ms * 1e6) for i, j in pairs
+                      if expected[i].t_ms is not None), t0_ns)
     different: list[dict[str, Any]] = []
     different_count = timing_count = 0
     on_time: list[dict[str, Any]] = []
@@ -1826,8 +1851,8 @@ class ExpectParams:
 
 class ExpectationCheck(_Base):
     """Sends the stimulus (if any), listens, and compares what came with the expected
-    frames byte by byte; times count from the first stimulus frame's echo (else from
-    the start). The result lists the first EXPECT_KEPT missing, different, extra and timed
+    frames byte by byte; times count from the first stimulus frame's echo, without a
+    stimulus from the first matched frame. The result lists the first EXPECT_KEPT missing, different, extra and timed
     frames each and counts them all; the job's parameters show as many of the frames."""
 
     kind = "expect"
@@ -1877,6 +1902,10 @@ class ExpectationCheck(_Base):
         start = time.monotonic()
         end = start + self.window + (2.0 if self.stimulus else 0.0)
         got_t0 = not self.stimulus
+        # (without a stimulus nobody says when it begins: the window counts anew from the
+        # first expected frame, unless it was given)
+        waiting = not self.stimulus and not p.window_ms and any(
+            e.t_ms is not None for e in self.expected)
         while not self.stopping():
             now = time.monotonic()
             if got_t0 and now >= end:
@@ -1900,6 +1929,9 @@ class ExpectationCheck(_Base):
                     continue
                 if (f.can_id, f.flags & F_FD) in keys:
                     received.append(f)
+                    if waiting:
+                        waiting = False
+                        end = time.monotonic() + self.window
                     continue
                 others_count += 1
                 if len(others) < EXPECT_KEPT:
@@ -1909,7 +1941,7 @@ class ExpectationCheck(_Base):
             self.progress(min(int((time.monotonic() - start) * 1000), int(self.window * 1000)))
         result = compare(self.expected, received, t0_ns=t0_ns, ordered=p.ordered,
                          tolerance_ms=p.tolerance_ms, others=others,
-                         others_count=others_count)
+                         others_count=others_count, from_first=not self.stimulus)
         self._publish(result, True)
         if self.stopping():
             return
@@ -1922,11 +1954,16 @@ class ExpectationCheck(_Base):
         if not r:
             return ""
         n = r.get("expected", 0)
-        return ngettext(
+        text = ngettext(
             "{0} of {1} expected frame matched; {2} missing, {3} different, {4} extra.",
             "{0} of {1} expected frames matched; {2} missing, {3} different, {4} extra.",
             n).format(r.get("matched", 0), n, r.get("missing_count", 0),
                       r.get("different_count", 0), r.get("extra_count", 0))
+        late = r.get("timing_failures", 0)
+        if late:
+            text += " " + ngettext("{0} came outside its time tolerance.",
+                                   "{0} came outside their time tolerance.", late).format(late)
+        return text
 
 
 # ---------------------------------------------------------------------------- responder

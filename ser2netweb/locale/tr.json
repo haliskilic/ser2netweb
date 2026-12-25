@@ -5172,5 +5172,12 @@
   "<span class=\"sum-n\">%(num)s</span> <span class=\"sum-k\">with a client</span>": "<span class=\"sum-n\">%(num)s</span> <span class=\"sum-k\">istemcisi bağlı</span>",
   "<span class=\"sum-n\">%(num)s</span> <span class=\"sum-k\">with clients</span>": "<span class=\"sum-n\">%(num)s</span> <span class=\"sum-k\">istemcisi bağlı</span>",
   "<span class=\"sum-n\">%(running)s/%(total)s</span> <span class=\"sum-k\">CAN buses running</span>": "<span class=\"sum-n\">%(running)s/%(total)s</span> <span class=\"sum-k\">CAN hattı çalışıyor</span>",
-  "only for an encrypted key": "yalnızca şifreli bir anahtar için"
+  "only for an encrypted key": "yalnızca şifreli bir anahtar için",
+  "The bus settings could not be put back: {0}": "Hat ayarları geri yüklenemedi: {0}",
+  "{0} frame is missing to the count asked for: no verdict.": "İstenen sayıya {0} çerçeve eksik: karar yok.",
+  "{0} frames are missing to the count asked for: no verdict.": "İstenen sayıya {0} çerçeve eksik: karar yok.",
+  "{0} came outside its time tolerance.": "{0} tanesi zaman toleransının dışında geldi.",
+  "{0} came outside their time tolerance.": "{0} tanesi zaman toleransının dışında geldi.",
+  "{0} line of the file could not be read and is not among them ({1}).": "Dosyanın {0} satırı okunamadı, bunların arasında yok ({1}).",
+  "{0} lines of the file could not be read and are not among them ({1}).": "Dosyanın {0} satırı okunamadı, bunların arasında yok ({1})."
 }
