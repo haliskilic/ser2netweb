@@ -245,7 +245,8 @@ dosyalarında adı ve adresi, journal'da (`journalctl -u ser2netweb | grep …`)
 1. Ayarlar → *Kullanıcılar* → *Sil*. Bir LDAP / SSO hesabı, dizin ona hâlâ bir rol veriyorsa
    bir sonraki girişte geri gelir: onu orada da kaldırın.
 2. Ayarlar → *Yapılandırma yedekleri* → *Yedeklerden çıkar* (silmeden önce alınan yedekler
-   hesabı ve parola hash'ini hâlâ içerir). Bu, hesabın kayıtlarını her yedeği kimin yazdığını
+   hesabı, parola hash'ini ve kendisi için kaydettiği konsol komutlarını hâlâ içerir: hepsi
+   çıkarılır). Bu, hesabın kayıtlarını her yedeği kimin yazdığını
    tutan `backups/authors.json`'dan da çıkarır: kendisi olarak, erişim token'larıyla ya da
    başka bir küme düğümü üzerinden (`cluster-peer:DÜĞÜM/AD`), harf büyüklüğüne bakmadan; adını
    da diğer kayıtların tuttuğu isteklerden çıkarır. O sürümler bundan sonra zamanlarına yakın

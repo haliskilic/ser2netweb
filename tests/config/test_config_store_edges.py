@@ -10,6 +10,9 @@ Checked here (in-process, files in a temporary data directory):
   * who wrote the backups (authors.json): a file that holds no object, one that is a folder
     (each save and deleting every backup log a WARNING and go on), the last note taken out;
   * save(backup=False) over a config.json that is no JSON keeps it in backups/;
+  * an edit made outside ser2netweb in another encoding is kept byte for byte, one with a
+    byte order mark is read, one this account can't read is moved into backups/;
+  * an authors.json that can't be read now is left as it is; no temporary copy stays;
   * a config.json that is no object ([], null, 0, false, a list of pairs) is refused by a
     start and an account command, never read as an empty configuration and saved;
   * remove_when_free() tries a refused removal again for REPLACE_WAIT_S, then raises;
@@ -178,6 +181,215 @@ def test_authors_file_edges():
         s.close()
     print("authors.json: no object, the last note out, a folder in its place (saves and "
           "deleting backups go on, logged)  OK")
+
+
+def test_authors_that_cannot_be_read():
+    if not POSIX or ROOT:
+        print("SKIP: an authors.json without access (POSIX permissions, not as root)")
+        return
+    s = Store()
+    try:
+        st = s.store
+        for n, who in enumerate(("ann", "bob", "cy")):
+            st.save(config_with(port=4001 + n), author={"user": who, "via": "web"})
+        path = os.path.join(st.backup_dir, C.AUTHORS_FILE)
+        os.chmod(path, 0)
+        assert st.save(config_with(port=4010), author={"user": "eve", "via": "web"}) is True
+        assert st.authors() == {}, "unknown while it can't be read"
+        assert any("could not update who wrote" in line for line in s.logged), s.logged
+        os.chmod(path, 0o600)
+        assert sorted(a["user"] for a in st.authors().values()) == ["ann", "bob", "cy"]
+    finally:
+        s.close()
+    print("authors.json that can't be read now: left as it is, logged  OK")
+
+
+def _bytes(path: str) -> bytes:
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def test_outside_edits_in_other_encodings():
+    text = json.dumps({"mappings": [{"id": "m1", "name": "Ba\u011fla"}],
+                       "users": [{"username": "gone", "role": "viewer"}]},
+                      ensure_ascii=False, indent=1).replace("\n", "\r\n")
+    for encoding in ("cp1254", "utf-16"):
+        s = Store()
+        try:
+            st, replaced = s.store, []
+            st.on_replaced = replaced.append
+            st.save(config_with(port=4001))
+            s.write("config.json", text.encode(encoding))
+            assert st.changed_on_disk() is not None
+            assert st.backup_current() and st.save(config_with(port=4002)) is True, encoding
+            assert st.load().mappings[0].network.port == 4002
+            name = st.replaced_edit["backup"]
+            assert replaced == [st.replaced_edit] and name in st.backup_names(), replaced
+            assert _bytes(os.path.join(st.backup_dir, name)) == text.encode(encoding), \
+                f"{encoding}: the edit's bytes were not kept"
+            # it is no configuration: listed so, refused when read; saves go on next to it
+            listed = {b["name"]: b for b in st.backups()}[name]
+            assert listed["mappings"] is None and listed["size"], listed
+            try:
+                st.read_backup(name)
+                raise AssertionError("read as text")
+            except OSError as e:
+                assert str(e) == "it is not UTF-8 text", e
+            s.write("config.json", text.encode(encoding))
+            assert st.backup_current()   # (the newest backup is that file now)
+            assert st.save(config_with(port=4003), backup=False) is True
+            assert st.save(config_with(port=4003)) is True
+            # a start and a reload still refuse such a file
+            s.write("config.json", text.encode(encoding))
+            for read in (st.load, st.read_current):
+                try:
+                    read()
+                    raise AssertionError(f"{encoding} was read")
+                except UnicodeDecodeError:
+                    pass
+            if encoding == "cp1254":   # an account is taken out of such a backup too
+                assert st.remove_account("gone") >= 1
+                assert b"gone" not in _bytes(os.path.join(st.backup_dir, name))
+                assert "Ba\u011fla".encode(encoding) in _bytes(os.path.join(st.backup_dir, name))
+        finally:
+            s.close()
+    print("an edit saved in a Windows code page or UTF-16: the next save goes ahead and "
+          "keeps its bytes  OK")
+
+
+def test_text_utf8_cannot_carry():
+    s = Store()
+    try:
+        st, cfg = s.store, config_with(port=4001)
+        st.save(cfg)
+        before = _bytes(st.path)
+        cfg.oidc.client_id = "x\ud83d"   # (half an emoji: a JSON escape can send it)
+        try:
+            st.save(cfg)
+            raise AssertionError("saved")
+        except C.ConfigError as e:
+            assert "oidc.client_id" in str(e) and "can't be stored" in str(e), e
+        assert _bytes(st.path) == before and len(st.backup_names()) == 1
+        assert not [n for n in os.listdir(s.dir) if n.endswith(".tmp")]
+    finally:
+        s.close()
+    print("text UTF-8 can't carry: the save is refused with its place  OK")
+
+
+def test_byte_order_mark():
+    s = Store()
+    try:
+        st = s.store
+        st.save(config_with(port=4001))
+        text = json.dumps(config_with(port=4005).to_dict(), indent=2)
+        s.write("config.json", b"\xef\xbb\xbf" + text.replace("\n", "\r\n").encode())
+        assert st.changed_on_disk() is not None
+        cfg = st.load()
+        assert cfg.mappings[0].network.port == 4005 and st.matches(cfg)
+        assert st.changed_on_disk() is None
+        assert st.save(config_with(port=4006)) is True
+        assert st.replaced_edit is None
+        name = st.backup_names()[1]
+        assert json.loads(st.read_backup(name))["mappings"][0]["network"]["port"] == 4005
+        assert not _bytes(st.path).startswith(b"\xef")
+    finally:
+        s.close()
+    print("config.json with a byte order mark: loaded, kept without it  OK")
+
+
+def test_outside_edit_that_cannot_be_read():
+    if not POSIX or ROOT:
+        print("SKIP: a config.json without access (POSIX permissions, not as root)")
+        return
+    s = Store()
+    try:
+        st, replaced = s.store, []
+        st.on_replaced = replaced.append
+        st.save(config_with(port=4001))
+        # only the permissions of the file it wrote itself changed: nothing to keep
+        os.chmod(st.path, 0)
+        assert st.save(config_with(port=4002)) is True and st.replaced_edit is None
+
+        def edit():
+            s.write("new.json", b'{"edited": "by hand"}')
+            os.chmod(os.path.join(s.dir, "new.json"), 0)
+            os.replace(os.path.join(s.dir, "new.json"), st.path)
+        edit()
+        assert st.save(config_with(port=4003)) is True
+        assert st.load().mappings[0].network.port == 4003
+        aside = replaced[0]["backup"]
+        assert aside.startswith("outside-edit-") and aside not in st.backup_names(), aside
+        path = os.path.join(st.backup_dir, aside)
+        assert any(path in line and "can't read it" in line for line in s.logged), s.logged
+        os.chmod(path, 0o600)
+        assert _bytes(path) == b'{"edited": "by hand"}'
+        # it can't be moved: the save is refused, the edit stays in place
+        edit()
+        with mock.patch.object(st, "_set_aside", side_effect=PermissionError(13, "refused")):
+            try:
+                st.save(config_with(port=4004))
+                raise AssertionError("saved over an edit it could not keep")
+            except PermissionError:
+                pass
+        # config.json can't be written after the move: the edit is put back
+        real = C.replace_when_free
+
+        def refuse(src, dst, done=None):
+            if dst == st.path:
+                raise OSError(5, "refused")
+            return real(src, dst, done)
+        with mock.patch.object(C, "replace_when_free", refuse):
+            try:
+                st.save(config_with(port=4004))
+                raise AssertionError("saved")
+            except OSError as e:
+                assert e.errno == 5, e
+        os.chmod(st.path, 0o600)
+        assert _bytes(st.path) == b'{"edited": "by hand"}'
+        assert not [n for n in os.listdir(s.dir) if n.endswith(".tmp")]
+    finally:
+        s.close()
+    print("an edit this account can't read: moved into backups/, logged and reported; a "
+          "save that can't keep it is refused  OK")
+
+
+def test_no_temporary_copies_left():
+    s = Store()
+    try:
+        st = s.store
+        st.save(config_with(port=4001))
+        real = C.replace_when_free
+
+        def refuse(src, dst, done=None):
+            if os.path.dirname(dst) == st.backup_dir:
+                raise PermissionError(13, "in use")
+            return real(src, dst, done)
+        with mock.patch.object(C, "replace_when_free", refuse):
+            st.save(config_with(port=4002))
+        assert any("could not keep a backup" in line for line in s.logged), s.logged
+
+        def left():
+            return sorted(n for d in (s.dir, st.backup_dir) for n in os.listdir(d)
+                          if n.endswith(".tmp"))
+        assert left() == [], left()
+        # what an earlier release or a power cut left: gone at the next start, and with the
+        # backups; one of a save under way and other files stay
+        old = time.time() - 3600
+        for sweep in (lambda: ConfigStore(st.path), st.delete_backups,
+                      lambda: st.remove_account("nobody")):
+            os.makedirs(st.backup_dir, exist_ok=True)
+            for name in (".cfg.abcd_123.tmp", "backups/.bak.abcd_123.tmp"):
+                path = s.write(name, "{}")
+                os.utime(path, (old, old))
+            young = s.write("backups/.bak.zzzzzzzz.tmp", "{}")
+            sweep()
+            assert ".bak.abcd_123.tmp" not in left() and ".bak.zzzzzzzz.tmp" in left(), left()
+            os.remove(young)
+        ConfigStore(st.path)
+        assert left() == [], left()
+    finally:
+        s.close()
+    print("a backup that can't be finished leaves no copy; old leftovers go  OK")
 
 
 def test_run_state_save_over_text_that_is_no_json():
@@ -415,6 +627,12 @@ def main():
     test_changed_on_disk_edges()
     test_odd_entries_in_backups()
     test_authors_file_edges()
+    test_authors_that_cannot_be_read()
+    test_outside_edits_in_other_encodings()
+    test_byte_order_mark()
+    test_text_utf8_cannot_carry()
+    test_outside_edit_that_cannot_be_read()
+    test_no_temporary_copies_left()
     test_run_state_save_over_text_that_is_no_json()
     test_remove_when_free_retries_then_raises()
     test_small_readers()

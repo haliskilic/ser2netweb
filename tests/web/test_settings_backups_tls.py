@@ -172,6 +172,13 @@ def test_backup_paths() -> None:
                 "Could not read the backup: it is not a ser2netweb configuration")
         refused(ui.post("/settings/backups/restore-mappings", {"name": "config-nope.json"}),
                 "Could not read the backup:")
+        # an edit kept as it was, in another encoding: its download says so
+        with open(os.path.join(a.state.store.backup_dir, "config-20260105T000000Z.json"),
+                  "wb") as fh:
+            fh.write('{"mappings": []}'.encode("utf-16"))
+        refused(ui.get("/settings/backups/config-20260105T000000Z.json"),
+                "Could not read the backup: it is not UTF-8 text", 422)
+        refused(ui.get("/settings/backups/config-20250101T000000Z.json"), "No such backup.", 404)
         # a backup whose cluster key is not restored: the cluster stays off
         backup = a.state.config.to_dict()
         backup["cluster"] = {"enabled": True, "key": "the-backup-cluster-key-1"}

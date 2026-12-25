@@ -73,6 +73,15 @@ def test_command_line():
         code, out, _err = _run(lambda: cli.check_update(config, api=gh.url, site=gh.url))
         assert code == 1 and "the check failed" in out and "mode is off" in out, out
         assert len(gh.requests) == n, "only the configured source"
+        # a config.json with a byte order mark is read, as the start reads it
+        with open(config, encoding="utf-8") as fh:
+            text = fh.read()
+        with open(config, "w", encoding="utf-8-sig") as fh:
+            fh.write(text)
+        code, out, err = _run(lambda: cli.check_update(config, api=gh.url, site=gh.url))
+        assert code == 1 and "mode is off" in out and "can't be read" not in err, (out, err)
+        code, _out, err = _run(lambda: cli.update(config, source_dir=os.path.join(tmp, "none")))
+        assert code == 1 and "is not a folder" in err, err
         with open(config, "w", encoding="utf-8") as fh:
             fh.write("{broken")
         code, out, err = _run(lambda: cli.check_update(config, api=gh.url, site=gh.url))

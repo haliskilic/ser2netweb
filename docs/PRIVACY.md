@@ -241,7 +241,8 @@ or `docker logs`. The rest is per line and per board:
 1. Settings → *Users* → *Delete*. An LDAP / SSO account comes back at the next sign-in while
    the directory still gives it a role: remove it there too.
 2. Settings → *Configuration backups* → *Remove it from the backups* (the backups made
-   before the deletion still hold the account and its password hash). This also takes the
+   before the deletion still hold the account, its password hash and the console commands it
+   saved for itself: all of them go). This also takes the
    account's entries out of `backups/authors.json`, which names who wrote each backup: as
    itself, with its access tokens or through another cluster node (`cluster-peer:NODE/NAME`),
    in any letter case; and its name out of the requests the other entries keep. Those

@@ -266,7 +266,7 @@ def check_update(config_path: str, *, api: str | None = None, site: str | None =
     from ser2netweb.updates import REPO, check, howto
 
     try:
-        with open(config_path, encoding="utf-8") as fh:
+        with open(config_path, encoding="utf-8-sig") as fh:
             raw = json.load(fh)
         cfg = AppConfig.from_dict(raw if isinstance(raw, dict) else {})
     except FileNotFoundError:
@@ -439,7 +439,7 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
     stdin = sys.stdin if stdin is None else stdin
     data_dir = os.path.dirname(os.path.abspath(config_path))
     try:
-        with open(config_path, encoding="utf-8") as fh:
+        with open(config_path, encoding="utf-8-sig") as fh:
             raw = json.load(fh)
         cfg = AppConfig.from_dict(raw if isinstance(raw, dict) else {})
     except FileNotFoundError:
