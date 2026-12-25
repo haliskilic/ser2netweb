@@ -22,6 +22,9 @@ made from another site:
                         traffic history's sizes and deletions, its archive destinations'
                         changes, tests and uploads, a token's scopes; refused by its
                         handler for every token, an admin's too); never a session cookie
+           token-mcp    POST /mcp (ser2netweb/web/mcp.py), outside /api/v1 but behind the
+                        same token check: any token, a viewer's too (it changes nothing;
+                        which tools a token has: test_mcp); off by default (404)
            token-credentials
                         the REST API without a token: an admin's user name and password in
                         the body instead (POST /api/v1/fleet/enroll), with the sign-in's
@@ -83,8 +86,9 @@ TOKEN_OPERATOR, TOKEN_ADMIN = "token-operator", "token-admin"
 TOKEN_ADMIN_READ = "token-admin-read"
 TOKEN_CREDENTIALS = "token-credentials"
 TOKEN_NONE = "token-none"
+TOKEN_MCP = "token-mcp"
 TOKEN_CLASSES = (TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE, TOKEN_OPERATOR, TOKEN_ADMIN,
-                 TOKEN_ADMIN_READ, TOKEN_CREDENTIALS, TOKEN_NONE)
+                 TOKEN_ADMIN_READ, TOKEN_CREDENTIALS, TOKEN_NONE, TOKEN_MCP)
 FORM, HEADER, ORIGIN, NONE = "form", "header", "origin", "none"
 ORIGIN_OR_TOKEN = "origin-or-token"
 
@@ -114,6 +118,7 @@ ROUTES = {
     ("POST", "/settings/proxy"): (ADMIN, FORM),
     ("POST", "/settings/node-name"): (ADMIN, FORM),
     ("POST", "/settings/request-log"): (ADMIN, FORM),
+    ("POST", "/settings/mcp"): (ADMIN, FORM),   # the MCP endpoint on or off
     ("POST", "/settings/login-notice"): (ADMIN, FORM),
     ("POST", "/settings/sessions/revoke-all"): (ADMIN, FORM),
     ("POST", "/settings/api-token"): (ADMIN, FORM),
@@ -176,6 +181,8 @@ ROUTES = {
     ("POST", "/settings/backups/remove-account"): (ADMIN, FORM),
     ("POST", "/settings/config/reload"): (ADMIN, FORM),
     ("GET", "/settings/backups/{name}"): (ADMIN, NONE),
+    # ---- mcp.py: the MCP endpoint for AI assistants (the REST API's tokens and gate) ----
+    ("POST", "/mcp"): (TOKEN_MCP, NONE),
     # ---- api.py: the REST API (bearer token, checked in GuardMiddleware) ----
     ("GET", "/api/v1/health"): (TOKEN_PUBLIC, NONE),
     ("GET", "/api/v1/openapi.json"): (TOKEN_PUBLIC, NONE),
@@ -838,6 +845,9 @@ def test_inventory():
             assert (access in (TOKEN_WRITE, TOKEN_ADMIN, TOKEN_CREDENTIALS, TOKEN_NONE)) == (
                 method in WRITE_METHODS), where
             continue
+        if access == TOKEN_MCP:
+            assert (method, path, csrf) == ("POST", "/mcp", NONE), where
+            continue
         assert access not in TOKEN_CLASSES, where
         assert gate_public(path) == (access in (PUBLIC, SETUP, CLUSTER_KEY)), \
             f"{where}: the session gate {'skips' if gate_public(path) else 'guards'} it"
@@ -1106,7 +1116,7 @@ def test_live():
     users = [{"username": u, "password_hash": hash_password(PW), "role": r, "pwd_version": 1}
              for u, r in (("admin", "admin"), ("op", "operator"), ("view", "viewer"))]
     config = {
-        "users": users,
+        "users": users, "admin_ui": {"mcp": True},
         "api_token_hash": hash_token(VIEWER_TOKEN), "api_token_role": "viewer",
         "cluster": {"enabled": True, "key": CLUSTER_KEY_VALUE, "discovery_port": free_port()},
         "mappings": [{"id": MID, "name": "route-access", "enabled": True, "kind": "net",

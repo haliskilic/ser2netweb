@@ -101,6 +101,8 @@ def test_saved_while_reloading() -> None:
          ("Authorised use only", "Authorised use only")),
         ("/settings/request-log", {"request_log": "off"},
          lambda c, d: (c.admin_ui.request_log, d[ui_part]["request_log"]), ("off", "off")),
+        ("/settings/mcp", {"mcp": "on"},
+         lambda c, d: (c.admin_ui.mcp, d[ui_part]["mcp"]), (True, True)),
         ("/settings/tls", {"tls_cert": "", "tls_key": "", "hsts_max_age": "600"},
          lambda c, d: (c.admin_ui.hsts_max_age, d[ui_part]["hsts_max_age"]), (600, 600)),
         ("/settings/password", {"current": PW, "password": new, "password2": new},

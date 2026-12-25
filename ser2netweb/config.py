@@ -3304,6 +3304,9 @@ class AdminUI:
     # '' = none, as before.
     login_notice: str = ""
     login_notice_url: str = ""
+    # The MCP endpoint, POST /mcp (Settings -> AI assistants; ser2netweb/web/mcp.py): an AI
+    # assistant with a REST API token may read the lines through it. Off by default.
+    mcp: bool = field(default=False, metadata=_ONLY_TRUE)
 
     @property
     def tls_enabled(self) -> bool:

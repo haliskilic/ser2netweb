@@ -127,6 +127,7 @@ def test_failed_write_changes_nothing() -> None:
              lambda: c.admin_ui.login_notice),
             ("/settings/node-name", {"node_name": "gw-north"}, lambda: c.admin_ui.node_name),
             ("/settings/request-log", {"request_log": "off"}, lambda: c.admin_ui.request_log),
+            ("/settings/mcp", {"mcp": "on"}, lambda: c.admin_ui.mcp),
             ("/settings/proxy", {"public_url": "", "trusted_proxies": "10.1.2.3"},
              lambda: list(c.admin_ui.trusted_proxies)),
             ("/settings/sessions/revoke-all", {}, lambda: c.secret_key),
