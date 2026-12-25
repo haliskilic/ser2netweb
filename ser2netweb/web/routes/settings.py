@@ -256,7 +256,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       hostname=socket.gethostname(), node_name_max=NODE_NAME_MAX,
                       mcp_url=mcp.address(request, state.config.admin_ui),
                       mcp_config=mcp.client_config(mcp.address(request, state.config.admin_ui)),
-                      mcp_foreign=bool(mcp.refused_host(request.headers, state.config.admin_ui)),
+                      mcp_foreign=bool(mcp.refused_host(request, state.config.admin_ui)),
                       request_log_modes=REQUEST_LOG_MODES, login_notice_max=LOGIN_NOTICE_MAX,
                       login_notice_url_max=LOGIN_NOTICE_URL_MAX,
                       # the variables that set them for this run, named as they are set

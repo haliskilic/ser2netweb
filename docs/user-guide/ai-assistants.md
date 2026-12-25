@@ -59,7 +59,9 @@ after its last restart?", "Search *PLC-1* for *timeout* since this morning."
 | `search_history` | records that contain a text, bytes or a CAN identifier, newest first | no | yes | yes |
 | `server_status` | version, how many lines are in which state, those with a problem, certificates | yes | yes | no |
 
-These are the rules of the [REST API](rest-api.md): the same tokens, roles and limits. An
+These are the rules of the [REST API](rest-api.md): the same tokens, roles and limits. A token with several scopes gets what
+its REST calls would give it: *Fleet: monitor* with *History: read* shows states and errors too, but
+no settings of a mapping and nothing of a CAN bus's status. An
 account's own token (*Settings → Access tokens*) works too, with the account's role.
 
 `read_output` and `search_history` read the [traffic history](traffic-history.md), so a line
@@ -83,7 +85,8 @@ Modbus decoding always shows requests and replies).
 ## Limits
 
 - At most 32 KB of output in one answer (8 KB unless the assistant asks for more), 100 hits and
-  100 lines; the answer says where to go on.
+  100 lines; the answer says where to go on. An answer holds whole records. Only a single record
+  longer than the answer may be is cut, and the answer says so (`cut`).
 - A token has a budget of about 120 calls a minute, a call that reads traffic counting as four.
   Past it the answer is `429` with `Retry-After`.
 - A search looks for at most 3 seconds and then says where to go on. A text that came in two
@@ -99,13 +102,13 @@ Modbus decoding always shows requests and replies).
 |---|---|
 | `404` | the endpoint is switched off |
 | `401` | no token, a wrong or an expired one |
-| `403`, `host name … is not this machine's` | the address uses a name ser2netweb doesn't know. Use the IP address or the computer's own name, or enter the address as *Public URL* under *Settings → Reverse proxy* |
+| `403`, `host name … is not this machine's` | the address uses a name ser2netweb doesn't know. Use the IP address or the computer's own name, or enter the address as *Public URL* under *Settings → Reverse proxy*. A reverse proxy that sends a `Host` of its own must be listed under *Trusted proxies* and pass the public name in `X-Forwarded-Host` |
 | `403`, `Origin …` | a web page of another site sent the request; browser-based clients aren't supported |
 | `403`, `scope … does not reach` | a token with only Fleet or Bootloader scopes |
 | `429` | too many calls: wait the seconds in `Retry-After` |
 
 `all.log` has a line for every call with the token's name, the tool and the line (`MCP … read_output
-m-… -> ok by api-token:assistant`), never what was searched for. The audit log notes when a token
+m-… -> ok by api-token:assistant`), never what was searched for. A call that also showed what was sent to the device says so. The audit log notes when a token
 reads a line's traffic (`mcp_read_output`, `mcp_search_history`), at most once in 10 minutes for
 the same token, tool and line, and the switch itself (`mcp_set`).
 

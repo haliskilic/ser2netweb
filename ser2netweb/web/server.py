@@ -341,6 +341,11 @@ class GuardMiddleware:
         # the path the UI's routes see: without the public URL's path when the request came
         # under it (proxy.ProxyMiddleware), so every check below holds there too
         path = proxy.route_path(request)
+        if path == mcp.PATH + "/":   # (as clients write it, too: the same endpoint)
+            scope["path"] = scope["path"][:-1]
+            if scope.get("raw_path"):
+                scope["raw_path"] = scope["raw_path"].rstrip(b"/")
+            path = mcp.PATH
 
         # JSON REST API (/api/v1): bearer-token auth, no cookie session, no CSRF — and
         # English, like the logs (only the web UI is translated).
@@ -589,7 +594,7 @@ class GuardMiddleware:
         # token, with the sign-in's limits: routes/fleet.py)
         if path in ("/api/v1/health", "/api/v1/openapi.json", "/api/v1/fleet/enroll"):
             return None, None
-        if path == mcp.PATH and (off := mcp.gate(request.headers, cfg.admin_ui)) is not None:
+        if path == mcp.PATH and (off := mcp.gate(request, cfg.admin_ui)) is not None:
             return off, None
         refusal, token = auth.check_api_token(
             request, cfg, state, f"{request.method} {path}",

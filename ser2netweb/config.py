@@ -3456,7 +3456,7 @@ def _normalize_node_name(admin: "AdminUI", notes: list[str]) -> None:
 # or a page asked for without the path would be taken for one under it (ser2netweb/web/proxy.py).
 RESERVED_PATHS = frozenset({"api", "auth", "bootenv", "can", "changes", "favicon.ico",
                             "fleet", "healthz", "history", "lang", "licenses", "login",
-                            "logout", "metrics", "settings", "setup", "static"})
+                            "logout", "mcp", "metrics", "settings", "setup", "static"})
 _URL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _HOST_NAME = re.compile(r"(?!-)[a-z0-9_-]{1,63}(?<!-)(\.(?!-)[a-z0-9_-]{1,63}(?<!-))*\.?")
 

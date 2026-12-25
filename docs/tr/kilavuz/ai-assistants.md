@@ -59,7 +59,9 @@ başlamadan sonra ne yazdı?", "*PLC-1*'de bu sabahtan beri *timeout* ara."
 | `search_history` | bir metni, baytları ya da bir CAN kimliğini içeren kayıtlar, en yeniden eskiye | hayır | evet | evet |
 | `server_status` | sürüm, hangi durumda kaç hat olduğu, sorunlu hatlar, sertifikalar | evet | evet | hayır |
 
-Kurallar [REST API](rest-api.md)'ninkilerdir: aynı token'lar, roller ve sınırlar. Bir hesabın kendi
+Kurallar [REST API](rest-api.md)'ninkilerdir: aynı token'lar, roller ve sınırlar. Birden çok kapsamı olan
+bir token, REST çağrılarının vereceğini alır: *Geçmiş: okuma* ile birlikte *Filo: izleme* durumları
+ve hataları da gösterir, ama bir eşlemenin ayarlarını ve CAN hatlarının durumunu göstermez. Bir hesabın kendi
 token'ı da (*Ayarlar → Erişim token'ları*) hesabın rolüyle çalışır.
 
 `read_output` ve `search_history` [trafik geçmişini](traffic-history.md) okur; geçmişi kapalı bir
@@ -83,7 +85,8 @@ yanıtları her zaman gösterir).
 ## Sınırlar
 
 - Bir yanıtta en çok 32 KB çıktı (asistan daha fazlasını istemezse 8 KB), 100 sonuç ve 100 hat;
-  yanıt nereden devam edileceğini söyler.
+  yanıt nereden devam edileceğini söyler. Yanıtlarda kayıtlar bütündür. Yalnızca tek başına yanıta
+  sığmayan bir kayıt kesilir ve yanıt bunu belirtir (`cut`).
 - Bir token'ın dakikada yaklaşık 120 çağrılık bütçesi vardır, trafik okuyan bir çağrı dört sayılır.
   Aşılırsa yanıt `Retry-After` ile `429` olur.
 - Bir arama en çok 3 saniye sürer, sonra nereden devam edileceğini söyler. İki kayda bölünmüş bir
@@ -99,13 +102,13 @@ yanıtları her zaman gösterir).
 |---|---|
 | `404` | uç nokta kapalı |
 | `401` | token yok, yanlış ya da süresi dolmuş |
-| `403`, `host name … is not this machine's` | adreste ser2netweb'in tanımadığı bir ad var. IP adresini ya da bilgisayarın kendi adını kullanın veya adresi *Ayarlar → Reverse proxy* altına *Genel URL* olarak yazın |
+| `403`, `host name … is not this machine's` | adreste ser2netweb'in tanımadığı bir ad var. IP adresini ya da bilgisayarın kendi adını kullanın veya adresi *Ayarlar → Reverse proxy* altına *Genel URL* olarak yazın. Kendi `Host` adını gönderen bir reverse proxy, *Güvenilen proxy'ler* arasında olmalı ve dış adı `X-Forwarded-Host` ile iletmelidir |
 | `403`, `Origin …` | isteği başka bir sitenin sayfası gönderdi; tarayıcıda çalışan istemciler desteklenmez |
 | `403`, `scope … does not reach` | yalnızca Filo ya da Önyükleyici kapsamları olan bir token |
 | `429` | çok fazla çağrı: `Retry-After`'daki saniye kadar bekleyin |
 
 `all.log`'da her çağrı için token'ın adını, aracı ve hattı içeren bir satır vardır (`MCP … read_output
-m-… -> ok by api-token:assistant`); ne arandığı hiçbir zaman yazılmaz. Denetim kaydı, bir token'ın bir
+m-… -> ok by api-token:assistant`); ne arandığı hiçbir zaman yazılmaz. Cihaza gönderilenleri de gösteren bir çağrıda bu belirtilir. Denetim kaydı, bir token'ın bir
 hattın trafiğini okuduğunu (`mcp_read_output`, `mcp_search_history`) aynı token, araç ve hat için
 10 dakikada en çok bir kez, ayarın açılıp kapatılmasını da (`mcp_set`) yazar.
 
