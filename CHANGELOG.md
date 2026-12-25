@@ -89,6 +89,8 @@ hundred bugs. It adds little, but some things behave differently after the updat
 - What a client sent before it left is written whole: *Open the serial port only while a client
   is connected* closed the port 2 s after the linger, a job was cut when the device answered
   meanwhile, and RFC 2217 settings changed while data was still going out.
+- *Close-on* text: a client that sends something just as its connection is closed no longer
+  loses the output it has not read yet; ser2netweb waits up to 2 s for it (not with TLS).
 - A port could stay open and locked after a stop; clients that had left kept their place, and
   one that gave up waiting could take a connected client's.
 - Editing a mapping bound to a USB adapter no longer binds it to the one now at its port.
