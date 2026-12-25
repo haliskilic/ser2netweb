@@ -608,6 +608,17 @@
       <label class="chk"><input type="checkbox" name="mqtt_retain" {% if mapping.mqtt.retain %}checked{% endif %}> <span class="chk-text">{{ _("Retain the data") }}<span class="hint">{{ _("Serial lines and Modbus values: a subscriber that connects later gets the last one at once.") }}</span></span></label>
     </div>
     {% endif %}
+    {% if 'ha_discovery' not in hide %}
+    <div data-show-when="mqtt_payload_format=plain">
+      <input type="hidden" name="mqtt_ha_shown" value="1">
+      <div class="grid2">
+        <label class="chk chk-pad"><input type="checkbox" name="mqtt_ha_discovery" {% if mapping.mqtt.ha_discovery is sameas true %}checked{% endif %}> <span class="chk-text">{{ _("Announce to Home Assistant") }}<span class="hint">{{ _("Its MQTT discovery: the mapping, the Modbus units and their points appear there by themselves; writable points as switches, numbers and lists.") }}</span></span></label>
+        <label>{{ _("Discovery prefix") }}
+          <input type="text" name="mqtt_ha_prefix" value="{{ mapping.mqtt.ha_prefix }}" placeholder="homeassistant" autocapitalize="none" autocorrect="off" spellcheck="false">
+          <span class="hint">{{ _("As set in Home Assistant’s MQTT integration. The broker must let this mapping publish below it.") }}</span></label>
+      </div>
+    </div>
+    {% endif %}
     <div class="grid3">
       <label>{{ _("Username") }} <input type="text" name="mqtt_username" value="{{ mapping.mqtt.username }}" placeholder="{{ _('optional') }}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
       {# write-only: the stored password is never in the page; blank keeps it #}
@@ -699,6 +710,7 @@
       <span class="muted">[{"name","unit","fn":1 coils|2 discrete inputs|3 holding|4 input,"address","dtype":"uint16|int16|uint32|int32|float32|{% if 'point_options' not in hide %}int64|uint64|float64|string|{% endif %}bool","scale","writable":true}] — {{ _('writable points (coils, holding registers) take values from MQTT <span class="mono">&lt;topic&gt;/&lt;point&gt;/set</span> or a Sparkplug DCMD to their unit’s device (<span class="mono">unit&lt;N&gt;</span>)') }}{% if 'point_options' not in hide %}; {{ _('optional: <span class="mono">"min"</span>, <span class="mono">"max"</span> and <span class="mono">"allowed": [ … ]</span> limit what MQTT may write to a point, <span class="mono">"poll": false</span> makes a writable point write-only (never polled)') }}; {{ _('<span class="mono">"word_order"</span>: <span class="mono">"CDAB"</span> (low register first), <span class="mono">"BADC"</span> (bytes swapped) or <span class="mono">"DCBA"</span> for a device that does not send ABCD; <span class="mono">"bit": 0–15</span> with <span class="mono">"dtype": "bool"</span> reads one bit of a register; a <span class="mono">"string"</span> takes <span class="mono">"length"</span> registers') }}{% endif %}{% if 'point_safety' not in hide %}; {{ _('<span class="mono">"pulse_ms"</span> on a writable coil: a write of true is followed by false after that many milliseconds; <span class="mono">"safe_value"</span> with <span class="mono">"safe_after_s"</span> on a writable point: written once the broker (Sparkplug B with a primary host: that host) has been away for that many seconds') }}{% endif %}</span>
       {% if 'point_options' not in hide %}<input type="hidden" name="modbus_point_options_shown" value="1">{% endif %}
       {% if 'point_safety' not in hide %}<input type="hidden" name="modbus_point_safety_shown" value="1">{% endif %}
+      {% if 'ha_discovery' not in hide %}<input type="hidden" name="modbus_point_ha_shown" value="1">{% endif %}
       <textarea name="modbus_points" rows="5" spellcheck="false"
                 placeholder='[{"name":"temp","unit":1,"fn":4,"address":0,"dtype":"float32","scale":0.1}, {"name":"setpoint","unit":1,"fn":3,"address":10,"dtype":"int16","writable":true}]'>{{ modbus_points_json }}</textarea>
     </label>
@@ -719,6 +731,9 @@
       'pulse_ms': _('Pulse (ms)') if 'point_safety' not in hide else '',
       'safe_value': _('Safe value') if 'point_safety' not in hide else '',
       'safe_after_s': _('Safe after (s)') if 'point_safety' not in hide else '',
+      'unit_of_measurement': _('Unit of measurement') if 'ha_discovery' not in hide else '',
+      'device_class': _('Device class') if 'ha_discovery' not in hide else '',
+      'state_class': _('State class') if 'ha_discovery' not in hide else '',
     } | tojson | forceescape }}">
       <button type="button" class="btn sm" data-points-mode>{{ _("Edit the points as fields") }}</button>
       <div class="points-msg" data-points-msg hidden></div>

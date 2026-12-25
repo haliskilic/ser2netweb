@@ -239,7 +239,7 @@ def _refusals(cur: AppConfig, new: AppConfig,
     if cur.users and not new.users:
         problems.append(_("it has no user accounts: the first-run setup page would be open to "
                           "anyone who can reach the UI (restart ser2netweb to begin afresh)"))
-    elif cur.usable_admin_count() and not new.usable_admin_count():
+    elif cur.admins_let_in() and not new.admins_let_in():
         problems.append(_("no admin could sign in afterwards (LDAP/OIDC accounts "
                           "need their sign-in method on)"))
     for m in new.mappings:

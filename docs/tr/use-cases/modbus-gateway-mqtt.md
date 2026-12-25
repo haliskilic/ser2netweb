@@ -114,6 +114,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 ## Başvuru
 
+- [Noktalar Home Assistant'ta](home-assistant.md)
 - [Modbus ve MQTT](../kilavuz/modbus-mqtt.md) · [MQTT, Modbus, Sparkplug B](../MODBUS-MQTT.md)
   ([Modbus noktaları](../MODBUS-MQTT.md#modbus-noktaları), [Yazmalar](../MODBUS-MQTT.md#yazmalar),
   [Sparkplug B](../MODBUS-MQTT.md#sparkplug-b), [Sınırlar](../MODBUS-MQTT.md#sınırlar))

@@ -8,6 +8,8 @@
     and its audit record counts their secrets;
   * the restore preview names every LDAP / OIDC setting that changes (secrets only as
     changed), the session lifetime and the installs other nodes' admins ask for;
+  * SSO: allowed domains and required claims are checked when saved, a page without them
+    keeps them, "Sign out all SSO accounts but mine" spares the account that saves;
   * admin TLS by path refuses a mapping's certificate and key, as the upload does; the
     pair already stored stays accepted;
   * "Save and send a test" with nowhere to send to says so;
@@ -36,6 +38,7 @@ import jinja2
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App, header
 
+from ser2netweb import reload
 from ser2netweb.config import AppConfig
 from ser2netweb.web import auth, selfsigned
 from ser2netweb.web.routes import forms
@@ -205,6 +208,144 @@ def test_preview_names_every_sign_in_setting() -> None:
           "peers' installs is named; secrets only as changed  OK")
 
 
+# ---------------------------------------------------------------- who may sign in with SSO
+def test_oidc_rules() -> None:
+    users = [*USERS, *({"username": n, "password_hash": "", "role": r, "source": s}
+                       for n, r, s in (("boss", "admin", "oidc"), ("eve", "viewer", "oidc"),
+                                       ("dir", "viewer", "ldap")))]
+    form = {"oidc_enabled": "on", "oidc_issuer": "https://accounts.google.com",
+            "oidc_client_id": "c", "oidc_client_secret": "s3cret-x", "oidc_default_role": "viewer"}
+    with App({"users": users}) as a:
+        start(a)
+        ui = Ui(a, "admin")
+        assert ui.post("/settings/oidc", form)[0] == 303
+        page = ui.get("/settings")[2]
+        assert "Anyone with a Google account may get the default role" in page
+        # refused: said why, what was typed is shown again, nothing saved
+        for more, why in (({"oidc_allowed_domains": "good.com http://x/"}, "'http://x/' is not a domain"),
+                          ({"oidc_allowed_domains": "straße.de"}, "as registered (xn--"),
+                          ({"oidc_required_claims": "tid=1\nnonsense"}, "'nonsense' is not"),
+                          ({"oidc_allowed_domains": " ".join(f"d{i}.com" for i in range(51))},
+                           "At most 50")):
+            st, _h, page = ui.post("/settings/oidc", {**form, **more})
+            assert st == 400 and why in page and "type them once more" in page, (why, st)
+            assert next(iter(more.values())).split()[-1] in page, "typed text lost"
+            assert not a.state.config.oidc.allowed_domains, a.state.config.oidc
+        st, _h, _p = ui.post("/settings/oidc", {
+            **form, "oidc_client_secret": "", "oidc_allowed_domains": "@Example.com, b.org\nb.org",
+            "oidc_required_claims": " tid = T 1 \r\n\r\nu=a=b\n"})
+        o = a.state.config.oidc
+        assert st == 303 and o.allowed_domains == ["example.com", "b.org"], (st, o)
+        assert o.required_claims == ["tid=T 1", "u=a=b"] and o.client_secret == "s3cret-x", o
+        assert on_disk(a)["oidc"]["allowed_domains"] == ["example.com", "b.org"]
+        assert "Anyone with a Google account" not in ui.get("/settings")[2]
+        # a page from before the upgrade doesn't have them: kept
+        assert ui.post("/settings/oidc", form)[0] == 303
+        assert a.state.config.oidc == o, a.state.config.oidc
+        # sign out the SSO accounts, but not the one that saves; no other kind
+        was = {u.username: u.pwd_version for u in a.state.config.users}
+        assert Ui(a, "boss").post("/settings/oidc", {**form, "oidc_sign_out": "on"})[0] == 303
+        now = {u.username: (u.pwd_version - was[u.username], u.no_role)
+               for u in a.state.config.users}
+        assert now == {"admin": (0, False), "op": (0, False), "boss": (0, False),
+                       "eve": (1, True), "dir": (0, False)}, now
+    print("SSO: allowed domains and required claims checked, kept by an older page; the other "
+          "SSO accounts signed out on request  OK")
+
+
+def test_suspended_admin_does_not_count() -> None:
+    """An SSO admin whose last sign-in was refused can't be the one who is left."""
+    def sso(**more) -> dict:
+        return {"username": "boss", "password_hash": "", "role": "admin", "source": "oidc", **more}
+    oidc = {"enabled": True, "issuer": "https://idp.example", "client_id": "c",
+            "client_secret": "s", "admin_group": "a"}
+    for suspended in (True, False):
+        # (who acts: an open-access admin, as nobody can delete the own account)
+        with App({"users": [USERS[0], sso(no_role=suspended)], "oidc": oidc,
+                  "admin_ui": {"require_login": False, "anonymous_role": "admin"}}) as a:
+            start(a)
+            for path, text in (("role", "Cannot demote the last admin."),
+                               ("delete", "Cannot delete the last admin.")):
+                st, _h, page = Ui(a, None).post(f"/settings/users/{path}",
+                                                {"username": "admin", "role": "viewer"})
+                if suspended:
+                    assert st == 400 and text in page, (path, st)
+                    assert a.state.config.get_user("admin").role == "admin"
+                else:
+                    assert st == 303, (path, st)
+            # the suspended one itself may go
+            if suspended:
+                assert Ui(a, None).post("/settings/users/delete", {"username": "boss"})[0] == 303
+    # an LDAP user's spellings, deleted together
+    with App({"users": [{"username": n, "password_hash": "", "role": "admin", "source": "ldap"}
+                        for n in ("Ann", "ann")] + [sso(no_role=True)], "oidc": oidc,
+              "ldap": {"enabled": True, "server_uri": "ldaps://x", "user_dn_template": "{username}"},
+              "admin_ui": {"require_login": False, "anonymous_role": "admin"}}) as a:
+        start(a)
+        st, _h, page = Ui(a, None).post("/settings/users/delete", {"username": "ann"})
+        assert st == 400 and "Cannot delete the last admin." in page, st
+        # LDAP off, a restore, a reload: the suspended one is no admin who is left either
+        st, _h, page = Ui(a, None).post("/settings/ldap", {
+            "ldap_server_uri": "ldaps://x", "ldap_user_dn_template": "{username}"})
+        assert st == 400 and "no admin could sign in any more" in page, st
+        assert a.state.config.ldap.enabled
+        off = AppConfig.from_dict(json.loads(json.dumps(a.state.config.to_dict())))
+        off.ldap.enabled = False
+        assert any("no admin could sign in" in p for p in reload._refusals(a.state.config, off)[0])
+        folder = os.path.join(a.state.data_dir, "backups")
+        with open(os.path.join(folder, "config-20260101T000000Z.json"), "w",
+                  encoding="utf-8") as fh:
+            json.dump(off.to_dict(), fh)
+        st, _h, page = Ui(a, None).post("/settings/backups/restore",
+                                        {"name": "config-20260101T000000Z.json"})
+        assert st == 400 and "no admin could sign in afterwards" in page, (st, page[:200])
+    # the sign-out box offers itself for accounts noted elsewhere, too
+    for source, want in (("https://idp.example c", False), ("https://old c", True),
+                         ("https://idp.example d", True)):
+        with App({"users": [USERS[0], sso(oidc_sub="b", oidc_from=source)], "oidc": oidc}) as a:
+            start(a)
+            page = Ui(a).get("/settings")[2]
+            assert ("data-tick-on-change" in page) is want, source
+    print("the last admin: one whose sign-in was refused doesn't count  OK")
+
+
+def test_restore_brings_rules() -> None:
+    """A backup with SSO rules while there is no local admin: said before and after."""
+    boss = {"username": "boss", "password_hash": "", "role": "admin", "source": "oidc"}
+    oidc = {"enabled": True, "issuer": "https://idp.example", "client_id": "c",
+            "client_secret": "s", "admin_group": "a"}
+    ruled = {"oidc": {**oidc, "allowed_domains": ["example.com"]}}
+    said = "It brings back rules for who may sign in with SSO"
+    for now, then, before, after in (
+            ([boss], [boss], "there is no local admin account", True),
+            ([USERS[0], boss], [boss], "its user accounts have no local admin", False),
+            ([USERS[0], boss], [USERS[0], boss], "", False)):
+        cur = AppConfig.from_dict({"users": now, "oidc": oidc})
+        backup = AppConfig.from_dict({"users": then, **ruled})
+        notes = settings_routes._restore_preview("x", cur, backup, None)["notes"]
+        assert [before in n for n in notes if said in n] == ([True] if before else []), notes
+        with App({"users": then, **ruled}) as a:
+            start(a)
+            a.state.config.users = AppConfig.from_dict({"users": now}).users
+            a.state.config.oidc.allowed_domains = []
+            a.loop.run_until_complete(a.state.write_config())
+            folder = os.path.join(a.state.data_dir, "backups")
+            name = next(n for n in sorted(os.listdir(folder)) if n.startswith("config-") and
+                        "example.com" in open(os.path.join(folder, n), encoding="utf-8").read())
+            ui = Ui(a, "boss")
+            assert (said in ui.get(f"/settings?restore={name}")[2]) is bool(before)
+            st, h, page = ui.post("/settings/backups/restore", {"name": name})
+            assert st == 303, page[:300]
+            assert a.state.config.oidc.allowed_domains == ["example.com"]
+            page = ui.get(header(h, "location").partition("#")[0])[2]
+            assert (said in page) is after, (now, then)
+    # the same rules as now: nothing new
+    same = AppConfig.from_dict({"users": [boss], **ruled})
+    assert not [n for n in settings_routes._restore_preview("x", same, same, None)["notes"]
+                if said in n]
+    print("a restore that brings SSO rules back without a local admin says so  OK")
+
+
 # ---------------------------------------------------------------- admin TLS
 def test_admin_tls_by_path() -> None:
     with tempfile.TemporaryDirectory() as tmp:
@@ -313,6 +454,9 @@ def main() -> None:
     test_password_changed_meanwhile()
     test_export_can_buses()
     test_preview_names_every_sign_in_setting()
+    test_oidc_rules()
+    test_suspended_admin_does_not_count()
+    test_restore_brings_rules()
     test_admin_tls_by_path()
     test_generate_without_a_folder()
     test_nothing_to_test()

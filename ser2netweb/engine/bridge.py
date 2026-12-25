@@ -130,6 +130,7 @@ from .serial_link import (
 from .writerhold import WriterHold
 
 if TYPE_CHECKING:
+    from .ha_discovery import HaDiscovery
     from .mqtt_pub import MqttPublisher
 
 READ_CHUNK = 4096
@@ -1520,6 +1521,8 @@ class MappingRunner:
         self._monitors: set = set()  # browser console observers (read traffic)
         self._traffic: set = set()   # live hex view observers: both directions
         self._mqtt: Optional[MqttPublisher] = None  # optional MQTT publisher (serial -> broker)
+        # ... and Home Assistant's discovery of it (the supervisor's keeps a file)
+        self.ha: Optional[HaDiscovery] = None
         self._stop = asyncio.Event()
         # the serial port shared by server/client/udp (a serial<->serial bridge opens its own)
         self._link = SerialLink(mapping.serial, self.status, self._stop, self._log,
@@ -1846,10 +1849,15 @@ class MappingRunner:
             # optional MQTT publisher: serial lines -> broker (net mappings), and with
             # tx_enabled writes from <base_topic>/tx -> the serial port
             if self.mapping.mqtt.enabled:
+                from .ha_discovery import HaDiscovery
                 from .mqtt_pub import MqttPublisher
                 subs = self._mqtt_subscriptions()
+                ha = self.ha = self.ha or HaDiscovery(self.mapping, self._log)
                 self._mqtt = MqttPublisher(self.mapping.mqtt, logger=self._log,
-                                           subscriptions=subs)
+                                           subscriptions={**subs, **ha.subscriptions()},
+                                           state_topics=ha.subscriptions(),
+                                           on_connect=ha.connected)
+                ha.attach(self._mqtt)
                 self.status.mqtt = self._mqtt.state
                 self._mqtt.connect()
                 if subs:
@@ -1919,6 +1927,8 @@ class MappingRunner:
             self._pack_timer = None
         if self._mqtt is not None:
             mqtt, self._mqtt = self._mqtt, None
+            if self.ha is not None:
+                await self.ha.close()
             await mqtt.aclose()
         self.status.mqtt = {}
         if self._server is not None:

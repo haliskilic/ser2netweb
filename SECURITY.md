@@ -45,7 +45,8 @@ untrusted networks prefer TCP with TLS, or a firewall.
 
 ### Stored secrets
 `config.json` keeps in plain text what ser2netweb has to use itself: the LDAP bind password,
-the OIDC client secret, the SMTP password, the webhook URL, each mapping's MQTT broker
+the OIDC client secret, the SMTP password, the Microsoft 365 app's client secret, the webhook
+URL, each mapping's MQTT broker
 password and MQTT client key password and those of the CAN buses, the TLS key passwords (a mapping's, the admin UI's),
 the cluster key (and, during a planned key change, the previous one), the
 session key (`secret_key`) that signs sign-ins, the two-factor sign-in key of each
@@ -67,7 +68,7 @@ holds the MQTT passwords and the MQTT and TLS key passwords. On the host the dat
 the copies: a copied data folder or Docker volume, a disk or VM image, a downloaded backup,
 an export. Keep them like a password vault. If one leaked:
 - change the third-party credentials where they are issued — the LDAP service account's
-  password, the OIDC client secret, the SMTP password, the webhook URL (a new one from the
+  password, the OIDC client secret, the SMTP password, the Microsoft 365 app's client secret, the webhook URL (a new one from the
   chat service), the MQTT broker accounts, the archive destinations' accounts and keys, the PDU's
   webhook URLs and tokens and the boards' Linux passwords — and
   enter the new ones in ser2netweb;
@@ -147,7 +148,8 @@ güvenlik duvarını tercih edin.
 
 ### Saklanan gizli değerler
 `config.json`, ser2netweb'in kendisinin kullanması gereken gizli değerleri açık metin tutar:
-LDAP bind parolası, OIDC client secret, SMTP parolası, webhook URL'si, her eşlemenin MQTT
+LDAP bind parolası, OIDC client secret, SMTP parolası, Microsoft 365 uygulamasının client
+secret'ı, webhook URL'si, her eşlemenin MQTT
 broker parolası ve MQTT istemci anahtarı parolası, CAN hatlarınınkiler, TLS anahtar parolaları (bir eşlemenin,
 yönetim arayüzünün), cluster anahtarı (planlı bir anahtar değişikliği sırasında öncekiyle
 birlikte), oturumları imzalayan oturum anahtarı (`secret_key`), iki adımlı giriş
@@ -171,7 +173,8 @@ bu yüzden dikkat isteyen kopyalardır: kopyalanan bir veri klasörü ya da Dock
 bir disk ya da VM imajı, indirilen bir yedek, bir dışa aktarım. Bunları bir parola kasası
 gibi koruyun. Biri sızarsa:
 - üçüncü taraf kimlik bilgilerini verildikleri yerde değiştirin — LDAP servis hesabının
-  parolası, OIDC client secret, SMTP parolası, webhook URL'si (sohbet servisinden yenisi),
+  parolası, OIDC client secret, SMTP parolası, Microsoft 365 uygulamasının client secret'ı,
+  webhook URL'si (sohbet servisinden yenisi),
   MQTT broker hesapları, arşiv hedeflerinin hesapları ve anahtarları, PDU'nun webhook
   URL'leri ve token'ları, kartların Linux parolaları — ve yenilerini ser2netweb'e girin;
 - *Filo güncellemeleri*'nin her uzak düğümünde bu düğümün orada kullandığı token'ı iptal edin

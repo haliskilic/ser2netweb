@@ -395,6 +395,14 @@
               <button class="btn sm" type="submit">{{ _("Turn off 2FA") }}</button>
             </form>
             {% endif %}
+            {% if u.oidc_sub %}
+            <form method="post" action="{{ base }}/settings/users/forget-identity" class="inline"
+                  data-confirm="{{ _('Forget who signed in as %(user)s? Whoever signs in under this name next gets the account, with its access tokens and saved commands. Do this when the identity provider gave the same person a new ID.', user=u.username) }}">
+              <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+              <input type="hidden" name="username" value="{{ u.username }}">
+              <button class="btn sm" type="submit" aria-describedby="user-{{ loop.index }}-name">{{ _("Forget who signed in") }}</button>
+            </form>
+            {% endif %}
             {#- asked for a local account: its password is gone with it (a directory account
                 comes back at its next sign-in while the directory allows it) #}
             <form method="post" action="{{ base }}/settings/users/delete" class="inline"{% if u.source == 'local' %}
@@ -414,6 +422,15 @@
   <p class="muted mb-sm">{{ _('Roles: <span class="mono">admin</span> (everything), <span class="mono">operator</span> (manage mappings), <span class="mono">viewer</span> (read-only).') }}</p>
   {% if ldap.enabled or oidc.enabled or users|rejectattr("source", "equalto", "local")|list %}
   <p class="muted mb-sm">{{ _("LDAP / OIDC accounts are made at their first sign-in, and every sign-in takes their role from the directory or the identity provider again. Delete signs such an account out at once, but whether that person can sign in again is up to the directory: while a mapped group or the default role still applies, their next sign-in makes a new account.") }}</p>
+  {% if users|selectattr("oidc_sub")|list %}
+  <form method="post" action="{{ base }}/settings/users/forget-identity" class="authform mb-sm"
+        data-confirm="{{ _('Forget who signed in to every SSO account? Whoever signs in under an account’s name next gets it, with its access tokens and saved commands.') }}">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <input type="hidden" name="all" value="on">
+    <p class="muted">{{ _("Each SSO account belongs to the person who signed in to it. If the identity provider was set up anew and gave everyone a new ID, ser2netweb refuses them all until this is forgotten; nothing else of the accounts is lost.") }}</p>
+    <button class="btn" type="submit">{{ _("Forget who signed in to all SSO accounts") }}</button>
+  </form>
+  {% endif %}
   <form method="post" action="{{ base }}/settings/users/expiry" class="authform mb-sm">
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <label>{{ _("Remove LDAP / OIDC accounts not signed in for (days)") }} <span class="muted">({{ _("0 = off, the default · %(min)s to %(max)s", min=expire_min, max=expire_max) }})</span>
@@ -522,6 +539,7 @@
   {% if (oidc_redirect_auto or oidc_redirect_public) and oidc_redirect_http %}<div class="banner warn">{{ _("This redirect URI starts with http://: most identity providers accept http:// only for localhost. Use HTTPS (Admin TLS, or a reverse proxy with TLS) and register the https:// address.") }}</div>{% endif %}
   <div class="banner warn" id="oidc-redirect-mismatch" hidden>{{ _('This browser has the page at another address, for which the redirect URI is <span class="mono" data-browser-uri></span>: a reverse proxy in between changed the address ser2netweb sees. If users sign in at this browser’s address, enter that value as Redirect URI below and register it at the identity provider.') }}</div>
   {% for w in group_warnings.oidc %}{{ group_warning(w) }}{% endfor %}
+  {% if oidc_open_to_google %}<div class="banner warn">{{ _("Anyone with a Google account may get the default role here, unless the app’s consent screen at Google is internal: enter your organization’s domain under Allowed domains.") }}</div>{% endif %}
   {% with oidc = submitted.oidc or oidc %}
   <form method="post" action="{{ base }}/settings/oidc" class="authform">
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
@@ -552,6 +570,16 @@
         {% for r in roles %}<option value="{{ r }}" {% if r == oidc.default_role %}selected{% endif %}>{{ role_label(r) }}</option>{% endfor %}
       </select>
     </label>
+    <div class="grid2">
+      <label>{{ _("Allowed domains") }} <span class="muted">({{ _("blank = any") }})</span>
+        <textarea name="oidc_allowed_domains" rows="2" class="mono" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="example.com">{{ oidc.allowed_domains | join("\n") }}</textarea>
+        <span class="hint">{{ _("Google: the account’s organization (hd claim). Others: the domain of the verified e-mail address; sub-domains count as other domains.") }}</span></label>
+      <label>{{ _("Required claims") }} <span class="muted">({{ _("claim=value, one per line; blank = none") }})</span>
+        <textarea name="oidc_required_claims" rows="2" class="mono" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="tid=00001111-aaaa-2222-bbbb-3333cccc4444">{{ oidc.required_claims | join("\n") }}</textarea>
+        <span class="hint">{{ _("All of them must be in the ID token, spelled exactly like this. For Entra ID: tid= and the tenant ID, as it seldom marks e-mail addresses as verified.") }}</span></label>
+    </div>
+    {% if oidc_accounts %}<label class="chk"><input type="checkbox" name="oidc_sign_out" {% if submitted.oidc_sign_out %}checked{% endif %}{% if oidc_unknown %} data-tick-on-change="oidc_allowed_domains,oidc_required_claims"{% endif %}> <span class="chk-text">{{ _("Sign out all SSO accounts but mine when saving") }}<span class="hint">{{ _("So that new rules apply to everyone at once: their access tokens work again after their next sign-in.") }}{% if oidc_unknown %} {{ _("Ticked when the rules change, as some accounts haven’t signed in since the update to 3.13, or since the issuer or client ID changed: a refused sign-in alone doesn’t sign them out.") }}{% endif %}</span></span></label>{% endif %}
+    {% if submitted.oidc_confirm %}<label class="chk"><input type="checkbox" name="oidc_confirm_rules"> <span class="chk-text">{{ _("Save these rules although there is no local admin account") }}<span class="hint">{{ _('If they shut everyone out: <span class="mono">ser2netweb --set-password NAME</span> on this computer makes a local admin.') }}</span></span></label>{% endif %}
     <button class="btn primary" type="submit">{{ _("Save SSO") }}</button>
   </form>
   {% endwith %}
@@ -751,6 +779,21 @@
         <label>{{ _("From") }} <span class="muted">({{ _("blank = ser2net@&lt;host&gt;") }})</span><input type="text" name="notify_email_from" value="{{ notify.email_from }}"></label>
       </div>
       <label class="chk"><input type="checkbox" name="notify_email_separately" {% if notify.email_separately %}checked{% endif %}> {{ _("Send each recipient a message of their own (they don’t see each other’s addresses)") }}</label>
+      <label>{{ _("Send by") }}
+        <select name="notify_email_method">
+          {% set methods = {'smtp': _('Mail server (SMTP)'), 'microsoft365': _('Microsoft 365 without a password')} %}
+          {% for x in email_methods %}<option value="{{ x }}" {% if x == notify.email_method %}selected{% endif %}>{{ methods[x] }}</option>{% endfor %}
+        </select></label>
+      <div data-show-when="notify_email_method=microsoft365">
+      {%- set m365_guide = source_url ~ "/blob/main/docs/" ~ ("tr/kilavuz/alert-mail.md" if request.state.lang == "tr" else "user-guide/alert-mail.md") %}
+      <p class="hint">{{ _("An app registered in Microsoft Entra ID sends as the mailbox under From.") }} <a href="{{ m365_guide }}" target="_blank" rel="noopener noreferrer">{{ _("How to set it up") }}</a></p>
+      <div class="grid3">
+        <label>{{ _("Tenant ID") }} <input type="text" name="notify_m365_tenant" value="{{ notify.m365_tenant }}" placeholder="contoso.onmicrosoft.com" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+        <label>{{ _("Client ID") }} <input type="text" name="notify_m365_client_id" value="{{ notify.m365_client_id }}" placeholder="00001111-aaaa-2222-bbbb-3333cccc4444" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+        <label>{{ _("Client secret") }} <input type="password" name="notify_m365_client_secret" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{% if notify.m365_client_secret %}{{ unchanged }}{% endif %}"></label>
+      </div>
+      </div>
+      <div data-show-when="notify_email_method=smtp">
       <div class="grid3">
         <label>{{ _("SMTP server") }} <input type="text" name="notify_smtp_host" value="{{ notify.smtp_host }}" placeholder="smtp.example.com"></label>
         <label>{{ _("Port") }} <input type="number" name="notify_smtp_port" min="1" max="65535" value="{{ notify.smtp_port }}"></label>
@@ -770,6 +813,7 @@
       {% if notify.microsoft_password %}
       <div class="banner warn">{{ microsoft_note() }}</div>
       {% endif %}
+      </div>
     </fieldset>
     <div class="row-actions start">
       <button class="btn primary" type="submit">{{ _("Save notifications") }}</button>

@@ -17,6 +17,8 @@ Gerekenlerden çalıştığının denetimine kadar eksiksiz kurulumlar; her biri
 - [MQTT ile Modbus RTU↔TCP ağ geçidi](modbus-gateway-mqtt.md): tek RTU hattında birden çok
   Modbus/TCP master; sorgulanan register'lar MQTT'ye ya da Sparkplug B edge düğümü olarak
   yayımlanır.
+- [Home Assistant'ta Modbus cihazları ve seri hatlar](home-assistant.md): noktalar, unit'ler ve
+  satırlar MQTT keşfiyle tanıtılır; sensör, anahtar ve sayı olarak görünür.
 - [Ağ cihazları ve kartlar için konsol sunucusu](console-server.md): switch, router ve
   kartların seri konsolları telnet ile ve tarayıcıda, BREAK ve geçmişiyle.
 - [Ethernet üzerinden CAN hattı](can-over-ethernet.md): bir USB-CAN adaptörü geliştiricilerin

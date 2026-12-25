@@ -758,6 +758,7 @@ class AppState:
         self.supervisor = Supervisor(logger=self.log, logger_factory=self.make_mapping_logger,
                                      trace_dir=self.traces_dir, state_dir=self.data_dir,
                                      lookup=lambda mid: self.config.get_mapping(mid))
+        self.supervisor.instance = lambda: self.config.instance_id
         # a serial port that appears wakes the mappings waiting to reopen theirs
         self.ports = PortWatcher(interval=2.0, on_change=self.supervisor.ports_changed)
         # the hubs of the CAN buses (ser2netweb/can/manager.py); none runs while there is no bus

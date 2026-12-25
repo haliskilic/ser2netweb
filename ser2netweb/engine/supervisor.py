@@ -39,7 +39,7 @@ from .. import tlsreload
 from ..config import (
     AppConfig, MappingConfig, PortPool, mqtt_start_warnings, mqtt_warnings, pool_member,
 )
-from . import bindhint, portlist, serial_io
+from . import bindhint, ha_discovery, portlist, serial_io
 from .pool import PoolManager
 from .bridge import MappingRunner, RunnerStatus, remove_files
 from .netguard import BindError
@@ -175,6 +175,8 @@ class Supervisor:
         )
         # a mapping's config now, by id (AppState: config.get_mapping); None: as passed
         self._lookup = lookup
+        # this instance's id, part of the ids Home Assistant gets (engine/ha_discovery.py)
+        self.instance: Callable[[], str] = lambda: ""
         # each mapping's turn: id -> [lock, operations holding or waiting for it]
         self._turns: dict[str, list] = {}
         self._stopping: set[asyncio.Future] = set()  # stop_all()'s stops still under way
@@ -226,6 +228,15 @@ class Supervisor:
         """The keyword that gives a runner its traffic history line ({} without a history:
         a stand-in for _build_runner, a test's, is called as before)."""
         return {"history": self.history.line(mapping.id)} if self.history is not None else {}
+
+    def _build(self, mapping: MappingConfig, log: Callable[[str], None]) -> Any:
+        """A runner for the mapping, with what it shares with the others."""
+        runner = _build_runner(mapping, log, self.trace_dir, self.state_dir,
+                               **self._line(mapping))
+        if hasattr(runner, "ha"):
+            runner.ha = ha_discovery.HaDiscovery(mapping, log, self.state_dir, self.instance(),
+                                                 self._lookup)
+        return runner
 
     def _current(self, mapping: MappingConfig) -> Optional[MappingConfig]:
         """The mapping's config when its turn has come: None once it was deleted."""
@@ -304,8 +315,7 @@ class Supervisor:
     def _ensure_stopped_placeholder(self, mapping: MappingConfig) -> None:
         """Register a non-running runner so status is queryable for disabled mappings."""
         if mapping.id not in self._runners:
-            r = _build_runner(mapping, self._logger_factory(mapping), self.trace_dir,
-                              self.state_dir, **self._line(mapping))
+            r = self._build(mapping, self._logger_factory(mapping))
             r.status.state = "stopped"
             self._runners[mapping.id] = r
             if mapping.id not in self._order:
@@ -343,6 +353,7 @@ class Supervisor:
         await self._cancel_retry(mapping_id)
         old = self._runners.pop(mapping_id, None)
         if old is not None:
+            ha_discovery.retire(old, mapping)
             await self._stop_runner(old)
         if mapping is None:
             if mapping_id in self._order:
@@ -350,8 +361,7 @@ class Supervisor:
             return False, "the mapping was deleted meanwhile"
 
         log = self._logger_factory(mapping)
-        runner = _build_runner(mapping, log, self.trace_dir, self.state_dir,
-                               **self._line(mapping))
+        runner = self._build(mapping, log)
         if old is not None and isinstance(getattr(runner, "inputs", None), dict):
             # (who wrote to the device last outlives a restart of the mapping: a feature
             # that resets boards waits a quiet while after someone's input)
@@ -512,6 +522,7 @@ class Supervisor:
             if mapping_id in self._order:
                 self._order.remove(mapping_id)
             if runner is not None:
+                ha_discovery.retire(runner, None)
                 await self._stop_runner(runner)
 
     async def remove_trace_files(self, mapping_id: str, paths) -> dict:

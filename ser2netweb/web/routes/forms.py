@@ -19,13 +19,15 @@ from typing import TYPE_CHECKING, Any, TypeAlias, TypeVar
 from jinja2 import pass_environment
 
 from ...config import (
-    CONTENT_INTERVAL_DEFAULT_S, CONTENT_RULES_MAX, MODBUS_TIMEOUT_DEFAULT_S, REDACTED,
+    CONTENT_INTERVAL_DEFAULT_S, CONTENT_RULES_MAX, MODBUS_TIMEOUT_DEFAULT_S, POINT_HA_KEYS,
+    REDACTED,
     ConfigError, FieldNote, LdapSettings, MappingConfig, ModbusPoint, OidcSettings,
     SerialSettings, canonical_device, identity_text, mapping_revision, unstorable_text,
     valid_mapping_id,
 )
 from ...engine import netinfo, portlist, serial_io
 from ...i18n import _, ngettext
+from .. import oidc_auth
 
 if TYPE_CHECKING:
     from jinja2 import Environment
@@ -74,8 +76,32 @@ def _ldap_from_form(form: Form, old: LdapSettings) -> LdapSettings:
     })
 
 
+OIDC_RULES_MAX = 50   # allowed domains, required claims
+
+
+def _oidc_rules_problem(oidc: OidcSettings) -> str | None:
+    """Why the allowed domains or required claims a form set can't be used, or None. (Checked
+    when they are edited; at a sign-in, one that can't be used admits nobody.)"""
+    for d in oidc.allowed_domains:
+        if not oidc_auth.domain_name(d):
+            return _("Allowed domains: {0} is not a domain name. If it has a letter such as ß, "
+                     "enter it as registered (xn--…).").format(repr(d[:100]))
+    for c in oidc.required_claims:
+        if not oidc_auth.split_claim(c)[0] or len(c) > 1000:
+            return _("Required claims: {0} is not “claim=value”.").format(repr(c[:100]))
+    if max(len(oidc.allowed_domains), len(oidc.required_claims)) > OIDC_RULES_MAX:
+        return _("At most {0} allowed domains and {0} required claims.").format(OIDC_RULES_MAX)
+    return None
+
+
 def _oidc_from_form(form: Form, old: OidcSettings) -> OidcSettings:
     sec = form.get("oidc_client_secret", "")
+    # (a page opened before the upgrade has neither: they stay as stored)
+    domains = old.allowed_domains if "oidc_allowed_domains" not in form else [
+        oidc_auth.domain_name(d) or d for d in _split(form["oidc_allowed_domains"])]
+    required = old.required_claims if "oidc_required_claims" not in form else [
+        "=".join(oidc_auth.split_claim(c)) if oidc_auth.split_claim(c)[0] else c.strip()
+        for c in form["oidc_required_claims"].splitlines() if c.strip()]
     return OidcSettings.from_dict({
         "enabled": _checkbox(form, "oidc_enabled"),
         "issuer": form.get("oidc_issuer", "").strip(),
@@ -89,6 +115,8 @@ def _oidc_from_form(form: Form, old: OidcSettings) -> OidcSettings:
         "operator_group": form.get("oidc_operator_group", "").strip(),
         "viewer_group": form.get("oidc_viewer_group", "").strip(),
         "default_role": form.get("oidc_default_role", "").strip(),
+        "allowed_domains": list(dict.fromkeys(domains)),
+        "required_claims": list(dict.fromkeys(required)),
     })
 
 
@@ -274,6 +302,9 @@ _OPTIONAL_FORM_FIELDS = {
     # Modbus value format (shown for plain-format points; the select is its own marker)
     "mqtt_retain_shown": ("mqtt", ("retain",)),
     "mqtt_value_format": ("mqtt", ("value_format",)),
+    # plain format: Home Assistant's discovery (3.13; its points' keys: see
+    # "modbus_point_ha_shown", _keep_point_options)
+    "mqtt_ha_shown": ("mqtt", ("ha_discovery", "ha_prefix")),
     # the MQTT version (3.1: the select is its own marker) and MQTT 5's settings, shown
     # (and posted) for version 5 only: a clean start checkbox is absent when unticked
     "mqtt_protocol": ("mqtt", ("protocol",)),
@@ -348,6 +379,10 @@ _POINT_OPTIONS_3_1 = {
     "safe_value": lambda p: p.writable is True,
     "safe_after_s": lambda p: p.writable is True,
 }
+
+
+# ... and the ones a form from before 3.13 drops (see "modbus_point_ha_shown")
+_POINT_OPTIONS_3_13 = {key: lambda p: True for key in POINT_HA_KEYS}
 
 
 # Settings the mapping form doesn't have: an edit always keeps the stored values.
@@ -576,6 +611,9 @@ def _build_mapping_dict(form: Form, strict: bool) -> dict:
                if "mqtt_retain_shown" in form else {}),
             **({"value_format": form.get("mqtt_value_format", "text")}
                if "mqtt_value_format" in form else {}),
+            **({"ha_discovery": _checkbox(form, "mqtt_ha_discovery"),
+                "ha_prefix": form.get("mqtt_ha_prefix", "").strip() or "homeassistant"}
+               if "mqtt_ha_shown" in form else {}),
             **({"protocol": form.get("mqtt_protocol", "3.1.1")}
                if "mqtt_protocol" in form else {}),
             **({"clean_start": _checkbox(form, "mqtt_clean_start"),
@@ -637,7 +675,8 @@ def _modbus_points_json(mapping: MappingConfig) -> str:
             **({"poll": p.poll} if p.poll is not True else {}),
             **({"word_order": p.word_order} if p.word_order != "ABCD" else {}),
             **{k: getattr(p, k) for k in ("bit", "length", "pulse_ms", "safe_value",
-                                          "safe_after_s") if getattr(p, k) is not None}}
+                                          "safe_after_s") if getattr(p, k) is not None},
+            **{k: getattr(p, k) for k in POINT_HA_KEYS if getattr(p, k)}}
            for p in mapping.modbus_poll.points]
     return json_text(pts, indent=2) if pts else ""
 
@@ -954,6 +993,7 @@ FORM_BLOCKS_SINCE = {
     "pool": (3, 1, 0),              # port pool
     "failover": (3, 1, 0),          # other connect-out targets, back to the first
     "content_rules": (3, 6, 0),     # content rules: notifications on traffic content
+    "ha_discovery": (3, 13, 0),     # Home Assistant's discovery, its keys of the points
     "usb_rebind": (3, 12, 1),       # an edit keeps the bound USB adapter; its box ticked anew
     "modbus_line": (3, 13, 0),      # a gateway's pause for silent units, urgent requests, RTU, memory
     "local_echo": (3, 13, 0),       # an RS-485 adapter that echoes what is sent
@@ -1164,6 +1204,8 @@ def _preserve_unmanaged_fields(new_map: MappingConfig, existing: MappingConfig |
     # (after "writable" is back: the keys of 3.1 are kept for a writable point only)
     if "modbus_point_safety_shown" not in form and "modbus_points" in form:
         _keep_point_options(new_map, existing, _POINT_OPTIONS_3_1)  # a form from before 3.1
+    if "modbus_point_ha_shown" not in form and "modbus_points" in form:
+        _keep_point_options(new_map, existing, _POINT_OPTIONS_3_13)
 
 
 def _keep_point_fields(new_map: MappingConfig, existing: MappingConfig) -> None:

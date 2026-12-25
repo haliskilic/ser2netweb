@@ -2088,6 +2088,23 @@ def main():
                         new = json.loads(page.input_value(box))[4]
                         if {"pulse_ms", "safe_value", "safe_after_s", "writable"} & set(new):
                             problems.append(f"points editor: a read-only point kept {new}")
+                        # Home Assistant's fields: there while its box is ticked, or once set
+                        ha = page.locator('#form-panel [name="mqtt_ha_discovery"]')
+                        cls = coil.locator('[data-field="device_class"]')
+                        if cls.is_visible():
+                            problems.append("points editor: a device class without discovery")
+                        page.evaluate("() => document.querySelectorAll('#form-panel details')"
+                                      ".forEach(d => { d.open = true; })")
+                        ha.check()
+                        cls.locator("input").fill(" power ")
+                        ha.uncheck()
+                        new = json.loads(page.input_value(box))[4]
+                        if new.get("device_class") != "power" or not cls.is_visible() or \
+                                coil.locator('[data-field="state_class"]').is_visible():
+                            problems.append(f"points editor: Home Assistant's fields: {new}")
+                        cls.locator("input").fill("")
+                        if "device_class" in json.loads(page.input_value(box))[4]:
+                            problems.append("points editor: an emptied device class kept")
                         page.click("#form-panel [data-points-mode]")
                         if not page.locator(box).is_visible():
                             problems.append("points editor: the JSON box is not shown again")

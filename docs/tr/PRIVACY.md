@@ -24,7 +24,7 @@ olay günlüğüne yazılan kayıttır. Dizini yalnızca ser2netweb'in çalışt
 
 | Nerede | İçindeki kişisel veri | Saklama | Kim görebilir |
 |---|---|---|---|
-| `config.json` | hesaplar: kullanıcı adları (LDAP ya da SSO adı çoğu zaman bir e-posta adresi ya da UPN'dir), roller, yerel parola hash'leri (scrypt), iki adımlı giriş kullanan bir hesabın anahtarı; LDAP bind DN; SMTP kullanıcı adı, gönderen adresi, bildirim e-posta alıcıları ve Telegram chat id; REST API token'larının adları; eşlemelerin istemci adres listeleri; *Filo güncellemeleri*'nin uzak düğümleri (adları, adresleri ve bu düğümün orada kullandığı REST API token'ları, açık metin olarak); her hesabın kendi kayıtlı konsol komutları ve dizileri (`console_library`), hesabın adıyla | değiştirilene kadar; bir hesabın kendi komutları hesap silinince gider | Ayarlar'da admin'ler (hash'ler gösterilmez, gizli değerler maskelenir); operator'lar eşlemeleri görür ve dışa aktarabilir |
+| `config.json` | hesaplar: kullanıcı adları (LDAP ya da SSO adı çoğu zaman bir e-posta adresi ya da UPN'dir), roller, yerel parola hash'leri (scrypt), bir SSO hesabının kimlik sağlayıcıdaki kimliği (`sub`), iki adımlı giriş kullanan bir hesabın anahtarı; LDAP bind DN; SMTP kullanıcı adı, gönderen adresi, bildirim e-posta alıcıları ve Telegram chat id; REST API token'larının adları; eşlemelerin istemci adres listeleri; *Filo güncellemeleri*'nin uzak düğümleri (adları, adresleri ve bu düğümün orada kullandığı REST API token'ları, açık metin olarak); her hesabın kendi kayıtlı konsol komutları ve dizileri (`console_library`), hesabın adıyla | değiştirilene kadar; bir hesabın kendi komutları hesap silinince gider | Ayarlar'da admin'ler (hash'ler gösterilmez, gizli değerler maskelenir); operator'lar eşlemeleri görür ve dışa aktarabilir |
 | `backups/` | her değişikliğin yazdığı `config.json` ve önceki kopyaları; dolayısıyla sonradan silinen hesaplar da | en yeni 50 (sayıya göre: yoğun bir düğümde saatler, sakin birinde süresiz); Ayarlar → *Saklama süresi*'nde bir süre belirlenince daha eskileri silinir, en yeni 5 hiçbir zaman; bunların yanında bir adminin *Değişiklik geçmişi*'nde koruduğu en fazla 10 sürüm, korumaları kaldırılana kadar | admin'ler: Ayarlar → *Yapılandırma yedekleri* (her yedeğin hesaplarıyla liste, indirme, geri yükleme, silme); *Değişiklik geçmişi*'nde (parolalar, anahtarlar ve token'lar maskelenmiş): viewer ve üstü eşlemelerin, CAN hatlarının ve port havuzlarının farklarını (web sayfası viewer'lara hangi ayarların farklı olduğunu gösterir, değerlerini değil; bir viewer REST token'ı, bir eşlemeyi `GET` ile okuduğu gibi değerleri alır), admin'ler diğer ayar bölümlerini |
 | `backups/authors.json` | her yedeği kimin yazdığı: hesap adı (bir REST API token'ının adı, bir küme düğümünün `cluster-peer:DÜĞÜM/KULLANICI`), yol (web arayüzü, REST API, küme, komut satırı, …), istemci IP adresi, istek (yöntem ve yol) ve zaman | yedeği kadar: bir kayıt, yedeği silinince ya da *Saklama süresi* ile budanınca gider | operator ve üstü: *Değişiklik geçmişi*'nde hesap, yol ve zaman; admin'ler IP adresini ve isteği de |
 | `backups/kept.json` | bir adminin koruduğu sürümler: not (serbest metin), onu kimin koruduğu (hesap adı ya da bir REST API token'ının adı) ve ne zaman | sürümün koruması kaldırılana kadar (artık olmayan bir yedeğin kaydı, dosyanın bir sonraki değişikliğinde gider) | *Değişiklik geçmişi*'ni gören herkes: notu; operator ve üstü kimin ve ne zaman koruduğunu da |
@@ -133,7 +133,9 @@ başka hiçbiri varsayılan olarak açık değildir.
   *Trafik içeriği eşleşti* (bir eşlemenin içerik kuralları, varsayılan olarak hiç yok)
   trafikten eşleşmenin çevresindeki bir alıntıyı olduğu gibi ekler. *Kişisel verileri gönderme* adresleri yalnızca ağlarıyla (`10.0.5.x`, IPv6 /48)
   gönderir, hesap adlarını ve trafik alıntılarını hiç göndermez; *Her alıcıya ayrı bir mesaj gönder* e-posta
-  alıcılarının birbirini görmesini önler. Verinin nereye (ve yurt dışına) gideceği
+  alıcılarının birbirini görmesini önler. *Parolasız Microsoft 365* seçiliyse uygulamanın tenant
+  ID'si, client ID'si ve client secret'ı erişim anahtarı (token) için `login.microsoftonline.com`'a,
+  mesaj da `smtp.office365.com`'a gider. Verinin nereye (ve yurt dışına) gideceği
   seçtiğiniz servise bağlıdır.
 - **Syslog (RFC 5424)** (Ayarlar → *Syslog (RFC 5424)*, varsayılan kapalı): seçilen akışları
   (*audit* denetim kayıtları, *alerts* uyarılar ve/veya *system* `all.log` satırları) UDP, TCP
@@ -145,7 +147,7 @@ başka hiçbiri varsayılan olarak açık değildir.
 - **LDAP girişi:** kullanıcı adı ve parola ayarladığınız dizin sunucusuna gider; rolü seçmek
   için grupları okunur. Yalnızca ad ve rol saklanır.
 - **SSO (OIDC) girişi:** tarayıcı kimlik sağlayıcıya gider; ser2netweb yalnızca kullanıcı adını
-  (ayarladığınız claim) ve rolü saklar.
+  (ayarladığınız claim), rolü ve sağlayıcının kişiye verdiği kimliği (`sub`) saklar.
 - **MQTT / Sparkplug** (eşleme başına, varsayılan kapalı): cihazın verisi broker'a gider.
 - **LAN cluster** (varsayılan kapalı): yerel ağda imzalı UDP beacon'ları (kurulum kimliği,
   adı — ayarlanmamışsa host adı —, web arayüzü adresi, host'un en çok 32 IPv4 adresi, bir

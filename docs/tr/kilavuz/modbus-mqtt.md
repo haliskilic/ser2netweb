@@ -273,4 +273,4 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
 
 ---
 
-**Sonraki:** [Kurulum & Çalıştırma](install.md) · **İlgili:** [MQTT, Modbus, Sparkplug B](../MODBUS-MQTT.md) · [Örnek: MQTT ile Modbus RTU↔TCP ağ geçidi](../use-cases/modbus-gateway-mqtt.md) · [Özellikler](features.md)
+**Sonraki:** [Kurulum & Çalıştırma](install.md) · **İlgili:** [MQTT, Modbus, Sparkplug B](../MODBUS-MQTT.md) · [Örnek: MQTT ile Modbus RTU↔TCP ağ geçidi](../use-cases/modbus-gateway-mqtt.md) · [Örnek: Home Assistant](../use-cases/home-assistant.md) · [Özellikler](features.md)

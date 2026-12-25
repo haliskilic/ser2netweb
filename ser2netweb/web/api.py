@@ -1046,6 +1046,7 @@ _ENUMS = {
     ("ModbusPoint", "fn"): (1, 2, 3, 4),
     ("ModbusPoint", "dtype"): config.MODBUS_DTYPES,
     ("ModbusPoint", "word_order"): config.MODBUS_WORD_ORDERS,
+    ("ModbusPoint", "state_class"): ("", *config.HA_STATE_CLASSES),
     ("ContentRule", "match"): config.CONTENT_MATCH_TYPES,
     ("ContentRule", "direction"): config.CONTENT_DIRECTIONS,
 }
@@ -1123,6 +1124,16 @@ _NOTES = {
                                           "after the connection ends (0: not at all).",
     ("MqttSettings", "message_expiry_s"): "MQTT 5: seconds after which the broker stops "
                                           "handing out retained data (0: never).",
+    ("MqttSettings", "ha_discovery"): "Plain format: retained messages for Home Assistant's "
+                                      "MQTT discovery describe the mapping, its Modbus units "
+                                      "and points; the units' states are published too.",
+    ("MqttSettings", "ha_prefix"): "Home Assistant's discovery prefix.",
+    ("ModbusPoint", "unit_of_measurement"): "Home Assistant discovery: the unit shown (°C); "
+                                            "\"\": none.",
+    ("ModbusPoint", "device_class"): "Home Assistant discovery: the entity's device class "
+                                     "(temperature); \"\": none.",
+    ("ModbusPoint", "state_class"): "Home Assistant discovery: a sensor's state class, for "
+                                    "long-term statistics; \"\": none.",
     ("ModbusPoint", "pulse_ms"): "A writable coil: a write of true from MQTT is followed by "
                                  "a write of false this many milliseconds later (50-600000); "
                                  "null: none.",

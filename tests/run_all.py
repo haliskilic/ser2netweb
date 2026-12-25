@@ -141,6 +141,7 @@ PORTABLE = [
     "mqtt/test_mqtt_recovery.py",  # MQTT/Sparkplug sessions that break; broker parts need paho
     "mqtt/test_mqtt_link.py",      # MQTT connection log, status, /metrics; broker parts need paho
     "mqtt/test_mqtt_handlers.py",  # handlers that raise, wildcards, late callbacks after close, paho 1.x codes
+    "mqtt/test_ha_discovery.py",     # Home Assistant's MQTT discovery: messages, templates, leftovers
     "mqtt/test_mqtt5.py",          # MQTT 5: clean start, expiries, reason codes; broker parts need paho
     "mqtt/test_mqtt_tls.py",       # MQTT TLS options; needs cryptography, broker parts paho
     "mqtt/test_mqtt_identity.py",  # MQTT topics, client IDs, Sparkplug nodes apart; Copy
@@ -242,6 +243,7 @@ PORTABLE = [
     "ops/test_notify_delivery.py",    # unusable webhook URLs, Basic auth, refused recipients, mail headers
     "ops/test_notify_budget.py",      # both channels at once, room for device events, the last state sent
     "ops/test_notify_edges.py",       # non-ASCII URLs, failure texts, STARTTLS order, worker/history/disk edges
+    "ops/test_mail_oauth.py",         # Microsoft 365 without a password, against stand-in servers
     "ops/test_syslog.py",
     "ops/test_syslog_edges.py",      # syslog: severities, bad names, idle-socket checks, stop paths
     "ops/test_monitoring_templates.py",

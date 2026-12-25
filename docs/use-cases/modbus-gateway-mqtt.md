@@ -107,6 +107,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 ## Reference
 
+- [The points in Home Assistant](home-assistant.md)
 - [Modbus and MQTT](../user-guide/modbus-mqtt.md) · [MQTT, Modbus, Sparkplug B](../MODBUS-MQTT.md)
   ([Modbus points](../MODBUS-MQTT.md#modbus-points), [Writes](../MODBUS-MQTT.md#writes),
   [Sparkplug B](../MODBUS-MQTT.md#sparkplug-b), [Limits](../MODBUS-MQTT.md#limits))

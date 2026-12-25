@@ -63,7 +63,7 @@ Topic'ler, payload'lar ve komutlar ikisinde de aynıdır; MQTT 5 şunları ekler
 | `<topic>/<point>` (Modbus) | her okumada okunan değer (bkz. *Değerler*) | **Verileri retained yayınla** ile | eşlemeninki |
 | `<topic>/<point>/set` (yazılabilir noktalar) | alınır: yazılacak bir değer (bkz. *Yazmalar*) | — (**Retained /set komutunu her bağlantıdan sonra yeniden uygula** işaretli değilse retained bir kopya yok sayılır) | 1 ile abone olunur |
 | `<topic>/<point>/set/result` | her `/set`'in cevabı, geliş sırasıyla | hayır | 1, ya da daha yüksekse eşlemeninki |
-| `<topic>/unit<N>/status` (**Her unit'in durumunu yayınla** ile) | okunan her unit için `online` / `offline`, her değişiklikte ve her bağlantıdan sonra | evet | eşlemeninki |
+| `<topic>/unit<N>/status` (**Her unit'in durumunu yayınla** ya da **Home Assistant'a tanıt** ile) | okunan her unit için `online` / `offline`, her değişiklikte ve her bağlantıdan sonra | evet | eşlemeninki |
 
 Bir unit, art arda 3 okumada noktalarının hiçbirine yanıt vermediğinde (ya da seri portu o
 kadar süre yok kaldığında) `offline` olur; eşleme dururken son durumunu korur, bu yüzden onu
@@ -97,6 +97,7 @@ düzenle** ile bir satır):
 | `poll` | `false`: yalnızca yazılan bir nokta (bir komut register'ı); poll edilmez, yazma geri okunmaz (adresi yalnızca [yankılayan bir adaptörü anlamak için](kilavuz/modbus-mqtt.md) okunur) | true |
 | `pulse_ms` | yazılabilir bir coil: true yazıldıktan bu kadar milisaniye sonra false yazılır, 50–600000 (bkz. *Darbeler*) | — |
 | `safe_value`, `safe_after_s` | yazılabilir bir nokta: broker (ya da Sparkplug primary host'u) o kadar saniye, 1–86400, yokken yazılan değer (bkz. *Güvenli değerler*) | — |
+| `unit_of_measurement`, `device_class`, `state_class` | yalnızca Home Assistant için (bkz. *Home Assistant*): `°C`, `temperature`, `measurement` | — |
 
 ```json
 [
@@ -254,6 +255,25 @@ yine de bir ana topic ister.
 `bdSeq` yeniden başlatmalardan sonra kaldığı yerden sayar (`data/sparkplug-bdseq.json`).
 Sparkplug verileri ve komutları hiçbir zaman retained değildir; retained bir NCMD / DCMD yok
 sayılır.
+
+## Home Assistant
+
+**Home Assistant'a tanıt** ile (`mqtt.ha_discovery`, varsayılan kapalı; 3.13.0'dan beri) düz
+biçimdeki bir eşleme kendini Home Assistant'ın MQTT keşfiyle (discovery) tanıtır.
+[Home Assistant'ta Modbus cihazları ve seri hatlar](use-cases/home-assistant.md) örneği bunu
+adım adım anlatır.
+
+| Topic | Payload | Retained | QoS |
+|---|---|---|---|
+| `<prefix>/device/<instance id>_<mapping id>/config` | eşlemenin cihazı: bağlantısı, bir seri hattın son satırı | evet | 1 |
+| `<prefix>/device/<instance id>_<mapping id>_u<N>/config` | bir Modbus unit'inin cihazı: yanıt verip vermediği ve noktaları | evet | 1 |
+| `<prefix>/status` | alınır: `online` (Home Assistant başladı) ikisini de 1–5 sn sonra yeniden gönderir | — | 1 ile abone olunur |
+
+`<prefix>`, `mqtt.ha_prefix`'tir (`homeassistant`); ana topic önekin kendisi olamaz. Bir varlığın
+kimliği kurulumun kimliğinden, eşlemenin kimliğinden, unit'ten ve noktanın adından oluşur. Home
+Assistant yukarıdaki topic'leri okur ve `<topic>/<point>/set`'e yazar; unit'lerin durumlarının
+`mqtt.unit_status` ile olduğu gibi yayımlanması dışında bir şey eklenmez. Tanıtılanlar
+`data/ha-discovery.json`'da tutulur ve artık istenmediğinde geri alınır. Sparkplug B ile yoktur.
 
 ## Ağ geçidi ayarları
 
@@ -440,6 +460,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 Sparkplug B için `mqtt`'ye `"payload_format": "sparkplug_b"` (ve isteğe bağlı olarak
 `"sparkplug_group_id"`, `"sparkplug_node_id"`, `"sparkplug_primary_host_id"`) ekleyin.
+Home Assistant için `"ha_discovery": true` (ve isteğe bağlı `"ha_prefix"`) ekleyin.
 MQTT 5 için `"protocol": "5"` (ve isteğe bağlı olarak `"clean_start"`, `"session_expiry_s"`,
 `"message_expiry_s"`) ekleyin.
 `GET /api/v1/openapi.json` her alanı varsayılanıyla listeler; `GET /api/v1/status` her
@@ -477,3 +498,7 @@ unit'in durumunu, MQTT bağlantısının durumunu ve güvenli değerlerinkini (`
   `message_expiry_s` ile noktaların `pulse_ms`, `safe_value` ve `safe_after_s` anahtarlarını
   atar: eşleme o zaman MQTT 3.1.1 konuşur, darbeli bir coil true yazılınca açık kalır ve
   hiçbir güvenli değer yazılmaz.
+- 3.12 sürümündeki bir düğüm (ondan yapılan bir küme düzenlemesi bunları korur) ya da 3.12'ye
+  dönmek `mqtt.ha_discovery`, `ha_prefix` ile noktaların `unit_of_measurement`, `device_class` ve
+  `state_class` anahtarlarını düşürür; Home Assistant'ın aldıkları broker'da kalır, bu yüzden
+  önce keşfi kapatın.

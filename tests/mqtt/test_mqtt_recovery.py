@@ -114,6 +114,8 @@ async def test_callback_error():
             broker.drop()
             assert await until(lambda: len(broker.connects) == 2), logs
             assert await until(lambda: any("no will today" in m for m in logs)), logs
+            # (its CONNACK handled too: coming later, it would make up for the loss told next)
+            assert await until(lambda: pub._sessions == 2), pub.state
             pub._paho_on_disconnect(pub._client, None, 0)
             await asyncio.sleep(0.05)
             said = [m for m in logs if "no will today" in m]

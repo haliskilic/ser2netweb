@@ -321,6 +321,23 @@ document.addEventListener("change", function (e) {
   if (anew) anew.value = "1";
 });
 
+// 2c) data-tick-on-change="a,b" on a checkbox: ticked while one of the form's fields a, b
+//     differs from what the page came with (and not all of them are empty), until the box
+//     itself is used.
+document.addEventListener("input", function (e) {
+  var form = e.target.form;
+  if (!form) return;
+  if (e.target.hasAttribute("data-tick-on-change")) { e.target.setAttribute("data-touched", "1"); return; }
+  form.querySelectorAll("[data-tick-on-change]:not([data-touched])").forEach(function (box) {
+    var names = box.getAttribute("data-tick-on-change").split(",");
+    if (names.indexOf(e.target.name) === -1) return;
+    var fields = names.map(function (n) { return form.elements[n]; }).filter(Boolean);
+    box.checked = box.defaultChecked || (
+      fields.some(function (f) { return f.value.trim() !== f.defaultValue.trim(); }) &&
+      fields.some(function (f) { return f.value.trim() !== ""; }));
+  });
+});
+
 // 2b) data-show-when="field=v1,v2": show the element only when the form control
 //     named `field` has one of those values; hidden blocks are also disabled so
 //     their inputs neither submit nor block validation (CSP-safe; no inline JS). A block

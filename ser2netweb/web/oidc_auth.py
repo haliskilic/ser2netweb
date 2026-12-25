@@ -23,8 +23,10 @@ import base64
 import hashlib
 import ipaddress
 import json
+import re
 import secrets
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -221,6 +223,9 @@ def build_authorize_url(settings: OidcSettings, redirect_uri: str, state: str, n
         "state": state,
         "nonce": nonce,
     }
+    if (is_google(settings.issuer) and len(settings.allowed_domains) == 1
+            and (domain := domain_name(settings.allowed_domains[0]))):
+        params["hd"] = domain   # (Google offers its accounts first; admission() decides)
     if code_verifier:
         params.update(code_challenge=code_challenge(code_verifier), code_challenge_method="S256")
     endpoint = secure_url(doc.get("authorization_endpoint"), "authorization endpoint")
@@ -307,6 +312,107 @@ def _clock_hint(claims: Mapping[str, Any]) -> str:
             f"provider")
 
 
+GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
+
+
+def is_google(issuer: object) -> bool:
+    return isinstance(issuer, str) and issuer.strip().rstrip("/").lower() in GOOGLE_ISSUERS
+
+
+_DOMAIN = re.compile(r"(?=.{1,253}\Z)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)*"
+                     r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
+
+
+# letters the IDNA codec here (2003) and the domain registries (2008) read differently: "ß" is
+# "ss" for one and a letter of its own for the others, the joiners vanish for one
+_IDNA_DIFFERS = frozenset("ß\u03c2\u200c\u200d")
+
+
+def domain_name(text: object) -> str:
+    """A domain in the spelling it is compared in (lower case, letters outside ASCII
+    IDNA-encoded, without "@" before it or a dot after it), or "" when `text` is none, or one
+    whose encoding could be another domain's (_IDNA_DIFFERS, or one that doesn't decode to what
+    was given): that has to be written as registered (xn--...)."""
+    if not isinstance(text, str):
+        return ""
+    name = unicodedata.normalize("NFC", text.strip().removeprefix("@").removesuffix(".").lower())
+    if not name.isascii():
+        try:
+            encoded = name.encode("idna")
+            if _IDNA_DIFFERS & set(name) or encoded.decode("idna") != name:
+                return ""
+            name = encoded.decode("ascii")
+        except UnicodeError:
+            return ""
+    return name if _DOMAIN.fullmatch(name) else ""
+
+
+def split_claim(entry: str) -> tuple[str, str]:
+    """A required claim, "name=value" (the value may hold "="): (name, value); ("", "") when it
+    is none."""
+    name, eq, value = entry.partition("=")
+    name, value = name.strip(), value.strip()
+    return (name, value) if eq and name and value else ("", "")
+
+
+def _claim_values(value: object) -> list[str]:
+    """A claim's value(s) as text: a list's entries, true / false and whole numbers as JSON
+    writes them; anything else (an object, null) has none."""
+    out = []
+    for v in value if isinstance(value, (list, tuple)) else [value]:
+        if isinstance(v, bool):
+            out.append("true" if v else "false")
+        elif isinstance(v, (str, int)):
+            out.append(str(v))
+    return out
+
+
+def admission(claims: Mapping[str, Any], settings: OidcSettings) -> str:
+    """"" when the settings let this account sign in, whatever its groups; else why not (in
+    English, for the log). Every required claim must be in the ID token, spelled as set. The
+    account's domain must be one of the allowed ones, a sub-domain is another one: for Google
+    the hd claim's (its Workspace organization: a private Google account can have an e-mail
+    address of any domain), else the e-mail address's, which the provider must have marked as
+    verified. A claim that is missing, or a setting that can't be read, admits nobody."""
+    for entry in settings.required_claims:
+        name, value = split_claim(entry)
+        if not name:
+            return f"the required claim {entry[:100]!r} is not name=value"
+        if name not in claims:
+            return f"the ID token has no claim {name!r} (required: {value[:100]!r})"
+        if value not in _claim_values(claims[name]):
+            return f"the claim {name!r} is not {value[:100]!r}, as required"
+    if not settings.allowed_domains:
+        return ""
+    allowed = {domain_name(d) for d in settings.allowed_domains} - {""}
+    if is_google(claims.get("iss")) or is_google(settings.issuer):
+        if not claims.get("hd"):
+            return ("the ID token has no hd claim: a Google account outside any Google "
+                    "Workspace organization")
+        domain, what = domain_name(claims["hd"]), "the hd claim's domain"
+    else:
+        email, verified = claims.get("email"), claims.get("email_verified")
+        if not isinstance(email, str) or "@" not in email:
+            return ("the ID token has no e-mail address to check against the allowed domains "
+                    "(scope email; a required claim can be used instead)")
+        if verified is not True and str(verified).strip().lower() != "true":
+            return ("the provider does not say that the e-mail address is verified "
+                    "(email_verified), so its domain doesn't count; with Entra ID use the "
+                    "required claim tid=<tenant ID> instead of allowed domains")
+        domain, what = domain_name(email.rpartition("@")[2]), "the e-mail address's domain"
+    if domain and domain in allowed:
+        return ""
+    return f"{what} {domain[:100]!r} is not one of the allowed domains"
+
+
+def open_to_google(settings: OidcSettings) -> bool:
+    """Any Google account may get in: Google as the provider, a default role (Google sends no
+    groups) and neither a domain nor a claim asked for (unless the app's consent screen at
+    Google is internal, which can't be seen from here)."""
+    return bool(settings.enabled and is_google(settings.issuer) and settings.default_role
+                and not settings.allowed_domains and not settings.required_claims)
+
+
 def _says_false(value: object) -> bool:
     return value is False or (isinstance(value, str) and value.strip().lower() == "false")
 
@@ -335,6 +441,29 @@ def username_from_claims(claims: dict, settings: OidcSettings) -> str:
 def no_username_reason(claims: dict, settings: OidcSettings) -> str:
     """Why username_from_claims() gave "", for the log."""
     return _username(claims, settings)[1] or "the ID token names no user"
+
+
+def identity(claims: Mapping[str, Any], settings: OidcSettings) -> tuple[str, str]:
+    """Who the ID token is about, beyond a name that may change hands: ("<issuer> <client id>",
+    `sub`), as User.oidc_from and oidc_sub keep it. `sub` "": it names nobody."""
+    sub = claims.get("sub")
+    return (f"{claims.get('iss') or settings.issuer} {settings.client_id}"[:1000],
+            sub if isinstance(sub, str) and len(sub) <= 255 else "")
+
+
+def noted_here(oidc_from: str, settings: OidcSettings) -> bool:
+    """Whether User.oidc_from is the provider and client set now (by the issuer's address, or
+    the name its discovery document, when it was read lately, gives itself)."""
+    issuer, _space, client = oidc_from.rpartition(" ")
+    configured = settings.issuer.strip().rstrip("/")
+    cached = _DISCOVERY_CACHE.get(configured)
+    names = {configured, str(cached[0].get("issuer") or "").rstrip("/") if cached else configured}
+    return client == settings.client_id and issuer.rstrip("/") in names
+
+
+def short_sub(sub: str) -> str:
+    """A `sub` for the log: enough of it to compare with the provider's."""
+    return repr(sub if len(sub) <= 16 else f"{sub[:8]}…{sub[-4:]}") if sub else "none"
 
 
 def groups_from_claims(claims: dict, settings: OidcSettings) -> list[str]:

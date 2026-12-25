@@ -64,6 +64,7 @@ derinleştirdiği sayfanın ardından gelir.
     - [USB seri cihazı ağda paylaşma](../use-cases/share-serial-port.md)
     - [Sanal COM portları için RFC 2217 sunucusu](../use-cases/rfc2217-virtual-com.md)
     - [MQTT ile Modbus RTU↔TCP ağ geçidi](../use-cases/modbus-gateway-mqtt.md)
+    - [Home Assistant'ta Modbus ve seri hatlar](../use-cases/home-assistant.md)
     - [Konsol sunucusu](../use-cases/console-server.md)
     - [Ethernet üzerinden CAN hattı](../use-cases/can-over-ethernet.md)
 - [Sorun giderme](troubleshooting.md): sık sorunlara kısa yanıtlar — portlar, izinler, web
@@ -85,6 +86,7 @@ derinleştirdiği sayfanın ardından gelir.
 - [Seri ve ağ hatlarının trafik geçmişi](line-history.md): bir eşlemenin kaydettikleri, sanal cihaz olarak oynatma
 - [Trafik geçmişi](traffic-history.md): Geçmiş sekmesi, indirmeler, boyutlar, diğer düğümler
 - [Trafik içeriği uyarıları](content-alerts.md): trafikteki bir metni ya da baytları bildiren kurallar
+- [Microsoft 365 ile bildirim e-postası](alert-mail.md): posta kutusu parolası olmadan bildirim e-postaları
 - [Değişiklik geçmişi](change-history.md): yapılandırmanın sürümleri, farklar, geri yükleme
 - [CAN hatlarına genel bakış](can.md): ağda paylaşılan bir USB-CAN adaptörü; ayrıntısı:
   [CAN hatları: ayrıntılı rehber](../CAN.md) (hat kurulumu, geliştirici PC'leri için istemci,

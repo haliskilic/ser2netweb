@@ -380,13 +380,15 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   (any non-ASCII) letters: the credentials are sent UTF-8 encoded (SMTP AUTH PLAIN / LOGIN /
   CRAM-MD5), the URL IDNA- and percent-encoded. A user name and password in the webhook URL
   (`https://user:password@host/path`) are sent as HTTP Basic authentication.
-  **Microsoft 365** (`smtp.office365.com`, `smtp-mail.outlook.com`): ser2netweb signs in to a
-  mail server with a user name and password, and Microsoft turns that sign-in (SMTP AUTH with
+  **Microsoft 365** (`smtp.office365.com`, `smtp-mail.outlook.com`): Microsoft turns the sign-in
+  with a user name and password (SMTP AUTH with
   Basic authentication) off by default for existing organizations, step by step from the end of
   January 2027. Settings → *Notifications* and the start-up log say so when such a server is
-  set. An admin of the organization can
+  set. Since 3.13.0 e-mail can go through Microsoft 365 **without a password**, with an app
+  registration ([Alert mail through Microsoft 365](alert-mail.md)). Otherwise an admin of the
+  organization can
   [exempt up to 50 mailboxes](https://techcommunity.microsoft.com/blog/exchange/reminder-smtp-auth-basic-authentication-will-be-disabled-by-default-soon/4583078)
-  until 31 March 2027; for good, send through a mail relay of your own or another mail server,
+  until 31 March 2027, or you send through a mail relay of your own or another mail server,
   or use a webhook (Teams, for example).
 
 ## Security and accounts
@@ -409,7 +411,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   your own CA file). Setup for Active Directory and OpenLDAP: [`docs/SSO.md`](../SSO.md).
 - **OIDC single sign-on (optional):** authorization-code flow with PKCE, with Keycloak /
   Entra ID / Google / Okta; the id_token is validated (signature/iss/aud/exp/nonce) and a
-  claim maps to a role. Needs `authlib`. Keycloak, Entra ID and Google settings, and what
+  claim maps to a role; allowed domains and required claims (3.13.0) limit who may sign in. Needs
+  `authlib`. Keycloak, Entra ID and Google settings, and what
   to look for in `all.log`: [`docs/SSO.md`](../SSO.md).
 
 ## REST API and LAN cluster
