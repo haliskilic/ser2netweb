@@ -196,6 +196,11 @@ package (`apt install` / `dnf install` of its file) restarts a running service; 
 (`sudo apt remove ser2netweb`, `sudo dnf remove ser2netweb`) stops and disables the service
 and keeps `/var/lib/ser2netweb` and the account (delete them by hand). It is unrelated to the
 classic ser2net daemon's `ser2net` package: both can be installed.
+Where `/tmp` is mounted `noexec`, the package has both services unpack the binary in
+`/var/cache/ser2netweb` and `/var/cache/ser2netweb-helper` instead (a drop-in, `tmpdir.conf`,
+which a removal takes away). `/tmp` made `noexec` later: install the same package again
+(`apt install --reinstall`, `dnf reinstall`). A command run by hand needs such a folder too, once the service has made it:
+`sudo -u ser2netweb env TMPDIR=/var/cache/ser2netweb ser2netweb --set-password admin`.
 `gh attestation verify ser2netweb_X.Y.Z_amd64.deb -R haliskilic/ser2netweb` checks where it
 was built. The package doesn't move a 2.9.x install (`ser2net.service`, `/var/lib/ser2net`): `ser2netweb-install.sh`
 does ([*Upgrading from 2.9.x*](service.md#upgrading-from-29x) under *Run as a service*). A binary installed by

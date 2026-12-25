@@ -205,6 +205,12 @@ paket (dosyasıyla `apt install` / `dnf install`) çalışan servisi yeniden ba�
 kaldırmak (`sudo apt remove ser2netweb`, `sudo dnf remove ser2netweb`) servisi durdurup
 devre dışı bırakır, `/var/lib/ser2netweb`'i ve hesabı bırakır (onları elle silin). Klasik
 ser2net daemon'unun `ser2net` paketiyle ilgisi yoktur: ikisi birlikte kurulabilir.
+`/tmp`'nin `noexec` ile bağlı olduğu yerde paket, iki servisin de binary'yi `/tmp` yerine
+`/var/cache/ser2netweb` ve `/var/cache/ser2netweb-helper` altına açmasını sağlar (paket
+kaldırılınca silinen bir drop-in, `tmpdir.conf`). `/tmp` sonradan `noexec` yapıldıysa aynı
+paketi yeniden kurun (`apt install --reinstall`, `dnf reinstall`).
+Elle çalıştırılan bir komuta da böyle bir klasör gerekir; servis onu oluşturduktan sonra:
+`sudo -u ser2netweb env TMPDIR=/var/cache/ser2netweb ser2netweb --set-password admin`.
 `gh attestation verify ser2netweb_X.Y.Z_amd64.deb -R haliskilic/ser2netweb` nerede
 derlendiğini denetler. Paket 2.9.x kurulumunu (`ser2net.service`, `/var/lib/ser2net`) taşımaz;
 bunu `ser2netweb-install.sh` yapar (*Servis olarak çalıştırma* altında [*2.9.x'ten

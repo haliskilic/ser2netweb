@@ -22,7 +22,8 @@
 #       /healthz, running as ser2netweb; --healthcheck as the account without --data-dir;
 #       the helper, started in its sandbox, has its socket (0660 root:ser2netweb) and
 #       answers the account's ping; installed again (an upgrade): restarted; removed: both
-#       stopped and disabled, the data and the account kept.
+#       stopped and disabled, the data and the account kept. Then installed with /tmp mounted
+#       noexec: both services run (they unpack into /var/cache), a removal takes the drop-ins.
 set -eu
 
 fail() {
@@ -227,7 +228,35 @@ print(s.recv(4096).decode().strip())')
         fail "the removal left it enabled"
     sudo test -f /var/lib/ser2netweb/config.json || fail "the removal deleted the data"
     getent passwd ser2netweb >/dev/null || fail "the removal deleted the account"
-    echo "PASS: $(basename "$pkg") on systemd: enable --now, upgrade, removal"
+
+    # a hardened host's /tmp (the executable can't load what it unpacks there)
+    sudo mount --bind /tmp /tmp
+    sudo mount -o remount,bind,noexec /tmp
+    trap 'sudo umount /tmp || true' EXIT
+    sudo apt-get install -y -qq "./$pkg" >/dev/null
+    for u in ser2netweb ser2netweb-helper; do
+        grep -qx "Environment=TMPDIR=/var/cache/$u" "/etc/systemd/system/$u.service.d/tmpdir.conf" ||
+            fail "no tmpdir drop-in for $u with a noexec /tmp"
+    done
+    sudo systemctl enable --now ser2netweb
+    healthy
+    [ "$(show NRestarts)" = 0 ] || { diagnose; fail "restarted with a noexec /tmp"; }
+    sudo systemctl start ser2netweb-helper
+    for _ in $(seq 1 60); do
+        sudo test -S /run/ser2netweb/helper.sock && break
+        sleep 1
+    done
+    sudo test -S /run/ser2netweb/helper.sock || {
+        sudo journalctl -u ser2netweb-helper --no-pager -o cat -n 40 || true
+        fail "the helper doesn't run with a noexec /tmp"
+    }
+    sudo apt-get remove -y -qq ser2netweb >/dev/null
+    [ ! -e /etc/systemd/system/ser2netweb.service.d ] &&
+        [ ! -e /etc/systemd/system/ser2netweb-helper.service.d ] ||
+        fail "the removal left the tmpdir drop-ins"
+    sudo umount /tmp
+    trap - EXIT
+    echo "PASS: $(basename "$pkg") on systemd: enable --now, upgrade, removal, noexec /tmp"
 }
 
 case "${1:-}" in
