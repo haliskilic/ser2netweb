@@ -9,7 +9,9 @@
   - an error while the hint for a failed open is worked out ends neither the retries nor a
     stop; a task that died is named by the stop, which goes on;
   - open on connect: the port stays open after the linger until the device has taken what
-    the last client sent; one that takes nothing is closed, what it dropped is counted.
+    the last client sent; one that takes nothing is closed, what it dropped is counted;
+    with rfc2217_restore_on_disconnect the close string still follows, at the mapping's
+    settings.
 Skipped on Windows: the parts on PTYs.
 
 Run: python3 tests/serial/test_port_closing.py
@@ -319,10 +321,38 @@ async def _on_demand_slow_line():
         assert st.bytes_dropped == 5000, st.bytes_dropped
 
 
+async def _on_demand_restore_and_close_string():
+    port, logs = _slowport.SlowPort(), []
+    m = mapping(protocol="rfc2217", open_on_connect=True, port_linger_s=0.2, options={
+        "rfc2217_restore_on_disconnect": True, "closestr": "BYE"})
+    async with _slowport.running(m, port, logs) as runner:
+        st = runner.status
+        baud = bytes([255, 250, 44, 1]) + (19200).to_bytes(4, "big") + bytes([255, 240])
+        _r, w = await asyncio.open_connection("127.0.0.1", port_of(runner))
+        w.write(baud + b"d" * 8000)
+        await until(lambda: len(port.waiting) == 8000)
+        port.pace(8000)  # (1 s for the data: longer than the linger)
+        w.close()
+        await until(lambda: st.waiting, 20)
+        assert port.heard == b"d" * 8000 + b"BYE", (len(port.heard), port.heard[-5:])
+        assert port.events[-1] == ("baudrate", 115200, 0), port.events
+        assert st.bytes_dropped == 0, st.bytes_dropped
+        # a device that takes nothing does not keep the port open for it
+        port.pace(0)
+        _r, w = await asyncio.open_connection("127.0.0.1", port_of(runner))
+        w.write(baud + b"x" * 5000)
+        await until(lambda: len(port.waiting) == 5000)
+        with mock.patch.multiple(bridge, PORT_STALL_S=1.0, PORT_STALL_MAX_S=1.0):
+            w.close()
+            await until(lambda: st.waiting, 20)
+        assert st.bytes_dropped >= 5000, st.bytes_dropped
+
+
 def test_on_demand_slow_line():
     asyncio.run(_on_demand_slow_line())
+    asyncio.run(_on_demand_restore_and_close_string())
     print("open on connect: the port closes once the device has taken what the last client "
-          "sent  OK")
+          "sent, and the close string  OK")
 
 
 def main():

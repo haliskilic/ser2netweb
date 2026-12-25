@@ -1512,6 +1512,7 @@ class MappingRunner:
         self._restored = asyncio.Event()  # not set while one waits
         self._restored.set()
         self._restore_by: Optional[float] = None
+        self._leaving = 0  # clients gone whose close string may still follow (_serve)
         self._deferred: dict = {}    # fn -> what it does (for the log), in order
         self._after_hold: set[asyncio.Future] = set()   # (deferred work under way)
         co = mapping.options.closeon
@@ -2091,13 +2092,20 @@ class MappingRunner:
             await self.serial_settled(upto - self._settled_out)
             self._settled_out = upto  # (not when a kick ended the wait)
 
-    async def _port_sent_out(self, give_up: Callable[[], bool]) -> None:
-        """Wait while the port gets on with sending what it holds: until all of it is out,
-        the port has sent nothing for PORT_STALL_S, or ``give_up``."""
+    def _line_busy(self) -> bool:
+        """What follows a client that left (its settings put back, the close string) is not
+        done yet."""
+        return bool(self._leaving or self._after_hold)
+
+    async def _port_sent_out(self, give_up: Callable[[], bool],
+                             more: Callable[[], bool] = lambda: False) -> None:
+        """Wait while the port gets on with sending what it holds: until all of it is out
+        (and no ``more`` is to come), the port has sent nothing for PORT_STALL_S, or
+        ``give_up``."""
         sent, moved = self.port_sent(), time.monotonic()
         baud = getattr(self._link.serial, "baudrate", 0) or self.mapping.serial.baudrate
         stall = min(PORT_STALL_MAX_S, max(PORT_STALL_S, 2 * 4096 * 11 / max(1, int(baud))))
-        while self._port_unsent() and not give_up():
+        while (self._port_unsent() or more()) and not give_up():
             now, before = time.monotonic(), sent
             sent = self.port_sent()
             if sent > before:
@@ -2341,7 +2349,8 @@ class MappingRunner:
     async def _serial_on_demand(self) -> None:
         """open_on_connect: keep the port open (SerialLink.run, as always: reopened when it
         goes away) only while it is wanted, and close it port_linger_s after the last
-        client left (and once the port has sent what that wrote), so another program can use it until the next one connects."""
+        client left (and once the port has sent what that wrote, and the close string), so
+        another program can use it until the next one connects."""
         linger = port_linger(self.mapping.network)
         st, demand = self.status, self._demand
         self._log("the serial port is opened while a client is connected, and closed "
@@ -2357,8 +2366,9 @@ class MappingRunner:
                     # (stop() cancels it: asyncwait, never a lost cancellation)
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncwait.wait_for(demand.wanted.wait(), timeout=linger)
-                    # what the last client sent may still be on its way to the device
-                    await self._port_sent_out(demand.wanted.is_set)
+                    # what the last client sent may still be on its way to the device, and
+                    # the restored settings and the close string come after it
+                    await self._port_sent_out(demand.wanted.is_set, self._line_busy)
                     # (a client taken just as the linger ran out wants the port, too)
                     if not demand.wanted.is_set():
                         break
@@ -2612,22 +2622,30 @@ class MappingRunner:
             await self._line_ready(client)
             await client.run()
         finally:
-            self._clients.discard(client)
-            self._refresh_clients()
-            held = fmt_duration(time.monotonic() - client.connected_at)
-            why = f" — {client.close_reason}" if client.close_reason else ""
-            self._log(f"client disconnected: {client.peer} after {held}{why} "
-                      f"({len(self._clients)} total)")
-            self._end_session(client)
-            self.unless_held(self._restore_port_settings)
-            # closestr to device when the last client leaves (not into a job's data: while a
-            # job holds the port it goes once the hold ends, if no client came back then)
-            if not self._clients and self.mapping.options.closestr and self._link.writer:
-                if self._hold is not None:
-                    self.unless_held(self._send_close_string, "the close string goes")
-                else:
-                    await self._restored.wait()  # (it goes at the mapping's settings)
-                    await self._send_close_string()
+            self._leaving += 1  # (open on connect: the port stays open for what follows)
+            try:
+                await self._after_client(client)
+            finally:
+                self._leaving -= 1
+
+    async def _after_client(self, client: _ClientConn) -> None:
+        """A client is gone: its slot, the port's settings and the close string."""
+        self._clients.discard(client)
+        self._refresh_clients()
+        held = fmt_duration(time.monotonic() - client.connected_at)
+        why = f" — {client.close_reason}" if client.close_reason else ""
+        self._log(f"client disconnected: {client.peer} after {held}{why} "
+                  f"({len(self._clients)} total)")
+        self._end_session(client)
+        self.unless_held(self._restore_port_settings)
+        # closestr to device when the last client leaves (not into a job's data: while a
+        # job holds the port it goes once the hold ends, if no client came back then)
+        if not self._clients and self.mapping.options.closestr and self._link.writer:
+            if self._hold is not None:
+                self.unless_held(self._send_close_string, "the close string goes")
+            else:
+                await self._restored.wait()  # (it goes at the mapping's settings)
+                await self._send_close_string()
 
     def _end_session(self, client: _ClientConn) -> None:
         if client.session is not None:
