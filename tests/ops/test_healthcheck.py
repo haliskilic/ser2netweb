@@ -35,6 +35,7 @@ def main():
             json.dump({"admin_ui": {"bind_ip": "0.0.0.0", "port": 8123}}, fh)
         assert healthcheck.target(cfg) == "http://127.0.0.1:8123/healthz"
         with open(cfg, "w", encoding="utf-8-sig") as fh:   # (a byte order mark: read as at start)
+            # fixed port: only the address is computed
             json.dump({"admin_ui": {"port": 9123}}, fh)
         assert healthcheck.target(cfg) == "http://127.0.0.1:9123/healthz", healthcheck.target(cfg)
         with open(cfg, "w") as fh:
