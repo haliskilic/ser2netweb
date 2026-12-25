@@ -33,6 +33,7 @@ import json
 import os
 import sys
 import time
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -40,6 +41,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._server import Browser, Server, ui_cookie
 
+from ser2netweb import storage
 from ser2netweb.config import EXTERNAL_NAME_MAX, AppConfig, User, external_name, external_name_problem
 from ser2netweb.signins import SignIns, sign_in_of
 from ser2netweb.web import auth
@@ -220,6 +222,15 @@ def test_sign_ins():
     # a sign-in now counts at once
     seen.note("stale", "ldap")
     assert "stale" not in [u.username for u in seen.expired(users, 90, NOW)]
+    # by the time storage.now() gives: a system clock stepped ahead removes nobody early
+    recent = SignIns()
+    recent.load([])
+    recent.note("jdoe", "ldap")
+    both = [User("jdoe", source="ldap", role="viewer"), User("admin", role="admin")]
+    storage.now()
+    ahead = time.time() + 400 * day
+    with mock.patch.object(time, "time", lambda: ahead):
+        assert recent.expired(both, 90) == [], "a clock stepped ahead removed an account"
     # an account without a sign-in on record: only once the log goes back that far
     short = SignIns()
     short.load([record(10, "login", "viewer, ldap", "fresh")])
