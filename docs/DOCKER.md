@@ -188,7 +188,7 @@ container with this command finds its data.)
   `-e SER2NETWEB_LOW_PORTS=1` (compose: under `environment:`). That keeps the
   `CAP_NET_BIND_SERVICE` capability for the server, and only it, so whoever may edit
   mappings can then open any free port below 1024 of the host. It needs the capability in
-  the container (Docker's default set has it); with `--cap-drop ALL` or
+  the container (Docker's default set has it); with
   `--cap-drop NET_BIND_SERVICE` the start says it can't keep it. Without either, a mapping
   on such a port fails with a hint on the dashboard, and an admin UI port below 1024 is
   named in a start-up warning.
@@ -340,8 +340,16 @@ helper and is not available from a container. Everything else about CAN buses:
   that an image wrote (owned by root, as with the images before v2.8, or by uid 10001)
   are handed to the folder's owner first (logged). A volume or host folder mounted
   inside `/data` (`-v /etc/letsencrypt:/data/certs`) is never taken over. The groups
-  given with `--group-add` are kept, root's group is not. With `docker run --user …` the
-  entrypoint just runs as that user.
+  given with `--group-add` are kept, root's group is not: a folder that belongs to a user but to
+  root's group (`chown 1000 folder`) is used as that user with the group 10001. With
+  `docker run --user …` the entrypoint just runs as that user.
+- **Dropped capabilities.** Changing from root to that account takes the capabilities
+  `SETUID` and `SETGID`, which Docker's default set has. With `--cap-drop ALL` (compose:
+  `cap_drop: [ALL]`) the start stops with a line that says so. Start the container as the
+  account instead: `--user 10001:10001` (compose: `user:`), with a `/data` that account
+  owns (a new named volume is) and `--group-add` for the serial devices' group. Or give the
+  two back with `--cap-add SETUID --cap-add SETGID`; taking files over then needs `CHOWN`,
+  `DAC_OVERRIDE` and `FOWNER` too.
 - **When files can't be taken over** (a read-only mount, NFS with `root_squash`), the
   start goes on and ser2netweb says what it can't use: a `config.json` it can't read stops
   the start with one line naming its owner and mode, the account ser2netweb runs as and the

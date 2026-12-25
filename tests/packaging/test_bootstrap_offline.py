@@ -13,6 +13,8 @@ with the real pip and vendor/wheels in a scratch folder:
 - a Python without pip gets the command that installs it (not "re-run with --online");
 - ser2netweb.py, ser2net.py and bootstrap.py parse on old Pythons and stop with "needs Python 3.10"
   (RHEL 9's 3.9, RHEL 8's 3.6 failed with a TypeError / SyntaxError);
+- start.bat runs each candidate (python, then py -3) and takes the first that is 3.10+: the
+  Microsoft Store placeholder and an older python on PATH don't hide the py launcher;
 - start.sh takes python3 when it is 3.10+, else the newest python3.1x, else says so;
 - --about lists psutil.
 
@@ -328,6 +330,54 @@ def test_start_sh():
     print("start.sh: python3 if 3.10+, else the newest python3.1x, else a hint  OK")
 
 
+def test_start_bat():
+    # each candidate is run, not only looked up (checked on every system; the run is Windows')
+    with open(os.path.join(ROOT, "start.bat"), encoding="utf-8") as fh:
+        code = [ln for ln in fh.read().splitlines() if not ln.startswith("REM")]
+    check = '-c "import sys; sys.exit(sys.version_info < (3, 10))" >nul 2>nul && set "PY='
+    assert [ln for ln in code if '&& set "PY=' in ln] == [
+        f'call python {check}python"', f'if not defined PY call py -3 {check}py -3"'], code
+    if os.name != "nt":
+        print("start.bat: runs each candidate and compares its version (its run: Windows only)  OK")
+        return
+    folder = tempfile.mkdtemp(prefix="s2n_start_")
+    try:
+        shutil.copy(os.path.join(ROOT, "start.bat"), folder)
+        with open(os.path.join(folder, "ser2netweb.py"), "w", encoding="utf-8") as fh:
+            fh.write("import sys\nprint('ran', *sys.argv[1:])\n")
+        bin_dir = os.path.join(folder, "bin")
+        os.mkdir(bin_dir)
+        real = f'@"{sys.executable}"'
+        old = '@if "%~1"=="-c" exit /b 1\n@echo too old'
+        store = "@echo Python was not found; run without arguments to install 1>&2\n@exit /b 9009"
+        py3 = f'@if not "%~1"=="-3" exit /b 1\n@echo py\n{real} %2 %3 %4'
+
+        def start(**programs: str) -> subprocess.CompletedProcess:
+            for name in os.listdir(bin_dir):
+                os.remove(os.path.join(bin_dir, name))
+            for name, text in programs.items():
+                with open(os.path.join(bin_dir, name + ".bat"), "w", encoding="utf-8") as fh:
+                    fh.write(text + "\n")
+            system = os.path.join(os.environ["SystemRoot"], "System32")
+            return subprocess.run([os.path.join(system, "cmd.exe"), "/d", "/c",
+                                   os.path.join(folder, "start.bat"), "--about"],
+                                  capture_output=True, text=True, timeout=60,
+                                  stdin=subprocess.DEVNULL,
+                                  env=dict(os.environ, PATH=bin_dir + os.pathsep + system))
+
+        for python in (store, old):
+            p = start(python=python, py=py3)
+            assert p.stdout.split() == ["py", "ran", "--about"], (p.stdout, p.stderr)
+        p = start(python=f"{real} %*", py=py3)
+        assert p.stdout.split() == ["ran", "--about"], (p.stdout, p.stderr)
+        p = start(python=store)
+        assert p.returncode == 1 and "Python 3.10+ was not found" in p.stdout, (p.stdout, p.stderr)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    print("start.bat: python if 3.10+, else py -3 (also behind the Microsoft Store "
+          "placeholder), else a hint  OK")
+
+
 def test_about_lists_psutil():
     p = subprocess.run([sys.executable, "ser2netweb.py", "--no-bootstrap", "--about"], cwd=ROOT,
                        capture_output=True, text=True, timeout=120)
@@ -345,5 +395,6 @@ if __name__ == "__main__":
     test_no_pip()
     test_python_version_guard()
     test_start_sh()
+    test_start_bat()
     test_about_lists_psutil()
     print("\nPASS: offline first run on any platform")

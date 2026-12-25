@@ -59,8 +59,9 @@ ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve b
     servisi etkinleştirip başlatır ve yanıt verene kadar bekler. Bir admin'in Ayarlar →
     *Güncellemeler*'de seçtiği yeni sürümü kuran güncelleyicinin unit'leri de onunla gelir
     (*Güncellemeler*, *Linux binary'si: güncelleyici*; `--no-self-update` onları kurmaz).
-    Yükseltmek için yeni sürümle yeniden çalıştırın (veri kalır); `--uninstall` servisi,
-    güncelleyiciyi ve binary'yi kaldırır (veri ve kullanıcı kalır). Başka bir
+    Yükseltmek için yeni sürümle yeniden çalıştırın (veri kalır; CAN hatlarının çalışan root
+    yardımcısı `ser2netweb-helper.service` de yeniden başlatılır); `--uninstall` servisi,
+    güncelleyiciyi, bu yardımcıyı ve binary'yi kaldırır (veri ve kullanıcı kalır). Başka bir
     `ser2netweb.service`'i (bir paketinkini, `/opt/ser2netweb`'teki
     bir kaynak kurulumunkini) siz onu durdurup `--replace-unit` vermedikçe gizlemez; `/tmp`'nin
     `noexec` ile bağlı olduğu yerde binary'nin kendini `/var/cache/ser2netweb`'e açmasını
@@ -311,8 +312,8 @@ farklı host adlarıyla (IP adresi ve ad) ya da ayrı tarayıcı profilleriyle g
 
 ## Saat senkronizasyonu
 
-ser2netweb her tarihi sistem saatinden alır ve saati hiçbir zaman ayarlamaz (systemd unit'i
-bunu yasaklar: `ProtectClock=true`). Yanlış bir saat `all.log`, `audit.log`, trace'ler ve
+ser2netweb her tarihi sistem saatinden alır ve saati hiçbir zaman ayarlamaz (systemd unit'inin
+sistem çağrısı filtresi buna izin vermez). Yanlış bir saat `all.log`, `audit.log`, trace'ler ve
 yedek adlarına yanlış zaman yazar; 15 günlük log kırpmasında ve bir saklama süresi ayarlıysa
 eski log'ların ve yedeklerin silinmesinde yanlış satırların ya da yedeklerin kalmasına veya
 silinmesine yol açabilir (en yeni 50 yedek adlarına göre seçilir, geri giden saat bunu

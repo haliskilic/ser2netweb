@@ -2,12 +2,44 @@
 # snap set ser2netweb bind-ip=ADDRESS port=PORT (snap unset ser2netweb bind-ip port: back to
 # config.json's address): checked here, then a running service restarts with them.
 set -eu
+# (packaging/systemd/ser2netweb-install.sh has the same two functions)
+valid_ipv4() (  # ADDRESS: four numbers 0-255 (a subshell: IFS and set stay inside)
+    case $1 in *[!0-9.]*|*.) exit 1 ;; esac
+    IFS=.
+    # shellcheck disable=SC2086
+    set -- $1
+    [ $# = 4 ] || exit 1
+    for n; do
+        case $n in ''|0?*|????*) exit 1 ;; esac
+        [ "$n" -le 255 ] || exit 1
+    done
+)
+valid_ip() (  # ADDRESS: an IPv4 or IPv6 address, as ser2netweb takes it (no zone, no name)
+    a=$1
+    case $a in
+        ''|*[!0-9A-Fa-f.:]*) exit 1 ;;
+        *:*:*) ;;
+        *) valid_ipv4 "$a"; exit ;;
+    esac
+    case $a in *:::*|*::*::*|:[!:]*|*[!:]:) exit 1 ;; esac
+    case $a in *.*) valid_ipv4 "${a##*:}" || exit 1; a=${a%:*}:0:0 ;; esac  # (::ffff:1.2.3.4)
+    short=0 groups=0
+    case $a in *::*) short=1 ;; esac
+    IFS=:
+    # shellcheck disable=SC2086
+    set -- $a
+    for g; do
+        case $g in '') continue ;; *.*|?????*) exit 1 ;; esac
+        groups=$((groups + 1))
+    done
+    if [ "$short" = 1 ]; then [ "$groups" -le 7 ]; else [ "$groups" = 8 ]; fi
+)
 bind_ip=$(snapctl get bind-ip)
 port=$(snapctl get port)
-case "$bind_ip" in
-    *[!0-9A-Fa-f.:*]*) echo "bind-ip must be an IPv4 or IPv6 address, or * (every interface)" >&2
-        exit 1 ;;
-esac
+if [ -n "$bind_ip" ] && [ "$bind_ip" != "*" ] && ! valid_ip "$bind_ip"; then
+    echo "bind-ip must be an IPv4 or IPv6 address, or * (every interface)" >&2
+    exit 1
+fi
 if [ -n "$port" ]; then
     case "$port" in
         *[!0-9]* ) echo "port must be a number from 1 to 65535" >&2; exit 1 ;;

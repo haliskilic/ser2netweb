@@ -58,8 +58,9 @@ Running ser2netweb at start-up: Docker, systemd, the Windows service, and the de
     enables and starts the service and waits until it answers. With it come the units of the
     updater, which installs a new release an admin chooses in Settings → *Updates*
     (*Updates*, *Linux binary: the updater*; `--no-self-update` leaves them out). Run it again
-    with a newer release to upgrade (the data stays); `--uninstall` removes the service, the
-    updater and the binary (the data and the user stay). It won't hide another
+    with a newer release to upgrade (the data stays; a running root helper for the CAN buses,
+    `ser2netweb-helper.service`, is restarted too); `--uninstall` removes the service, the
+    updater, that helper and the binary (the data and the user stay). It won't hide another
     `ser2netweb.service` (a package's, a
     source install in `/opt/ser2netweb`) unless you stop that one and pass
     `--replace-unit`; where `/tmp` is mounted `noexec` it has the binary unpack itself in
@@ -306,8 +307,8 @@ profiles.
 
 ## Time synchronisation
 
-ser2netweb takes every date from the system clock and never sets it (the systemd unit
-forbids it: `ProtectClock=true`). A wrong clock puts wrong times in `all.log`, `audit.log`,
+ser2netweb takes every date from the system clock and never sets it (the systemd unit's
+system call filter refuses that). A wrong clock puts wrong times in `all.log`, `audit.log`,
 traces and backup names, can make the 15-day log trim and, with a retention period, the
 deletion of old logs and backups keep or drop the wrong ones (the newest 50 backups are
 chosen by name, which a clock that went back doesn't change), and makes date checks fail: sign-in sessions, two-factor

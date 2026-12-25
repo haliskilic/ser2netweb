@@ -9,7 +9,9 @@ stand-in binary. tests/install_smoke.sh runs it for real on CI's throwaway runne
   /var/lib/ser2netweb 0700); with no --binary / --unit it takes the release's files next to it;
 - the files are checked against the SHA256SUMS next to them (a mismatch installs nothing),
   and the binary must run and say it is ser2netweb (a 2.9.x binary, "ser2net 2.9.0", is not);
-- --listen writes the address drop-in; a bad address installs nothing;
+- --listen writes the address drop-in; a bad address (also an incomplete one: what
+  ser2netweb itself would refuse) installs nothing;
+- the CAN buses' root helper that runs the binary is restarted with it and goes with it;
 - running it again upgrades: the binary is replaced, the data stays, a unit changed in place
   is kept aside;
 - the updater (ser2netweb-update.path and ser2netweb-update.service, which the script
@@ -259,7 +261,8 @@ def test_checks_before_installing(shell: str):
 
         p = rel.run("--unit", os.path.join(ROOT, "packaging", "systemd", "ser2netweb.service"))
         refused(p, "is not the standalone binary's unit")
-        for bad in ("0.0.0.0", "0.0.0.0:99999", "host name:80", "1.2.3.4:http"):
+        for bad in ("0.0.0.0", "0.0.0.0:99999", "host name:80", "1.2.3.4:http",
+                    "192.168.1:8080", "999.1.1.1:8080", "dead:8080", "[2001:db8:1]:8080"):
             refused(rel.run("--listen", bad), "--listen")
         assert rel.files() == [], rel.files()
         refused(rel.run("--bogus"), "unknown option")
@@ -267,6 +270,51 @@ def test_checks_before_installing(shell: str):
         rel.close()
     print(f"{shell}: a changed file, a binary that isn't ser2netweb (or 2.9.x's) or doesn't run, the "
           "source unit, a bad --listen: nothing installed  OK")
+
+
+def address_functions(path: str) -> str:
+    """valid_ipv4 and valid_ip, as the script has them."""
+    found = re.search(r"(?ms)^valid_ipv4\(\) \(.*?^\)\n(?=valid_ip\(\))valid_ip\(\) \(.*?^\)\n", read(path))
+    assert found, path
+    return found.group(0)
+
+
+def test_addresses(shell: str):
+    """The address check takes what ser2netweb takes (Python's ipaddress), in the script
+    and in the snap's configure hook."""
+    import ipaddress
+    import random
+
+    functions = address_functions(SCRIPT)
+    assert functions == address_functions(os.path.join(ROOT, "snap", "hooks", "configure")), \
+        "snap/hooks/configure checks addresses another way"
+    rng = random.Random(313)
+    tried = ["", ".", ":", "::", ":::", "::1", "1::", "1:", ":1", "1::2::3", "0.0.0.0", "1.2.3",
+             "1.2.3.4", "1.2.3.4.", ".1.2.3", "1.2.3.4.5", "01.2.3.4", "1..2.3", "256.1.1.1",
+             "1.2.3.999999999999999999999", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7", "1::3:4:5:6:7:8",
+             "1:2:3:4:5:6:7:8:9", "1::2:3:4:5:6:7:8", "::2:3:4:5:6:7:8", "1:2:3:4:5:6:7::",
+             "12345::", "::ffff:1.2.3.4", "::ffff:1.2.3", "1.2.3.4::", "1.2::3", "::1.2:3",
+             "1:2:3:4:5:6:1.2.3.4", "1:2:3:4:5:6:7:1.2.3.4", "FE80::a", "fe80::1%eth0", "*",
+             "g::1", "dead", "1.2.3.4:5", "1 .2.3.4"]
+    for _ in range(400):
+        parts = [rng.choice(["0", "1", "ff", "abcd", "", "12345", "1.2.3.4", "255", "256"])
+                 for _ in range(rng.choice([3, 4, 4, 7, 8, 8, 9]))]
+        tried.append(rng.choice(":::.").join(parts))
+    p = subprocess.run([shell, "-c", functions + 'for a; do if valid_ip "$a"; then echo 1; '
+                        'else echo 0; fi; done', shell, *tried],
+                       capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0 and not p.stderr, p.stderr[:500]
+    got = p.stdout.split()
+    assert len(got) == len(tried), len(got)
+    for address, said in zip(tried, got):
+        try:
+            ipaddress.ip_address(address)
+            want = "%" not in address
+        except ValueError:
+            want = False
+        assert (said == "1") == want, f"{address!r}: valid {said}"
+    print(f"{shell}: {len(tried)} addresses judged as ser2netweb judges them, the snap's hook "
+          "with the same check  OK")
 
 
 def test_listen(shell: str):
@@ -373,6 +421,33 @@ def test_uninstall(shell: str):
         rel.close()
     print(f"{shell}: --uninstall removes the binary, the unit and its drop-ins, keeps the "
           "data and other drop-ins  OK")
+
+
+def test_helper(shell: str):
+    """The CAN buses' root helper, set up by hand beside the binary (docs/CAN.md)."""
+    rel = Release(shell)
+    helper = "etc/systemd/system/ser2netweb-helper.service"
+    allow = "etc/ser2netweb/helper.json"
+    try:
+        assert "helper" not in ok(rel.run()), "no word of a helper that isn't there"
+        unit = read(os.path.join(ROOT, "packaging", "systemd",
+                                 "ser2netweb-helper-standalone.service"))
+        write(rel.path(helper), unit)
+        write(rel.path(allow), "{}")
+        out = ok(rel.run())
+        assert "  systemctl try-restart ser2netweb-helper " in out, out
+        assert read(rel.path(helper)) == unit
+        out = ok(rel.run("--uninstall"))
+        assert rel.files() == [allow], rel.files()
+        assert f"root helper too (/{helper})" in out and f"kept /{allow}" in out, out
+        # one that runs something else (a source checkout's) is not this script's to touch
+        write(rel.path(helper), unit.replace("/usr/local/bin/ser2netweb", "/usr/bin/python3"))
+        out = ok(rel.run()) + ok(rel.run("--uninstall"))
+        assert rel.files() == sorted([helper, allow]) and "helper" not in out, (rel.files(), out)
+    finally:
+        rel.close()
+    print(f"{shell}: the root helper that runs the binary is restarted by an upgrade and "
+          "removed by --uninstall (its allow-list stays); another one is left alone  OK")
 
 
 def test_self_update(shell: str):
@@ -730,7 +805,9 @@ def main():
     for shell in dict.fromkeys(os.path.realpath(shutil.which(s)) for s in shells):
         test_fresh_install(shell)
         test_checks_before_installing(shell)
+        test_addresses(shell)
         test_listen(shell)
+        test_helper(shell)
         test_upgrade(shell)
         test_self_update(shell)
         test_other_units(shell)

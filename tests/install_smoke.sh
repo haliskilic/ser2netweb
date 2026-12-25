@@ -13,9 +13,10 @@
 #    config.json, the address and the user's drop-in kept, active without restarts, /healthz
 #    on that address; the user ser2net stays; the updater's units are installed, its path
 #    unit enabled and waiting;
-# 2. run again (an upgrade): still active, config.json kept;
+# 2. run again (an upgrade): still active, config.json kept; the CAN buses' root helper,
+#    set up by hand beside it, is restarted on the new binary;
 # 3. a file that doesn't match SHA256SUMS: refused, the running service untouched;
-# 4. --uninstall --remove-old-user: the service, its unit, the updater and the binary gone,
+# 4. --uninstall --remove-old-user: the service, its unit, the updater, the helper and the binary gone,
 #    the data and the user ser2netweb kept, 2.9.x's user ser2net removed;
 # 5. a fresh install with /tmp mounted noexec (hardened hosts): the user and a 0700 data
 #    directory made, the binary unpacks itself in its cache directory, and the service runs;
@@ -108,12 +109,20 @@ echo "moved over: 2.9.0's unit, binary and data folder gone, the data, address a
 
 echo "== 2. run again (an upgrade)"
 before=$(sudo stat -c '%i %Y' "$DATA/config.json")
+HELPER_UNIT=/etc/systemd/system/ser2netweb-helper.service
+sudo cp "$REPO/packaging/systemd/ser2netweb-helper-standalone.service" "$HELPER_UNIT"
+sudo systemctl daemon-reload
+sudo systemctl enable --now ser2netweb-helper || fail "the helper did not start"
+helper_pid=$(prop MainPID ser2netweb-helper)
 sudo sh "$rel/ser2netweb-install.sh" --listen 127.0.0.1:18092 || fail "the second run failed"
 [ "$(prop ActiveState)" = active ] && [ "$(prop NRestarts)" = 0 ] || fail "not running after the upgrade"
 healthy || fail "no /healthz after the upgrade"
 [ "$(sudo stat -c '%i %Y' "$DATA/config.json")" = "$before" ] || fail "config.json was rewritten"
 updater_installed
-echo "upgrade: restarted, the data kept  OK"
+[ "$(prop ActiveState ser2netweb-helper)" = active ] \
+    && [ "$(prop MainPID ser2netweb-helper)" != "$helper_pid" ] \
+    || fail "the helper still runs the binary before"
+echo "upgrade: restarted (the root helper too), the data kept  OK"
 
 echo "== 3. a file that doesn't match SHA256SUMS"
 pid=$(prop MainPID)
@@ -127,6 +136,8 @@ echo "a changed file: refused, the service left running  OK"
 echo "== 4. --uninstall --remove-old-user"
 sudo sh "$rel/ser2netweb-install.sh" --uninstall --remove-old-user || fail "--uninstall failed"
 [ ! -e "$UNIT" ] && [ ! -e /usr/local/bin/ser2netweb ] || fail "the unit or the binary is still there"
+[ ! -e "$HELPER_UNIT" ] && [ "$(prop ActiveState ser2netweb-helper)" != active ] \
+    || fail "the root helper is still there"
 [ ! -e "$UPDATE_UNITS.path" ] && [ ! -e "$UPDATE_UNITS.service" ] || fail "the updater's units are still there"
 [ "$(prop ActiveState ser2netweb-update.path)" != active ] || fail "the updater's path unit still waits"
 [ "$(prop ActiveState)" != active ] || fail "still running"

@@ -7,7 +7,8 @@
 # 2. upgrade: a volume written as root (as by the images before v2.8) holding a
 #    v2.7.1 config.json is taken over by the ser2netweb user (uid 10001) and the old admin
 #    password still signs in;
-# 3. a bind mount owned by another uid keeps its owner (the server runs as it);
+# 3. a bind mount owned by another uid keeps its owner (the server runs as it; with root's
+#    group on the folder it gets the group 10001, not root's);
 # 4. a config.json with a setting this version rejects still starts: the setting is
 #    logged and kept, and other changes can still be saved from the UI;
 # 5. an unusable SER2NETWEB_BIND_IP (or SER2NET_BIND_IP, its 2.9.x name, which the image's
@@ -33,6 +34,8 @@
 #    502 can't start, and the log says why) unless SER2NETWEB_LOW_PORTS=1 (or the 2.9.x
 #    SER2NET_LOW_PORTS=1) keeps CAP_NET_BIND_SERVICE for it (then 502 answers); --cap-drop
 #    NET_BIND_SERVICE wins. SER2NETWEB_PORT=502 wins over the image's SER2NET_PORT=8080.
+# 14. --cap-drop ALL: the start stops with a line that says what to do; as --user
+#    10001:10001 it runs without any capability.
 # An image of another architecture runs emulated (QEMU) when DOCKER_DEFAULT_PLATFORM names it
 # (CI: linux/arm/v7), much slower: DOCKER_SMOKE_WAIT (seconds, default 60) is how long a
 # container may take to get healthy or to stop.
@@ -141,9 +144,17 @@ wait_healthy
 proc_status | grep -q -E "^Uid:\s+4321\s" || fail "should run as the folder's owner 4321"
 [ "$(sudo stat -c %u "$host_dir")" = 4321 ] || fail "host folder owner changed"
 docker rm -f s2n-smoke >/dev/null
+sudo chown -R 4321:0 "$host_dir"
+docker run -d --name s2n-smoke --health-interval=1s -v "$host_dir:/data" "$IMAGE" >/dev/null
+wait_healthy
+st=$(proc_status)
+grep -q -E "^Uid:\s+4321\s" <<<"$st" && grep -q -E "^Gid:\s+10001\s" <<<"$st" \
+    || fail "a folder of 4321:0 should run as 4321:10001: $st"
+[ "$(sudo stat -c %u:%g "$host_dir")" = 4321:0 ] || fail "host folder owner changed"
+docker rm -f s2n-smoke >/dev/null
 sudo rm -rf "$host_dir"
 host_dir=""
-echo "bind mount: runs as the folder's owner, host ownership untouched  OK"
+echo "bind mount: runs as the folder's owner (never with root's group), host ownership untouched  OK"
 
 echo "== 4. a config.json with a setting this version rejects"
 # the classic case: a mapping (here a disabled one) names TLS files that are not in the container
@@ -412,5 +423,18 @@ grep -q "SER2NET_LOW_PORTS=1, but this container has no CAP_NET_BIND_SERVICE" <<
     || fail "--cap-drop NET_BIND_SERVICE not reported"
 docker rm -f s2n-smoke >/dev/null
 echo "ports below 1024: none without SER2NETWEB_LOW_PORTS=1 (the log says why), 502 answers with it, --cap-drop wins  OK"
+
+echo "== 14. --cap-drop ALL"
+docker volume rm -f s2n-smoke-g >/dev/null
+if out=$(timeout "$WAIT" docker run --rm --cap-drop ALL -v s2n-smoke-g:/data "$IMAGE" 2>&1); then
+    fail "it ended without an error: $out"
+fi
+grep -q "lacks the capabilities SETUID and SETGID" <<<"$out" || fail "no word of the capabilities: $out"
+grep -q "setpriv:" <<<"$out" && fail "it went on to setpriv: $out"
+docker run -d --name s2n-smoke --cap-drop ALL --user 10001:10001 --health-interval=1s \
+    -v s2n-smoke-g:/data "$IMAGE" >/dev/null
+wait_healthy
+docker rm -f s2n-smoke >/dev/null
+echo "--cap-drop ALL: one line says what to do; healthy with --user 10001:10001  OK"
 echo
 echo "PASS: Docker image smoke test"

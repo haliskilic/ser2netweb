@@ -23,8 +23,28 @@ else
     chmod 0700 /var/lib/ser2netweb
 fi
 
+# /tmp mounted noexec (hardened hosts): the executable unpacks itself on every start and
+# can't load its libraries from there, so a drop-in has each service unpack into its cache
+# directory instead (as ser2netweb-install.sh does). Not where a drop-in sets TMPDIR already.
+unpack_elsewhere() {  # unpack_elsewhere SERVICE
+    dir=/etc/systemd/system/$1.service.d
+    if grep -qs '^Environment=.*TMPDIR=' "$dir"/*.conf; then return 0; fi
+    mkdir -p "$dir" || return 1
+    printf '%s\n' "# written by the ser2netweb package: /tmp is mounted noexec here, and the executable" \
+        "# unpacks itself on every start (into its cache directory instead)" \
+        "[Service]" "CacheDirectory=$1" "CacheDirectoryMode=0700" \
+        "Environment=TMPDIR=/var/cache/$1" > "$dir/tmpdir.conf" || return 1
+    chmod 0644 "$dir/tmpdir.conf"
+    echo "ser2netweb: /tmp is mounted noexec: $1.service unpacks into /var/cache/$1 ($dir/tmpdir.conf)"
+}
+
 # a running systemd only (not in a container or chroot)
 if [ -d /run/systemd/system ]; then
+    if awk '$2 == "/tmp" { split($4, o, ","); for (i in o) if (o[i] == "noexec") f = 1 } END { exit !f }' /proc/self/mounts 2>/dev/null; then
+        for service in ser2netweb ser2netweb-helper; do
+            unpack_elsewhere "$service" || echo "ser2netweb: could not write $service.service's drop-in" >&2
+        done
+    fi
     systemctl daemon-reload || true
     upgrade=
     case "${1:-}" in

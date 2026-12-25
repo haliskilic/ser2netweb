@@ -74,7 +74,8 @@ ProtectControlGroups=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectKernelLogs=true
-ProtectClock=true
+# (no ProtectClock=: with it some systemd releases may keep the serial ports closed; the
+# call filter below refuses to set the clock anyway: see ser2netweb.service)
 ProtectHostname=true
 RestrictNamespaces=true
 RestrictRealtime=true
