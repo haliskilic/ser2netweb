@@ -40,7 +40,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from . import clock
 
@@ -71,6 +71,7 @@ DELETE = 0x00010000
 SERVICE_CHANGE_CONFIG = 0x0002
 SERVICE_WIN32_OWN_PROCESS = 0x00000010
 SERVICE_AUTO_START = 0x00000002
+SERVICE_DEMAND_START = 0x00000003
 SERVICE_ERROR_NORMAL = 0x00000001
 SERVICE_NO_CHANGE = 0xFFFFFFFF
 SERVICE_CONFIG_DESCRIPTION = 1
@@ -89,7 +90,9 @@ SERVICE_RUNNING = 4
 NO_ERROR = 0
 ERROR_ACCESS_DENIED = 5
 ERROR_CALL_NOT_IMPLEMENTED = 120
+ERROR_SERVICE_ALREADY_RUNNING = 1056
 ERROR_SERVICE_DOES_NOT_EXIST = 1060
+ERROR_SERVICE_CANNOT_ACCEPT_CTRL = 1061
 ERROR_SERVICE_NOT_ACTIVE = 1062
 ERROR_FAILED_SERVICE_CONTROLLER_CONNECT = 1063
 ERROR_SERVICE_SPECIFIC_ERROR = 1066
@@ -259,6 +262,9 @@ def plan_data_move(registered: Optional[dict], old_name: str, name: str, data_di
         return (*keep, f"keeping the data directory {old}: its configuration is {config}")
     if exists(new):
         return (*keep, f"keeping the data directory {old}: {new} exists already")
+    if name != DEFAULT_NAME and name.lower() in _OWN_FOLDERS:
+        return (*keep, f"keeping the data directory {old}: {new} is a folder of the default "
+                       "service's own")
     if folders is None:
         def folders(path: str) -> list[str]:
             return [n for n in os.listdir(path) if os.path.isdir(os.path.join(path, n))]
@@ -271,6 +277,50 @@ def plan_data_move(registered: Optional[dict], old_name: str, name: str, data_di
                        f"(other services' data?); move it to {new} by hand once they moved")
     new_config = os.path.join(new, os.path.relpath(config, old)) if config else None
     return old, new, new_config, f"moving the data directory {old} to {new}"
+
+
+def _same_name(a: str, b: str) -> bool:
+    """One path by its name (the file need not exist)."""
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _check_data_place(name: str, data_dir: str) -> None:
+    """Refuse a data directory that has the name and place of a folder another ser2netweb
+    keeps for itself (the default service's data directory + "can", "logs", ...): that one
+    takes what is in it for its own and removes it as left over."""
+    from .config import _OWN_NAME, OWN_NAMES
+
+    folder = os.path.abspath(data_dir)
+    parent, own = os.path.dirname(folder), os.path.basename(folder).lower()
+    if own not in {n.lower() for n in OWN_NAMES} | {"config.json"} and not _OWN_NAME.fullmatch(own):
+        return
+    if not _same_name(parent, default_service_data_dir(DEFAULT_NAME)) \
+            and not os.path.isfile(os.path.join(parent, "config.json")):
+        return
+    raise ServiceError(f"The service '{name}' can't keep its data in {data_dir}: ser2netweb with "
+                       f"the data directory {parent} uses that name for files of its own, and "
+                       "would remove what is in it. Pick another --service-name, or give a "
+                       "--data-dir elsewhere.")
+
+
+def _check_own_folder(data_dir: str, config_path: str) -> None:
+    """Refuse a --data-dir that holds other files: _harden() takes everything in it over
+    for SYSTEM and Administrators. One a service had already is restricted like that, and
+    other services' data directories in it are ser2netweb's too."""
+    from .config import _service_folder, foreign_entries
+
+    if not os.path.isdir(data_dir) or _service_folder(data_dir):
+        return
+    inside = _same_name(os.path.dirname(os.path.abspath(config_path)), data_dir)
+    others = [n for n in foreign_entries(data_dir, os.path.basename(config_path) if inside
+                                         else "config.json") or []
+              if not os.path.isfile(os.path.join(data_dir, n, "config.json"))]
+    if others:
+        raise ServiceError(
+            f"{data_dir} holds other files ({', '.join(others[:3])}"
+            f"{', ...' if len(others) > 3 else ''}): the service's data directory and all that "
+            "is in it is restricted to SYSTEM and Administrators. Give ser2netweb a folder of "
+            "its own (--data-dir), or move the other files out of this one.")
 
 
 def firewall_command(name: str, exe: Optional[str] = None) -> str:
@@ -930,14 +980,21 @@ def _place_exe(dest: str, log: Callable[[str], None]) -> Optional[str]:
 
     src = os.path.abspath(sys.executable)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    new, backup = dest + ".new", None
+    new, old = dest + ".new", dest + ".old"
+    backup = None
     _retry(lambda: shutil.copyfile(src, new), f"Copying the program to {new}")
     if os.path.exists(dest):
-        backup = dest + ".old"
-        if os.path.exists(backup):
-            _retry(lambda: os.remove(backup), f"Removing {backup}")
-        _retry(lambda: os.replace(dest, backup), f"Moving the previous {dest} aside")
-    _retry(lambda: os.replace(new, dest), f"Putting the program in place at {dest}")
+        if os.path.exists(old):
+            _retry(lambda: os.remove(old), f"Removing {old}")
+        backup = old
+    try:
+        if backup:
+            _retry(lambda: os.replace(dest, old), f"Moving the previous {dest} aside")
+        _retry(lambda: os.replace(new, dest), f"Putting the program in place at {dest}")
+    except BaseException:  # (Ctrl+C too: never leave the service without its exe)
+        if backup and os.path.exists(old) and not os.path.exists(dest):
+            _retry(lambda: os.replace(old, dest), f"Putting the previous {dest} back")
+        raise
     log(f"installed the program to {dest}")
     return backup
 
@@ -962,7 +1019,7 @@ def _program_paths(frozen: bool) -> list[str]:
     if frozen:
         exe = os.path.abspath(sys.executable)
         return [exe, os.path.dirname(exe)]
-    root = os.path.dirname(os.path.abspath(sys.argv[0]))
+    root = os.path.dirname(start_script(sys.argv[0]))  # (python -m ser2netweb too)
     base = sys.base_prefix
     candidates = [sys.executable, os.path.dirname(os.path.abspath(sys.executable)), sys.prefix,
                   base, os.path.join(base, "Lib"), os.path.join(base, "DLLs"), root,
@@ -1015,7 +1072,7 @@ def location_warning() -> Optional[str]:
 
 
 def _check_adoptable(data_dir: str, config_path: str) -> None:
-    """A new service doesn't take over a data directory (or the shared %ProgramData%\\ser2netweb
+    """A service doesn't take over a data directory it did not have (or the shared %ProgramData%\\ser2netweb
     above a named one, or a --config file elsewhere) that holds anything owned by another
     account: a standard user can create folders in %ProgramData% and leave a config.json
     of their own there."""
@@ -1084,20 +1141,46 @@ def _service_status(api, svc) -> tuple[int, int]:
     return ssp.dwCurrentState, ssp.dwProcessId
 
 
-def _stop_and_wait(api, svc, name: str, log: Callable[[str], None]) -> bool:
+# How long a clean stop may take: the longest one (ser2netweb/runtime.py, SHUTDOWN_*, 169 s)
+# with its margin, as the other service managers wait (tests/ops/test_shutdown.py)
+STOP_TIMEOUT_S = 180.0
+
+
+def _stop_and_wait(api, svc, name: str, log: Callable[[str], None],
+                   asked: Optional[Callable[[], None]] = None) -> bool:
     """Stop a service and wait until its process has exited (only then are its exe and its
     data directory's lock free: a one-file exe's launcher still cleans up after STOPPED).
-    True when it was running."""
-    state, pid = _service_status(api, svc)
-    if state == SERVICE_STOPPED:
-        return False
-    st = api.SERVICE_STATUS()
-    if not api.dll.ControlService(svc, SERVICE_CONTROL_STOP, ctypes.byref(st)):
-        if _win.get_last_error() == ERROR_SERVICE_NOT_ACTIVE:
-            return False
-        raise _fail("Stopping the service")
-    if _wait_state(api, svc, SERVICE_STOPPED, 60) != SERVICE_STOPPED:
-        raise ServiceError(f"The service '{name}' did not stop within 60 s.")
+    True when it was running. A service that is starting takes no stop request: that is
+    waited for first (START_TIMEOUT_S at most). `asked()` is called once the service is
+    going to stop, whether or not that is seen here."""
+    end = time.monotonic() + START_TIMEOUT_S
+    was_starting, pid = False, 0
+    while True:
+        state, now_pid = _service_status(api, svc)
+        pid = now_pid or pid
+        if state == SERVICE_STOPPED:
+            if not was_starting:
+                return False
+            break
+        if state == SERVICE_STOP_PENDING:
+            break
+        if state == SERVICE_START_PENDING and time.monotonic() < end:
+            was_starting = True
+            time.sleep(0.3)
+            continue
+        st = api.SERVICE_STATUS()
+        if api.dll.ControlService(svc, SERVICE_CONTROL_STOP, ctypes.byref(st)):
+            break
+        err = _win.get_last_error()
+        if err == ERROR_SERVICE_NOT_ACTIVE:
+            return was_starting
+        if err != ERROR_SERVICE_CANNOT_ACCEPT_CTRL or time.monotonic() >= end:
+            raise _fail("Stopping the service")
+        time.sleep(0.3)  # (it began to start or to stop meanwhile)
+    if asked is not None:
+        asked()
+    if _wait_state(api, svc, SERVICE_STOPPED, STOP_TIMEOUT_S) != SERVICE_STOPPED:
+        raise ServiceError(f"The service '{name}' did not stop within {STOP_TIMEOUT_S:g} s.")
     if pid:
         h = api.kernel.OpenProcess(SYNCHRONIZE, False, pid)
         if h:  # (gone already otherwise)
@@ -1151,8 +1234,11 @@ def install(name: str, data_dir: Optional[str] = None, config: Optional[str] = N
             old = _old_service(api, scm, log)
             if old is not None:
                 previous, registered = old.registration, old.registered
+        if svc is not None and name == DEFAULT_NAME and _has_2x_service(api, scm):
+            log(f"note: 2.x's service '{OLD_DEFAULT_NAME}' is installed too: remove it with "
+                f"--uninstall-service --service-name {OLD_DEFAULT_NAME}")
         new_default = default_service_data_dir(name) if frozen else default_data_dir
-        given = data_dir
+        given, given_config = data_dir, config
         data_dir, config, notes = choose_install_paths(data_dir, config, registered, new_default)
         move = None
         if given is None:
@@ -1169,8 +1255,18 @@ def install(name: str, data_dir: Optional[str] = None, config: Optional[str] = N
         for note in notes:
             log(note)
         _guard_location(frozen, allow_unsafe_location, log)  # before anything is stopped
+        config_path = config or os.path.join(data_dir, "config.json")
+        was = registered or {}
+        new_dir = not was or (given is not None and not _same_name(data_dir, was["data_dir"]))
+        if new_dir:
+            _check_data_place(name, state_dir(data_dir, config))
+            if given is not None:
+                _check_own_folder(data_dir, config_path)
+        if new_dir or (given_config and not _same_name(
+                config_path, was["config"] or os.path.join(was["data_dir"], "config.json"))):
+            # (a folder the service does not have yet: someone else may have filled it)
+            _check_adoptable(data_dir, config_path)
         if svc is None and old is None:
-            _check_adoptable(data_dir, config or os.path.join(data_dir, "config.json"))
             _wait_lock_free(state_dir(data_dir, config), 0)
         return _install_steps(api, scm, svc, previous, registered, name, data_dir, config,
                               prepare, frozen, start, log, old=old, move=move)
@@ -1205,6 +1301,22 @@ def _old_service(api, scm, log: Callable[[str], None]):
         "once the new one runs)")
     return SimpleNamespace(handle=h, name=OLD_DEFAULT_NAME, registration=registration,
                            registered=registered)
+
+
+def _has_2x_service(api, scm) -> bool:
+    """Whether 2.x's default service (named ser2net) is there: one --install-service of
+    ours registered, and not a 3.x one that kept that name."""
+    h = api.dll.OpenServiceW(scm, OLD_DEFAULT_NAME, SERVICE_QUERY_CONFIG)
+    if not h:
+        return False
+    try:
+        registered = parse_service_command(_query_registration(api, h).binary_path)
+    except ServiceError:
+        return False
+    finally:
+        api.dll.CloseServiceHandle(h)
+    return (is_ours(registered, OLD_DEFAULT_NAME) and registered is not None
+            and not _inside(registered["executable"], install_dir()))
 
 
 def _parent_trusted(path: str) -> bool:
@@ -1256,7 +1368,10 @@ def _install_steps(api, scm, svc, previous, registered, name, data_dir, config, 
     exe = None
     try:
         if svc or old:
-            done.stopped = _stop_and_wait(api, svc or old.handle, old.name if old else name, log)
+            def asked() -> None:  # (it stops, so a failure from here on starts it again)
+                done.stopped = True
+            done.stopped = _stop_and_wait(api, svc or old.handle, old.name if old else name,
+                                          log, asked)
             _wait_lock_free(move[0] if move else state, 30)
         if move:
             _move_data(move[0], move[1], log)
@@ -1300,7 +1415,7 @@ def _install_steps(api, scm, svc, previous, registered, name, data_dir, config, 
             log(f"service '{name}' installed: starts at boot, restarts {RESTART_DELAY_MS // 1000} s "
                 f"after a failure\n  command: {cmd}")
         if start:
-            _start_and_wait(api, target, name, state, log)
+            _start_and_wait(api, target, name, state, log, START_SLOW_S)
     except BaseException as e:
         if svc is None and old is None and done.created is not None:
             # a new service that doesn't start stays registered, as before (see all.log)
@@ -1352,10 +1467,14 @@ def _install_steps(api, scm, svc, previous, registered, name, data_dir, config, 
 
 def _roll_back_move(api, old, done, name: str) -> str:
     """Undo a failed move of a 2.x service to the new name: the new service goes, the data
-    directory and the program copy too, and the 2.x service is started again."""
+    directory and the program copy too, and the 2.x service is started again. A new one
+    that is still starting and can't be stopped is kept, with the data: the 2.x service is
+    set not to start by itself then (it would start with an empty data directory)."""
+    left = done.created is not None
     try:
         if done.created is not None:
             _stop_and_wait(api, done.created, name, lambda *_: None)
+            left = False
             api.dll.DeleteService(done.created)
         if done.placed:
             if done.backup:
@@ -1369,11 +1488,20 @@ def _roll_back_move(api, old, done, name: str) -> str:
                    f"Moving the data directory back to {done.moved[0]}")
         if not done.stopped:
             return f"the 2.x service '{old.name}' was left as it was"
-        if api.dll.StartServiceW(old.handle, 0, None) and \
-                _wait_state(api, old.handle, SERVICE_RUNNING) == SERVICE_RUNNING:
+        if _ensure_started(api, old.handle):
             return f"the 2.x service '{old.name}' is running again"
         return f"the 2.x service '{old.name}' was put back but did not start; see its all.log"
     except Exception as e:  # report it; the first failure stays the error
+        if left:
+            manual = api.dll.ChangeServiceConfigW(
+                old.handle, SERVICE_NO_CHANGE, SERVICE_DEMAND_START, SERVICE_NO_CHANGE, None,
+                None, None, None, None, None, None)
+            boot = ("no longer starts at boot" if manual else
+                    "still starts at boot, without its data: turn that off with sc config "
+                    f"\"{old.name}\" start= demand")
+            return (f"the new service could not be stopped: {e}; '{name}' stays installed, "
+                    f"with the data, and the 2.x service '{old.name}' {boot}. Once '{name}' runs, remove the old one with --uninstall-service "
+                    f"--service-name {old.name}")
         return (f"putting the 2.x service back failed too: {e}; check it with sc qc {old.name} "
                 f"and sc qc {name}")
 
@@ -1404,15 +1532,17 @@ def _roll_back(api, svc, previous, done, name: str) -> str:
                    f"Moving the data directory back to {done.moved[0]}")
         if not done.stopped:
             return "the previous version was left as it was" if done.placed or done.reconfigured else ""
-        if api.dll.StartServiceW(svc, 0, None) and \
-                _wait_state(api, svc, SERVICE_RUNNING) == SERVICE_RUNNING:
+        if _ensure_started(api, svc):
             return "the previous version is running again"
         return "the previous version was put back but did not start; see its all.log"
     except Exception as e:  # report it; the first failure stays the error
         return f"putting the previous version back failed too: {e}; check it with sc qc {name}"
 
 
-START_TIMEOUT_S = 90.0  # how long --install-service waits for the service to be running
+START_TIMEOUT_S = 90.0  # how long an update waits for the service to be running
+# ... and --install-service: one that is still starting (many ports to open, a scanner that
+# checks the exe) takes no stop request, so undoing it early is not possible either
+START_SLOW_S = 300.0
 
 
 def _wait_started(api, svc, timeout: float = START_TIMEOUT_S) -> tuple[int, int]:
@@ -1431,17 +1561,31 @@ def _wait_started(api, svc, timeout: float = START_TIMEOUT_S) -> tuple[int, int]
         time.sleep(0.3)
 
 
-def _start_and_wait(api, svc, name: str, data_dir: str, log: Callable[[str], None]) -> None:
-    if not api.dll.StartServiceW(svc, 0, None):
-        raise _fail("Starting the service")
-    state, code = _wait_started(api, svc)
+def _start_and_wait(api, svc, name: str, data_dir: str, log: Callable[[str], None],
+                    timeout: Optional[float] = None) -> None:
+    """Start a service and wait until it is RUNNING, `timeout` (START_TIMEOUT_S) seconds at
+    most. After a failure the SCM may have started it by itself meanwhile (the restart
+    action), maybe with what it ran before: that one is stopped, and it is started again."""
+    timeout = START_TIMEOUT_S if timeout is None else timeout
+    for attempt in range(4):
+        if api.dll.StartServiceW(svc, 0, None):
+            break
+        if attempt == 3 or _win.get_last_error() != ERROR_SERVICE_ALREADY_RUNNING:
+            raise _fail("Starting the service")
+        _stop_and_wait(api, svc, name, lambda *_: None)
+    first = min(timeout, START_TIMEOUT_S)
+    state, code = _wait_started(api, svc, first)
+    if state == SERVICE_START_PENDING and timeout > first:
+        log(f"service '{name}' is still starting after {first:g} s: waiting up to "
+            f"{timeout - first:g} s more")
+        state, code = _wait_started(api, svc, timeout - first)
     if state != SERVICE_RUNNING:
         logs = (f"see {os.path.join(data_dir, 'all.log')} and {SERVICE_LOG} there, or the "
                 "Application event log")
         if state == SERVICE_STOPPED:
             raise ServiceError(f"The service did not reach RUNNING: it stopped while starting "
                                f"(exit code {code}); {logs}.")
-        raise ServiceError(f"The service did not reach RUNNING within {START_TIMEOUT_S:g} s "
+        raise ServiceError(f"The service did not reach RUNNING within {timeout:g} s "
                            f"(state {state}); {logs}.")
     log(f"service '{name}' is running")
 
@@ -1631,12 +1775,30 @@ def keep_previous(name: str) -> Optional[str]:
     return kept
 
 
-def kept_data_note(name: str, data_dir: Optional[str]) -> str:
-    """What --uninstall-service says it leaves: the data directory and what is in it."""
+def kept_data_note(name: str, data_dir: Optional[str], others: Sequence[str] = ()) -> str:
+    """What --uninstall-service says it leaves: the data directory and what is in it
+    (`others`: what is not this service's, as the folders of named services in the default
+    one's)."""
     where = f" {data_dir}" if data_dir else ""
-    return (f"service '{name}' removed. Its data directory{where} is kept, with config.json "
+    kept = (f"service '{name}' removed. Its data directory{where} is kept, with config.json "
             "(the accounts and the stored secrets), backups/, all.log, audit.log, logs/, "
-            "traces/ and tls/: delete that folder to remove them too")
+            "traces/ and tls/: ")
+    if not others:
+        return kept + "delete that folder to remove them too"
+    return (kept + "delete these to remove them too, but not the whole folder: it also holds "
+            f"{', '.join(others[:5])}{', ...' if len(others) > 5 else ''} (other services' data?)")
+
+
+def _others_in(folder: Optional[str], config: Optional[str]) -> list[str]:
+    """What is in a service's data directory that is not its own ([]: nothing, or it can't
+    be told)."""
+    if not folder:
+        return []
+    from .config import foreign_entries
+
+    return foreign_entries(folder, ntpath.basename(config) if config else "config.json") or []
+
+
 START_WAIT_HINT_MS = 30000  # what a START_PENDING report tells the SCM to allow for
 START_PROGRESS_S = 5.0      # how often a start under way is reported again
 
@@ -1679,7 +1841,8 @@ class StartProgress:
 
 def uninstall(name: str, log: Callable[[str], None] = print) -> None:
     """Stop and remove the service `name`; for the default name, 2.x's default service
-    (ser2net) when there is no ser2netweb service and that one is ours. Its exe copy in
+    (ser2net) when there is no ser2netweb service and that one is ours. A service that
+    doesn't run ser2netweb is refused, as install() does. Its exe copy in
     %ProgramFiles%\\ser2netweb (or 2.x's %ProgramFiles%\\ser2net) goes too, its data stays."""
     api = _advapi()
     name = check_name(name)
@@ -1687,7 +1850,6 @@ def uninstall(name: str, log: Callable[[str], None] = print) -> None:
     if not scm:
         raise _fail("Opening the Service Control Manager")
     access = SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_STOP | DELETE
-    registered = None
     try:
         svc = api.dll.OpenServiceW(scm, name, access)
         if not svc:
@@ -1695,10 +1857,9 @@ def uninstall(name: str, log: Callable[[str], None] = print) -> None:
                 raise _fail("Opening the service")
             svc = api.dll.OpenServiceW(scm, OLD_DEFAULT_NAME, access) if name == DEFAULT_NAME else None
             if svc:
-                try:
+                registered = None
+                with contextlib.suppress(ServiceError):
                     registered = parse_service_command(_query_registration(api, svc).binary_path)
-                except ServiceError:
-                    registered = None
                 if not is_ours(registered, OLD_DEFAULT_NAME):
                     api.dll.CloseServiceHandle(svc)
                     svc = None
@@ -1706,33 +1867,32 @@ def uninstall(name: str, log: Callable[[str], None] = print) -> None:
                 raise ServiceError(f"There is no service named '{name}'.")
             log(f"there is no service '{name}': removing 2.x's '{OLD_DEFAULT_NAME}'")
             name = OLD_DEFAULT_NAME
-        elif name == DEFAULT_NAME:
-            other = api.dll.OpenServiceW(scm, OLD_DEFAULT_NAME, SERVICE_QUERY_CONFIG)
-            if other:
-                api.dll.CloseServiceHandle(other)
+        try:
+            command = _query_registration(api, svc).binary_path
+            registered = parse_service_command(command)
+            if registered is None:
+                raise ServiceError(f"The service '{name}' doesn't run ser2netweb ({command}): it "
+                                   "is left as it is.")
+            if name == DEFAULT_NAME and _has_2x_service(api, scm):
                 log(f"note: a service '{OLD_DEFAULT_NAME}' (2.x's name) is installed too: "
                     f"remove it with --uninstall-service --service-name {OLD_DEFAULT_NAME}")
-        try:
-            if registered is None:
-                try:  # where its data is, for the last message (best effort)
-                    registered = parse_service_command(_query_registration(api, svc).binary_path)
-                except ServiceError:
-                    registered = None
-            data_dir = registered.get("data_dir") if registered else None
+            data_dir, config = registered["data_dir"], registered["config"]
+            kept = state_dir(data_dir, config) if data_dir or config else None
             _stop_and_wait(api, svc, name, log)  # its process gone: the exe is free below
             if not api.dll.DeleteService(svc):
                 if _win.get_last_error() != ERROR_SERVICE_MARKED_FOR_DELETE:
                     raise _fail("Removing the service")
-            log(kept_data_note(name, data_dir))
+            log(kept_data_note(name, kept, _others_in(kept, config)))
         finally:
             api.dll.CloseServiceHandle(svc)
     finally:
         api.dll.CloseServiceHandle(scm)
     # drop the copy this service's install put into %ProgramFiles%\ser2netweb (or 2.x's
-    # %ProgramFiles%\ser2net), what an interrupted upgrade left next to it and the exe an
+    # %ProgramFiles%\ser2net, when that is what it ran: the folder is another program's
+    # too), what an interrupted upgrade left next to it and the exe an
     # update kept (PREVIOUS_SUFFIX); best effort
-    copies = [installed_exe_path(name), old_installed_exe_path(name)]
-    exe = registered.get("executable") if registered else None
+    copies = [installed_exe_path(name)]
+    exe = registered["executable"]
     if exe and exe.lower().endswith(".exe") and (_inside(exe, install_dir())
                                                  or _inside(exe, old_install_dir())):
         copies.append(exe)

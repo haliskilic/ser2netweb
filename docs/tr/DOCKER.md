@@ -317,7 +317,7 @@ container'dan yapılamaz. CAN hatlarıyla ilgili diğer her şey:
   Takılan bir event loop çalışan ama hiçbir şey iletmeyen bir container bırakmasın diye
   ser2netweb, loop'u 90 sn boyunca çalışmadığında kendiliğinden çıkar (thread'lerinin
   yığınları `/data/hang.log`'da), yeniden başlatma politikası da onu yeniden başlatır;
-  `SER2NETWEB_LOOP_WATCHDOG` sınırı saniye cinsinden ayarlar (`0` = kapalı). Meşgul bir
+  `SER2NETWEB_LOOP_WATCHDOG` sınırı saniye cinsinden ayarlar (en az 10; `0` = kapalı). Meşgul bir
   container etkilenmez: yaklaşık bir saniye içinde loop'una döner, `docker pause` da sayılmaz.
 - **Log'lar.** Her log satırı `/data/all.log`'a (10 MB'ta döndürülür, 5 eski dosya tutulur) ve
   container'ın çıktısına gider; Docker bu çıktıyı varsayılan olarak sınırsız tutar:

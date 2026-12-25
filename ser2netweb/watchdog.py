@@ -45,6 +45,7 @@ from . import clock, envvars, sdnotify
 
 ENV = "SER2NETWEB_LOOP_WATCHDOG"  # (or SER2NET_LOOP_WATCHDOG, its 2.9.x name)
 DEFAULT_LIMIT_S = 90.0
+MIN_LIMIT_S = 10.0   # a shorter one would end a process that is only busy for a moment
 BEAT_S = 1.0         # the heartbeat's interval on the loop
 CHECK_S = 1.0        # how often the thread looks at it
 FROZEN_S = 5.0       # the thread's sleep took this much longer: the process was frozen
@@ -68,6 +69,10 @@ def limit_from_env(env: Optional[Mapping[str, str]] = None) -> tuple[float, str]
                                  f"number of seconds "
                                  f"(0 = off, at most 86400) — the event loop watchdog uses "
                                  f"{DEFAULT_LIMIT_S:g} s")
+    if 0 < value < MIN_LIMIT_S:
+        return MIN_LIMIT_S, (f"WARNING: {envvars.source(ENV, env)}={raw!r} is a number of seconds, "
+                             f"and too few of them: the event loop watchdog uses "
+                             f"{MIN_LIMIT_S:g} s (0 = off, unset = {DEFAULT_LIMIT_S:g} s)")
     return value, ""
 
 

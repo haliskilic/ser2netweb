@@ -58,6 +58,7 @@ SPEEDS = {"1.5": 1, "12": 2, "480": 3, "53.3-480": 4, "5000": 5}
 EXPORT_MAX_S = 24 * 3600     # the longest time one export may be given
 TEXT_MAX = 200               # lease, bus, user, name: what ser2netweb notes with an export
 WATCH_S = 1.0                # how often the watcher looks
+RETRY_S = (10.0, 600.0)      # a device that can't be given back: tried again after (growing to)
 WAIT_S = 5.0                 # the longest wait for the kernel (status, a driver)
 KEEPALIVE = {"TCP_KEEPIDLE": 15, "TCP_KEEPINTVL": 5, "TCP_KEEPCNT": 4}
 USER_TIMEOUT_MS = 30_000     # unacknowledged data (and keepalive probes) give up after this
@@ -286,6 +287,9 @@ class UsbLending:
         self.wait_s = wait_s
         self.exports: dict[str, Export] = {}
         self.ended: collections.deque[dict[str, Any]] = collections.deque(maxlen=ENDED_KEPT)
+        # busid -> (when to try again, the pause then): bound to usbip-host with no lending,
+        # and could not be given back
+        self.stuck: dict[str, tuple[float, float]] = {}
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -501,10 +505,17 @@ class UsbLending:
                 return {"released": False, "driver": self.sysfs.driver(busid)}
             exp = self.exports.pop(busid, None)
             driver = self.give_back(busid, exp.driver if exp is not None else "")
+        if driver == USBIP_HOST:
+            if exp is not None or busid not in self.stuck:   # (said once)
+                self.helper.log(f"usb: {busid} could not be given back ({reason}): it is still "
+                                "bound to usbip-host; tried again later")
+            if exp is None:
+                return {"released": False, "driver": driver}
         self.ended.append({**(exp.view() if exp is not None else {"lease": ""}),
                            "busid": busid, "reason": reason, "at": self.clock()})
-        now = f", driver {driver}" if driver else ""
-        self.helper.log(f"usb: {busid} given back ({reason}){now}")
+        if driver != USBIP_HOST:
+            now = f", driver {driver}" if driver else ""
+            self.helper.log(f"usb: {busid} given back ({reason}){now}")
         return {"released": True, "driver": driver}
 
     # --- the watcher --------------------------------------------------------------------
@@ -549,14 +560,25 @@ class UsbLending:
         """Give back the allow-listed devices bound to usbip-host that this helper did not
         lend out."""
         bound = [b for b in self.sysfs.bound_to_usbip_host() if b not in self.exports]
+        for busid in [b for b in self.stuck if b not in bound]:
+            del self.stuck[busid]
+        now = time.monotonic()
+        bound = [b for b in bound if b not in self.stuck or now >= self.stuck[b][0]]
         if not bound:
             return []
         entries = self.entries(quiet=True)
         done = []
         for busid in bound:
-            if self._allowed(busid, entries) and self.release(busid, reason, stray=True)[
-                    "released"]:
+            if not self._allowed(busid, entries):
+                continue
+            got = self.release(busid, reason, stray=True)
+            if got["released"]:
                 done.append((busid, reason))
+            elif got["driver"] == USBIP_HOST and busid not in self.exports:
+                # (each try holds the lock every other op waits for, WAIT_S long)
+                pause = (min(self.stuck[busid][1] * 2, RETRY_S[1]) if busid in self.stuck
+                         else RETRY_S[0])
+                self.stuck[busid] = (time.monotonic() + pause, pause)
         return done
 
     def recover(self) -> list[tuple[str, str]]:
@@ -577,13 +599,14 @@ class UsbLending:
         allow = load_allow_list(self.helper.allow_file, self.helper.owner)
         entries = allow.usb
         devices = []
+        exports = dict(self.exports)  # (another connection or the watcher changes it meanwhile)
         for busid in s.busids():
-            if busid in self.exports or self._allowed(busid, entries):
+            if busid in exports or self._allowed(busid, entries):
                 d = s.describe(busid)
-                exp = self.exports.get(busid)
+                exp = exports.get(busid)
                 d["export"] = exp.view() if exp is not None else None
                 devices.append(d)
-        for busid, exp in self.exports.items():
+        for busid, exp in exports.items():
             if not s.present(busid):
                 devices.append({"busid": busid, "vid": exp.vid, "pid": exp.pid,
                                 "serial": exp.serial, "present": False,

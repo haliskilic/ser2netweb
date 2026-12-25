@@ -113,7 +113,8 @@ ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve b
   Servis (`ser2netweb`) açılışta başlar, kullanıcı oturumu gerektirmez (LocalSystem), çökerse
   ya da hatayla çıkarsa 5 sn sonra yeniden başlar; arayüz adresi ilk kurulumda konsolda
   sorulur. Kaldırmak: `--uninstall-service` (veri klasörü yapılandırma, yedekler, log'lar,
-  denetim kaydı ve trace'lerle birlikte kalır: bunları da kaldırmak için klasörü silin);
+  denetim kaydı ve trace'lerle birlikte kalır: son satır klasörü ve içinde başka ne olduğunu
+  yazar, silmeden önce bakın);
   birden fazla örnek için `--service-name`. Durdur/başlat: `sc stop ser2netweb` /
   `sc start ser2netweb` ya da *Hizmetler* (services.msc). Yeni bir exe ile
   `--install-service`'i yeniden çalıştırmak servisi yerinde yükseltir ve servisin kullandığı
@@ -146,7 +147,7 @@ ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve b
   loop'ta çalışır. Bir çağrı onu bloklarsa ser2netweb 90 sn sonra her thread'in yığınını veri
   klasöründeki `hang.log`'a yazar ve çıkar (kod 70); yeniden başlatma politikası (Docker,
   systemd, Windows servisi) onu yeniden başlatır, sonraki açılış dosyayı `hang.log.1`
-  olarak saklar ve `all.log`'a yazar. Süreyi `SER2NETWEB_LOOP_WATCHDOG=<saniye>` değiştirir,
+  olarak saklar ve `all.log`'a yazar. Süreyi `SER2NETWEB_LOOP_WATCHDOG=<saniye>` (en az 10) değiştirir,
   `0` kapatır. 90 sn, meşgul bir örneğin loop'una dönmesi için gerekenin (yaklaşık bir
   saniye) çok üstündedir; uykuya geçen bir makine ya da duraklatılan bir container
   sayılmaz. `/metrics` loop gecikmesini verir (`ser2net_event_loop_lag_seconds`).
@@ -268,6 +269,12 @@ Her kurulumun kendine ait olması gerekenler:
   bir kurulum için veri klasörünü kopyalamayın — kopyanın cluster kimliği (filo görünümü o
   zaman "bu kurulumun bir kopyası" uyarısı gösterir) ve oturum anahtarı aynıdır: yeni
   kurulumu boş başlatıp eşlemeleri içe aktarın (**Ayarlar → Eşlemeleri dışa / içe aktar**).
+  Klasörü başka bir kurulumunkinin içinde duran bir kurulum (`C:\ProgramData\ser2netweb\`
+  altındaki adlandırılmış bir Windows servisi, bir paketin `/var/lib/ser2netweb` klasörünün
+  yanında `ser2netweb@<ad>`) o kurulumun kendisi için tuttuğu bir klasörün adını alamaz
+  (`backups`, `bootenv`, `can`, `history`, `jobs`, `logs`, `tls`, `traces`, `transfers`,
+  `updates`, `admin-requests`): öteki, bu kurulumun dosyalarını kendi artıkları sanıp siler.
+  `--install-service` böyle bir adı reddeder; systemd'de başka bir adı kendiniz seçin.
 - **web arayüzü portu:** konsoldaki seçici (ilk açılış, `--reconfigure`,
   `--install-service`) önerdiği portu dener; başka bir program (başka bir kurulum) onu
   kullanıyorsa bunu söyler ve ilk boş portu önerir; elle yazdığınız seçim yine kabul
