@@ -53,6 +53,7 @@ import dataclasses
 import errno
 import importlib
 import logging
+import math
 import queue
 import sys
 import threading
@@ -121,7 +122,6 @@ KVASER_PRESET_RATE = {62_000: 62_500, 83_000: 83_333}
 PCAN_RATES = frozenset({1_000_000, 800_000, 500_000, 250_000, 125_000, 100_000, 95_000, 83_000,
                         50_000, 47_000, 33_000, 20_000, 10_000, 5_000})
 PCAN_CLOCK, PCAN_FD_CLOCK = 8_000_000, 80_000_000
-SLCAN_FD_CLOCK = 80_000_000    # (python-can's slcan takes only the bit rates of a timing)
 SLCAN_DATA_RATES = (2_000_000, 5_000_000)     # python-can's slcan has a command for
 
 # interfaces with a listen-only (silent) switch of their own (see _listen_kwargs)
@@ -425,34 +425,45 @@ def kvaser_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0) -> dict[str
     return {"fd": True, "timing": bit_timing(s, can, f_clock or KVASER_FD_CLOCK)}
 
 
+def slcan_fd_timing(s: BusSettings, can: Any) -> Any:
+    """A BitTimingFd that makes both bit rates exactly: python-can's slcan looks them up in
+    its table of commands and takes nothing else from it, so the clock and the segments are
+    only the ones that give whole numbers."""
+    clock = 8 * math.lcm(s.bitrate, s.data_bitrate)
+    return can.BitTimingFd(f_clock=clock, nom_brp=1, nom_tseg1=clock // s.bitrate - 2,
+                           nom_tseg2=1, nom_sjw=1, data_brp=1,
+                           data_tseg1=clock // s.data_bitrate - 2, data_tseg2=1, data_sjw=1)
+
+
 def generic_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0,
                           interface: str = "") -> tuple[dict[str, Any], list[str]]:
     """The bit timing arguments for any other python-can interface, and what could not be
     passed on. Interfaces take their own clock, so a sample point, jump width or segments
     go to them (as `timing`) only with the clock given as the adapter argument f_clock.
-    PCAN and SLCAN get a `timing` for their known clock where python-can would set up
-    something else from the bit rates alone: PCAN at a bit rate without a preset, and both
-    with CAN FD."""
+    PCAN gets a `timing` for its known clock where python-can would set up something else
+    from the bit rates alone (a bit rate without a preset, CAN FD), and SLCAN with CAN FD
+    one for the bit rates (slcan_fd_timing)."""
     kw: dict[str, Any] = {"bitrate": s.bitrate}
     if s.fd:
         kw.update(fd=True, data_bitrate=s.data_bitrate)
+    custom = custom_timing(s)
+    if interface == "slcan" and s.fd and s.data_bitrate in SLCAN_DATA_RATES:
+        kw["timing"] = slcan_fd_timing(s, can)
+        return kw, ["The sample point, jump width and segments are not used: with CAN FD, "
+                    "python-can sets only the bit rates of an SLCAN adapter."] if custom else []
     clock = 0
     if interface == "pcan" and (s.fd or s.bitrate not in PCAN_RATES):
         clock = PCAN_FD_CLOCK if s.fd else PCAN_CLOCK
-    elif interface == "slcan" and s.fd and s.data_bitrate in SLCAN_DATA_RATES:
-        clock = SLCAN_FD_CLOCK
-    custom = custom_timing(s)
     if f_clock and (custom or clock):
         kw["timing"] = bit_timing(s, can, f_clock)
         return kw, []
     if clock:
         with contextlib.suppress(NotSupported):
             kw["timing"] = bit_timing(s, can, clock)
-            if interface == "pcan" or not custom:
-                return kw, []
-        if "timing" not in kw:      # (the bit rates at least, or the reason why not)
-            kw["timing"] = bit_timing(BusSettings(bitrate=s.bitrate, fd=s.fd,
-                                                  data_bitrate=s.data_bitrate), can, clock)
+            return kw, []
+        # the bit rates at least, or the reason why not
+        kw["timing"] = bit_timing(BusSettings(bitrate=s.bitrate, fd=s.fd,
+                                              data_bitrate=s.data_bitrate), can, clock)
     if not custom:
         return kw, []
     return kw, ["The sample point, jump width and segments were not passed to the "

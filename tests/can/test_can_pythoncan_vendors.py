@@ -148,9 +148,10 @@ def test_slcan_fd():
     import can.interfaces.slcan as slcan
     written = []
     with mock.patch.object(slcan.slcanBus, "_write", lambda self, text: written.append(text)):
-        def opened(**bus):
+        def opened(args=None, **bus):
             written.clear()
-            b = _backend("slcan", "loop://", {"sleep_after_open": 0}, bitrate=500_000, **bus)
+            b = _backend("slcan", "loop://", {"sleep_after_open": 0, **(args or {})},
+                         **{"bitrate": 500_000, **bus})
             b.open()
             return b, b.link_info()
 
@@ -159,6 +160,18 @@ def test_slcan_fd():
         assert "fd" in info.caps and not info.detail["warnings"], (info.caps, info.detail)
         b.send(0x123, F_FD | F_BRS, 12, bytes(12))
         assert written[-1] == "b1239" + "00" * 12, written[-1]
+        b.close()
+        # every bit rate python-can has a command for, as asked, whatever the clock makes of it
+        for rate, command in slcan.slcanBus._BITRATES.items():
+            for data in (2_000_000, 5_000_000):
+                for args in ({}, {"f_clock": 80_000_000}):
+                    b, info = opened(args, bitrate=rate, fd=True, data_bitrate=data)
+                    assert command in written and f"Y{data // 10**6}" in written, (rate, written)
+                    assert "fd" in info.caps and not info.detail["warnings"], (rate, info.detail)
+                    b.close()
+        b, info = opened(fd=True, data_bitrate=2_000_000, sample_point=0.8, data_sample_point=0.75)
+        assert "S6" in written and "fd" in info.caps, (info.caps, written)
+        assert ["sample point" in w for w in info.detail["warnings"]] == [True], info.detail
         b.close()
         b, info = opened(fd=True, data_bitrate=4_000_000)
         assert "fd" not in info.caps and "S6" in written, (info.caps, written)
