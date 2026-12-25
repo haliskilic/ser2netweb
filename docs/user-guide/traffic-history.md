@@ -212,7 +212,7 @@ line, every line or an archive (with `--anchor`, against a chain head from the a
 -o FILE]` writes any download format (`--content` and `--encoding`: the bytes of the text
 format as hex, text or both, and the text's encoding, as a mapping's console has it). A file
 that `-o` names is replaced once the new one is whole, and stays as it was when the export
-fails; the history that is read can't be the output.
+fails (the new one is made in the same folder, which must be writable); the history that is read can't be the output.
 
 ## Other nodes and All history
 

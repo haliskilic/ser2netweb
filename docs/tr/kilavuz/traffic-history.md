@@ -217,7 +217,8 @@ her hattı ya da bir arşivi denetler (`--anchor` ile denetim kaydındaki bir zi
 --gzip -o DOSYA]` her indirme biçimini yazar (`--content` ve `--encoding`: metin biçiminde
 baytlar onaltılık, metin ya da ikisi birden, ve metnin kodlaması, bir eşlemenin konsolundaki
 gibi). `-o` ile verilen dosya, yenisi tamamlanınca değiştirilir; dışa aktarma başarısız olursa
-olduğu gibi kalır. Okunan geçmişin kendisi çıktı olamaz.
+olduğu gibi kalır (yeni dosya aynı klasörde oluşturulur, klasör yazılabilir olmalıdır).
+Okunan geçmişin kendisi çıktı olamaz.
 
 ## Diğer düğümler ve Tüm geçmiş
 

@@ -27,6 +27,7 @@ import argparse
 import contextlib
 import json
 import os
+import secrets
 import stat
 import sys
 import zipfile
@@ -283,8 +284,8 @@ def _check_output(path: str, output: str) -> None:
 def _write(output: str, pieces: Iterable[bytes]) -> None:
     """The pieces into the file `output`. It is made beside it and takes its place once it
     is whole: when the export fails there is no file that looks whole and is not, and one
-    that was there before stays. What is no regular file (/dev/stdout, a pipe) is written
-    to as it is, and never removed."""
+    that was there before stays (ValueError where no file can be made beside it). What is no
+    regular file (/dev/stdout, a pipe) is written to as it is, and never removed."""
     target = os.path.realpath(output)   # (a link stays one)
     try:
         old: Optional[os.stat_result] = os.stat(output)
@@ -296,27 +297,25 @@ def _write(output: str, pieces: Iterable[bytes]) -> None:
             for piece in pieces:
                 fh.write(piece)
         return
-    part = f"{target}.{os.getpid()}.part"
+    folder = os.path.dirname(target)
+    part = os.path.join(folder, f"history-{os.getpid()}-{secrets.token_hex(4)}.part")
     try:
         fh = open(part, "xb")
-    except OSError:   # (no other file can be made there, or its name would be too long)
-        part = ""
-        fh = open(target, "wb")
+    except OSError as e:
+        raise ValueError(f"the output can't be written: no file can be made in {folder} "
+                         f"({e.strerror or e}); without -o it goes to the standard output"
+                         ) from e
     try:
         with fh:
             for piece in pieces:
                 fh.write(piece)
-        if part:
-            if old is not None:
-                with contextlib.suppress(OSError):
-                    os.chmod(part, stat.S_IMODE(old.st_mode))
-            os.replace(part, target)
+        if old is not None:
+            with contextlib.suppress(OSError):
+                os.chmod(part, stat.S_IMODE(old.st_mode))
+        os.replace(part, target)
     except BaseException:
         with contextlib.suppress(OSError):
-            if part or old is None:
-                os.remove(part or target)
-            else:
-                os.truncate(target, 0)
+            os.remove(part)
         raise
 
 

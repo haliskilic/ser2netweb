@@ -896,6 +896,22 @@ def test_cli_output_file():
         assert _cli("export", folder, "-f", "text", "-o", kept)[0] == 2
         assert content(kept) == b"earlier"
         assert sorted(os.listdir(d)) == sorted(["kept.log", key, "plc.zip"]), os.listdir(d)
+        if os.name == "posix" and os.geteuid() != 0:   # (root writes whatever the mode)
+            closed = os.path.join(d, "closed")
+            os.mkdir(closed)
+            own = os.path.join(closed, "own.log")
+            with open(own, "wb") as fh:
+                fh.write(b"earlier")
+            os.chmod(closed, 0o500)   # (nothing can be made beside it, it can be written)
+            try:
+                rc, text = _cli("export", folder, "-f", "text", "-o", own)
+                assert rc == 2 and content(own) == b"earlier" and closed in text, (rc, text)
+            finally:
+                os.chmod(closed, 0o700)
+        # (a name so long that nothing can be added to it)
+        long = os.path.join(d, "n" * 250 + ".log")
+        assert _cli("export", zpath, "-f", "text", "-o", long)[0] == 0
+        assert len(content(long)) > 1000
         if os.name == "posix":
             link = os.path.join(d, "null")
             os.symlink("/dev/null", link)
