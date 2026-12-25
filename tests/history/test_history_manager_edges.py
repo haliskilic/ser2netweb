@@ -908,11 +908,11 @@ def test_cli_output_file():
                 assert rc == 2 and content(own) == b"earlier" and closed in text, (rc, text)
             finally:
                 os.chmod(closed, 0o700)
-        # (a name so long that nothing can be added to it)
-        long = os.path.join(d, "n" * 250 + ".log")
-        assert _cli("export", zpath, "-f", "text", "-o", long)[0] == 0
-        assert len(content(long)) > 1000
-        if os.name == "posix":
+        if os.name == "posix":   # (Windows: a path that long only with long paths enabled)
+            # (a name so long that nothing can be added to it)
+            long = os.path.join(d, "n" * 250 + ".log")
+            assert _cli("export", zpath, "-f", "text", "-o", long)[0] == 0
+            assert len(content(long)) > 1000
             link = os.path.join(d, "null")
             os.symlink("/dev/null", link)
             assert _cli("export", folder, "-f", "text", "-o", link)[0] == 2

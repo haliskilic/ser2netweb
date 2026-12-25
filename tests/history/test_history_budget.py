@@ -166,19 +166,27 @@ def test_still_holder():
     b_sup = B.Budget(slots=1)
     gate = threading.Event()
     ran_during = threading.Event()
+    took_back = []
 
     def susp():
         with b_sup.slot("export"):
             with b_sup.suspend():
                 gate.set()
-                assert ran_during.wait(2)
+                ran_during.wait(2)
+            took_back.append(b_sup._free)
 
     t_sup = threading.Thread(target=susp)
     t_sup.start()
     assert gate.wait(2)
-    with b_sup.slot("search"):
+    t_got = time.monotonic()
+    with b_sup.slot("search"):   # (well before a still holder's place would be lent)
+        t_got = time.monotonic() - t_got
         ran_during.set()
+        time.sleep(0.05)
+        assert not took_back, "two hold the one place"
     t_sup.join(2)
+    assert t_got < B.STALL_S * 0.8 and b_sup.lent == 0, (t_got, b_sup.lent)
+    assert took_back == [0], (took_back, "suspend() did not take the place back")
     assert b_sup._free == 1 and not b_sup._holders and b_sup.waiting() == 0
     # a holder that ticks is not still: the waiter waits for its turn
     b2 = B.Budget(slots=1, quantum_s=10.0)
