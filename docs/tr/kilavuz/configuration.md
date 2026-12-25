@@ -259,7 +259,9 @@ istemcileriyle çalışmayı sürdürür (çalışması gerekip çalışmayan ba
 başlar, kaldırılan durur, yeni olan başlar; küme yalnızca ayarları değiştiyse yeniden başlar.
 Yönetim arayüzünün ve değişmeyen TLS eşlemelerinin sertifika dosyaları yeni bağlantılar için
 yeniden okunur (yenilenen bir sertifika: örn. certbot'un
-`--deploy-hook "systemctl reload ser2netweb"` seçeneği). Yönetim arayüzünün adresi ancak bir
+`--deploy-hook "systemctl reload ser2netweb"` seçeneği; yeniden yüklenmezse eskisi
+kullanılmaya devam eder, günlük sertifika denetimi bunu loglar ve *TLS sertifikasının süresi
+dolmak üzere* bildirimiyle gönderir). Yönetim arayüzünün adresi ancak bir
 sonraki açılışta geçerli olur (log, yanıt ve Ayarlar bunu söyler); `--data-dir` / `--config`
 ve ortam değişkenleri de öyle. Terminalde, terminal kapanınca gelen SIGHUP ser2netweb'i yine
 (düzgünce) kapatır. Log satırı ve denetim kaydı (`config_reload`) neyin değiştiğini söyler;

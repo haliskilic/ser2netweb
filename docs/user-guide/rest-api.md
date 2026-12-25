@@ -269,7 +269,8 @@ not settings are ignored and named in the response's `warnings` list. Every call
 and one with an unpaired surrogate escape anywhere in it, in a key too (`validation`: a text cut
 in the middle of an emoji, `"\ud83d"` without its second half, which can't be stored;
 `POST /import` names a key with one in `warnings` and ignores it). An unexpected server error
-is a JSON `500` too.
+is a JSON `500` too, an unknown path a `404` (`not_found`), a method the path doesn't have a
+`405` (`method_not_allowed`, the ones it has in `Allow`).
 A mapping's content rules are `options.content_rules` (a list of `{"name", "match",
 "pattern", "direction", "min_interval_s", "enabled", "disabled_reason"}`; the API feature
 `content-alerts`; left

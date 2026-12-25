@@ -28,7 +28,8 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   geçmeden önce saklanan). 3.6.0'dan önce yazılmış bir sürümün yazanı not edilmemiştir:
   onun yerine sürümle aynı saniyeler içinde yazılan denetim kayıtlarını gösterir
   (`mapping_save_default`, `config_backup_restore`, …; giriş, okuma ya da indirme değil).
-  Canlı satırı canlı değişikliklerinin denetim kayıtlarını listeler. `config.json`'un yeniden
+  Canlı satırı, en yeni sürümden bu yana yapılan canlı değişikliklerin denetim kayıtlarını
+  listeler. `config.json`'un yeniden
   yüklenmesi (SIGHUP, `--reload`, *config.json'u yeniden yükle*) uyguladığı dosyayı da bir
   sürüm olarak saklar. Zamanlı bir kaydın başlaması ve bitmesi, başka bir şey değişmediyse
   kendi sürümünü almaz (en yeni sürümü günceller; o sürüm zamanını ve yazanını korur). Elle

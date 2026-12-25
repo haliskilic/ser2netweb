@@ -242,7 +242,8 @@ change keeps running with its clients (one that should run but doesn't is starte
 changed one restarts, a removed one stops, a new one starts; the cluster restarts only when
 its settings changed. The admin UI's certificate files and those of unchanged TLS mappings
 are read again for new connections (a renewed certificate: e.g. certbot's
-`--deploy-hook "systemctl reload ser2netweb"`). The admin UI's address takes effect only at the
+`--deploy-hook "systemctl reload ser2netweb"`; without a reload the old one stays in use,
+which the daily certificate check logs and sends as *TLS certificate about to expire*). The admin UI's address takes effect only at the
 next start (the log, the reply and Settings say so), as do `--data-dir` / `--config` and the
 environment variables. In a terminal, SIGHUP from the terminal closing still ends ser2netweb
 (cleanly). The log line and the audit record (`config_reload`) say what changed; the file
