@@ -206,7 +206,8 @@ nobody can command it any more:
 - The time also runs from the mapping's start: a gateway that starts (or is saved, which
   restarts it) and does not reach its broker, or does not see its primary host online,
   within `safe_after_s` writes the safe values.
-- Each point is written once per outage, in its turn in the write queue (read back like
+- Each point is written once per outage (once more when a command changed it in a connection
+  too short to end the outage: `safe_after_s` after the next loss), in its turn in the write queue (read back like
   any write). The value has to be one the point takes: of its type and range (after the
   scale) and within its `min` / `max` / `allowed` (an edit refuses another; a stored one is
   not used, with a warning in the log at start). A write that fails (the unit does

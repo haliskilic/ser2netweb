@@ -24,7 +24,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from ... import __version__
-from ...config import unstorable_text
+from ...config import FLEET_SCOPES, unstorable_text
 from ...i18n import _, ngettext
 from ...updates import REPO
 from ...updates import guards as _guards
@@ -389,20 +389,24 @@ def api_routes(state: AppState) -> list[Route]:
     from ..api import API_PREFIX
     from .common import client_ip
 
-    def answer(out: dict[str, Any]) -> dict[str, Any]:
-        """The status with how this installation is updated to the release found."""
+    def answer(out: dict[str, Any], whole: bool = True) -> dict[str, Any]:
+        """The status with how this installation is updated to the release found (`whole`:
+        with its folder, for an admin's calls and another node's Fleet updates page)."""
         if out["state"] != "off":
             offered = state.updates.offered()
             if offered is not None and offered.get("state") != "rejected":
                 version = str((offered.get("latest") or {}).get("version") or "")
-                out["how"] = _howto.howto(version, service_name=getattr(
-                    state, "service_name", "")).view()
+                how = _howto.howto(version, service_name=getattr(state, "service_name", ""))
+                out["how"] = how.view() if whole else how.without_paths()
         return out
 
     async def get_updates(request: Request) -> JSONResponse:
         if state.config.updates.active:
             await state.updates.refresh()
-        return JSONResponse(answer(state.updates.status()))
+        token = getattr(request.state, "api_token", None)
+        return JSONResponse(answer(state.updates.status(), whole=(
+            _admin_token(request, state)
+            or any(s in FLEET_SCOPES for s in auth.token_scopes(token)))))
 
     async def check_updates(request: Request) -> Response:
         if not _admin_token(request, state):
@@ -461,14 +465,14 @@ def api_routes(state: AppState) -> list[Route]:
         if bad is not None or body is None:
             return bad or JSONResponse({"error": "invalid_json"}, status_code=400)
         version = body.get("version")
-        flags = {k: body.get(k, False) for k in ("force", "approve_unverified")}
-        unknown = sorted(set(body) - {"version", "force", "approve_unverified"})
+        flags = {k: body.get(k, False) for k in ("force", "approve_unverified", "drop_live")}
+        unknown = sorted(set(body) - {"version", *flags})
         if not isinstance(version, str) or not version.strip() or unknown \
                 or not all(isinstance(v, bool) for v in flags.values()):
             return JSONResponse({"error": "invalid_request", "detail": (
                 f"unknown field(s): {', '.join(unknown)}" if unknown else
-                "version: the release to install (text); force, approve_unverified: true "
-                "or false")}, status_code=400)
+                "version: the release to install (text); force, approve_unverified, "
+                "drop_live: true or false")}, status_code=400)
         # a token with a scope (another node's Fleet updates page) installs only a release
         # this node verified itself: approve_unverified is an admin token's
         scoped = bool(auth.token_scope(getattr(request.state, "api_token", None)))
@@ -660,7 +664,9 @@ def openapi_schemas() -> dict[str, Any]:
         "type": "object",
         "description": "What this node's update check found (Settings → Updates). A folder, "
                        "an address or any other path is never named in the answer to a "
-                       "GET, which any token may read: … stands in its place.",
+                       "GET, which any token may read: … stands in its place (but the "
+                       "commands of `how` are whole for an admin token and one with a "
+                       "Fleet scope).",
         "properties": {
             "mode": {"type": "string", "enum": ["off", "notify", "download", "auto"]},
             "current": {"type": "string", "description": "the version this node runs"},
@@ -742,6 +748,11 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                            "force": {"type": "boolean", "default": False,
                                      "description": "also when it interrupts something "
                                                     "(409 busy lists what)"},
+                           "drop_live": {"type": "boolean", "default": False,
+                                         "description": "live changes not saved as default "
+                                                        "don't hold it up: its restart "
+                                                        "drops them (what a rollout sends; "
+                                                        "3.12.1)"},
                            "approve_unverified": {
                                "type": "boolean", "default": False,
                                "description": "the admin's approval of this version when "

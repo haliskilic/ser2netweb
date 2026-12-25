@@ -102,7 +102,7 @@ def missing_modules() -> list[tuple[str, str]]:
 
 
 def altered_wheels(wheels_dir: str | None = None) -> list[str]:
-    """The wheels SHA256SUMS (tools/refresh_wheels.py writes it) lists whose content
+    """The wheels SHA256SUMS (tools/release/refresh_wheels.py writes it) lists whose content
     is not what it records."""
     wheels_dir = WHEELS_DIR if wheels_dir is None else wheels_dir
     sums = os.path.join(wheels_dir, "SHA256SUMS")

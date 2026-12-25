@@ -130,6 +130,8 @@ async def test_refused_writes():
         modbus.encode_value(1e308, "uint16")
     except ValueError as e:
         assert len(str(e)) < 150, len(str(e))
+    else:
+        raise AssertionError("modbus.encode_value: not refused")
     print("a refused number is quoted short, and not logged for each message  OK")
 
 

@@ -139,6 +139,18 @@ def is_password_hash(stored: str) -> bool:
     return _parse(stored) is not None
 
 
+def unchanged(now: User | None, user: User, checked: str, version: int) -> User | None:
+    """The account as it is now (`now`), when it is still the one whose password was
+    checked: `user`, against the hash `checked`, with the pwd_version `version` it had then
+    - else None (another password was set, its sessions were ended or it was removed while
+    the check ran). A hash renewed with today's cost is no other password: the version
+    stays. (A reload or a restore replaces the objects: the hash decides then.)"""
+    if now is None or now.source != "local" or now.pwd_version != version \
+            or not (now is user or now.password_hash == checked):
+        return None
+    return now
+
+
 def needs_rehash(stored: str) -> bool:
     """Was `stored` made with another cost than new hashes get (an older version's)?"""
     parsed = _parse(stored)

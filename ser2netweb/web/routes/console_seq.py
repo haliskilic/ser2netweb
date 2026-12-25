@@ -180,7 +180,7 @@ def _transcript_count(request: Request, who: Who) -> int:
 
 class ConsoleCalls:
     """The handlers, for both route sets. Built without reading `state` (the route
-    builders are called with a stand-in by tests/test_route_access.py)."""
+    builders are called with a stand-in by tests/web/test_route_access.py)."""
 
     def __init__(self, state: AppState) -> None:
         self.state = state

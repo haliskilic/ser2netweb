@@ -146,7 +146,7 @@ _NOT_SETTINGS = ("version", "written_by", "secret_key", "instance_id")
 _INTERNAL = frozenset({"load_notes", "ids_created", "tolerated", "unknown_keys",
                        "newer_writer", "bootenv_migrated"})
 # names and words of a field that holds a secret (secret_field); a name ending in "_key"
-# holds one too, but for these, which name a file (tests/test_change_history.py fails on
+# holds one too, but for these, which name a file (tests/config/test_change_history.py fails on
 # a field that looks like a secret and is in neither list)
 _SECRET_NAMES = frozenset({"key", "previous_key", "sha256", "webhook_url"})
 _SECRET_WORDS = frozenset({"password", "passwd", "secret", "passphrase", "hash",

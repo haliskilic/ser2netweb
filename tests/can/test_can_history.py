@@ -1538,6 +1538,8 @@ def test_replay_bad_times_refused():
         parse_time("9999-12-31T23:59:59", "from")
     except JobError as e:
         assert e.code == "bad-request"
+    else:
+        raise AssertionError("parse_time: not refused")
     print("replay: a time the platform can't convert is a bad request  OK")
 
 

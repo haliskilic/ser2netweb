@@ -381,8 +381,11 @@ Her wheel'in sha256'sı `vendor/wheels/SHA256SUMS`'ta kayıtlıdır; listedeki b
 ilk açılış o setten kurulum yapmaz (CI her wheel'i PyPI'ın yayımladığı dosyayla karşılaştırır).
 Kendi eklediğiniz wheel'ler listede olmadığı için olduğu gibi kurulur.
 Opsiyonel özellikleri (MQTT/LDAP/OIDC) offline kaynak kurulumunda etkinleştirmek için
-wheel'lerini de indirip kurun: `pip download -r requirements/optional.txt -d vendor/wheels`
-ardından `pip install --no-index --find-links vendor/wheels -r requirements/optional.txt`.
+wheel'lerini de indirip kurun: `python3 -m pip download -r requirements/optional.txt -d
+vendor/wheels`, ardından ser2netweb'in klasöründe ve çalıştığı hesapla `python3 -m pip install
+--target lib --no-index --find-links vendor/wheels -r requirements/optional.txt` (internet
+varsa `--no-index --find-links vendor/wheels` olmadan; `lib/` içine, çünkü dağıtımın yönettiği
+bir Python paket kabul etmez).
 (Standalone binary bunları zaten içerir.)
 
 ## Kaynak kurulumu yükseltmek

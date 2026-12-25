@@ -243,13 +243,16 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         state.name_limiter.reset(me.username)
         return None
 
-    async def _store(request: Request, me: User, secret: str) -> Response | None:
+    async def _store(request: Request, me: User, secret: str,
+                     version: int) -> Response | None:
         """Save `secret` ("" = off) for the signed-in account and end its other sessions
-        (pwd_version + 1); None when saved, else the page with the error."""
+        (pwd_version + 1); None when saved, else the page with the error. `version`: its
+        pwd_version when its password was checked - another one now: nothing is saved."""
         try:
             async with state.edit_config():
                 user = state.config.get_user(me.username)
-                if user is None or user is not me:  # deleted or replaced meanwhile
+                # deleted or replaced meanwhile, or its password was set
+                if user is None or user is not me or user.pwd_version != version:
                     return _page(request, 409, error=_("Your account changed meanwhile. Sign "
                                                        "in again."))
                 user.totp_secret, user.pwd_version = secret, user.pwd_version + 1
@@ -271,7 +274,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 or not totp.is_secret(data.get("s"))):
             return _page(request, 400, error=_("This setup has expired. Add the new key below "
                                                "to your app and try again."))
-        secret = data["s"]
+        secret, version = data["s"], me.pwd_version
         if refused := await _password_refused(request, me, form.get("password"), secret):
             return refused
         step = totp.verify(secret, form.get("code"))
@@ -279,7 +282,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return _page(request, 400, secret=secret, error=_(
                 "That code is not right. Enter the code your app shows now for this key; if "
                 "it never works, the clock of this server or of your device is off."))
-        if failed := await _store(request, me, secret):
+        if failed := await _store(request, me, secret, version):
             return failed
         shared.steps[me.username] = step
         state.log(f"two-factor sign-in turned on for {me.username}; their other sessions "
@@ -297,6 +300,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return _page(request, 400)  # the refusal
         if not me.totp_on:
             return proxy.redirect(request, PAGE)  # off already: the page says so
+        version = me.pwd_version
         if refused := await _password_refused(request, me, form.get("password")):
             return refused
         if shared.limiter.blocked(me.username):
@@ -306,7 +310,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             shared.limiter.record_failure(me.username)
             return _page(request, 400, error=_("That code is not right. Enter the code your "
                                                "app shows now."))
-        if failed := await _store(request, me, ""):
+        if failed := await _store(request, me, "", version):
             return failed
         state.log(f"two-factor sign-in turned off for {me.username}; their other sessions "
                   "were signed out")

@@ -71,15 +71,15 @@ configured and nothing is sent to GitHub. The *Maintenance window* (days, start,
 when the mode *Automatic* installs a release ([*Automatic installs*](fleet-updates.md#automatic-installs)).
 
 **From another cluster node.** In a LAN cluster (Settings → *LAN cluster*, the same key on
-every node), a node whose *Mode* is *Download* and that reaches GitHub, a folder or a web
+every node), a node whose *Mode* is *Download* or *Automatic* and that reaches GitHub, a folder or a web
 server relays what it verified to the other nodes, so that machines without internet access,
 or that should not each go to GitHub, update from it. Once its check has found a release, it
 also downloads the files its peers need — each node tells the cluster which file of a
 release its installation takes and whether it installs updates by itself — checks each
 against the release's manifest (from GitHub with its attestation, as its own file) and keeps
 them in `updates/relay/<version>/` in its data folder: only the newest release, at most
-1 GiB, removed when a newer one comes, when the mode is no longer *Download* or the cluster is
-off. On the other nodes, set the source `peer <node>` (the relaying node's ID from Settings →
+1 GiB, removed when a newer one comes, when the mode is neither *Download* nor *Automatic*
+any more or the cluster is off. On the other nodes, set the source `peer <node>` (the relaying node's ID from Settings →
 *LAN cluster*, or its name). Their check asks that node for the release's manifest and
 `SHA256SUMS`, and the file is downloaded from it and kept only with the manifest's size and
 SHA-256. While GitHub can be reached and the comparison is ticked, the manifest must be
@@ -165,8 +165,10 @@ itself in the maintenance window; a minor or major release waits for an admin's 
 `installed`, `failed`, `rolled-back`) with its `version`, `detail` and `progress`, what is
 `staged`, and the `last` installation. This answer is for any token, so it names no folder,
 address or other path: `…` stands in their place (Settings → *Updates* and `all.log` have
-them). `POST /api/v1/updates/install` with `{"version": "X.Y.Z"}` (and `"force"`,
-`"approve_unverified"`; an admin token) answers 202 once the installation has started, or
+them; only the commands of `how`, how to update by hand, are whole for an admin token and
+one with a Fleet scope). `POST /api/v1/updates/install` with `{"version": "X.Y.Z"}` (and `"force"`,
+`"approve_unverified"`, and since 3.12.1 `"drop_live"`: live changes not saved as default
+don't hold it up; an admin token) answers 202 once the installation has started, or
 409: `busy` (one is under way, or `busy` lists what it would interrupt), `not_found` (not
 the release that is offered), `not_installable` (`detail` says why), `approval_needed`,
 `updates_off`. The REST API has this since 1.6.0 (features `update-install` and
@@ -235,6 +237,13 @@ sc start ser2netweb
 own file when its folder can be written: the running exe is renamed to
 `ser2netweb.exe.previous`, the new one takes its name, and ser2netweb runs on as the old
 version until it is restarted; to go back, stop it and give the two files their names back.
+The Linux binary run by hand does the same with `ser2netweb.previous`. Leave that file there
+until the restart (the running program still reads from it); another release is installed
+only after it.
+
+**Going back by hand and the mode Automatic.** A release that was installed here is not
+installed by itself again once an older version runs in its place: the mode *Automatic* says
+so, and waits for an admin's *Install* or the next release.
 
 **pip / pipx: the way back.** Before pip replaces it, the version that runs is kept as a
 wheel in `updates/previous/` in the data folder, made of its own files as pip installed
@@ -309,8 +318,8 @@ installs only what its own update check offers and verified itself.
   no other node; those asked already finish. `updates/rollout.json` in the data folder keeps
   the rollout: when this node restarts — for its own update, which comes last, or for any
   other reason — it goes on, and the last rollout stays shown until the next one. This
-  node's audit log has `update_rollout_start` (the version, the nodes, how many at a time,
-  forced or not), `update_rollout_stop` and `update_rollout_end` (how it ended).
+  node's audit log has `update_rollout_start` (the version, how many nodes and how many at a
+  time, forced or not, then the nodes, as many as fit), `update_rollout_stop` and `update_rollout_end` (how it ended).
 - **REST** (an admin token): `GET /api/v1/updates/rollout` (the rollout, or `{"state":
   "none"}`); `POST /api/v1/updates/rollout` with `{"version": "X.Y.Z", "nodes": ["<id>",
   …], "canary": "<id>", "batch": 1, "force": false}` — the nodes' IDs (Settings → *LAN

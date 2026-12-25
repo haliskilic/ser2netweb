@@ -7,7 +7,7 @@ run it only on a throwaway machine.
     sudo python3 tests/update_smoke.py <build A> <next build> [--result-by app|test]
     python3 tests/update_smoke.py --next-version    # the version the next build must have
 
-Build A is installed with systemd/ser2netweb-install.sh from files laid out as a release
+Build A is installed with packaging/systemd/ser2netweb-install.sh from files laid out as a release
 has them; the next build is the same tree with the next patch version. GitHub is the
 stand-in of tests/_fake_github.py on 127.0.0.1, which only root's trust file can name;
 every request is handed over by the account ser2netweb with the service's own function

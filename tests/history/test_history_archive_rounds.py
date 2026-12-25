@@ -57,7 +57,7 @@ def config(lines=2, mb=1, **more):
     return {"instance_id": "4157000000000007", "admin_ui": {"node_name": "node-r"},
             "mappings": [{"id": m, "name": f"L{n + 1}", "enabled": False,
                           "serial": {"port": f"/dev/ttyS-r{n}"},
-                          "network": {"port": 47300 + n}}   # fixed ports: never started
+                          "network": {"port": 47300 + n}}   # fixed port: never started
                          for n, m in enumerate(MIDS[:lines])],
             "history": {"default_mb": 100, "lines": {k: {"mb": mb} for k in KEYS[:lines]}},
             **more}

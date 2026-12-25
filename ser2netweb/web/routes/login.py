@@ -422,14 +422,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         folded = name.casefold()
         return any(u.username.casefold() == folded for u in state.config.users)
 
-    async def _renew_hash(user: User, password: str) -> None:
+    async def _renew_hash(user: User, password: str, old: str) -> None:
         """A local account's password hash from an older version (a lower scrypt cost) is
-        made again with today's cost once its password has been checked. Best effort:
+        made again with today's cost once its password has been checked (against `old`,
+        still the account's: another password set meanwhile stays). Best effort:
         the sign-in works even when this can't be saved (it is tried again at the next
         one), and the account's sessions stay (pwd_version is unchanged)."""
         if state.password_work.busy():
             return
-        old = user.password_hash
         new = await state.password_work.run(auth.hash_password, password)
         async with state.config_lock:
             if state.config.get_user(user.username) is not user or user.password_hash != old:
@@ -500,8 +500,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         authed = None
         # local account: verify the scrypt hash off the event loop (it's slow on purpose)
         if local and user is not None:
-            if await work.run(auth.verify_password, password, user.password_hash):
-                authed = user
+            checked, version = user.password_hash, user.pwd_version
+            if await work.run(auth.verify_password, password, checked):
+                if auth.needs_rehash(checked):
+                    await _renew_hash(user, password, checked)
+                # (a password set while this one was checked ended the account's sessions:
+                # no new one with the old password; nothing is awaited from here on)
+                authed = auth.unchanged(state.config.get_user(username), user, checked,
+                                        version)
         # LDAP/AD: for unknown users (or LDAP shadow accounts) when LDAP is enabled
         elif directory:
             username = external_name(username)
@@ -528,14 +534,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         else:  # no such local account, no directory: the work of a wrong password
             await work.run(auth.verify_password, password, auth.DUMMY_HASH)
         if authed is not None and authed.totp_on:  # the password alone is not enough
-            if local and auth.needs_rehash(authed.password_hash):
-                await _renew_hash(authed, password)
             return totp.challenge(ctx, request, authed, nxt)
         if authed is not None:   # under its account's name (LDAP: in any letter case)
             state.rate_limiter.reset(ip)
             state.name_limiter.reset(authed.username)
-            if local and auth.needs_rehash(authed.password_hash):
-                await _renew_hash(authed, password)
             state.log(f"login: {authed.username} ({authed.role}, {authed.source}) from {ip}")
             ctx.audit(request, "login", f"{authed.role}, {authed.source}", user=authed.username)
             resp = proxy.redirect(request, nxt or "/")

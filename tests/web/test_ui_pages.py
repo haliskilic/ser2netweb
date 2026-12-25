@@ -692,10 +692,10 @@ def main(only=()):
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     assert not bad, "UI pages:\n  " + "\n  ".join(bad)
-    print("\nPASS: the pages' scripts with late, failed and missing answers")
+    print(f"\nPASS: the pages' scripts with late, failed and missing answers "
+          f"({time.monotonic() - t0:.0f} s)")
 
 
 if __name__ == "__main__":
     t0 = time.monotonic()
     main(sys.argv[1:])
-    print(f"({time.monotonic() - t0:.0f} s)")

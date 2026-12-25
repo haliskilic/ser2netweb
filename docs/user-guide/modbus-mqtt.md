@@ -130,7 +130,8 @@ This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT
   seconds, also when it never comes after the mapping's start (an outage counts from its
   first loss and ends once the connection has stayed up for 10 s, or the longest
   `safe_after_s` of its points when that is less, so a broker that keeps dropping the client is away
-  all along): once per outage, through
+  all along): once per outage (once more when a command changed the point in too short a
+  connection in between), through
   the write queue and within the point's limits, tried again every 10 s if the unit does
   not answer, logged, shown on the dashboard and in the status (`safe`), and reported by
   the notification *Safe values written* when that is ticked; never by a read-only

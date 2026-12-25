@@ -201,8 +201,10 @@ ser2netweb-windows-x64.exe --install-service
   (tek bir yeniden adlandırma; yalnızca yöneticilere açık izinler de birlikte gider). Başka
   herhangi bir yerdeki veri klasörü (bir 2.8.0 kurulumunun `C:\ser2net\data`'sı, sizin
   verdiğiniz bir `--data-dir`) olduğu yerde kalır; adlandırılmış bir servisin klasörünü de
-  (`C:\ProgramData\ser2net\NAME`) içerdiği sürece `C:\ProgramData\ser2net\` de öyle: önce
-  adlandırılmış servisleri (sonraki madde), sonra varsayılanı yükseltin.
+  (`C:\ProgramData\ser2net\NAME`) içerdiği sürece `C:\ProgramData\ser2net\` de öyle. Böyle
+  bir servisi yükseltmek (sonraki madde) `C:\ProgramData\ser2netweb\`'i oluşturur; bu yüzden
+  onun yanında varsayılan servisin verisi hangi sırayla olursa olsun eski klasörde kalır:
+  hiçbir şey kaybolmaz, yeni servis onu orada kullanır.
 - **Adlandırılmış servisler** (`--service-name NAME`, Hizmetler listesinde *ser2net (NAME)*)
   adlarını korur: her biri için `--install-service --service-name NAME` çalıştırın. Her biri
   yerinde yükseltilir: `C:\Program Files\ser2netweb\NAME.exe`'ye ve verisi

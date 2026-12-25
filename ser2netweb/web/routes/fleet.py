@@ -142,7 +142,11 @@ def scan_refusal_text(english: str) -> str:
             (r"(\S+) stands for IPv4 addresses .*",
              _("{0} stands for IPv4 addresses (IPv4-mapped, 6to4, Teredo, NAT64): scan the "
                "IPv4 range itself")),
-            (r"(\S+) is not a private, link-local or loopback range: .*",
+            (r"(\S+) is an IPv6 link-local range: .*",
+             _("{0} is an IPv6 link-local range, which a scan can’t reach (its addresses "
+               "need a network interface): scan a range of the nodes’ other addresses "
+               "(IPv4, or IPv6 of fd00::/8)")),
+            (r"(\S+) is not a private, link-local(?: \(IPv4\))? or loopback range: .*",
              _("{0} is not a private, link-local or loopback range: a scan covers this "
                "site’s own network only")),
             (r"1 to (\d+) ports of 1\.\.65535", _("1 to {0} ports of 1..65535"))):
@@ -394,6 +398,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             made = label
             if "history-read" in scopes and "history-read" not in got:
                 note = refusal_text(FleetRefused("old-scopes", ""))
+        elif problem := _fleet.token_problem(token):
+            state.log(f"fleet: the node at {probe['url']} was not added: {problem}")
+            return add_form(request, 400, **values, step=2, error=_(
+                "Enter the node’s REST API token (printable characters, no spaces)."))
         try:
             node = await state.fleet.add(
                 name=values["label"], url=probe["url"], token=token,
@@ -425,7 +433,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             await state.fleet.remove(form.get("id", ""), by=ctx.actor(request),
                                      ip=client_ip(request))
         except FleetRefused as e:
-            return PlainTextResponse(refusal_text(e), status_code=404)
+            return PlainTextResponse(refusal_text(e), status_code=(
+                500 if e.code == "save-failed" else 404))
         return Response("", headers={"HX-Trigger": "refreshFleet"})
 
     async def fleet_confirm(request: Request) -> Response:
@@ -436,7 +445,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             await state.fleet.confirm(form.get("id", ""), form.get("fingerprint", ""),
                                       by=ctx.actor(request), ip=client_ip(request))
         except FleetRefused as e:
-            return PlainTextResponse(refusal_text(e), status_code=409)
+            return PlainTextResponse(refusal_text(e), status_code=(
+                500 if e.code == "save-failed" else 409))
         return Response("", headers={"HX-Trigger": "refreshFleet"})
 
     # ---- a token's scopes, changed in place (3.6.0): an admin's session, as the Settings
@@ -547,6 +557,8 @@ def api_routes(state: AppState) -> list[Route]:
 
     def refused(e: FleetRefused, status: int = 409) -> JSONResponse:
         error = e.code.replace("-", "_")
+        if e.code == "save-failed":   # (as every other route's failed save)
+            status = 500
         if e.code in ("unreachable",):
             status = 502
         if e.code in ("invalid", "scan"):
@@ -762,9 +774,11 @@ async def _enroll(state: AppState, request: Request) -> Response:
     state.name_limiter.record_failure(user)
     account = cfg.get_user(user)
     local = account is not None and account.source == "local" and bool(account.password_hash)
-    ok = await work.run(auth.verify_password, password,
-                        account.password_hash if local and account is not None
-                        else auth.DUMMY_HASH)
+    checked, version = (account.password_hash, account.pwd_version) \
+        if local and account is not None else (auth.DUMMY_HASH, 0)
+    ok = await work.run(auth.verify_password, password, checked)
+    if ok and local and account is not None:   # (another password set meanwhile: a wrong one)
+        account = auth.unchanged(cfg.get_user(user), account, checked, version)
     if not (ok and local) or account is None:
         _enroll_failed(state, ip, user, "wrong user name or password, or not a local account")
         return JSONResponse({"error": "unauthorized", "detail": (
@@ -802,6 +816,10 @@ async def _enroll(state: AppState, request: Request) -> Response:
     changes.act_as(account.username)   # (the change history's author of what is saved)
     try:
         async with state.edit_config():
+            now_is = auth.unchanged(state.config.get_user(account.username), account,
+                                    account.password_hash, version)
+            if now_is is None or now_is.role != "admin":
+                raise ConfigError("the account changed meanwhile: try again")
             taken = [*state.config.api_tokens, *state.config.scoped_api_tokens]
             if any(t.name.casefold() == label.casefold() for t in taken):
                 raise ConfigError(f"there is a token named {label!r} already")

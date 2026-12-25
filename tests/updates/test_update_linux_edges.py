@@ -367,7 +367,22 @@ def test_sources():
                 raise FetchError("HTTP 502", status=502)
             with patched(github, "manifest_and_sums", unreachable):
                 box.ask()
-                refused(box, f"GitHub's files of v{NEW} could not be fetched (HTTP 502)")
+                out = refused(box, f"GitHub's files of v{NEW} could not be fetched (HTTP 502)")
+                assert out["retry"] is True, out
+            for status in (403, None):   # (GitHub's limit of requests, no connection)
+                def limited(tag, api=None, status=status):
+                    raise FetchError("not now", status=status)
+                with patched(github, "release", limited):
+                    box.ask()
+                    assert refused(box, "try again later")["retry"] is True
+            real_attestation = github.attestation
+            for state, retry in (("unknown", True), ("missing", None)):
+                def attestation(sha, tag, api=None, state=state):
+                    return dataclasses.replace(real_attestation(sha, tag, api=api),
+                                               state=state)
+                with patched(github, "attestation", attestation):
+                    box.ask()
+                    assert refused(box, "no attestation").get("retry") is retry, state
             # the API lists the file's SHA-256, but another size than the manifest's
             real = github.release
 
@@ -395,7 +410,7 @@ def test_sources():
             url = f"{gh.url}/files/v9.9.9"
             box.trust({"sources": [{"kind": "url", "url": url}]})
             box.ask()
-            refused(box, f"the web server {url}: HTTP 404")
+            assert "retry" not in refused(box, f"the web server {url}: HTTP 404")
 
             # an https:// server root trusts without the comparison: its manifest and
             # SHA256SUMS alone, nothing sent to GitHub
@@ -414,6 +429,12 @@ def test_sources():
                 box.ask()
                 assert box.apply() == 0, box.log
             assert asked == [f"{server}/{MANIFEST}", f"{server}/{SUMS}"], asked
+            # (the name goes behind the path; letters outside ASCII are encoded)
+            del asked[:]
+            with patched(linux, "fetch", served), contextlib.suppress(KeyError):
+                linux._from_url("https://mirror.example/güncel?key=a", NEW, "linux-x64",
+                                linux.Trust(sources=[], require_github_match=False), OLD)
+            assert asked[0] == f"https://mirror.example/g%C3%BCncel/{MANIFEST}?key=a", asked
             assert gh.requests == [], "nothing is sent to GitHub"
             assert box.program() == every[NAME] and box.outcome()["state"] == "installed"
             assert any(f"the web server {server} has {NEW}" in line and

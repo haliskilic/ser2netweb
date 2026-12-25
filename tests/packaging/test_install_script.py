@@ -434,11 +434,16 @@ def test_helper(shell: str):
                                  "ser2netweb-helper-standalone.service"))
         write(rel.path(helper), unit)
         write(rel.path(allow), "{}")
+        # (as on a live system whose /tmp is noexec: this script's drop-in goes with it, the
+        # one the ser2netweb package wrote stays)
+        write(rel.path(helper + ".d/tmpdir.conf"), "# written by ser2netweb-install.sh: /tmp\n")
+        write(rel.path(DROPIN + "/tmpdir.conf"), "# written by the ser2netweb package: /tmp\n")
         out = ok(rel.run())
         assert "  systemctl try-restart ser2netweb-helper " in out, out
         assert read(rel.path(helper)) == unit
         out = ok(rel.run("--uninstall"))
-        assert rel.files() == [allow], rel.files()
+        assert rel.files() == sorted([allow, DROPIN + "/tmpdir.conf"]), rel.files()
+        os.remove(rel.path(DROPIN + "/tmpdir.conf"))
         assert f"root helper too (/{helper})" in out and f"kept /{allow}" in out, out
         # one that runs something else (a source checkout's) is not this script's to touch
         write(rel.path(helper), unit.replace("/usr/local/bin/ser2netweb", "/usr/bin/python3"))

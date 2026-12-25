@@ -722,7 +722,8 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
         if not installer.restarts:
             running = datalock.holder(data_dir)
             say(f"ser2netweb {new} is in place"
-                + (f": restart ser2netweb (process {running}) to run it" if running else
+                + (f": restart ser2netweb (process {running}) to run it; until then, parts of "
+                   "it that were not used yet may not work" if running else
                    "; it runs from the next start of ser2netweb")
                 + " (the new version checks itself when it starts).")
             return 0

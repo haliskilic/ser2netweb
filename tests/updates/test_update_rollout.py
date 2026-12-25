@@ -459,6 +459,53 @@ def test_lost_answer():
           "request (its outcome counts), asked again when not, then skipped  OK")
 
 
+def test_stop_while_no_answer():
+    """A stop while the answer of a node that took the request may still come: a minute more
+    at most, and the node is not called offline."""
+    w = World(lambda clock: [OwnDownload(clock, "aaaa000000000001", "alpha", "10.0.0.2",
+                                         own_s=5000.0),
+                             Node(clock, "bbbb000000000002", "bravo", "10.0.0.3")])
+
+    async def go():
+        await w.rollout.start(X, [n.id for n in w.peers], by="alice", ip="local")
+        t0 = w.clock.t
+        await w.clock.run(lambda: w.clock.t >= t0 + 60)
+        await w.rollout.stop("bob", "local")
+        t1 = w.clock.t
+        await w.clock.run(ended(w.rollout))
+        assert w.clock.t - t1 <= R.BUSY_RETRY_S + 2 * R.POLL_S, w.clock.t - t1
+    w.run(go())
+    a, b = w.rollout.status()["nodes"]
+    assert a["state"] == "skipped" and a["detail"] == "not asked again: the rollout was " \
+        "stopped", a
+    assert b["state"] == "skipped" and not w["bravo"].asked, b
+    w.close()
+    print("a stop while a node downloads the release for itself: a minute more at most  OK")
+
+
+def test_audit_of_many():
+    from ser2netweb.state import AUDIT_FIELD_MAX
+    assert R.AUDIT_MAX == AUDIT_FIELD_MAX[2]
+    w = World(lambda clock: [Node(clock, f"{i:016x}", f"gateway-{i:02d}", f"10.0.1.{i}")
+                             for i in range(1, 41)])
+
+    async def go():
+        out = await w.rollout.start(X, [n.id for n in w.peers], batch=3, force=True,
+                                    by="alice", ip="local")
+        await w.rollout.stop_task()
+        return out["id"]
+    rid = w.run(go())
+    detail = w.audits[0][2]
+    assert len(detail) <= R.AUDIT_MAX and detail.startswith(
+        f"{X} to 40 node(s); batch 3, forced (rollout {rid}): gateway-01 (10.0.1.1:8080), "), \
+        detail
+    left = int(detail.rsplit("and ", 1)[1].split()[0])
+    assert detail.count("gateway-") + left == 40 and detail.endswith(" more"), detail
+    w.close()
+    print("the audit record of a rollout to many nodes: batch, forced and the id first, then "
+          "the names that fit  OK")
+
+
 class OwnDownload(Node):
     """A node whose check inside the request found the release and started its own download
     (`own_s` long): the installation was refused as busy, too late for an answer. After it
@@ -894,6 +941,8 @@ if __name__ == "__main__":
     test_skips()
     test_lost_answer()
     test_lost_answer_own_download()
+    test_stop_while_no_answer()
+    test_audit_of_many()
     test_skipped_canary()
     test_stop()
     test_this_node_last()

@@ -48,7 +48,10 @@ Sonra bir adminin *Kur*'u gibi kurar (yedek, devir, yeni sürümün kendi kontro
 denetim kaydında (`update_install`) isteyen olarak `auto` yazar. Her sürüm için her pencerede
 bir kez dener: devredilemeyen bir kurulum (örneğin indirilmiş dosya doğrulandıktan sonra
 değişmiştir: yeniden indirilir) bir sonraki pencerede yeniden denenir; geri alınan ya da başarısız olan
-kendiliğinden yeniden denenmez (bir admin kurabilir). Ayarlar → *Güncellemeler* ve panodaki
+kendiliğinden yeniden denenmez (bir admin kurabilir), bir adminin elle geri döndüğü sürüm de
+öyle. Root'un güncelleyicisi kaynaklarına yalnızca o anda soramadıysa (bağlantı yok, GitHub'ın
+istek sınırı) hiçbir şey başarısız olmamıştır: bir sonraki pencere yeniden dener, bir dağıtım
+onu isteyebilir ve ana halka onu tutmaz. Ayarlar → *Güncellemeler* ve panodaki
 şerit neyi ve ne zamandan itibaren beklediğini söyler.
 
 **Onaylar.** Ara ya da büyük bir sürüm ve bu düğümün kendisinin doğrulamadığı bir sürüm bir
@@ -71,7 +74,7 @@ dakikasında çalışan) veya onu uykuda geçiren bir düğüm, açılışından
 kurallarla, bir sonraki pencere başlayana kadar kurar. O sırada çalışan bir düğüm, modu ya da
 penceresi o zaman başka olsa da, hiçbir şey kaçırmamıştır.
 
-**Başka düğümler.** *LAN cluster'ın başka bir düğümünün bir admini burada bir sürüm
+**Başka düğümler.** *LAN cluster'ın başka bir düğümünün bir yöneticisi burada bir sürüm
 kurdurabilsin* (`allow_peer_install`, varsayılan kapalı) küme panelinden bir dağıtım
 içindir. Böyle bir istek sürümü söyler, başka hiçbir şeyi değil; yalnızca küme anahtarıyla
 imzalıysa (2.8.0 ya da daha eski bir düğümden asla), yalnızca bu düğümün kendi kontrolünün
@@ -240,7 +243,7 @@ hiçbir şey kurmaz: tablo o düğümde çalıştırılacak **komutu** gösterir
 
 **Cluster düğümlerine**, küme panelinin sorduğu gibi imzalı cluster çağrılarıyla sorulur:
 *Kur* ve *Dağıt* yalnızca o düğümün admini izin verdiyse (*LAN cluster'ın başka bir
-düğümünün bir admini burada bir sürüm kurdurabilsin*, `allow_peer_install`); *Şimdi kontrol et*
+düğümünün bir yöneticisi burada bir sürüm kurdurabilsin*, `allow_peer_install`); *Şimdi kontrol et*
 ve *Onayla* da aynı
 ayar açıkken 3.5.0 ve sonrası düğümlerde (daha eski bir düğümde aynı kuralla yalnızca Kur ve
 Dağıt).

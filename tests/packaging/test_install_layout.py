@@ -333,7 +333,8 @@ def test_command_line():
     hint = optional.Problem("paho-mqtt", True, "", pip=True).hint
     assert hint == 'pip install "ser2netweb[mqtt]", or pipx inject ser2netweb paho-mqtt', hint
     assert optional.Problem("ldap3", False, "", pip=True).hint.endswith(", then restart ser2netweb")
-    assert optional.Problem("authlib", True, "").hint == "pip install -r requirements/optional.txt"
+    assert optional.Problem("authlib", True, "").hint.endswith(
+        " -m pip install --target lib -r requirements/optional.txt")
     print("the command line: the default data folder per installation, --data-dir / --config "
           "win, no bootstrap for pip and Homebrew, the hints name the ser2netweb command, the "
           "extras and the formula  OK")

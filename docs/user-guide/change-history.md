@@ -116,8 +116,8 @@ restart runs):
   operators and admins also see who kept it and when. Taking a deleted account out of the
   backups (*Remove it from the backups*, which also offers a name only a kept version's
   *who* still holds) leaves the version kept and takes that account's name out of who kept
-  it (the note stays as written); a start or stop right after the newest version was kept
-  writes a version of its own instead of updating the kept one. The marks are stored in
+  it (the note stays as written); the begin or end of a timed capture right after the newest
+  version was kept writes a version of its own instead of updating the kept one. The marks are stored in
   `backups/kept.json` (`{"<backup>": {"note", "by", "time"}}`, next to `authors.json`);
   keeping and releasing are audited (`config_version_keep`, `config_version_release`; the
   REST API's with `api_` in front). A `kept.json` that can't be read (edited by hand and

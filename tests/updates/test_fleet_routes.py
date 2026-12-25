@@ -328,6 +328,21 @@ def test_add_steps():
             **base, "url": "http://n.example:8080", "plain_http_trusted": "on"})
         assert st == 400 and "A user name and password are sent only over https://" in body
         assert [c[0] for c in rec.calls[n:]] == ["probe"], rec.calls[n:]
+        # a token pasted: none, or one with a space, is said in the page's language
+        rec.on(fleet, "probe", probe)
+        n = len(rec.calls)
+        for token in ("", "two words"):
+            st, _h, body = page(a, s, "POST", "/api/fleet/add", {
+                **base, "how": "paste", "token": token})
+            assert st == 400 and "Enter the node’s REST API token" in body, body
+        assert [c[0] for c in rec.calls[n:]] == ["probe"] * 2, rec.calls[n:]
+        # config.json can't be written: a failed save like any other's
+        for name in ("remove", "confirm"):
+            rec.on(fleet, name, FleetRefused("save-failed", "disk full"))
+            st, _h, body = page(a, s, "POST", f"/api/fleet/{name}", {"id": NODE_ID})
+            assert st == 500 and "disk full" in body, (name, st, body)
+        st, got = api(a, "DELETE", f"/api/v1/fleet/nodes/{NODE_ID}")
+        assert st == 500 and got["error"] == "save_failed", (st, got)
         # remove and confirm
         rec.on(fleet, "remove", FleetNode(id=NODE_ID))
         st, h, body = page(a, s, "POST", "/api/fleet/remove", {"id": NODE_ID})
@@ -386,7 +401,7 @@ def test_scan_refusals_translated():
     token = i18n.set_language("tr")
     try:
         for cidr, ports in (("nonsense {0}", [80]), ("10.0.0.0/8", [80]), ("::ffff:a00:0/120", [80]),
-                            ("8.8.8.0/24", [80]), ("10.0.0.0/24", []), ("10.0.0.0/24", [70000])):
+                            ("8.8.8.0/24", [80]), ("fe80::/120", [80]), ("10.0.0.0/24", []), ("10.0.0.0/24", [70000])):
             try:
                 fleetnet.scan_targets(cidr, ports)
             except fleetnet.ScanRefused as e:
@@ -413,8 +428,8 @@ def test_surrogates_in_json():
                            ("/updates/rollout", {"version": NEW, "nodes": ["x"], bad: 1}),
                            ("/config/restore", {"version": bad})):
             st, got = api(a, "POST", "/api/v1" + path, body)
-            assert st == 400 and got["error"] == "invalid_json" and "surrogate" in \
-                got["detail"], (path, st, got)
+            assert st == 400 and got["error"] in ("invalid_json", "validation") and \
+                "surrogate" in got["detail"], (path, st, got)
         # nested as deep as it gets: a 400 as well
         st, got = api(a, "POST", "/api/v1/updates/install",
                       raw=b'{"version":' + b"[" * 900 + b"]" * 900 + b"}")

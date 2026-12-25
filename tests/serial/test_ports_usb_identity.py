@@ -421,7 +421,7 @@ def test_unreadable_adapter():
     """One USB adapter whose sysfs files can't be read (a sandbox) is listed by its name; the
     others keep their details, and a mapping bound to an identity does not open it."""
     if not sys.platform.startswith("linux"):
-        print("unreadable adapter (sysfs): not Linux, skipped")
+        print("SKIP unreadable adapter (sysfs): not Linux")
         return
     from serial.tools import list_ports_common, list_ports_linux
 

@@ -262,7 +262,13 @@ def check_openrc_service() -> None:
                            text=True, timeout=60)
         print(p.stdout.strip())
     finally:
-        subprocess.run(["rc-service", "ser2netweb", "stop"], timeout=120)
+        stopped = subprocess.run(["rc-service", "ser2netweb", "stop"], timeout=120)
+    if stopped.returncode != 0:
+        fail(f"rc-service ser2netweb stop: exit {stopped.returncode}")
+    with socket.socket() as s:
+        s.settimeout(5)
+        if s.connect_ex(("127.0.0.1", port)) == 0:
+            fail(f"port {port} still answers after rc-service ser2netweb stop")
     print(f"rc-service ser2netweb start: /healthz on 127.0.0.1:{port}; stopped  OK")
 
 

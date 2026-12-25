@@ -267,6 +267,46 @@ def test_refused_at_the_install():
           "counted); an installation that can't install any more is tried once per window  OK")
 
 
+def test_not_again_by_itself():
+    """What the end of an installation says of the next maintenance windows: one the root's
+    updater could not try now is tried again, one that failed is not, nor is one an admin
+    went back from."""
+    with tempfile.TemporaryDirectory() as tmp, FakeGitHub() as gh:
+        gh.publish(PATCH)
+
+        async def scenario():
+            st = make_state(tmp)
+            with installer(Fake(kind=install.LINUX_SYSTEMD)):
+                c = checker(st, gh, now=INSIDE)
+                await found(c)
+                assert c.auto_status(public=False)["state"] == "install"
+                for retry in (True, False):
+                    pending = write_pending(tmp, frm=__version__, to=PATCH,
+                                            kind=install.LINUX_SYSTEMD)
+                    install.write_json(
+                        install.file_path(tmp, install.OUTCOME_FILE), install.new_outcome(
+                            {"id": pending["id"], "from": __version__, "version": PATCH},
+                            install.FAILED, "GitHub's API could not be asked", retry=retry))
+                    await c._ended(pending, install.FAILED, "GitHub's API could not be asked")
+                    assert (c.failed_before(PATCH) is None) == retry, (retry, c._data)
+                    # (told to the other nodes only when it failed: the main ring holds it)
+                    assert (c.summary()["last"] is None) == retry, c.summary()
+                    assert c.last()["state"] == "failed"
+                    await found(c)
+                    state = c.auto_status(public=False)["state"]
+                    assert state == ("install" if retry else "manual"), (retry, state)
+                # installed, and the version before runs again
+                c._data["failed"] = []
+                c._data["last"] = {"id": "1" * 16, "from": __version__, "to": PATCH,
+                                   "state": "installed", "detail": "", "at": INSIDE - 60}
+                a = c.auto_status(public=False)
+                assert a["state"] == "manual" and "was put back since" in a["why"], a
+                await c.stop()
+        asyncio.run(scenario())
+    print("an installation that could not be tried now is tried in the next window; one that "
+          "failed, or that an admin went back from, is not  OK")
+
+
 # ---------------------------------------------------------------------------- the rings
 def test_ring_said_and_failing_cluster():
     with tempfile.TemporaryDirectory() as tmp, FakeGitHub() as gh:
@@ -506,6 +546,7 @@ def test_peer_requests():
 def main():
     test_download_failed()
     test_refused_at_the_install()
+    test_not_again_by_itself()
     test_ring_said_and_failing_cluster()
     test_approve_staged_unverified()
     test_peer_requests()

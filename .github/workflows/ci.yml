@@ -197,6 +197,12 @@ jobs:
         env:
           SER2NETWEB_UI_TESTS: "1"
         run: python tests/web/test_ui_controls.py
+      - name: What the pages' scripts do (forms, dialogs, the consoles, the CAN pages)
+        env:
+          SER2NETWEB_UI_TESTS: "1"
+        run: |
+          python tests/web/test_ui_pages.py
+          python tests/web/test_ui_scripts.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:

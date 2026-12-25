@@ -9,7 +9,7 @@ GuardMiddleware sets for the web UI only; everything else (logs, the audit log, 
 REST API, start-up messages) runs with the default and stays English.
 
 Catalogs: ser2netweb/locale/<lang>.json, a flat {"English": "Translation"} object.
-tests/test_i18n.py checks that every wrapped string has a Turkish translation with the
+tests/web/test_i18n.py checks that every wrapped string has a Turkish translation with the
 same placeholders.
 """
 from __future__ import annotations

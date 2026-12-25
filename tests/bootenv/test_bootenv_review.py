@@ -376,13 +376,14 @@ def test_ends():
 
 def main():
     if not hasattr(os, "openpty") or sys.platform == "win32":
-        print("skipped: needs POSIX pseudo-terminals")
+        print("SKIP needs POSIX pseudo-terminals")
         return
     test_webhook_urls()
     test_bulk_by_serial()
     test_outlets()
     test_status()
     test_ends()
+    print("\nPASS: bootloader jobs: webhooks, bulks by serial#, outlets, status and ends")
 
 
 if __name__ == "__main__":

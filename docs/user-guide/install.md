@@ -366,9 +366,11 @@ sha256 is in `vendor/wheels/SHA256SUMS`, and the first launch refuses to install
 where a listed wheel differs (CI compares every wheel with the file PyPI publishes); wheels
 you add yourself aren't listed and install as they are.
 To enable the optional features (MQTT/LDAP/OIDC) on an offline source install, download
-their wheels too: `pip download -r requirements/optional.txt -d vendor/wheels`, then
-`pip install --no-index --find-links vendor/wheels -r requirements/optional.txt`. (The
-standalone binary already bundles them.)
+their wheels too: `python3 -m pip download -r requirements/optional.txt -d vendor/wheels`,
+then, in ser2netweb's folder and as the account it runs as, `python3 -m pip install
+--target lib --no-index --find-links vendor/wheels -r requirements/optional.txt` (online:
+without `--no-index --find-links vendor/wheels`; into `lib/`, as a Python the distribution
+manages takes no packages). (The standalone binary already bundles them.)
 
 ## Upgrading a source install
 

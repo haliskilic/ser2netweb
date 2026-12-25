@@ -200,7 +200,7 @@ def _bind_failed(a: App, mid: str) -> bool:
 
 def started(a: App, devices, timeout=15.0) -> bool:
     """Every device opened: True. False when a mapping could not listen on its port:
-    another program took it between free_ports() and the bind (the caller starts again on
+    another program took it between free_port() and the bind (the caller starts again on
     other ports)."""
     end = time.monotonic() + timeout
     while not all(d.is_open for d in devices.values()):

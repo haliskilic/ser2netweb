@@ -299,6 +299,12 @@ def test_decide():
     # manual: failed before, can't, does not restart, min_from, root does not trust it
     is_(decide(failed={"version": PATCH, "reason": "it did not start"},
                offered=offered(MINOR)), "manual", "failed before (it did not start)")
+    # it ran here and an older version was put back by hand: not again by itself, unless an
+    # admin approved it since
+    back = {"to": PATCH, "state": "installed", "at": 1000.0}
+    is_(decide(went_back=back), "manual", PATCH, "was put back since")
+    is_(decide(went_back=back, approved={"version": PATCH, "at": 900.0}), "manual")
+    is_(decide(went_back=back, approved={"version": PATCH, "at": 1100.0}), "install")
     is_(decide(available=False, why_not="pip is missing"), "manual", "pip is missing")
     is_(decide(restarts=False, installer_kind="pip"), "manual", "ready to install",
         "restart ser2netweb")

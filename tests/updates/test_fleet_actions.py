@@ -419,8 +419,14 @@ def test_rollout_requests():
         n = len(net.calls)
         assert await f.ask_install(A_ID, NEW, force=True, by="x") == {"ok": True, "at": 1234.0}
         assert net.paths(A_URL)[n:][-1] == ("POST", "/api/v1/updates/install")
-        assert net.calls[-1][4] == {"version": NEW, "force": True}
+        assert net.calls[-1][4] == {"version": NEW, "force": True, "drop_live": True}
         assert ("POST", "/api/v1/updates") not in net.paths(A_URL)[n:]
+        # a node before 3.12.1 does not know drop_live: asked once more without it
+        net.answers[(A_URL, "POST", "/api/v1/updates/install")] = lambda body: reply(
+            400, {"error": "invalid_request", "detail": "unknown field(s): drop_live"}) \
+            if "drop_live" in body else reply(202, {}, date=1234.0)
+        assert await f.ask_install(A_ID, NEW, force=False, by="x") == {"ok": True, "at": 1234.0}
+        assert net.calls[-1][4] == {"version": NEW, "force": False}
         # another release: a check first; an answer without a date: this node's clock
         net.answers[(A_URL, "POST", "/api/v1/updates")] = reply(200, {})
         net.answers[(A_URL, "POST", "/api/v1/updates/install")] = reply(200, {})
@@ -820,6 +826,45 @@ def test_odd_answers():
     print("a node's odd answer (features that is no list, anything else): its own row only  OK")
 
 
+def test_ids_not_known():
+    """A remote node that says no id is not the cluster node whose id is not known either."""
+    async def go(st, f, net, clock):
+        st.cluster.add("10.0.0.77", 8080, None)          # (never answered: no id)
+        no_id = info()
+        no_id.pop("id")
+        net.serve(A_URL, node_info=no_id)
+        rows = await f.survey(fresh=True)
+        row = next(r for r in rows if r.get("remote"))
+        assert row["online"] and "same_as" not in row, row
+    with fleet_of(node(A_ID, A_URL, fp=FP_A), cluster=True) as (st, f, net, clock):
+        asyncio.run(go(st, f, net, clock))
+    print("nodes whose ids are not known are not called the same  OK")
+
+
+def test_long_checks():
+    """A request that makes the node ask its sources gets the time a check takes."""
+    async def go(st, f, net, clock):
+        waits = []
+        real = net.offload
+
+        async def offload(fn, /, *args, **kw):
+            if fn is fleetnet.call:
+                waits.append((args[1], args[2], kw.pop("wait", None)))
+            return await real(fn, *args, **kw)
+        f.offload = offload
+        net.serve(A_URL, node_updates=updates(latest="9.9.8"))
+        net.answers[(A_URL, "POST", "/api/v1/updates")] = reply(200, {"state": "current"})
+        net.answers[(A_URL, "POST", "/api/v1/updates/install")] = reply(202, {})
+        await acted(f, "check", [REMOTE + A_ID])
+        await f.ask_install(A_ID, NEW, force=False, by="x")
+        checks = [w for m, p, w in waits if (m, p) == ("POST", "/api/v1/updates")]
+        assert checks == [fleetnet.CHECK_S] * 2 and fleetnet.CHECK_S >= 60, waits
+        assert all(w is None for m, _p, w in waits if m == "GET"), waits
+    with fleet_of(node(A_ID, A_URL, fp=FP_A)) as (st, f, net, clock):
+        asyncio.run(go(st, f, net, clock))
+    print("Check now and a rollout's check of a remote node wait as long as a check takes  OK")
+
+
 async def _until(cond):
     for _ in range(1000):
         if cond():
@@ -851,6 +896,8 @@ def test_two_actions_at_once():
             await f.act("check", ["fleet:nosuch"], by="bob", ip="x")
         except FleetRefused as e:
             assert e.code == "not-found", e
+        else:
+            raise AssertionError("f.act: not refused")
         assert not f.running()
 
     with fleet_of(node(A_ID, A_URL, fp=FP_A), node(C_ID, C_URL, fp=FP_B)) as (
@@ -1000,6 +1047,8 @@ def test_probe():
             await f.probe(url, plain_http_trusted=False)
         except FleetRefused as e:
             assert (e.code, str(e)) == ("unreachable", "connection refused"), e
+        else:
+            raise AssertionError("f.probe: not refused")
         net.certs["https://new.example:8443"] = (FP_B, True)
         net.answers[("https://new.example:8443", "GET", fleetnet.HEALTH_PATH)] = reply(
             200, {"status": "ok"})
@@ -1008,6 +1057,8 @@ def test_probe():
         except FleetRefused as e:
             assert e.code == "not-ser2netweb" and e.fingerprint == FP_B and e.ca_valid, e
             assert "GET /api/v1/health: 200" in str(e), e
+        else:
+            raise AssertionError("f.probe: not refused")
         net.answers[("https://new.example:8443", "GET", fleetnet.HEALTH_PATH)] = reply(
             200, {"status": "ok", "mappings": 3})
         got = await f.probe(url, plain_http_trusted=False)
@@ -1363,6 +1414,8 @@ def main():
     test_act_peer()
     test_same_node_twice_and_failures()
     test_odd_answers()
+    test_ids_not_known()
+    test_long_checks()
     test_two_actions_at_once()
     test_removed_during_survey()
     test_clock_set_back()

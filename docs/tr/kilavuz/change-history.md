@@ -124,8 +124,8 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   adminler onu kimin ne zaman koruduğunu da görür. Silinmiş bir hesabı yedeklerden çıkarmak
   (*Yedeklerden çıkar*; yalnızca korunan bir sürümün *koruyan* bilgisinde kalmış bir adı da
   sunar) sürümü korunur hâlde bırakır ve o hesabın adını koruyan bilgisinden çıkarır (not
-  yazıldığı gibi kalır); en yeni sürüm korunduktan hemen sonra bir başlatma ya da durdurma,
-  korunan sürümü güncellemek yerine kendi sürümünü yazar. İşaretler `backups/kept.json`'da
+  yazıldığı gibi kalır); en yeni sürüm korunduktan hemen sonra bir zamanlı yakalamanın başı
+  ya da sonu, korunan sürümü güncellemek yerine kendi sürümünü yazar. İşaretler `backups/kept.json`'da
   saklanır (`{"<yedek>": {"note", "by", "time"}}`, `authors.json`'un yanında); korumak ve
   korumayı kaldırmak denetim kaydına yazılır (`config_version_keep`,
   `config_version_release`; REST API'ninkiler başında `api_` ile). Okunamayan bir

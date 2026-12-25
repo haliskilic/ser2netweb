@@ -130,6 +130,20 @@ def test_api_and_pages():
             st, out = _api(a, "GET", "viewer")
             assert out["state"] == "available" and out["how"]["label"], out
             assert folder not in json.dumps(out), "no folder path for any token"
+            # nor where this installation is (the commands are whole for an admin token)
+            root = os.path.dirname(layout.PACKAGE_DIR)
+            for kind in (layout.PIP, layout.SOURCE, layout.STANDALONE):
+                real = howto.howto
+                howto.howto = lambda version, kind=kind, **kw: real(version, kind, **kw)
+                try:
+                    how = {role: _api(a, "GET", role)[1]["how"] for role in ("viewer", "admin")}
+                finally:
+                    howto.howto = real
+                for place in (root, sys.executable):
+                    assert place not in json.dumps(how["viewer"], ensure_ascii=False), how
+                assert how["viewer"]["kind"] == kind and any(
+                    p in json.dumps(how["admin"], ensure_ascii=False)
+                    for p in (root, sys.executable)), how
             assert any(r["action"] == "update_check" and r["user"] == "api-token:admin"
                        for r in a.state.read_audit())
             st, _h, info = a.call("GET", "/api/v1/info",

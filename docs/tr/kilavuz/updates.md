@@ -73,14 +73,14 @@ penceresi* (günler, başlangıç, süre), *Otomatik* modun bir sürümü kurdu�
 [*Otomatik kurulumlar*](fleet-updates.md#otomatik-kurulumlar)).
 
 **Başka bir küme düğümünden.** Bir LAN cluster'da (Ayarlar → *LAN cluster*, her düğümde aynı
-anahtar), *Mod*'u *İndir* olan ve GitHub'a, bir klasöre ya da bir web sunucusuna ulaşan bir
+anahtar), *Mod*'u *İndir* ya da *Otomatik* olan ve GitHub'a, bir klasöre ya da bir web sunucusuna ulaşan bir
 düğüm, doğruladığını diğer düğümlere aktarır; böylece internet erişimi olmayan ya da her biri
 GitHub'a gitmemesi gereken makineler ondan güncellenir. Kontrolü bir sürüm bulunca, eşlerinin
 ihtiyaç duyduğu dosyaları da indirir — her düğüm, kurulumunun bir sürümün hangi dosyasını
 aldığını ve güncellemeyi kendisi kurup kurmadığını cluster'a söyler —, her birini sürümün
 manifestosuyla karşılaştırır (GitHub'dan, kendi dosyası gibi onayıyla) ve veri klasöründe
 `updates/relay/<sürüm>/` içinde saklar: yalnızca en yeni sürüm, en çok 1 GiB; daha yeni bir
-sürüm geldiğinde, mod artık *İndir* olmadığında ya da cluster kapandığında silinir. Diğer
+sürüm geldiğinde, mod artık *İndir* ya da *Otomatik* olmadığında ya da cluster kapandığında silinir. Diğer
 düğümlere `peer <düğüm>` kaynağını verin (aktaran düğümün Ayarlar → *LAN cluster*'da görünen
 kimliği ya da adı). Onların kontrolü o düğüme sürümün manifestosunu ve `SHA256SUMS`'unu sorar;
 dosya ondan indirilir ve yalnızca manifestodaki boyut ve SHA-256 ile tutarsa saklanır. GitHub'a
@@ -167,9 +167,12 @@ hiçbir şey.
 `waiting-restart`, `installed`, `failed`, `rolled-back`) ile onun `version`, `detail` ve
 `progress` alanları, `staged` (indirilmiş sürüm) ve `last` (son kurulum). Bu yanıtı her
 token okuyabildiği için içinde klasör, adres ya da başka bir yol bulunmaz: yerlerinde `…`
-durur (ayrıntılar Ayarlar → *Güncellemeler*'de ve `all.log`'da). Admin token'ıyla
+durur (ayrıntılar Ayarlar → *Güncellemeler*'de ve `all.log`'da; yalnızca elle nasıl
+güncelleneceğini söyleyen `how`'un komutları bir admin token'ına ve bir Filo kapsamı olan
+token'a bütün olarak verilir). Admin token'ıyla
 `POST /api/v1/updates/install` `{"version": "X.Y.Z"}` (ayrıca `"force"`,
-`"approve_unverified"`) kurulum başlayınca 202, aksi halde 409 döner: `busy` (bir kurulum
+`"approve_unverified"` ve 3.12.1'den beri `"drop_live"`: varsayılan olarak kaydedilmemiş
+canlı değişiklikler onu bekletmez) kurulum başlayınca 202, aksi halde 409 döner: `busy` (bir kurulum
 sürüyor, ya da `busy` neyi yarıda keseceğini listeler), `not_found` (önerilen sürüm bu
 değil), `not_installable` (nedeni `detail`'de), `approval_needed`, `updates_off`. REST API'de
 1.6.0'dan beri vardır (özellikler `update-install` ve `update-auto`; `install.auto` ve
@@ -238,7 +241,13 @@ yeni bir `config.json` ile ne yaptığı:
 dönmek*). Elle çalıştırılan bir exe, klasörüne yazılabiliyorsa kendi dosyasını değiştirir:
 çalışan exe `ser2netweb.exe.previous` olarak yeniden adlandırılır, yenisi onun adını alır ve
 ser2netweb yeniden başlatılana kadar eski sürüm olarak çalışmayı sürdürür; geri dönmek için
-onu durdurup iki dosyaya eski adlarını verin.
+onu durdurup iki dosyaya eski adlarını verin. Elle çalıştırılan Linux binary'si aynısını
+`ser2netweb.previous` ile yapar. O dosyayı yeniden başlatana kadar yerinde bırakın (çalışan
+program hâlâ ondan okur); başka bir sürüm ancak ondan sonra kurulur.
+
+**Elle geri dönmek ve Otomatik mod.** Burada kurulmuş bir sürüm, yerinde daha eski bir sürüm
+çalışıyorsa kendiliğinden yeniden kurulmaz: *Otomatik* mod bunu söyler ve bir adminin
+*Kur*'unu ya da bir sonraki sürümü bekler.
 
 **pip / pipx: geri dönüş yolu.** pip onu değiştirmeden önce çalışan sürüm, veri klasöründe
 `updates/previous/` içinde bir wheel olarak saklanır; wheel, pip'in kurduğu haliyle sürümün
