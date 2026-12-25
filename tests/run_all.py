@@ -241,6 +241,7 @@ PORTABLE = [
     "serial/test_packing.py",             # pack_gap_ms / pack_delimiter / pack_max_bytes (raw TCP, UDP)
     "serial/test_writer_clients.py",      # writer_client_ips: one writer, read-only listeners
     "serial/test_bridge_paths.py",        # the bridge's rare paths: traces, slow/failing clients, holds, MQTT tx, UDP
+    "serial/test_client_session_end.py",  # a client leaves, is kicked or closes while the port is busy
     "serial/test_port_closing.py",        # a stop during a close, ports that fail at once, hints (PTY parts POSIX only)
     "serial/test_open_on_connect.py",     # the serial port only while a client is connected
     "serial/test_connect_failover.py",    # connect-out: remote_targets, failover_return_s
@@ -532,7 +533,7 @@ DURATIONS = {
     "modbus/test_modbus_unit_health.py": 22, "updates/test_update_linux.py": 21,
     "web/test_login_throttle.py": 21, "cluster/test_cluster.py": 21,
     "can/test_can_drivertest.py": 20, "config/test_change_history_keep.py": 20,
-    "web/test_directory_login.py": 19,
+    "web/test_directory_login.py": 19, "serial/test_client_session_end.py": 40,
     "can/test_can_lend.py": 19, "can/test_can_scheduler.py": 18,
     "modbus/test_modbus_point_reads.py": 18, "web/test_first_run_setup.py": 17,
     "serial/test_listener_retry.py": 17, "can/test_can_hub.py": 16,
