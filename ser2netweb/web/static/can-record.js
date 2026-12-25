@@ -761,8 +761,9 @@
           return;
         }
         // more items came than are fetched, or than the page keeps (a busy bus, a pause, a
-        // background tab): a view that follows the newest goes on with them
-        if (follow.checked && d.last_seq - after > MAX_ROWS) {
+        // background tab): a view that follows the newest goes on with them (one that was just
+        // opened is MAX_ROWS behind, and a little more by now: it fetches those)
+        if (follow.checked && d.last_seq - after > MAX_ROWS + ASK) {
           var skipped = d.last_seq - ASK - after;
           rows.appendChild(row({kind: "lost", ts: String(Date.now()) + "000000", source: "",
                                 text: tn("tl_skipped", "{0} item not shown here: the view went on with the newest ones.",
