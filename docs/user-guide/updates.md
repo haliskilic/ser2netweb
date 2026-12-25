@@ -298,9 +298,9 @@ installs only what its own update check offers and verified itself.
   every minute for half an hour, then skipped — or updated anyway with *Also when something
   runs*. A node that is offline at its turn, refuses (with its reason) or stays busy is
   *skipped*, which is no failure. One whose answer to the request does not come is looked at
-  for a few minutes and asked again: when it took the request, it is waited for like any
-  other. A node whose update fails, is rolled back or says nothing
-  for 20 minutes stops the rollout: no other node is asked, and the optional notification
+  for a few minutes (for half an hour at most while it downloads a release) and asked again:
+  when it took the request, it is waited for like any other. A node whose update fails, is
+  rolled back or says nothing for 20 minutes stops the rollout: no other node is asked, and the optional notification
   *Update failed* (`update_failed`) names it.
 - **Progress.** The panel shows each node's state — waiting, asked, installing, installed,
   failed, rolled back, skipped — and why, while the rollout runs and afterwards. *Stop* asks

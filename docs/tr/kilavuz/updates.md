@@ -304,9 +304,9 @@ kendi güncelleme kontrolünün önerdiği ve kendisinin doğruladığı sürüm
   adaptörü) yarım saat boyunca her dakika yeniden sorulur, sonra atlanır — ya da *Bir
   düğümde kurulumun yarıda keseceği bir şey çalışıyorsa da* ile yine de güncellenir. Sırası
   geldiğinde çevrimdışı olan, reddeden (nedeniyle) ya da meşgul kalan bir düğüm *atlanır*;
-  bu bir başarısızlık değildir. İsteğe yanıtı gelmeyen bir düğüme birkaç dakika boyunca bakılır
-  ve yeniden sorulur; isteği almışsa o da diğerleri gibi beklenir. Güncellemesi başarısız olan, geri alınan ya da 20 dakika
-  boyunca bir şey söylemeyen bir düğüm dağıtımı durdurur: başka hiçbir düğüme sorulmaz ve
+  bu bir başarısızlık değildir. İsteğe yanıtı gelmeyen bir düğüme birkaç dakika boyunca
+  (bir sürüm indiriyorsa en çok yarım saat) bakılır ve yeniden sorulur; isteği almışsa o da
+  diğerleri gibi beklenir. Güncellemesi başarısız olan, geri alınan ya da 20 dakika boyunca bir şey söylemeyen bir düğüm dağıtımı durdurur: başka hiçbir düğüme sorulmaz ve
   isteğe bağlı *Güncelleme başarısız* (`update_failed`) bildirimi onu adlandırır.
 - **İlerleme.** Panel her düğümün durumunu — bekliyor, soruldu, kuruluyor, kuruldu,
   başarısız, geri alındı, atlandı — ve nedenini, dağıtım sürerken ve sonra gösterir.

@@ -26,7 +26,8 @@ check offers and verified itself (UpdateChecker.peer_install). Its answer:
                                          approval-needed, not-found, not-installable, off)
   no (signed) answer                     it may have taken the request all the same (the
                                          answer was lost or late): looked at every POLL_S
-                                         and asked again, ASK_AGAIN times, then skipped:
+                                         (while it downloads: for BUSY_MAX_S) and asked
+                                         again, ASK_AGAIN times, then skipped:
                                          offline (at once when it did not answer before the
                                          request either)
 A skip is not a failure. An asked node is looked at every POLL_S (its /api/cluster/local,
@@ -594,7 +595,7 @@ class Rollout:
                     actor=d["by"], signed=True)
             if not isinstance(answer, dict):
                 sent = sent or local
-                if sent is not None and await self._took_it(n, sent):
+                if sent is not None and await self._took_it(n, sent, first + BUSY_MAX_S):
                     await self._set(n, "asked", "")
                     return True
                 if sent is None or again <= 0 or self._stopping():
@@ -625,24 +626,40 @@ class Rollout:
                 await self._set(n, "skipped", "not asked: the rollout was stopped")
                 return False
 
-    async def _took_it(self, n: dict[str, Any], before: dict[str, Any]) -> bool:
+    async def _took_it(self, n: dict[str, Any], before: dict[str, Any], until: float) -> bool:
         """Whether the node `n`, whose answer to the request did not come, took it: its
-        /api/cluster/local says so within BUSY_RETRY_S (an update is under way, or it ended
-        one since `before`, its answer from before the request). Then its "asked_at" (its
-        own clock) is set just after the last installation it had before."""
+        /api/cluster/local says so within BUSY_RETRY_S (it installs, or it ended an
+        installation since `before`, its answer from before the request). "downloading"
+        does not say it: a node downloads a release its check found for itself too, and is
+        looked at until that ended (`until` at the latest). Then its "asked_at" (its own
+        clock) is set just after the last installation it had before."""
         version = (self._data or {}).get("version")
         had = read_updates(before.get("updates")).get("last") or {}
+        asked_at = (had.get("at") or 0.0) + 0.001
         end = self.clock() + BUSY_RETRY_S
+        downloading, gone = False, False   # it said so; it does not answer now
         while self.clock() < end:
             await self.sleep(POLL_S)
             data = await self._local(n)
-            updates = read_updates(data.get("updates")) if data is not None else {}
-            last = updates.get("last") or {}
+            gone = data is None
+            if data is None:
+                continue
+            updates = read_updates(data.get("updates"))
+            last, install = updates.get("last") or {}, updates.get("install")
             ended = last.get("to") == version and (last.get("id"), last.get("at")) != (
                 had.get("id"), had.get("at"))
-            if ended or updates.get("install") in _UNDER_WAY:
-                n["asked_at"] = (had.get("at") or 0.0) + 0.001
+            # (a download of its own that fails leaves "idle", an installation's "failed")
+            if ended or install in ("installing", "waiting-restart") or (
+                    downloading and install in (_install.FAILED, _install.ROLLED_BACK)):
+                n["asked_at"] = asked_at
                 return True
+            if install == "downloading":
+                downloading, end = True, min(self.clock() + BUSY_RETRY_S, until)
+            elif downloading:
+                return False   # (its own download, and it is over: asked again now)
+        if downloading and gone:   # (maybe the installer's restart: waited for)
+            n["asked_at"] = asked_at
+            return True
         return False
 
     async def _install_own(self, n: dict[str, Any]) -> bool:

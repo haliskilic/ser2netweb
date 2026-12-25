@@ -459,6 +459,75 @@ def test_lost_answer():
           "request (its outcome counts), asked again when not, then skipped  OK")
 
 
+class OwnDownload(Node):
+    """A node whose check inside the request found the release and started its own download
+    (`own_s` long): the installation was refused as busy, too late for an answer. After it
+    its install state is `after`; `gone_s`: how long it does not answer then."""
+
+    def __init__(self, *args, own_s=200.0, after="idle", gone_s=0.0, **kw):
+        super().__init__(*args, **kw)
+        self.own_s, self.after, self.gone_s, self._own = own_s, after, gone_s, None
+
+    def ask(self, fields, actor):
+        if self._own is None:
+            self.asked.append((self.clock(), dict(fields), actor))
+            self._own, self.install = self.clock(), "downloading"
+            return None
+        if self.install == "downloading":
+            self.asked.append((self.clock(), dict(fields), actor))
+            return {"ok": False, "error": "busy", "detail": "it is being downloaded"}
+        return super().ask(fields, actor)
+
+    def payload(self):
+        if self._own is not None and len(self.asked) == 1:
+            t = self.clock() - self._own - self.own_s
+            if t >= 0:
+                self.install = self.after
+            if 0 <= t < self.gone_s:
+                return None
+        return super().payload()
+
+
+def test_lost_answer_own_download():
+    """"downloading" alone does not say that the node took the request: one that only
+    downloads the release for itself is asked again once that ended."""
+    for after, own_s in (("idle", 40.0), ("staged", 200.0)):
+        w = World(lambda clock, a=after, s=own_s: [
+            OwnDownload(clock, "a" * 16, "alpha", "10.0.0.2", own_s=s, after=a),
+            Node(clock, "b" * 16, "bravo", "10.0.0.3")])
+
+        async def go(w=w):
+            await w.rollout.start(X, [n.id for n in w.peers], by="alice", ip="local")
+            await w.clock.run(ended(w.rollout))
+        w.run(go())
+        assert states(w.rollout) == {"alpha": "installed", "bravo": "installed"}, \
+            [(n["state"], n["detail"]) for n in w.rollout.status()["nodes"]]
+        times = asked_at(w["alpha"])
+        assert len(times) == 2 and own_s <= times[1] - times[0] <= own_s + 20, times
+        w.close()
+    # what the node says after "downloading": its installation failed before the hand-over;
+    # it went away (its restart may be the installer's) and never came back; it downloads
+    # for as long as a busy node is asked
+    for kw, want, word, limit in (
+            ({"after": "failed"}, "failed", "before the hand-over", 300),
+            ({"gone_s": 1e9}, "failed", "no answer within", R.NODE_TIMEOUT_S + 400),
+            ({"own_s": 1e9}, "skipped", "busy for", R.BUSY_MAX_S + 200)):
+        w = World(lambda clock, kw=kw: [OwnDownload(clock, "a" * 16, "alpha", "10.0.0.2",
+                                                    **kw)])
+        t0 = w.clock()
+
+        async def go2(w=w):
+            await w.rollout.start(X, [w["alpha"].id], by="alice", ip="local")
+            await w.clock.run(ended(w.rollout))
+        w.run(go2())
+        n = w.rollout.status()["nodes"][0]
+        assert n["state"] == want and word in n["detail"], (kw, n["state"], n["detail"])
+        assert w.clock() - t0 <= limit, (kw, w.clock() - t0)
+        w.close()
+    print("an answer that does not come from a node that downloads the release for itself: "
+          "asked again after it; failed, gone and endless downloads end as such  OK")
+
+
 def test_skipped_canary():
     """While no node runs the version, one node at a time is asked: a skipped first node
     passes its part on."""
@@ -824,6 +893,7 @@ if __name__ == "__main__":
     test_failure_stops_it()
     test_skips()
     test_lost_answer()
+    test_lost_answer_own_download()
     test_skipped_canary()
     test_stop()
     test_this_node_last()
