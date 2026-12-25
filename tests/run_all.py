@@ -47,6 +47,7 @@ TEST_TIMEOUT = 240
 TIMEOUTS = {
     "can/test_can_client_package.py": 420,   # all of the client's own tests in one file
     "web/test_ui_layout.py": 600,   # where Playwright is installed: ~4.5 min (CI: its own job)
+    "web/test_ui_scripts.py": 600,   # the same: ~4 min on a busy machine
 }
 _SKIP_LINE = re.compile(r"^\s*SKIP\b")
 # on the stderr of a passing test: an error its checks did not notice (or one it provokes)

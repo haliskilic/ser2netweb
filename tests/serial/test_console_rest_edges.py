@@ -40,8 +40,9 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App
 from tests.serial.test_console_feed import FakeRunner, FakeSocket, Harness
+from tests._server import free_port
 from tests.serial.test_console_rest import (ADMIN_T, CSRF, OP_T, A, B, MB, RO, Client, audit,
-                                            config, free_ports)
+                                            config)
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -424,7 +425,7 @@ def _uploads(a, op, ui_op):
 
 
 def test_rest_edges():
-    with App(config(free_ports(5))) as a:
+    with App(config([free_port() for _ in range(5)])) as a:
         a.loop.run_until_complete(a.state.write_config())
         op, admin = Client(a, OP_T), Client(a, ADMIN_T)
         ui_op = Client(a, user="op")
@@ -646,7 +647,7 @@ def test_viewer_while_the_mapping_restarts():
 
 
 def test_break_refusals():
-    with App(config(free_ports(5))) as a:
+    with App(config([free_port() for _ in range(5)])) as a:
         op = Client(a, user="op")
 
         def press():

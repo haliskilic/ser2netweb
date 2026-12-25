@@ -739,7 +739,7 @@ def test_delete_resets_the_chain_head():
 def test_delete_that_fails_deletes_nothing():
     """A history whose files can't be deleted now (Windows: a download has one open) is as
     it was; what a deletion cut short left is removed at the next start."""
-    env = Env({"mappings": [mapping(A, "PLC-1", 24141)]})
+    env = Env({"mappings": [mapping(A, "PLC-1", free_port())]})
     h, key = env.state.history, mapping_key(A)
     folder = os.path.join(h.folder, key)
     real_rename, real_unlink = os.rename, os.unlink

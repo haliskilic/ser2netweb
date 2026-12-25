@@ -506,6 +506,7 @@ def main():
     test_method_c_cut_off()
     test_script_syntax()
     test_resets()
+    print("\nPASS: the bootloader jobs on difficult consoles")
 
 
 if __name__ == "__main__":

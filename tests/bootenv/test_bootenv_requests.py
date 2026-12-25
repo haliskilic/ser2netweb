@@ -174,7 +174,7 @@ def test_malformed_values():
                  b'{"sequence": {"name": "x", "steps": [{"type": "send", "text": "%s"}]}}',
                  "sequence.steps[0].text")):
             st, out = admin.call(method, path, raw=raw.replace(b"%s", cut), headers=JSON)
-            check(st, out, 400, "invalid_json", "half of a character", path=where)
+            check(st, out, 400, "validation", f"{where} has a character that can't be stored")
         assert set(a.state.config.bootenv["profiles"]) == {"site"}
         st, out = admin.call("POST", "/bootenv/profiles", raw=(
             rb'{"name": "whole", "vars": {"a": "\ud83d\ude00"}}'), headers=JSON)
