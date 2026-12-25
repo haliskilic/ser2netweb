@@ -180,7 +180,7 @@ def _transcript_count(request: Request, who: Who) -> int:
 
 class ConsoleCalls:
     """The handlers, for both route sets. Built without reading `state` (the route
-    builders are called with a stand-in by tests/test_route_access.py)."""
+    builders are called with a stand-in by tests/web/test_route_access.py)."""
 
     def __init__(self, state: AppState) -> None:
         self.state = state
@@ -966,7 +966,7 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                    "comes when the job ended (200) or after N seconds (202, "
                                    "still running). 409 unsupported (`reason`: kind, modbus, "
                                    "read_only, stopped) or busy (another job holds the port: "
-                                   "`job` is its id); 400 validation (`rows` for a bulk run); "
+                                   "`job` is its id); 400 validation (invalid, with `rows`, for a bulk run); "
                                    "429 limit." + who)},
         "/console/jobs": {
             "get": op("The jobs: running, then the finished ones kept",

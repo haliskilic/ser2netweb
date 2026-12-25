@@ -34,7 +34,7 @@ olay günlüğüne yazılan kayıttır. Dizini yalnızca ser2netweb'in çalışt
 | `logs/can/<hat kimliği>.log` | bir CAN hattının olayları: başlatma ve durdurmalar, servislerinin istemcilerinin bağlanma ve kopmaları (IP adresi ve port), ödünç verme (ödünç verildiği hesap ve adres), hatalar | bir eşlemenin günlüğü gibi kırpılır; artık olmayan bir hattınki sonraki açılışta silinir | viewer ve üstü (hat sayfasının Günlük sekmesi, 3.8.0'dan beri) |
 | `traces/<id>-<ad>` | bir eşlemenin trace'i açıkken (varsayılan kapalı) ya da bir operator'ın Geçmiş → Dosyaya kayıt sekmesinde başlattığı süreli kayıt sırasında (`traces/<id>-capture.log`): trafiğin kendisi, cihazın ve istemcilerinin gönderdiği her şey — bir cihazın komut isteminde yazılanlar da | varsayılan 10 MB × 3 eski dosya (`trace_max_mb`, `trace_keep`); Ayarlar → *Saklama süresi*'nde bir süre belirlenince (varsayılan kapalı) son yazılmalarından o kadar gün sonra silinir; eşlemeyle birlikte ya da bir operator tarafından Geçmiş → Dosyaya kayıt sekmesinde silinir; bir içe aktarma ya da geri yüklemenin kaldırdığı eşlemeninkiler sonraki açılışa kadar kalır | operator ve üstü (listeleme, indirme ve silme, denetim kaydına yazılır) |
 | `history/<hat>/` | her eşlemenin ve CAN hattının trafik geçmişi (3.6.0'dan beri varsayılan açık): her oturumun istemci adresi ve portu, hesap ya da token adı, rolü, TLS istemci sertifikasının konusu, ne zaman başlayıp bittiği; hattın olayları ve onlara kimin yol açtığı; ve trafiğin kendisi olduğu gibi — cihazın gönderdikleri ve istemcilerinin ona gönderdikleri, bir cihazın komut isteminde yazılan parolalar da (hiçbir şey maskelenmez), CAN çerçeveleri | hat başına boyutuna kadar (varsayılan 100 MB; Ayarlar → *Trafik geçmişi*): önce en eski kayıtlar gider; silinmiş bir eşleme ya da hattınki bir admin silene kadar | viewer ve üstü: oturumlar (adresler ve kullanıcı adlarıyla) ve hat olayları; operator ve üstü: trafik (görme, arama ve indirme; her indirme denetim kaydına yazılır); admin'ler siler |
-| `jobs/` | konsolun biten işleri (komutlar, diziler, dosya aktarımları, bir kartın önyükleyici işleri; 3.6.0'dan beri): her birini kimin başlattığı (hesap ya da token adı, rol, IP adresi), ne zaman, hangi eşlemede, hangi parametre değerleriyle, sonucu ve cihaza gönderilenlerle cihazın yanıtlarının dökümü, parolalar da (hiçbir şey maskelenmez) | son 500 iş ya da 200 MB, ne kadar eski olurlarsa olsunlar önce en eskiler gider: *Saklama süresi* bunlara uygulanmaz, hesabı ya da eşlemeyi silmek onları bırakır | operator ve üstü: konsolun *İşler* listesi (her iş, dökümüyle) ve REST API |
+| `jobs/` | konsolun biten işleri (komutlar, diziler, dosya aktarımları, bir kartın önyükleyici işleri; 3.6.0'dan beri): her birini kimin başlattığı (hesap ya da token adı, rol, IP adresi), ne zaman, hangi eşlemede, hangi parametre değerleriyle, sonucu ve cihaza gönderilenlerle cihazın yanıtlarının dökümü, bir komutun ya da dizinin gönderdiği parolalar da (maskelenmez; bir önyükleyici işi kartın durdurma metnini ve Linux parolasını `******` olarak gösterir) | son 500 iş ya da 200 MB, ne kadar eski olurlarsa olsunlar önce en eskiler gider: *Saklama süresi* bunlara uygulanmaz, hesabı ya da eşlemeyi silmek onları bırakır | operator ve üstü: konsolun *İşler* listesi (her iş, dökümüyle) ve REST API |
 | `bootenv/<eşleme kimliği>/` | bir eşlemenin kartından okunan önyükleyici ortamları: her birini kimin okuttuğu (hesap ya da token adı) ve ne zaman, kartın seri numarası ve MAC adresi, değişkenleri olduğu gibi | eşleme başına son 100, *Saklama süresi* uygulanmaz; bir eşlemeninkiler, eşleme silindikten sonraki ilk açılışta gider | operator ve üstü: konsolun önyükleyici bölmesi → *Anlık görüntüler*; admin'ler orada siler |
 | yalnızca bellekte | giriş denemesi sayaçları (IP adresi, ad), sonlandırılmış oturumlar, her hesabın son girişi (`audit.log`'dan okunur), her REST API token'ının son kullanımı, hesap başına kabul edilen son iki adımlı giriş kodu ve yanlış kodlar | zaman penceresi bitene ya da ser2netweb durana kadar | — |
 
@@ -86,9 +86,11 @@ başka hiçbiri varsayılan olarak açık değildir.
   `"updates": {"mode": "off"}` (ardından `ser2netweb --reload`); kapalıyken hiçbir şey
   gönderilmez. `ser2netweb --check-update` çalıştırdığınızda bir kez kontrol eder, kapalıyken
   de. İsteğe bağlı *Yeni ser2netweb sürümü* bildirimi diğerleri gibi gider (aşağıda).
-- **Bir güncellemeyi kurmak** (yalnızca bir admin *Kur*'a tıkladığında,
+- **Bir güncellemeyi kurmak** (bir admin *Kur*'a tıkladığında,
   `POST /api/v1/updates/install` çağırdığında ya da `ser2netweb --update` çalıştırdığında;
-  *Mod*: *İndir* seçiliyse yalnızca indirme, bir sürüm bulunur bulunmaz): sürümün bu kuruluma
+  *Mod*: *İndir* ya da *Otomatik* seçiliyse yalnızca indirme, bir sürüm bulunur bulunmaz;
+  *Otomatik* bir yama sürümünü ya da bir adminin onayladığı sürümü bakım penceresinde
+  kendiliğinden kurar): sürümün bu kuruluma
   ait dosyası `github.com`'dan alınır ve GitHub'ın API'sine o dosyanın onayı (attestation)
   sorulur. İki istek de dosyayı adlandırır; yani GitHub o zaman hangi tür kurulumun sorduğunu
   da görür (Windows exe'si, CPU'suna göre Linux binary'si, Python wheel'i); yine sürüm yok,
@@ -101,7 +103,7 @@ başka hiçbiri varsayılan olarak açık değildir.
   bir sürümü kimin onayladığı denetim kaydındadır; onay, güncelleme bitene kadar veri
   klasöründeki `updates/staged/` içinde de durur.
 - **LAN cluster üzerinden güncellemeler** (yalnızca LAN cluster açıkken): *Mod*'u *İndir*
-  olan bir düğüm, doğruladığı sürümü diğer düğümlere aktarır. Diğer düğümlerin kurulumlarının
+  ya da *Otomatik* olan bir düğüm, doğruladığı sürümü diğer düğümlere aktarır. Diğer düğümlerin kurulumlarının
   aldığı dosyaları kendisi için olduğu gibi indirir ve GitHub'a onların onaylarını sorar;
   yani GitHub o zaman bu adresin arkasında hangi tür kurulumlar olduğunu da görür. Bunları
   veri klasöründe `updates/relay/` içinde saklar (yalnızca en yeni sürümü). Kaynağı başka bir

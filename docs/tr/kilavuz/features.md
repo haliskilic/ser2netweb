@@ -301,7 +301,7 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
 - **Türkçe / İngilizce arayüz:** üst menüdeki **TR / EN** ile seçilir (tarayıcıda hatırlanır);
   seçilmemişse tarayıcının dili ya da admin'in **Ayarlar → Web arayüzü erişimi**'nde seçtiği
   varsayılan dil.
-  Bildirimler varsayılan dille gider; log'lar, audit log ve REST API İngilizce kalır.
+  Bildirimler varsayılan dille gider; log'lar, denetim kaydı ve REST API İngilizce kalır.
 
 ## Gözlemlenebilirlik ve trace
 

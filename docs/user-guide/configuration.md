@@ -20,8 +20,10 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
 - `backups/` — the `config.json` every change writes, and the one it replaces when that
   isn't kept yet (newest 50, and besides them up to 10 an admin keeps under [Change
   history](change-history.md)): the newest backup is always the current `config.json`.
-  Starting or stopping a mapping adds no backup but updates the newest one, so it doesn't
-  push out the backups of real changes. A new backup's name sorts first also after the
+  Starting or stopping a mapping is a live change: it writes neither `config.json` nor a
+  backup until it is saved as default. The begin and the end of a mapping's timed capture
+  add no backup but update the newest one, so they don't push out the backups of real
+  changes. A new backup's name sorts first also after the
   clock went back (it takes the newest backup's time with the next number; the list then
   also shows when it was really saved). The
   list shows which release wrote each one. Download or restore one under Settings →
@@ -184,7 +186,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
 
 **Secrets:** `config.json` holds, in plain text, the LDAP bind password, the OIDC client
 secret, the SMTP password, the webhook URL (which often carries a token), each mapping's
-MQTT broker password and MQTT client key password, the TLS key passwords (a mapping's and
+MQTT broker password and MQTT client key password, the CAN buses' (`can_buses[].mqtt`),
+the TLS key passwords (a mapping's and
 the admin UI's), the cluster
 key (enough to read and change the mappings of every node) and the session key `secret_key`
 (with the accounts in the same file, enough to make a valid sign-in), and the two-factor
@@ -248,7 +251,7 @@ environment variables. In a terminal, SIGHUP from the terminal closing still end
 (cleanly). The log line and the audit record (`config_reload`) say what changed; the file
 applied is kept in `backups/`, a version of the [change history](change-history.md). An edit that
 isn't reloaded is noticed within seconds (a WARNING in `all.log`, a banner in Settings). A
-change saved meanwhile — in the UI, a start or stop, an LDAP/OIDC sign-in — is not refused,
+change saved meanwhile — in the UI, a save as default, an LDAP/OIDC sign-in — is not refused,
 but it writes the configuration in use: the edited file is kept in `backups/` first, and
 `all.log`, the audit log (`config_outside_edit_replaced`) and Settings name that backup, with a
 link to restore it. (An edited file the account ser2netweb runs as can't read, such as one put
