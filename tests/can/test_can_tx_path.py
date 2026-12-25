@@ -15,7 +15,8 @@ looked through while no frame behind its head can be over.
 
 On the simulated bus: one lost echo does not end transmission; a status read from before a
 bus-off does not lift the pause that came with it, and an automatic restart fails what went in
-meanwhile; listen only refuses the frames that wait, nothing is stuck afterwards.
+meanwhile, also when its error frames are read after a status read has told it (what was
+handed over since then stays); listen only refuses the frames that wait, nothing is stuck afterwards.
 
 Pure Python (no sockets). Run: python3 tests/can/test_can_tx_path.py
 """
@@ -548,6 +549,98 @@ def test_old_status_after_bus_off():
           "nothing in flight  OK")
 
 
+class LateReader(SimBackend):
+    """recv() keeps back what it read while `gate` is closed."""
+    gate = None
+
+    def recv(self, timeout):
+        batch = super().recv(timeout)
+        gate = self.gate
+        if gate is not None and batch:
+            gate.wait(20)
+        return batch
+
+
+class Loop:
+    """A hub that is bus-off, with a frame in flight from before; the reader has not come to
+    the restart's error frame (`also`: nor to the bus-off's) when the status tells it."""
+
+    def __init__(self, name, also):
+        made = []
+
+        def factory(b):
+            made.append(LateReader(b))
+            return made[-1]
+        self.name, self.peer = name, SimNode(name, "peer", 125000)
+        self.hub = _hub(name, factory, bus={"restart_ms": 0},
+                        tx={"max_age_ms": 60000, "stuck_ms": 20000})
+        self.b, self.sink = made[-1], CollectSink()
+        self.s = self.hub.open_session("api", "op", "operator", "", True, self.sink)
+        self.gate = threading.Event()
+        if also:
+            self.b.gate = self.gate
+        _bus_off(self.b)
+        assert _wait(self.paused), self.hub.sched.snapshot()   # (`also`: the status saw it)
+        if not also:
+            assert _wait(lambda: self.hub.snapshot()["link"]["state"] == "bus-off")
+        self.b.gate = self.gate
+        # one that went in although the adapter was bus-off
+        self.hub.sched.resume("bus-off")
+        self.hub.submit(self.s, [_req(0x200, b"\x02", 100)])
+        assert _wait(lambda: self.hub.sched.snapshot()["in_flight"] == 1)
+        self.hub.sched.pause("bus-off")
+        self.hub.submit(self.s, [_req(0x100 + i, b"\x01", i + 1) for i in range(8)])
+        self.b.restart()
+        assert _wait(lambda: not self.paused()), "the status did not tell the restart"
+        # frames from after the restart are inside the adapter
+        assert _wait(lambda: self.hub.sched.snapshot()["in_flight"] > 1), \
+            self.hub.sched.snapshot()
+        assert not _results(self.sink), _results(self.sink)
+
+    def paused(self):
+        return "bus-off" in self.hub.sched.paused()
+
+    def close(self):
+        self.gate.set()
+        self.peer.close()
+        self.hub.stop()
+        SimBus.discard(self.name)
+
+
+def test_restart_told_late():
+    for also in (False, True):
+        x = Loop(f"txp-late{also:d}", also)
+        x.gate.set()              # ... and now the reader comes to them
+        x.b.gate = None
+        assert x.sink.wait(lambda k: len(_results(k)) == 9, 15), \
+            (also, _results(x.sink), x.hub.sched.snapshot())
+        got = _results(x.sink)
+        assert got.pop(100)[0] == "failed", got     # (from before the restart)
+        assert all(r == ("sent", "") for r in got.values()), (also, got)
+        assert not x.paused() and not x.hub.sched.stuck()
+        # the next bus-off is a new one: it pauses, and ends all that is in flight
+        _bus_off(x.b)
+        assert _wait(x.paused), "the next bus-off does not pause"
+        x.hub.sched.resume("bus-off")
+        x.hub.submit(x.s, [_req(0x300 + i, b"\x03", 200 + i) for i in range(3)])
+        assert _wait(lambda x=x: x.hub.sched.snapshot()["in_flight"] == 3)
+        x.b.restart()
+        assert x.sink.wait(lambda k: len(_results(k)) == 12, 10), x.hub.sched.snapshot()
+        x.close()
+    # the restart's error frame never comes: the bus-off after it counts all the same
+    x = Loop("txp-late-lost", False)
+    hub, (upto, ts, _at) = x.hub, x.hub._restart_seen
+    assert upto == 1, upto
+    hub._bus_off_state(True, "bus-off", ts=ts + 1)
+    got = _results(x.sink)
+    assert x.paused() and hub.sched.snapshot()["in_flight"] == 0 and len(got) > 1, got
+    assert set(got.values()) == {("failed", "bus-off")}, got
+    assert hub._restart_seen is None
+    x.close()
+    print("hub: the error frames of a restart that the status told first end only what was "
+          "handed over before it; the next bus-off ends all  OK")
+
+
 def test_listen_only_refuses_what_waits():
     name = "txp-listen"
     hub = _hub(name, tx={"window": 1, "max_age_ms": 60000})     # (nobody acknowledges)
@@ -602,6 +695,7 @@ def main():
     test_long_queue_is_not_looked_through()
     test_hub_goes_on_after_a_lost_echo()
     test_old_status_after_bus_off()
+    test_restart_told_late()
     test_listen_only_refuses_what_waits()
     test_transmission_off_ends_a_waiting_beat()
     print("\nPASS: the CAN transmit path")

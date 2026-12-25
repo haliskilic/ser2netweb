@@ -122,7 +122,8 @@ class TxOutcome(NamedTuple):
 class Pending:
     """A request on its way: queued, then in flight."""
     __slots__ = ("sid", "ref", "can_id", "flags", "length", "data", "gap_ns", "deadline_ns",
-                 "job", "queued_ns", "sent_ns", "done_ns", "bus_ns", "ahead_ns", "unsure")
+                 "job", "queued_ns", "sent_ns", "done_ns", "bus_ns", "ahead_ns", "unsure",
+                 "number")
 
     def __init__(self, sid: int, req: TxRequest, deadline_ns: int, job: Optional[_Job],
                  now: int) -> None:
@@ -140,6 +141,7 @@ class Pending:
         self.done_ns = 0
         self.bus_ns = 0     # its time on the wire, estimated when it was handed over
         self.ahead_ns = 0   # handed over in a burst: the bus time inside the adapter before it
+        self.number = 0     # of its hand-over (TxScheduler._handed_over)
         self.unsure = False  # received frames were lost while it was in flight: maybe its echo
 
     def outcome(self, result: str, error: str = "", seq: int = 0, ts: int = 0,
@@ -305,6 +307,7 @@ class TxScheduler:
         # again; else its result: the queued frames were refused or flushed meanwhile)
         self._over: Optional[Pending] = None
         self._over_code = ""
+        self._handed_over = 0   # frames given to an adapter so far
         self._over_unsure = False    # echoes_lost() came while the adapter was taking it
         self._unstuck = False        # the stuck state ended with it: to be told
         # sid -> frames taken out of _in_flight whose result the host has not had yet
@@ -386,11 +389,15 @@ class TxScheduler:
         if wait > 0 and threading.current_thread() is not self._thread:
             self._cv.wait_for(lambda: self._over is None, wait)
 
-    def resume(self, reason: str) -> None:
+    def resume(self, reason: str) -> Optional[int]:
+        """Ends pause(reason): the number of frames handed over until now (for
+        fail_in_flight), None when there was no such pause."""
         with self._cv:
-            if reason in self._paused:
-                self._paused.discard(reason)
-                self._cv.notify_all()
+            if reason not in self._paused:
+                return None
+            self._paused.discard(reason)
+            self._cv.notify_all()
+            return self._handed_over
 
     def paused(self) -> frozenset[str]:
         with self._cv:
@@ -572,11 +579,14 @@ class TxScheduler:
         if changed:
             self._host.tx_state_changed()
 
-    def fail_in_flight(self, error: str) -> None:
-        """What is inside the adapter will not come back (bus-off, reconfigured)."""
+    def fail_in_flight(self, error: str, upto: Optional[int] = None) -> None:
+        """What is inside the adapter will not come back (bus-off, reconfigured). `upto`: only
+        the frames handed over until resume() gave this number."""
         taken: list[int] = []
         with self._cv:
-            out = self._fail_in_flight_locked(error, taken)
+            if upto is not None and not (self._in_flight and self._in_flight[0].number <= upto):
+                return
+            out = self._fail_in_flight_locked(error, taken, upto)
             self._cv.notify_all()
         self._emit_taken(out, taken)
 
@@ -738,12 +748,13 @@ class TxScheduler:
             if p.job.pending is p:
                 p.job.pending = None
 
-    def _fail_in_flight_locked(self, error: str, taken: list[int]) -> list[TxOutcome]:
+    def _fail_in_flight_locked(self, error: str, taken: list[int],
+                               upto: Optional[int] = None) -> list[TxOutcome]:
         out = []
         now = _now_ns()
         flushing = "flush" in self._paused
         self._ok = 0
-        while self._in_flight:
+        while self._in_flight and (upto is None or self._in_flight[0].number <= upto):
             p = self._in_flight.popleft()
             self._done(p, now)
             self._taking(p, taken)
@@ -1024,6 +1035,8 @@ class TxScheduler:
             p.done_ns = max(now, before) + extra
         if p.job is not None:
             p.job.in_flight += 1
+        self._handed_over += 1
+        p.number = self._handed_over
         self._in_flight.append(p)
         q.in_flight += 1
         self._over, self._over_code, self._over_unsure = p, "", False
