@@ -95,6 +95,7 @@ PORTABLE = [
     "web/test_rbac.py",
     "web/test_route_access.py",   # every route and WebSocket against the access matrix
     "serial/test_console_feed.py",   # console / hex-view feeds: bounds, batches, close, limits
+    "serial/test_console_replay.py",  # the device's last output when a console opens (console_replay_kb)
     "serial/test_console_sequences.py",  # the console's sequences: model, step engine, writer hold
     "serial/test_console_model_fuzz.py",  # ... the model under seeded fuzz: round trip, junk, every refusal
     "serial/test_console_engine_edges.py",  # ... the step engine's bounds, link errors, last looks, stops

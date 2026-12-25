@@ -11,6 +11,10 @@ The page asks for protocol 2 with ?v=2 (a socket without it gets what 2.8 sent):
     were dropped before what comes next (the viewer did not keep up); {"state": "stopped"}
     — once, at the start: the mapping is not running (nothing comes until it is started,
     which ends this socket with CLOSE_STOPPED: the page connects again);
+    {"replay": n, "since": t, "until": t} — a console asked with &replay=1: the next binary
+    message is what the device sent before (n bytes, between those Unix times:
+    engine/replaybuf.py), and what follows it is live. Whoever may open the console gets
+    it: it is the device's output, as the live view;
   - the hex view packs its records, [direction u8][time f64 BE][length u32 BE][bytes]
     one after the other (version 1: one record per message, without the length).
 
@@ -50,6 +54,7 @@ if TYPE_CHECKING:
     from starlette.websockets import WebSocket
 
     from ...config import MappingConfig, User
+    from ...engine.replaybuf import Replay
     from ...engine.supervisor import Runner
 
     # a viewer's sender or receiver task (_serve)
@@ -258,6 +263,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             mon.writer_label = source
 
         async def sender() -> None:
+            if earlier is not None:
+                mon.sent()   # (sending from here on: a browser that takes nothing is seen)
+                await websocket.send_json({"replay": len(earlier.data),
+                                           "since": earlier.since, "until": earlier.until})
+                await websocket.send_bytes(earlier.data)
+                session.received(len(earlier.data))
             while True:
                 chunks, dropped, ended = await mon.take()
                 if dropped and v.v2:
@@ -325,7 +336,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 writer.cancel()
                 await asyncio.gather(reader, writer, return_exceptions=True)
 
+        earlier: Replay | None = None
         try:
+            # (the copy and the monitor in one step: nothing is missing or shown twice)
+            if v.v2 and websocket.query_params.get("replay") == "1":
+                kept = getattr(v.runner, "replay", None)
+                earlier = kept.snapshot() if kept is not None else None
             v.runner.add_monitor(mon)
             state.log(f"[{v.mapping.name}] console opened by {v.user.username} ({v.peer})")
             _record_open(websocket, "console_open", v.mapping,

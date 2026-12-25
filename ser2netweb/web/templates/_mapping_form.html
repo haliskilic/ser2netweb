@@ -501,7 +501,7 @@
   </details>
 
   <details class="fsec" id="mf-trace" data-index-title="{{ _('Trace and console') }}">
-    {{ fsec_head(_("Trace and console"), _("Record the traffic to a file; the console’s text encoding")) }}
+    {{ fsec_head(_("Trace and console"), _("Record the traffic to a file; the console’s text encoding and earlier output")) }}
     <div class="fsec-body">
     <div class="grid2">
       <label>{{ _("Trace file name") }}
@@ -534,6 +534,11 @@
           ("cp437", _("CP437 (DOS, US)"))] %}<option value="{{ value }}" {% if value == mapping.options.console_encoding %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
         <span class="hint">{{ _("How the web console and the hex view show the device’s text and send what is typed. The bridge passes bytes unchanged.") }}</span>
       </label>
+      {% if 'console_replay' not in hide %}
+      <label data-show-when="network_protocol=raw,telnet,rfc2217">{{ _("Earlier output in the console (KB)") }}
+        <input type="number" required name="opt_console_replay_kb" min="0" max="256" value="{{ mapping.options.console_replay_kb }}">
+        <span class="hint">{{ _("How much of what the device sent last a console shows when it opens, to viewers too. Kept in memory only. 0: off; at most 256.") }}</span></label>
+      {% endif %}
     </div>
     {% endif %}
     </div>

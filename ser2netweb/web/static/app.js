@@ -657,12 +657,16 @@ function initTerm(root) {
 // routes/console.py): a text message is a notice (JSON: {"dropped": n}, {"state":
 // "stopped"}); a binary one of the hex view holds records [dir u8][time f64 BE]
 // [length u32 BE][bytes], one after another. `again`: connecting again after the mapping
-// stopped or restarted (CLOSE_STOPPED) — what the terminal shows stays.
+// stopped or restarted (CLOSE_STOPPED) — what the terminal shows stays. The console asks
+// for the device's last output (&replay=1): a notice {"replay": n, "since", "until"}, then
+// one binary message with it, before the live data.
 function connectTerm(el, mode, again) {
   var term = el._term;
   if (el._ws) { try { el._ws.onclose = null; el._ws.close(); } catch (e) {} }
   clearTimeout(el._retry);
   el._mode = mode;
+  el._replay = null;
+  term.options.disableStdin = false;
   if (!again) {
     el._retries = 0;
     term.reset();
@@ -673,17 +677,56 @@ function connectTerm(el, mode, again) {
   }
   var scheme = location.protocol === "https:" ? "wss" : "ws";
   var path = el.getAttribute(mode === "hex" ? "data-ws-hex" : "data-ws");
-  var ws = new WebSocket(scheme + "://" + location.host + path + "?v=2");
+  var ws = new WebSocket(scheme + "://" + location.host + path + "?v=2" +
+                         (mode === "text" ? "&replay=1" : ""));
   ws.binaryType = "arraybuffer";
   el._ws = ws;
   var bridge = el.getAttribute("data-bridge") === "1", opened = false, cs = charset(el);
-  function say(msg) { term.write("\r\n\x1b[33m[" + msg + "]\x1b[0m\r\n"); }
+  // what comes while the earlier output is being drawn waits for its end (`held`)
+  var replayNext = false, held = null;
+  function show(data) { if (held) held.push(data); else term.write(data); }
+  function say(msg) { show("\r\n\x1b[33m[" + msg + "]\x1b[0m\r\n"); }
+  function grey(msg) { return "\x1b[90m[" + msg + "]\x1b[0m\r\n"; }
+  function clock(ts) {
+    var d = new Date(ts * 1000), today = d.toDateString() === new Date().toDateString();
+    return today ? d.toLocaleTimeString() : d.toLocaleString();
+  }
+  // The device's output from before: drawn with the terminal's input off, so that neither
+  // its answers to the queries in it nor a key goes to the device (xterm.js sends nothing
+  // with disableStdin); what it left switched on (colours, the alternate screen, a hidden
+  // cursor, mouse reports, a scroll region) is put back before the live data.
+  function replay(data) {
+    var mine = el._replay = {};
+    held = [];
+    term.options.disableStdin = true;
+    term.write(data, function () {
+      if (el._replay !== mine) return;   // (the other view, or another connection, by now)
+      // (CAN ends an escape sequence cut off at its end)
+      var alt = term.buffer.active.type === "alternate";
+      var tail = "\x18" + (alt ? "\x1b[?1049l\x1b[999;1H" : "") +
+                 "\x1b[!p\x1b[?7h\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1006l\x1b[?2004l";
+      term.write(tail, function () {
+        if (el._replay !== mine) return;
+        term.write((alt || term.buffer.active.cursorX ? "\r\n" : "") + grey(tr("live_from_here", "live from here")), function () {
+          if (el._replay !== mine) return;
+          term.options.disableStdin = false;
+          var rest = held || [];
+          held = null;
+          rest.forEach(function (d) { term.write(d); });
+        });
+      });
+    });
+  }
   function notice(text) {
     var n = null;
     try { n = JSON.parse(text); } catch (e) {}
     if (n && n.dropped)
       say(trn("dropped", "{0} byte left out: this browser did not keep up",
               "{0} bytes left out: this browser did not keep up", n.dropped));
+    if (n && n.replay) {
+      replayNext = true;
+      show(grey(tr("earlier_output", "earlier output: {0} to {1}", clock(n.since), clock(n.until))));
+    }
     if (n && n.state === "stopped")
       say(tr("ws_not_running", "the mapping is not running: its traffic shows here once it is started"));
   }
@@ -695,7 +738,11 @@ function connectTerm(el, mode, again) {
     if (typeof ev.data === "string") { notice(ev.data); return; }
     el._retries = 0;
     var bytes = new Uint8Array(ev.data);
-    if (mode === "text") term.write(cs ? decodeBytes(bytes, cs) : bytes);
+    if (mode === "text") {
+      var text = cs ? decodeBytes(bytes, cs) : bytes;
+      if (replayNext) { replayNext = false; replay(text); }
+      else show(text);
+    }
     else term.write(hexRecords(ev.data, bridge, cs));
   };
   ws.onclose = function (ev) {

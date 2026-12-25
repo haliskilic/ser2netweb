@@ -172,6 +172,29 @@ who, the mapping, the command or sequence, the values and the result (`console_r
 mapping's log says when a job holds its port. Feature builders: `ser2netweb/sequences/`
 documents the step engine, the jobs and the writer hold as a reusable API.
 
+## Earlier output
+
+Since 3.13.0 a console opens with what the device sent last, so a crash message or a login
+prompt that came before is on the screen at once. It stands between two grey lines: *earlier
+output*, with the times of its first and last byte, and *live from here*. The terminal
+answers no query (`ESC [ c`) that is in the earlier output, and what that output switched on
+(colours, the alternate screen, a hidden cursor) is put back before the live data.
+
+*Earlier output in the console (KB)* in the mapping's form, under *Trace and console*
+(`options.console_replay_kb` in the REST API), says how much is kept: 16 KB unless changed,
+at most 256, `0` turns it off and the console opens empty as before. Limits:
+
+- It is kept in memory from the moment the mapping starts, also while no console is open: a
+  restart of the mapping or of ser2netweb, and a saved change of the mapping, begin it anew.
+  For what is older, use the [traffic history](traffic-history.md).
+- It holds only what the device sent. A device that echoes what is typed sends that too, so
+  the next person who opens the console, a viewer included, sees the last commands; set it
+  to `0` where that must not be.
+- When more came than is kept, it begins at the next line.
+- Only the web console's text view shows it: network clients and the hex view get live data
+  only, and a Modbus gateway keeps none. On a serial-to-serial bridge it holds what both
+  ports sent, as that console shows live.
+
 ---
 
 **Next:** [Change history](change-history.md) · **Related:** [Usage](usage.md) · [Bootloader environment](bootloader.md) · [REST API](rest-api.md) · [Use case: console server](../use-cases/console-server.md)

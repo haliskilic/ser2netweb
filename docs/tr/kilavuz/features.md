@@ -312,7 +312,8 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   [İzleme & Syslog](../MONITORING.md).
 - **Gözlemlenebilirlik:** per-mapping trafik trace (hex/timestamp, döner dosyalar,
   arayüzden indirilir), Prometheus `/metrics`, denetim kaydı ekranı, canlı log görüntüleyici,
-  **tarayıcı-içi seri konsol** (xterm.js, WebSocket — trafiği izle veya cihaza yaz) ve
+  **tarayıcı-içi seri konsol** (xterm.js, WebSocket — trafiği izle veya cihaza yaz; cihazın
+  [son çıktısıyla](console.md#önceki-çıktı) açılır) ve
   iki yönlü, zaman damgalı **canlı hex görünümü**. Panodaki **Gelen / Giden** sayaçları
   (`/api/v1/status`'ta `bytes_in` / `bytes_out`, `/metrics`'te
   `ser2net_mapping_bytes_in_total` / `ser2net_mapping_bytes_out_total`) seri cihazdan

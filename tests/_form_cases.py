@@ -119,7 +119,7 @@ _OPTIONS = {
     "trace_max_mb": 2.5, "trace_keep": 7, "rfc2217_poll_modem_interval_s": 2.0,
     "rfc2217_net_timeout_s": 9.0, "rfc2217_restore_on_disconnect": True,
     "modbus_response_timeout_s": 2.5, "no_data_alarm_s": 300, "no_data_reply_only": True,
-    "console_encoding": "iso-8859-9", "rfc2217_signature": "ser2net kitchen sink",
+    "console_encoding": "iso-8859-9", "console_replay_kb": 64, "rfc2217_signature": "ser2net kitchen sink",
     "poll_string": "P\\r\\n", "poll_interval_s": 0.5, "poll_with_clients": True,
     "pack_gap_ms": 25, "pack_delimiter": "\\r\\x0a", "pack_max_bytes": 1400,
     "modbus_unit_map": {"255": 1, "0": 2},

@@ -172,6 +172,28 @@ dizi, değerler ve sonuçla kaydedilir (`console_run`, `console_run_end`, `conso
 söyler. Özellik geliştirenler için: `ser2netweb/sequences/`, adım motorunu, işleri ve yazma
 kilidini yeniden kullanılabilir bir API olarak belgeler.
 
+## Önceki çıktı
+
+3.13.0'dan beri konsol, cihazın en son gönderdikleriyle açılır: daha önce gelmiş bir çökme
+iletisi ya da giriş istemi hemen ekrandadır. Bu bölüm iki gri satırın arasında durur: ilk ve
+son baytının saatini gösteren *önceki çıktı* ile *buradan sonrası canlı*. Terminal, önceki
+çıktının içindeki sorgulara (`ESC [ c`) yanıt vermez; o çıktının açık bıraktıkları (renkler,
+alternatif ekran, gizli imleç) canlı veriden önce eski hâline döner.
+
+Ne kadarının tutulacağını eşleme formunda *Trace ve konsol* altındaki *Konsoldaki
+önceki çıktı (KB)* belirler (REST API'de `options.console_replay_kb`): değiştirilmedikçe
+16 KB, en çok 256; `0` kapatır ve konsol eskisi gibi boş açılır. Sınırları:
+
+- Eşleme başladığı andan itibaren, açık konsol yokken de bellekte tutulur: eşlemenin ya da
+  ser2netweb'in yeniden başlaması ve eşlemede kaydedilen bir değişiklik onu sıfırlar. Daha
+  eskisi için [trafik geçmişini](traffic-history.md) kullan.
+- Yalnızca cihazın gönderdiklerini tutar. Yazılanı geri yansıtan bir cihaz onu da gönderir;
+  konsolu sonra açan kişi, viewer'lar da, son komutları görür. Bunun istenmediği yerde `0` yap.
+- Tutulandan fazlası geldiyse bir sonraki satırın başından başlar.
+- Yalnızca web konsolunun metin görünümü gösterir: ağ istemcileri ve hex görünümü yalnızca
+  canlı veriyi alır, Modbus gateway hiç tutmaz. Seri↔seri köprüde, o konsolun canlı
+  gösterdiği gibi, iki portun da gönderdiklerini tutar.
+
 ---
 
 **Sonraki:** [Değişiklik geçmişi](change-history.md) · **İlgili:** [Kullanım](usage.md) · [Önyükleyici ortamı](bootloader.md) · [REST API](rest-api.md) · [Örnek: konsol sunucusu](../use-cases/console-server.md)

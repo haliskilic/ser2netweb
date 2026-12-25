@@ -7,6 +7,8 @@ this process (tests/_app_page.py: no server, any answer can be changed or held b
     past a failed poll, two runs each in a block; the jobs' list is drawn again only when a
     job changed, not under a pressed pointer, and keeps the focus; choices typed before the
     kind; a late library of another console is dropped; reasons and counts in words;
+  * app.js (3.13.0): the device's earlier output drawn when a console opens, its terminal
+    queries never answered, before the live data;
   * bootenv.js: jobs, bulk runs and the jobs' list are followed past a failed poll; Start works
     again after a refusal; refusals are said; a profile's lines that are no name=value;
   * can-record.js: a list after a failed poll, live regions left alone, timelines switched
@@ -307,6 +309,56 @@ async def console_jobs(w):
     assert await w.until("() => document.querySelectorAll('.cmd-job').length === 2")
     said = await page.evaluate("() => [...document.querySelectorAll('.cmd-job .sub')].map(x => x.textContent)")
     assert said == ["sent 1 time", "a check before writing stopped it: nothing was written"], said
+
+
+# a WebSocket the test feeds: what it was opened with and what was sent on it
+SOCKET_JS = """() => { window.__socks = [];
+  window.WebSocket = class { constructor(url) { this.url = url; this.sent = []; this.readyState = 1;
+      window.__socks.push(this); setTimeout(() => this.onopen && this.onopen(), 0); }
+    send(d) { this.sent.push(d); } close() { this.readyState = 3; }
+    text(o) { this.onmessage({data: JSON.stringify(o)}); }
+    bytes(s) { this.onmessage({data: new TextEncoder().encode(s).buffer}); } }; }"""
+SCREEN_JS = """() => { const b = document.getElementById('term')._term.buffer.active, out = [];
+  for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true));
+  return out.join('\\n').trimEnd(); }"""
+
+
+async def console_replay(w):
+    """(3.13.0) The device's last output drawn when a console opens: before the live data and
+    marked, the terminal queries in it never answered, what it left switched on put back."""
+    page = w.page
+    await page.goto(BASE + "/")
+    await page.evaluate(SOCKET_JS)
+    await show_console(w, "board1")
+    assert await w.until("() => window.__socks.length === 1")
+    assert (await page.evaluate("() => __socks[0].url")).endswith("/console?v=2&replay=1")
+    # all in one go, as a fast server sends it: a query in the earlier output, one after it;
+    # a colour, the alternate screen, a hidden cursor and half an escape sequence left on
+    await page.evaluate("""() => { const s = __socks[0], t = Date.now() / 1000;
+        s.text({replay: 99, since: t - 60, until: t - 5});
+        s.bytes("boot ok\\r\\n\\x1b[c\\x1b[6n\\x1b[31mkernel panic\\r\\n\\x1b[?25l\\x1b[?1000h\\x1b[?1h\\x1b[?1049hfull screen\\x1b[3");
+        s.bytes("live one\\r\\n"); s.bytes("\\x1b[c"); s.bytes("live two"); }""")
+    assert await w.until("() => __socks[0].sent.length > 0"), "a live query is not answered"
+    text = await page.evaluate(SCREEN_JS)
+    lines = [ln for ln in text.split("\n") if ln.strip()]
+    assert re.match(r"\[earlier output: .+ to .+\]$", lines[0]), lines
+    assert lines[1:] == ["boot ok", "kernel panic", "[live from here]", "live one", "live two"], lines
+    sent = await page.evaluate("() => __socks[0].sent")
+    assert len(sent) == 1 and sent[0].startswith("\x1b[?"), f"the earlier output was answered: {sent}"
+    state = await page.evaluate("""() => { const t = document.getElementById('term')._term, m = t.modes;
+        const b = t.buffer.active, y = b.baseY + b.cursorY;
+        return [b.type, m.mouseTrackingMode, m.applicationCursorKeysMode, t.options.disableStdin,
+                b.getLine(y).getCell(0).isFgDefault()]; }""")
+    assert state == ["normal", "none", False, False, True], state
+    # the hex view asks for none; back to text: asked for again
+    await page.click("[data-term-mode]")
+    await page.click("[data-term-mode]")
+    urls = await page.evaluate("() => __socks.slice(1).map(s => s.url.split('/').pop())")
+    assert urls == ["traffic?v=2", "console?v=2&replay=1"], urls
+    # no earlier output: nothing is said of it
+    await page.evaluate("() => __socks[2].bytes('hello')")
+    assert await w.until("() => /hello/.test((" + SCREEN_JS + ")())")
+    assert await page.evaluate(SCREEN_JS) == "hello"
 
 
 async def console_late_library(w):
@@ -942,6 +994,7 @@ async def can_trace(w):
 
 CHECKS = [
     (console_editor, BOARDS, {}), (console_bulk, BOARDS, {}), (console_jobs, BOARDS, {}),
+    (console_replay, BOARDS, {}),
     (console_late_library, BOARDS, {}), (boot_polls, BOARDS, {}), (boot_jobs_list, BOARDS, {}),
     (boot_refusals, BOARDS, {}), (boot_late_default, BOARDS, {}), (turkish_words, BOARDS, {"lang": "tr"}),
     (can_timeline, buses("uis1"), {"can": True}), (can_recording, buses("uis2"), {"can": True}),

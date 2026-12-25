@@ -1087,6 +1087,10 @@ _NOTES = {
                                           "\\\\ \\xHH for those bytes); \"\" = none.",
     ("MappingOptions", "pack_max_bytes"): "raw: a frame is sent once it has this many bytes; "
                                           "0 = 4096 while packing is on.",
+    ("MappingOptions", "console_replay_kb"): "The web console opens with this many KB of what "
+                                             "the device sent last (0-256, 0 = off; API "
+                                             "feature console-replay). Not on a Modbus "
+                                             "gateway.",
     ("MqttSettings", "password"): "Masked as ******** for a viewer token; sent back so in a PUT "
                                   "or PATCH, the stored one stays.",
     ("MqttSettings", "client_key_password"): "The password of an encrypted client_key. "

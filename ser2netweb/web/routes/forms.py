@@ -19,8 +19,8 @@ from typing import TYPE_CHECKING, Any, TypeAlias, TypeVar
 from jinja2 import pass_environment
 
 from ...config import (
-    CONTENT_INTERVAL_DEFAULT_S, CONTENT_RULES_MAX, MODBUS_TIMEOUT_DEFAULT_S, REDACTED,
-    ConfigError, FieldNote, LdapSettings, MappingConfig, ModbusPoint, OidcSettings,
+    CONSOLE_REPLAY_KB, CONTENT_INTERVAL_DEFAULT_S, CONTENT_RULES_MAX, MODBUS_TIMEOUT_DEFAULT_S,
+    REDACTED, ConfigError, FieldNote, LdapSettings, MappingConfig, ModbusPoint, OidcSettings,
     SerialSettings, canonical_device, identity_text, mapping_revision, unstorable_text,
     valid_mapping_id,
 )
@@ -141,6 +141,7 @@ def _field_label(name: str) -> str:
         "opt_idle_timeout_s": _("Idle timeout (s)"),
         "opt_max_connection_time_s": _("Max connection time (s)"),
         "opt_no_data_alarm_s": _("No-data alarm (s)"),
+        "opt_console_replay_kb": _("Earlier output in the console (KB)"),
         "opt_pack_gap_ms": _("Packing gap (ms)"),
         "opt_pack_max_bytes": _("Packing frame size (bytes)"),
         "opt_poll_interval_s": _("Poll interval (s)"),
@@ -251,6 +252,8 @@ _OPTIONAL_FORM_FIELDS = {
     "opt_trace_max_mb": ("options", ("trace_max_mb", "trace_keep")),
     # forms before 2.9 don't have it
     "opt_console_encoding": ("options", ("console_encoding",)),
+    # forms before 3.13.0 don't have it
+    "opt_console_replay_kb": ("options", ("console_replay_kb",)),
     # forms before 3.6.0 don't have the content rules (the marker's value: how many rows)
     "opt_content_rules_shown": ("options", ("content_rules",)),
     "mqtt_payload_format": ("mqtt", ("payload_format", "sparkplug_group_id", "sparkplug_node_id")),
@@ -487,6 +490,9 @@ def _build_mapping_dict(form: Form, strict: bool) -> dict:
         options["trace_keep"] = _num(form, "opt_trace_keep", 3, strict=strict)
     if "opt_console_encoding" in form:
         options["console_encoding"] = form.get("opt_console_encoding", "").strip()
+    if "opt_console_replay_kb" in form:
+        options["console_replay_kb"] = _num(form, "opt_console_replay_kb", CONSOLE_REPLAY_KB,
+                                            strict=strict)
     if "opt_no_data_alarm_s" in form:
         options["no_data_alarm_s"] = _num(form, "opt_no_data_alarm_s", 0, strict=strict)
         options["no_data_reply_only"] = _checkbox(form, "opt_no_data_reply_only")
@@ -933,6 +939,7 @@ FORM_BLOCKS_SINCE = {
     "failover": (3, 1, 0),          # other connect-out targets, back to the first
     "content_rules": (3, 6, 0),     # content rules: notifications on traffic content
     "usb_rebind": (3, 12, 1),       # an edit keeps the bound USB adapter; its box ticked anew
+    "console_replay": (3, 13, 0),   # the device's last output when a console opens
 }
 
 

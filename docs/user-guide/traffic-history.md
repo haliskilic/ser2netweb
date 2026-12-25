@@ -162,7 +162,9 @@ small board, large downloads take longer while the lines are busy.
 | Sizes, the default, on / off | – | – | yes |
 | Deleting a line's history, or a deleted line's | – | – | yes |
 
-A viewer's Events view shows how much went which way, never what. API tokens follow their
+A viewer's Events view shows how much went which way, never what. (A console opens with the
+device's last output for viewers too, as they see it live; what was sent to the device is not
+in it: [Earlier output](console.md#earlier-output).) API tokens follow their
 role (viewer, operator); **no token changes sizes or deletes** (an admin's token neither: an
 admin does it in the web UI). A token with the scope **History: read** (*Settings → REST API
 token → More tokens*) reads every line's history, its traffic and downloads included, and

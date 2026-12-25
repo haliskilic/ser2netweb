@@ -63,6 +63,10 @@ MAX_TIMER_S = 365 * 86400  # upper bound for the per-connection timers (one year
 # a mapping's no-data alarm (MappingOptions.no_data_alarm_s): looked at every 2 s
 NO_DATA_MIN_S = 10
 NO_DATA_MAX_S = 7 * 86400
+# how much of the device's last output a web console opens with
+# (MappingOptions.console_replay_kb)
+CONSOLE_REPLAY_KB = 16
+CONSOLE_REPLAY_MAX_KB = 256
 # Modbus gateway response timeout: the default, and what an edit may set
 MODBUS_TIMEOUT_DEFAULT_S = 1.0
 MODBUS_TIMEOUT_RANGE_S = (0.01, 60.0)
@@ -1681,6 +1685,10 @@ class MappingOptions:
     # the web console's and hex view's text encoding (CONSOLE_ENCODINGS); display and typing
     # only: what the bridge passes stays the same bytes
     console_encoding: str = "utf-8"
+    # The web console opens with the device's last output: this many KB of it are kept in
+    # memory while the mapping runs (0 = off, at most CONSOLE_REPLAY_MAX_KB). Not for a
+    # Modbus gateway. A release before 3.13.0 drops the key (its console opens empty).
+    console_replay_kb: int = CONSOLE_REPLAY_KB
     # RFC2217 interop knobs for non-compliant peers:
     rfc2217_poll_modem_interval_s: float = 1.0
     rfc2217_net_timeout_s: float = 3.0
@@ -1744,6 +1752,7 @@ class MappingOptions:
                 and opts.trace_until > 0):
             opts.trace_until = 0.0  # (never a reason to refuse a stored config)
         opts._limit_no_data_alarm(notes, path)
+        opts._limit_console_replay(notes, path)
         if isinstance(opts.modbus_unit_map, dict):  # (JSON keys are text)
             opts.modbus_unit_map = {str(k): v for k, v in opts.modbus_unit_map.items()}
         return opts
@@ -1762,6 +1771,21 @@ class MappingOptions:
             warning=_("The no-data alarm must be 0 (off) or {0} to {1} seconds: {2} is "
                       "used.").format(NO_DATA_MIN_S, NO_DATA_MAX_S, used)))
         self.no_data_alarm_s = used
+
+    def _limit_console_replay(self, notes: list[FieldNote], path: str) -> None:
+        """A console_replay_kb outside 0..CONSOLE_REPLAY_MAX_KB takes the nearest value,
+        with a note (loading notes it, an edit warns)."""
+        value = self.console_replay_kb
+        used = min(max(value, 0), CONSOLE_REPLAY_MAX_KB)
+        if used == value:
+            return
+        notes.append(FieldNote(
+            path + "console_replay_kb", "replaced", value, used,
+            why=f"{path}console_replay_kb {value} is not 0..{CONSOLE_REPLAY_MAX_KB}: "
+                f"{used} is used",
+            warning=_("The earlier output in the console must be 0 (off) to {0} KB: {1} is "
+                      "used.").format(CONSOLE_REPLAY_MAX_KB, used)))
+        self.console_replay_kb = used
 
     @property
     def trace_file(self) -> str:

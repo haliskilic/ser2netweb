@@ -56,7 +56,8 @@ Working with the web UI: adding a mapping, starting, stopping, copying and editi
   device on network mappings that aren't read-only (a Modbus gateway's console only
   watches its bus, and opens in the hex view); their console's **Send BREAK** puts the
   serial line in the break condition for 0.25 s, as a telnet client's BREAK does (audited
-  as `mapping_break`). An operator's text view is a terminal: when the device's output holds a
+  as `mapping_break`). It opens with the device's last output (3.13.0; 16 KB unless the mapping
+  says otherwise): see [Earlier output](console.md#earlier-output). An operator's text view is a terminal: when the device's output holds a
   terminal query (`ESC [ c`), it answers the device by itself, as full-screen programs expect;
   to only watch a device with a binary protocol, use the hex view, which sends nothing by
   itself. The hex view shows both directions; viewers

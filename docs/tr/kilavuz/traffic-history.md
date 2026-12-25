@@ -167,6 +167,8 @@ kartta hatlar meşgulken büyük indirmeler daha uzun sürer.
 | Bir hattın ya da silinmiş bir hattın geçmişini silme | – | – | evet |
 
 Bir izleyicinin Olaylar görünümü hangi yöne ne kadar gittiğini gösterir, neyin gittiğini asla.
+(Konsol, izleyiciler için de cihazın son çıktısıyla açılır: onu canlıyken de görürler; cihaza
+gönderilen bunun içinde yoktur: [Önceki çıktı](console.md#önceki-çıktı).)
 API token'ları rollerine uyar (viewer, operator); **hiçbir token boyut değiştirmez ya da
 silmez** (bir adminin token'ı da: bunu bir admin web arayüzünde yapar). **Geçmiş: okuma**
 (History: read) kapsamlı bir token (*Ayarlar → REST API token'ı → Diğer token'lar*) her hattın

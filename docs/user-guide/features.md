@@ -302,7 +302,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   [Monitoring & Syslog](../MONITORING.md).
 - **Observability:** per-mapping traffic trace (hex/timestamp, rotated files, downloadable
   from the UI), Prometheus `/metrics`, an audit log page, live log viewer, an in-browser
-  **serial console** (xterm.js over WebSocket — watch traffic or type to the device) and a
+  **serial console** (xterm.js over WebSocket — watch traffic or type to the device; it opens with
+  the device's [last output](console.md#earlier-output)) and a
   timestamped **live hex view** of both directions. The dashboard's **In / Out** counters
   (also `bytes_in` / `bytes_out` in `/api/v1/status`, `ser2net_mapping_bytes_in_total` /
   `ser2net_mapping_bytes_out_total` in `/metrics`) are the bytes read from and written to

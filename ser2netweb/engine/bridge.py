@@ -121,6 +121,7 @@ from .netguard import LogEvery as _LogEvery
 from .access import AccessPolicy, connection_order, server_ssl
 from .protocols import make_session
 from .protocols.base import BREAK, ProtocolError, ProtocolSession
+from .replaybuf import ReplayBuffer
 from .serial_link import (
     SENT_POLL_S, Backoff, FailureLog, Hints, NoteLog, SerialLink, Steadiness, close_stream,
     fmt_duration, sent_within, unsent,
@@ -1508,6 +1509,8 @@ class MappingRunner:
         self._clients: set = set()
         self._monitors: set = set()  # browser console observers (read traffic)
         self._traffic: set = set()   # live hex view observers: both directions
+        # the device's last output, what a web console opens with (options.console_replay_kb)
+        self.replay = ReplayBuffer(mapping.options.console_replay_kb * 1024)
         self._mqtt: Optional[MqttPublisher] = None  # optional MQTT publisher (serial -> broker)
         self._stop = asyncio.Event()
         # the serial port shared by server/client/udp (a serial<->serial bridge opens its own)
@@ -1657,6 +1660,7 @@ class MappingRunner:
         self._demand_changed()
 
     def _feed_monitors(self, data: bytes) -> None:
+        self.replay.feed(data)
         for mon in list(self._monitors):
             mon.feed(data)
 
@@ -1779,6 +1783,7 @@ class MappingRunner:
     # ---------------- lifecycle ----------------
     async def start(self) -> None:
         self._stop.clear()
+        self.replay.clear()
 
         if self.mapping.kind == "serialbridge":
             self._tracer = open_tracer(self.mapping, self.trace_dir, self._log, self.status)
