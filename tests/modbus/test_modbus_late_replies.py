@@ -39,22 +39,44 @@ PUMP = {"name": "pump", "unit": 1, "fn": 1, "address": 0, "dtype": "bool", "writ
         "poll": False}
 
 
+class Busy:
+    """Whether the slave is still answering: from each request until its reply is out. (Not
+    reckoned from the loop's time: where that ticks in 15.6 ms steps, on Windows before Python
+    3.13, a timer ends up to a tick before its time by that clock, with the reply out.)"""
+
+    def __init__(self):
+        self.answers = 0
+
+    def __bool__(self):
+        return self.answers > 0
+
+    def until(self, delay):
+        """One more answer, out in ``delay`` seconds (call it before the reply is
+        scheduled, with the same delay)."""
+        self.answers += 1
+        asyncio.get_running_loop().call_later(delay, self._out)
+
+    def _out(self):
+        self.answers -= 1
+
+
 class SlowOnce:
     """Register N holds N. One answer (the first to a read of ``slow_at``) takes ``slow``
     seconds; what comes meanwhile is queued, or lost."""
 
     def __init__(self, slow_at, slow, queues=True, normal=0.01):
         self.slow_at, self.slow, self.queues, self.normal = slow_at, slow, queues, normal
-        self.free, self.done = 0.0, False
+        self.free, self.done, self.busy = 0.0, False, Busy()
 
     def __call__(self, unit, pdu):
         now = asyncio.get_running_loop().time()
-        if self.free > now and not self.queues:
+        if self.busy and not self.queues:
             return []
         address, count = int.from_bytes(pdu[1:3], "big"), int.from_bytes(pdu[3:5], "big")
         slow = address == self.slow_at and not self.done
         self.done = self.done or slow
         self.free = max(self.free, now) + (self.slow if slow else self.normal)
+        self.busy.until(self.free - now)
         return [(self.free - now, g.regs_reply(unit, count, base=address))]
 
 
@@ -265,14 +287,13 @@ async def test_stop_during_poll():
     """The slave hears nothing while it is answering (half-duplex): the last write waits for
     the poll's reply."""
     for what in ("write", "pulse"):
-        device, lost, busy = Device({10: 5}), [], [0.0]
+        device, lost, busy = Device({10: 5}), [], Busy()
 
         def line(unit, pdu, device=device, lost=lost, busy=busy):
-            now = asyncio.get_running_loop().time()
-            if now < busy[0]:
+            if busy:
                 lost.append(pdu)
                 return []
-            busy[0] = now + 0.1
+            busy.until(0.1)
             return [(0.1, device.reply(unit, pdu))]
         points = [{"name": f"r{i}", "unit": 1, "fn": 3, "address": 100 + i} for i in range(5)]
         points += [{"name": "sp", "unit": 1, "fn": 3, "address": 10, "writable": True,

@@ -28,7 +28,9 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
@@ -519,6 +521,25 @@ def open_count(path):
         return sum(1 for _ in reader)
 
 
+class HeldAt(replay_module._LogFile):
+    """The log file of a replay that runs, held at its AT-th read until `go` is set (a stop
+    meets a replay that still reads, however fast or loaded the computer is)."""
+    AT = 1000
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        if self._stop is not None:   # (not the start's look for the first frame)
+            HeldAt.reads, HeldAt.there, HeldAt.go = 0, threading.Event(), threading.Event()
+
+    def _look(self):
+        if self._stop is not None:
+            HeldAt.reads += 1
+            if HeldAt.reads == self.AT:
+                HeldAt.there.set()
+                HeldAt.go.wait(30)
+        super()._look()
+
+
 def test_long_without_a_frame():
     env = Env("rp-edge-long")
     old = replay_module.FIRST_S
@@ -541,13 +562,18 @@ def test_long_without_a_frame():
         with open(first, "ab") as f:
             f.write(b"\n" * (4 << 20))
         for path, spec in ((p, {"ids": "7DF"}), (first, {})):
-            job = env.replay(path, spec)
-            time.sleep(0.1)
+            HeldAt.there = threading.Event()
+            with mock.patch.object(replay_module, "_LogFile", HeldAt):
+                job = env.replay(path, spec)
+                assert _wait(lambda: HeldAt.there.is_set(), 30), job.status()
             begun = time.monotonic()
             job.stop("op")
+            HeldAt.go.set()
             assert job.wait(30) and job.state == "cancelled", job.status()
             took = time.monotonic() - begun
-            assert took < 1.5, f"{os.path.basename(path)}: ended {took:.1f} s after the stop"
+            name = os.path.basename(path)
+            assert took < 1.5, f"{name}: ended {took:.1f} s after the stop"
+            assert HeldAt.reads <= HeldAt.AT + replay_module.STOP_EVERY, (name, HeldAt.reads)
             assert job.status()["result"]["frames"] is None
     finally:
         replay_module.FIRST_S = old
