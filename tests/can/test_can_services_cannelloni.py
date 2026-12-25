@@ -187,6 +187,13 @@ def test_udp_no_peer():
             snap = bench.snapshot()["cannelloni"]
             assert snap["state"] == "error" and snap["error"].startswith("UDP: no peer"), snap
             assert snap["listen"] == "" and snap["peer"] == "", snap
+            # nothing a retry could change: said once, not tried again every retry_s
+            assert bench.svc("cannelloni")._retry is None, "retried with the same settings"
+            assert log.count("UDP: no peer") == 1, log.lines
+            # a peer set: it starts
+            bench.reconfigure(cannelloni=service(free_udp_port(), peer="127.0.0.1:9"))
+            snap = bench.snapshot()["cannelloni"]
+            assert snap["state"] == "listening" and not snap["error"], snap
         finally:
             bench.close()
         port = free_port()
@@ -198,8 +205,31 @@ def test_udp_no_peer():
             assert log.count("; only TCP runs") == 1, log.lines
         finally:
             bench.close()
+        # TCP's port in use: tried again, the UDP problem not said again each time
+        old = cnl.CannelloniService.retry_s
+        cnl.CannelloniService.retry_s = 0.05
+        holder = socket.socket()
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        bench = Bench("cnl-nopeer3", {"cannelloni": service(port, peer="nonsense", tcp=True)})
+        try:
+            tries, svc = [], bench.svc("cannelloni")
+            real = svc.open
+
+            async def counted():
+                tries.append(1)
+                await real()
+            before = log.count("; only TCP runs")
+            bench.loop.call(setattr, svc, "open", counted)
+            assert _wait(lambda: len(tries) >= 3), tries
+            assert log.count("; only TCP runs") == before == 2, log.lines
+        finally:
+            holder.close()
+            cnl.CannelloniService.retry_s = old
+            bench.close()
     print("cannelloni UDP without a peer: an error alone, the reason in the status with "
-          "TCP running  OK")
+          "TCP running; said once  OK")
 
 
 def test_udp_allowed_and_live_changes():
