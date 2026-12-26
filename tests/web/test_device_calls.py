@@ -828,14 +828,16 @@ async def test_long_exchange(lab: Lab) -> None:
             lab.desk.activity[-1]
         # the next one there: refused once, over each way to send something
         half = lab.desk.unfinished._lines[line]
-        for path, body in ((M + "/exchange", {"text": "x"}),
-                           ("/api/v1/console/run", {"item": WHO, "mapping": MINE})):
+        for name, path, body in ((n, *x) for n in ("free", "ask") for x in (
+                (M + "/exchange", {"text": "x"}),
+                ("/api/v1/console/run", {"item": WHO, "mapping": MINE}))):
             lab.fresh()
             lab.desk.unfinished._lines[line] = half
-            st, got, _h = await lab.call("free", "POST", path, body)
+            st, got, _h = await asyncio.wait_for(lab.call(name, "POST", path, body), 5)
             assert (st, got["error"]) == (409, "unfinished") and "sent" not in got, (path, st, got)
             assert f"{n} bytes of a command" in got["detail"] and "ctrl-u" in got["detail"], got
             assert not lab.mine.heard and line not in lab.desk.unfinished._lines
+            assert not lab.desk.waiting(), "a person was asked about it"
         # ... but not one that clears it, nor another kind of token, whose bytes also go in whole
         for name, text in (("free", "\x15help"), ("ci", "z" * 2000)):
             lab.fresh()

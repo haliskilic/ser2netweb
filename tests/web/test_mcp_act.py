@@ -1117,7 +1117,9 @@ async def test_half_command(a):
     # nobody is asked about a call that is refused for this
     half = await cut(rid=21)
     await a.no("send_and_read", "unfinished: ", who="asks", line=O, text="version")
-    assert not a.desk.waiting()
+    half = await cut(rid=23)
+    await a.no("run_saved", "unfinished: ", who="asks", line=O, item=FLASH["id"])
+    assert not a.desk.waiting() and odd.heard == half
     # a line that is not the call's anyway: that is said, and this kept for later
     half = await cut(rid=22)
     await a.desk.keep_off(O, 1, "op")
@@ -1141,8 +1143,11 @@ async def test_half_command(a):
             assert not look.look(O, "x"), how
             serial.port = "/dev/odd"
         else:
-            half = look._lines[O]
-            look._lines[O] = dataclasses.replace(half, at=half.at - 601)
+            kept, runner.lines_moved = look._lines[O], 0.0
+            runner.inputs.clear()
+            look._lines[O] = dataclasses.replace(kept, at=kept.at - 590)
+            assert look._stands(O, look._lines[O])
+            look._lines[O] = dataclasses.replace(kept, at=kept.at - 601)
         await a.ok("send_and_read", line=O, text="version", timeout_s=0.2)
     # a saved sequence that is stopped in the middle of a line
     odd.echoes = False
@@ -1187,7 +1192,7 @@ async def test_long_write(a):
         await asyncio.sleep(0.2)
         odd.say(b"Hit\r\n")
         await until(lambda: odd.heard.endswith(b"z" * 200))
-        assert len(parts) == 2, parts
+        assert [h for _t, _n, h in parts] == [False, False], parts
         await a.desk.pause("admin")
         await a.desk.resume("admin")
         with contextlib.suppress(AssertionError):
