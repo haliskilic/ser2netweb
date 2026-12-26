@@ -130,7 +130,7 @@ ser2netweb --set-password rescue
 ### Hesap kimin
 
 ser2netweb girişte ID token'ın `sub` değerini, yani sağlayıcının kişiye verdiği kendi kimliğini
-hesapla birlikte saklar (3.13.0; `config.json`'da `oidc_sub` ve `oidc_from`). Aynı kullanıcı adıyla
+hesapla birlikte saklar (3.13.0; `config.json`'da `oidc_sub`, `oidc_from` ve `oidc_url`). Aynı kullanıcı adıyla
 başka birinin girişi o zaman, kurallar ve gruplar ne derse desin, reddedilir (*Buradaki … adlı
 hesap, kimlik sağlayıcında başka birine ait*) ve hesaba hiçbir şey yapmaz.
 

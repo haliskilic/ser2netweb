@@ -126,7 +126,7 @@ ser2netweb --set-password rescue
 ### Whose account it is
 
 At a sign-in ser2netweb notes the ID token's `sub` with the account, the provider's own identifier
-of the person (3.13.0; `oidc_sub` and `oidc_from` in `config.json`). A sign-in by somebody else
+of the person (3.13.0; `oidc_sub`, `oidc_from` and `oidc_url` in `config.json`). A sign-in by somebody else
 under the same user name is then refused (*The account named … here belongs to somebody else at
 your identity provider*), whatever the rules and groups say, and does nothing to the account.
 

@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from tests._names import OTHER_GROUP, SAME_GROUP
 from tests._optional import need
 
-from ser2netweb.config import OidcSettings
+from ser2netweb.config import AppConfig, OidcSettings, User
 from ser2netweb.web import auth, oidc_auth
 
 ISSUER = "https://idp.example.com"
@@ -152,12 +152,24 @@ def test_admission():
     # whether an account was noted at the provider and client set now
     now = s(client_id="c", issuer=ISSUER + "/")
     oidc_auth._DISCOVERY_CACHE.clear()
-    assert oidc_auth.noted_here(f"{ISSUER} c", now)
+    assert oidc_auth.noted_here(User(oidc_from=f"{ISSUER} c"), now)
     for other in ("", f"{ISSUER} d", "https://old c", f"{ISSUER}x c"):
-        assert not oidc_auth.noted_here(other, now), other
+        assert not oidc_auth.noted_here(User(oidc_from=other), now), other
     oidc_auth._DISCOVERY_CACHE[ISSUER] = ({"issuer": "https://public.example/"}, 0.0)
-    assert oidc_auth.noted_here("https://public.example/ c", now)
+    public = "https://public.example/ c"
+    assert oidc_auth.noted_here(User(oidc_from=public), now)
+    # ... after a restart, too: the address set at the sign-in is kept with the account
     oidc_auth._DISCOVERY_CACHE.clear()
+    cfg = AppConfig(oidc=now)
+    user = cfg.upsert_external_user("ann", "viewer", "oidc", (public, "a"))
+    assert user.oidc_url == ISSUER and oidc_auth.noted_here(user, now)
+    assert User.from_dict(user.to_dict()) == user
+    assert not oidc_auth.noted_here(user, s(client_id="d", issuer=ISSUER))
+    assert not oidc_auth.noted_here(user, s(client_id="c", issuer="https://new.example"))
+    cfg.oidc = s(client_id="c", issuer="https://public.example")   # (corrected)
+    assert oidc_auth.noted_here(user, cfg.oidc)
+    cfg.upsert_external_user("ann", "viewer", "oidc", (public, "a"))
+    assert user.oidc_url == "" and "oidc_url" not in user.to_dict()
     # Google: only hd; a private account with a company address stays out
     for iss in (google, "accounts.google.com"):
         g = {"iss": iss, "email": "a@example.com", "email_verified": True}

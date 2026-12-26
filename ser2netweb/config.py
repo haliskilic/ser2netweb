@@ -5414,7 +5414,8 @@ class User:
     `oidc_sub`, `oidc_from` (3.13.0; written only when set): whose account it is at the identity
     provider, noted at a sign-in: the ID token's `sub`, and "<issuer> <client id>", which it
     belongs to (some providers give another `sub` to another client). A user name can be given
-    to somebody else there, or be one of several people's; the `sub` can't."""
+    to somebody else there, or be one of several people's; the `sub` can't. `oidc_url`: the
+    issuer URL set then, when the provider names itself otherwise (oidc_auth.noted_here)."""
     username: str = ""
     password_hash: str = ""
     role: str = "admin"
@@ -5424,6 +5425,7 @@ class User:
     no_role: bool = False
     oidc_sub: str = ""
     oidc_from: str = ""
+    oidc_url: str = ""
 
     @property
     def totp_on(self) -> bool:
@@ -5437,7 +5439,7 @@ class User:
             del d["totp_secret"]
         if not d["no_role"]:
             del d["no_role"]
-        for key in ("oidc_sub", "oidc_from"):
+        for key in ("oidc_sub", "oidc_from", "oidc_url"):
             if not d[key]:
                 del d[key]
         return d
@@ -6434,6 +6436,19 @@ class AppConfig:
         the directory or identity provider did not refuse it a role at its last sign-in."""
         return self.source_enabled(user) and (user.source == "local" or not user.no_role)
 
+    def admins_now(self) -> tuple[int, int]:
+        """What lost_admins compares a change with: usable_admin_count, admins_let_in."""
+        return self.usable_admin_count(), self.admins_let_in()
+
+    def lost_admins(self, before: tuple[int, int]) -> str:
+        """Whether a change left no admin who can sign in; `before`: admins_now() before it.
+        "off": no admin account has its sign-in method on any more (counted apart: accounts
+        that are suspended, User.no_role, may get in again as long as it is on). "refused":
+        the only ones that have are suspended. "": neither is so, or it was so before."""
+        if before[0] and not self.usable_admin_count():
+            return "off"
+        return "refused" if before[1] and not self.admins_let_in() else ""
+
     @property
     def local_admin(self) -> bool:
         """There is a local admin account: one no rule or group of a provider shuts out."""
@@ -6504,6 +6519,9 @@ class AppConfig:
                 self.personal_tokens = [t for t in self.personal_tokens
                                         if (t.user, t.source) != (u.username, "oidc")]
             u.oidc_from, u.oidc_sub = identity
+        if source == "oidc" and identity[1]:
+            url = self.oidc.issuer.strip().rstrip("/")
+            u.oidc_url = "" if identity[0].rpartition(" ")[0].rstrip("/") == url else url
         return u
 
     def get_mapping(self, mapping_id: str) -> Optional[MappingConfig]:

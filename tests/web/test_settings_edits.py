@@ -287,18 +287,18 @@ def test_suspended_admin_does_not_count() -> None:
         # LDAP off, a restore, a reload: the suspended one is no admin who is left either
         st, _h, page = Ui(a, None).post("/settings/ldap", {
             "ldap_server_uri": "ldaps://x", "ldap_user_dn_template": "{username}"})
-        assert st == 400 and "no admin could sign in any more" in page, st
+        assert st == 400 and "The other admin accounts were refused" in page, st
         assert a.state.config.ldap.enabled
         off = AppConfig.from_dict(json.loads(json.dumps(a.state.config.to_dict())))
         off.ldap.enabled = False
-        assert any("no admin could sign in" in p for p in reload._refusals(a.state.config, off)[0])
+        assert any("were refused at" in p for p in reload._refusals(a.state.config, off)[0])
         folder = os.path.join(a.state.data_dir, "backups")
         with open(os.path.join(folder, "config-20260101T000000Z.json"), "w",
                   encoding="utf-8") as fh:
             json.dump(off.to_dict(), fh)
         st, _h, page = Ui(a, None).post("/settings/backups/restore",
                                         {"name": "config-20260101T000000Z.json"})
-        assert st == 400 and "no admin could sign in afterwards" in page, (st, page[:200])
+        assert st == 400 and "admin accounts left were refused at" in page, (st, page[:200])
     # the sign-out box offers itself for accounts noted elsewhere, too
     for source, want in (("https://idp.example c", False), ("https://old c", True),
                          ("https://idp.example d", True)):
@@ -307,6 +307,67 @@ def test_suspended_admin_does_not_count() -> None:
             page = Ui(a).get("/settings")[2]
             assert ("data-tick-on-change" in page) is want, source
     print("the last admin: one whose sign-in was refused doesn't count  OK")
+
+
+def test_every_admin_suspended() -> None:
+    """Admins who are all suspended may sign in again: their sign-in method can't be switched
+    off, nor the last of them go; what one who can sign in saves stays possible."""
+    def sso(name: str, **more) -> dict:
+        return {"username": name, "password_hash": "", "role": "admin", "source": "oidc", **more}
+    oidc = {"enabled": True, "issuer": "https://idp.example", "client_id": "c",
+            "client_secret": "s", "admin_group": "a"}
+    form = {"oidc_issuer": "https://idp.example", "oidc_client_id": "c", "oidc_admin_group": "a"}
+    on = {**form, "oidc_enabled": "on"}
+    anyone = {"require_login": False, "anonymous_role": "admin"}
+
+    def backup(a: App, doc: dict) -> dict:
+        name = "config-20260102T000000Z.json"
+        folder = os.path.join(a.state.data_dir, "backups")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+            json.dump(doc, fh)
+        return {"name": name}
+
+    with App({"users": [sso("boss"), sso("eve")], "oidc": oidc, "admin_ui": anyone}) as a:
+        start(a)
+        ui = Ui(a, None)
+        assert ui.post("/settings/oidc", {**on, "oidc_sign_out": "on"})[0] == 303
+        assert a.state.config.admins_now() == (2, 0)
+        st, _h, page = ui.post("/settings/oidc", form)
+        assert st == 400 and "every admin account comes from OIDC" in page, st
+        assert a.state.config.oidc.enabled
+        off = json.loads(json.dumps(a.state.config.to_dict()))
+        off["oidc"]["enabled"] = False
+        assert any("need their sign-in method on" in p for p in
+                   reload._refusals(a.state.config, AppConfig.from_dict(off))[0])
+        st, _h, page = ui.post("/settings/backups/restore", backup(a, off))
+        assert st == 400 and "need their sign-in method on" in page, st
+        # corrections go on
+        assert ui.post("/settings/oidc", {**on, "oidc_admin_group": "b"})[0] == 303
+    # an LDAP admin while LDAP is off can't be the one who is left either
+    with App({"users": [sso("boss", no_role=True), {"username": "ann", "password_hash": "",
+                                                    "role": "admin", "source": "ldap"}],
+              "oidc": oidc, "admin_ui": anyone}) as a:
+        start(a)
+        for path in ("role", "delete"):
+            st, _h, page = Ui(a, None).post(f"/settings/users/{path}",
+                                            {"username": "boss", "role": "viewer"})
+            assert st == 400 and "the last admin." in page, (path, st)
+    # one who can sign in, beside a suspended one
+    with App({"users": [sso("boss"), sso("eve", no_role=True)], "oidc": oidc}) as a:
+        start(a)
+        ui = Ui(a, "boss")
+        for more in ({}, {"oidc_admin_group": "b"}, {"oidc_sign_out": "on"}):
+            assert ui.post("/settings/oidc", {**on, **more})[0] == 303, more
+        assert ui.post("/settings/oidc", form)[0] == 400
+        doc = json.loads(json.dumps(a.state.config.to_dict()))
+        assert ui.post("/settings/backups/restore", backup(a, doc))[0] == 303
+        doc["users"] = [sso("boss", no_role=True)]
+        st, _h, page = Ui(a, "boss").post("/settings/backups/restore",
+                                          {**backup(a, doc), "accounts": "on"})
+        assert st == 400 and "the only admin accounts left were refused at" in page, st
+        assert "need their sign-in method on" not in page
+    print("every admin suspended: SSO stays on, the last one stays, corrections are saved  OK")
 
 
 def test_restore_brings_rules() -> None:
@@ -456,6 +517,7 @@ def main() -> None:
     test_preview_names_every_sign_in_setting()
     test_oidc_rules()
     test_suspended_admin_does_not_count()
+    test_every_admin_suspended()
     test_restore_brings_rules()
     test_admin_tls_by_path()
     test_generate_without_a_folder()

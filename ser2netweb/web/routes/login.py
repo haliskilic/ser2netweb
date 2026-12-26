@@ -294,7 +294,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         the role, also when it takes the last admin role away (refusing that would keep
         a removed admin's rights): that is logged as a warning. `oidc`: the settings the
         sign-in was checked against; raises _SettingsChanged when they are others by now."""
-        before = state.config.usable_admin_count()
+        before = state.config.admins_now()
         user, dropped = None, []
         changes.act_as(username)   # (the change history's author of what is saved)
         try:
@@ -303,7 +303,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             async with state.edit_config(keep_on_failure=True):
                 if oidc is not None and state.config.oidc != oidc:
                     raise _SettingsChanged
-                before = state.config.usable_admin_count()
+                before = state.config.admins_now()
                 tokens = list(state.config.personal_tokens)
                 user = state.config.upsert_external_user(username, role, source, identity)
                 dropped = [t for t in tokens if t not in state.config.personal_tokens]
@@ -320,7 +320,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             state.log(f"access token {t.name!r} of {t.user!r} dropped: the account was noted at "
                       f"another identity provider or client, so it may have been another person's")
             ctx.audit(request, "access_token_revoke", t.audit_label, user=username)
-        if before and not state.config.usable_admin_count():
+        if state.config.lost_admins(before):
             state.log(f"WARNING: {source.upper()} gives {user.username!r} the role {role}, so "
                       f"no admin account can sign in any more. `ser2netweb --set-password "
                       f"NAME` with a new NAME creates a local admin account.")

@@ -294,7 +294,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       oidc_accounts=sum(u.source == "oidc" for u in state.config.users),
                       # (their sessions and tokens outlast a refusal: nobody knows whose)
                       oidc_unknown=any(u.source == "oidc" and not (
-                          u.oidc_sub and oidc_auth.noted_here(u.oidc_from, state.config.oidc))
+                          u.oidc_sub and oidc_auth.noted_here(u, state.config.oidc))
                           for u in state.config.users),
                       oidc_redirect_auto=not state.config.oidc.redirect_uri.strip() and not published,
                       oidc_redirect_public=not state.config.oidc.redirect_uri.strip() and bool(published),
@@ -1248,10 +1248,16 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             gone.name))
 
     # ---------------- LDAP / AD settings (admin only) ----------------
-    def _directory_off_problem(before: int, name: str) -> str | None:
+    def _directory_off_problem(before: tuple[int, int], name: str) -> str | None:
         """Switching LDAP/OIDC off signs its accounts out (auth.session_user): refuse
         when that would leave no admin who can sign in."""
-        if before and not state.config.admins_let_in():
+        lost = state.config.lost_admins(before)
+        if lost == "refused":
+            return _("Not saved: no admin could sign in any more. The other admin accounts were "
+                     "refused at their last sign-in, or signed out in the SSO settings, and have "
+                     "not signed in since. Add a local admin account first (Users), or keep {0} "
+                     "sign-in on.").format(name)
+        if lost:
             return _("Not saved: no admin could sign in any more, because every admin account "
                      "comes from {0}. Add a local admin account first (Users), or keep {0} "
                      "sign-in on.").format(name)
@@ -1305,7 +1311,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         try:
             async with state.edit_config():
                 old = state.config.ldap
-                before = state.config.admins_let_in()
+                before = state.config.admins_now()
                 state.config.ldap = new = _ldap_from_form(form, old)
                 if problem := (_directory_off_problem(before, "LDAP")
                                or _ca_file_problem(state.config.ldap)):
@@ -1338,7 +1344,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         try:
             async with state.edit_config():
                 old = state.config.oidc
-                before = state.config.admins_let_in()
+                before = state.config.admins_now()
                 state.config.oidc = new = _oidc_from_form(form, old)
                 if problem := (_oidc_rules_problem(new) or _directory_off_problem(before, "OIDC")):
                     raise ConfigError(problem)
@@ -1388,15 +1394,17 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         """Would demoting / deleting this admin leave no admin, or none who can sign in
         (an LDAP/OIDC admin can't while that method is off or after a refused sign-in)?"""
         cfg = state.config
-        return cfg.admin_count() <= 1 or (cfg.let_in(target) and cfg.admins_let_in() <= 1)
+        return (cfg.admin_count() <= 1 or (cfg.let_in(target) and cfg.admins_let_in() <= 1)
+                or (cfg.source_enabled(target) and cfg.usable_admin_count() <= 1))
 
     def _leaves_no_admin(gone: list[User]) -> bool:
         """Would deleting these accounts leave no admin, or none who can sign in?"""
         cfg = state.config
         admins = [u for u in gone if u.role == "admin"]
         rest = [u for u in cfg.users if u.role == "admin" and not any(u is g for g in gone)]
-        return bool(admins) and (not rest or (any(cfg.let_in(u) for u in admins)
-                                              and not any(cfg.let_in(u) for u in rest)))
+        return bool(admins) and (not rest or any(
+            any(map(can, admins)) and not any(map(can, rest))
+            for can in (cfg.let_in, cfg.source_enabled)))
 
     async def settings_users_create(request: Request) -> Response:
         if deny := require_role(request, "admin"):
@@ -1724,7 +1732,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                     raise ConfigError(_("User not found."))
                 forgotten = [u.username for u in targets if u.oidc_sub]
                 for u in targets:
-                    u.oidc_sub = u.oidc_from = ""
+                    u.oidc_sub = u.oidc_from = u.oidc_url = ""
         except ConfigError as e:
             return await _failed(request, "users", str(e))
         for name in forgotten:
@@ -2534,7 +2542,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 previous["mappings"] = list(cur.mappings)    # (rebased in place below)
                 previous["can_buses"] = list(cur.can_buses)
                 applied_from = reload.capture(cur)
-                usable_before = cur.admins_let_in()
+                admins_before = cur.admins_now()
                 # a backup made before the data directory moved (or on another machine) names
                 # TLS files of the old one: those of this data directory's tls folder are used
                 # (the backup's own admin UI and mappings, before they are taken)
@@ -2571,9 +2579,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                         cur.cluster.enabled = False
                         notes.append(_("The cluster stays off: this backup had it on, but its "
                                        "key was not restored."))
-                if usable_before and not cur.admins_let_in():
-                    raise ConfigError(_("no admin could sign in afterwards (LDAP/OIDC accounts "
-                                        "need their sign-in method on)"))
+                if lost := cur.lost_admins(admins_before):
+                    raise ConfigError(reload.no_admin_text(lost))
         except ConfigError as e:  # nothing restored
             return await _failed(request, "backups", _("Restore rejected: {0}").format(e))
         if not edit.saved:   # (nothing written: what it moved to the boards is on disk
