@@ -1155,7 +1155,8 @@ def test_limit_in_an_action() -> None:
 
 
 def test_line_changed() -> None:
-    rig, shy = token(lines=("*",)), token("shy", lines=("*",), rights={"send": "ask"})
+    rig = token(lines=("*",))
+    shy = token("shy", lines=("*",), rights={"read": "free", "send": "ask"})
 
     async def go(w: World) -> None:
         d, port, m = w.desk, Port(), w.config.get_mapping(A[2:])
