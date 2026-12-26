@@ -493,8 +493,8 @@ async def _sign_ins_kept(d: str) -> None:
         # (who was left out signed in then at the latest: not gone for longer than that)
         left = now - 1000 + 299 - len(kept)
         assert abs(file()["recorded"]["from"] - left) <= 1, (file()["recorded"], left)
-        users = st.config.users
-        st, logged = make_state(d, users=users)
+        st, logged = make_state(d, users=[admin(), *(
+            {"username": n, "source": "ldap", "role": "operator"} for n in names)])
         st.read_audit = lambda: []
         await st.load_sign_ins()
         assert not logged and st.signins._last[names[-1]] == int(now - 1000 + 299), logged
