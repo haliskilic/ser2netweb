@@ -261,7 +261,8 @@ def test_blocked_worker_is_left():
 
 def test_installation_is_finished():
     out, took, log = _run_child("install")
-    assert out.returncode == 0, (out.returncode, out.stderr[-500:])
+    # (what the service says of it is in the log: one that never began)
+    assert out.returncode == 0, "\n".join((str(out.returncode), out.stderr[-300:], log[-1500:]))
     # (both before main() returned, which releases the data folder)
     done, _sep, _rest = out.stdout.partition("RC 0")
     assert "INSTALL DONE 0" in done and "BACK DONE 0" in done, out.stdout + out.stderr
