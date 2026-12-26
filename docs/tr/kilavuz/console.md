@@ -203,14 +203,14 @@ Ne kadarının tutulacağını eşleme formunda *Trace ve konsol* altındaki *Ko
 asistanının ya da test düzeneğinin [cihaz token'ıyla](ai-assistants.md) çalıştığını, nedenini ve
 operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:
 
-- **Bir şey yazdığında ya da hatta başka bir işlem yaptığında** (komut, DTR / RTS, BREAK, yeniden
-  başlatma, CAN hattına bir çerçeve) hat senin olur: asistanın ayırması, çalışan işleri ve o an
-  yaptığı işlem hemen biter, yanıt bekleyen istekleri geri çekilir ve son işleminden bir dakika
+- **Bir şey yazdığınızda ya da hatta başka bir işlem yaptığınızda** (komut, DTR / RTS, BREAK, yeniden
+  başlatma, CAN hattına bir çerçeve) hat sizin olur: asistanın ayırması, çalışan işleri ve o an
+  yaptığı işlem hemen biter, yanıt bekleyen istekleri geri çekilir ve son işleminizden bir dakika
   sonrasına kadar hiçbir asistan orada iş yapmaz. Yarıda kesilen bir DTR / RTS dizisi hatları son
   adımlarının bırakacağı durumda bırakır, BREAK kapatılır, porta çoktan verilmiş baytlar da
-  seninkilerden önce gider. Terminalin cihaza kendiliğinden verdiği yanıtlar yazmak sayılmaz.
+  sizinkilerden önce gider. Terminalin cihaza kendiliğinden verdiği yanıtlar yazmak sayılmaz.
 - **Devral** hiçbir şey göndermeden aynısını yapar.
-- **Senin başlattığın iş sonuna kadar sürer**: hatta bir konsol işin, bir CAN gönderimi, önyükleyici
+- **Sizin başlattığınız iş sonuna kadar sürer**: hatta bir konsol işi, bir CAN gönderimi, önyükleyici
   üzerinden bir yazma ya da benzeri bir iş çalışırken asistanın işlemi, en başta da yeniden
   başlatma, geri çevrilir. Asistana neyin çalıştığı ve kimin başlattığı söylenir. Onay vermek de
   bunu değiştirmez.
@@ -218,7 +218,7 @@ operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:
   kadar. ser2netweb'in yeniden başlaması bunu değiştirmez: süre işlemeye devam eder.
 
 Oturum açmadan girişe izin verilen yerde, web sayfalarını öyle açan biri de insan sayılır, asistanın
-kendi bilgisayarından açan da: önce soran bir token varsa [girişi zorunlu tut](security.md). REST
+kendi bilgisayarından açan da: önce soran bir token varsa [girişi zorunlu tutun](security.md). REST
 API token'ıyla yapılan bir çağrı sayılmaz: seri hatta o da bir istemcidir ve asistan yalnızca bir
 istemcinin yazdığı son bayttan 5 saniye sonrasına kadar bekler.
 
@@ -235,10 +235,10 @@ ser2netweb yeniden başlasa bile, biri yeniden izin verene kadar sürer. Her say
 - **Hayır** yanıtından sonra token o hatta bir dakika, üst üste üçüncüsünden sonra 10 dakika
   boyunca yeni istek gönderemez. 2 dakika içinde yanıt gelmezse o da hayır sayılır.
 - Bir istek, yeri bir saniye boyunca değişmeden kalınca yanıtlanabilir; o ana kadar düğmeleri
-  soluk durur. Böylece çift tıklama ya da başka bir şey için yaptığın tıklama sıradaki isteğe izin
+  soluk durur. Böylece çift tıklama ya da başka bir şey için yaptığınız tıklama sıradaki isteğe izin
   vermez. Yanıtlanan istek kısa bir süre yerinde kalır; kimin, ne zaman yanıtladığı ve bir şey
-  gönderilip gönderilmediği üstünde yazar. Biri senden önce davrandıysa aynı bilgiyi, yanında
-  **Devral** ile görürsün.
+  gönderilip gönderilmediği üstünde yazar. Biri sizden önce davrandıysa aynı bilgiyi, yanında
+  **Devral** ile görürsünüz.
 - Yanıt o an bağlı olan cihaz içindir: hattın portu, seri ayarları, ağda bağlandığı adres ya da CAN
   hattının adaptörü veya bit hızı değişince o hattaki ayırmalar, istekler ve izinler biter.
 
