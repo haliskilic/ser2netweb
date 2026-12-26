@@ -318,6 +318,47 @@ def test_rest(srv, raw):
     print("REST: an admin token's and an operator's own, nobody else's; every refusal  OK")
 
 
+def test_made_with(srv, admin, op):
+    """What an access token makes goes with it, and rests with it."""
+    page = op.post("/settings/access-tokens", {"name": "robot", "role": "operator",
+                                               "expires_days": "3"})[1]
+    maker = shown_token(page)
+    new = {"lines": "*", "rights": {"read": "free"}, "expires_days": 1}
+    made = [rest(srv, maker, "POST", "/device-tokens", {"name": n, **new})[1]
+            for n in ("one", "two")]
+    assert all(t["made_with"] == "robot" for t in made), made
+    keys = [t["token"] for t in made]
+    ids = [t["id"] for t in made]
+    assert [rest(srv, k, "GET", "/info")[0] for k in keys] == [200, 200]
+    st, page = op.get("/settings")
+    assert "Made with the access token “robot”" in page
+    assert "2 device tokens made with it are revoked too." in page
+    # a person gives it more time: no more than the access token has
+    form_page = "/settings/device-tokens/" + ids[0]
+    assert "Made with the access token “robot”" in op.get(form_page)[1]
+    op.post(form_page, form(all_lines="1", line=[], expires_days="300"))
+    kept = {t["id"]: t for t in srv.saved_config()["device_tokens"]}
+    assert 2.9 * DAY < kept[ids[0]]["expires"] - time.time() <= 3 * DAY, kept[ids[0]]
+    # access tokens are switched off: they rest, and are back with them
+    admin.post("/settings/access-tokens/enabled", {})
+    st, got = rest(srv, keys[0], "GET", "/info")
+    assert st == 401 and "switched off" in got["detail"], (st, got)
+    assert "resting" in op.get("/settings")[1]
+    admin.post("/settings/access-tokens/enabled", {"personal_tokens_enabled": "on"})
+    assert rest(srv, keys[0], "GET", "/info")[0] == 200
+    # it is revoked: both go, nobody else's
+    others = {t["id"] for t in srv.saved_config()["device_tokens"]} - set(ids)
+    mid = next(t["id"] for t in srv.saved_config()["personal_tokens"] if t["name"] == "robot")
+    st, page = op.post("/settings/access-tokens/revoke", {"id": mid})
+    assert "2 device tokens made with it were revoked too." in page, st
+    assert [rest(srv, k, "GET", "/info")[0] for k in keys] == [401, 401]
+    assert {t["id"] for t in srv.saved_config()["device_tokens"]} == others and others
+    said = [x for x in audit(srv).splitlines() if "device_token_revoke" in x
+            and "the access token op (token:robot), which was revoked" in x]
+    assert len(said) == 2 and "op's one: " in said[0], said
+    print("made with an access token: ends, rests and goes with it, the audit log says why  OK")
+
+
 def test_role(srv, admin, tid, raw):
     """The account's role goes down: its tokens do nothing, an access token of its makes none."""
     admin.post("/settings/users/op/role", {"role": "viewer"})
@@ -392,6 +433,7 @@ def main():
         test_change(srv, op, tid, raw)
         test_switch(srv, admin, op, raw)
         test_rest(srv, raw)
+        test_made_with(srv, admin, op)
         test_role(srv, admin, tid, raw)
         test_restore(srv, admin, Person(srv, "op"), tid, raw)
     print("ALL OK")

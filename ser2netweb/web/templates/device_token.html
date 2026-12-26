@@ -11,6 +11,7 @@
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     {% if token %}
     <p><span class="mono">{{ token.name }}</span>{% if token.user %} <span class="muted">({{ token.user }})</span>{% endif %}</p>
+    {% if maker %}<p class="muted">{{ _("Made with the access token “%(name)s”: it goes when that one is revoked or expires.", name=maker) }}</p>{% endif %}
     {% else %}
     <label>{{ _("Name") }} <input type="text" name="name" value="{{ form.name }}" placeholder="{{ _('e.g. %(example)s', example='claude-bench') }}" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" pattern="[A-Za-z0-9._\-]{1,64}" title="{{ _("A token name is 1-64 characters: English letters, digits, '.', '_' or '-'.") }}" required></label>
     {% if may_be_nobodys %}

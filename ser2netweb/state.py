@@ -33,6 +33,7 @@ import stat
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from contextlib import suppress as _suppress
 from logging.handlers import RotatingFileHandler
 from typing import Any, Optional
@@ -43,7 +44,7 @@ from .can.manager import CanManager
 from .capture import Captures
 from .certwatch import CertWatch
 from .config import (
-    AppConfig, ConfigError, ConfigStore, ConfigWriteError, User, lock_down_dir,
+    AppConfig, ConfigError, ConfigStore, ConfigWriteError, PersonalToken, User, lock_down_dir,
     mapping_file, node_name as configured_name, unstorable_text, valid_mapping_id,
 )
 from .contentwatch import ContentWatch
@@ -1359,6 +1360,10 @@ class AppState:
                 await self.expire_external_accounts()
             except Exception as e:  # never let maintenance crash the loop
                 self.log(f"removing unused LDAP/OIDC accounts failed: {e}")
+            try:
+                await self.revoke_outlived_tokens()
+            except Exception as e:  # never let maintenance crash the loop
+                self.log(f"removing device tokens of expired access tokens failed: {e}")
             await asyncio.sleep(LOG_MAINTENANCE_INTERVAL)
 
     # ---------------- sign-ins: last sign-in, unused LDAP/OIDC accounts ----------------
@@ -1383,10 +1388,11 @@ class AppState:
                 return []
             before = self.config.users
             tokens, devices = self.config.personal_tokens, self.config.device_tokens
+            makers, at = list(tokens), storage.now()
             library = copy.deepcopy(self.config.console_library)
             self.config.users = [u for u in before if not any(u is g for g in gone)]
-            self.config.prune_personal_tokens()  # (their access tokens go with them,
-            self._prune_library()                # and their saved console commands)
+            pruned = self.config.prune_personal_tokens(at)  # (their access tokens go with them,
+            self._prune_library()                           # and their saved console commands)
             try:  # removing accounts can't make a valid config invalid: like the CLI's
                 await self.write_config(validate=False)
             except Exception as e:   # (whatever the save raised: nothing is half removed)
@@ -1395,6 +1401,8 @@ class AppState:
                 self.config.console_library = library
                 self.log(f"could not save the removal of unused LDAP/OIDC accounts: {e}")
                 return []
+            self._tell_outlived(pruned, makers, at)
+            self.tell_desk(devices)
         for u in gone:
             last = self.signins.last(u)
             seen = time.strftime("%Y-%m-%d", time.localtime(last)) if last else "none on record"
@@ -1405,6 +1413,35 @@ class AppState:
                        f"{u.username}: {u.source}, no sign-in for {days} days (last: {seen})",
                        user="(maintenance)")
         return gone
+
+    async def revoke_outlived_tokens(self) -> None:
+        """Device tokens made with an access token that has expired since: they were refused from
+        that moment (devtokens.stopped); now they go."""
+        now = storage.now()
+        if any(devtokens.outlived(t, self.config.personal_tokens, now)
+               for t in self.config.device_tokens):
+            async with self.edit_config():
+                pass   # (it drops them)
+
+    def _tell_outlived(self, pruned: Sequence[object], makers: list[PersonalToken],
+                       now: float) -> None:
+        """Logs and audits the device tokens among `pruned` that went with the access token they
+        were made with (`makers`: those there were). Those of a deleted account went with it."""
+        for t in pruned:
+            if not isinstance(t, devtokens.DeviceToken) or not t.made_by or (
+                    t.user and self.config.get_user(t.user) is None):
+                continue
+            self.api_token_used.pop(t.id, None)
+            maker = next((m for m in makers if m.id == t.made_by), None)
+            why = "an access token that is gone" if maker is None else \
+                f"the access token {maker.audit_label}, " + (
+                    "which has expired" if maker.expired(now) else
+                    "whose account was deleted" if self.config.get_user(maker.user) is None
+                    else "which was revoked")
+            text = f"{devtokens.described(self.config, t)}: made with {why}"
+            self.log(f"device token revoked: {text}")
+            self.audit("local", "device_token_revoke", (f"{t.user}'s " if t.user else "") + text,
+                       user="(with its access token)")
 
     # ---------------- first-run setup ----------------
     @property
@@ -1659,6 +1696,7 @@ class AppState:
             saved_snapshot = _snapshot(self.saved)
             layers = self._layers()
             lines, tokens = self.line_keys(), list(self.config.device_tokens)
+            makers, now = list(self.config.personal_tokens), storage.now()
             before = self.disk_config().to_dict()
             edit = ConfigEdit()
 
@@ -1670,8 +1708,9 @@ class AppState:
                 yield edit
                 # an account deleted (or given another sign-in method): its access tokens go
                 # with it, in the same save; so do its saved console commands, and those of
-                # a mapping that is gone from the live and the saved configuration
-                self.config.prune_personal_tokens()
+                # a mapping that is gone from the live and the saved configuration (and the
+                # device tokens made with an access token that is gone or has expired)
+                pruned = self.config.prune_personal_tokens(now)
                 self._prune_library()
                 # (and a gone mapping's default bootloader environment and board)
                 bootenv_section.prune(self.config.bootenv, self._mapping_ids())
@@ -1714,6 +1753,7 @@ class AppState:
                 raise error
             edit.saved, edit.backed_up = True, save.result()
             self.tell_desk(tokens)
+            self._tell_outlived(pruned, makers, now)
             # (write_config left what config.json still has in tolerated)
             self.still_accepted(live_still, dict(self.config.tolerated))
             if cancelled:

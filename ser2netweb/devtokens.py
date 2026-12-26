@@ -29,7 +29,7 @@ from .config import (API_TOKEN_NAME, ROLE_RANK, ApiToken, FieldNote, _API_TOKEN_
 if TYPE_CHECKING:
     from starlette.requests import HTTPConnection
 
-    from .config import AppConfig, User
+    from .config import AppConfig, PersonalToken, User
     from .live import SavedLayer
     from .state import AppState
 
@@ -57,7 +57,8 @@ class DeviceToken(ApiToken):
     answers nothing until whoever paused it (`paused_by`: OWNER, ADMIN, both) lets it go on
     (with_pause); `user`/`source`: the account it belongs to ("": made by an admin for no
     account); `gone`: the lines it had that were deleted since (it reaches none of them, also
-    not when one comes back). Its role is always viewer: only may() lets it
+    not when one comes back); `made_by`: the id of the personal access token it was made with
+    over the REST API (""): it ends with that one and rests with it (outlived, stopped). Its role is always viewer: only may() lets it
     do more. A change of one replaces the object in AppConfig.device_tokens (dataclasses.replace),
     so a request that began before keeps what it was checked with."""
     lines: tuple[str, ...] = ()
@@ -68,6 +69,7 @@ class DeviceToken(ApiToken):
     user: str = ""
     source: str = "local"
     gone: tuple[str, ...] = ()
+    made_by: str = ""
 
     @property
     def audit_label(self) -> str:
@@ -230,6 +232,9 @@ def load(raw: Any, taken: Collection[str], unknown: Optional[list[FieldNote]] = 
         paused_by = d.get("paused_by")
         by = tuple(w for w in (OWNER, ADMIN) if isinstance(paused_by, list) and w in paused_by) \
             or ((OWNER,) if d.get("paused", False) is not False else ())
+        made_by = d.get("made_by") or ""
+        if made_by and not (isinstance(made_by, str) and _API_TOKEN_ID.fullmatch(made_by)):
+            made_by = "unknown"   # (no access token has this id: it goes)
         tokens.append(DeviceToken(
             id=tid, name=name, sha256=digest.strip().lower(), role="viewer",
             created=_epoch(d.get("created")),
@@ -238,7 +243,7 @@ def load(raw: Any, taken: Collection[str], unknown: Optional[list[FieldNote]] = 
             lines=keys, rights=rights, paused=bool(by), paused_by=by, user=user,
             source=source if user else "local",
             gone=tuple(k for k in clean_lines(d.get("gone")) if k != ALL_LINES
-                       and k not in keys)[:LINES_MAX]))
+                       and k not in keys)[:LINES_MAX], made_by=made_by))
         _unknown_keys(d, DeviceToken, f"device_tokens[{i - 1}].", unknown)
     return tokens, notes
 
@@ -250,7 +255,8 @@ def to_raw(t: DeviceToken) -> dict[str, Any]:
             "rights": dict(t.rights), **({"paused": True, "paused_by": list(t.paused_by or (OWNER,))}
                                         if t.paused else {}),
             **({"user": t.user, "source": t.source} if t.user else {}),
-            **({"gone": list(t.gone)} if t.gone else {})}
+            **({"gone": list(t.gone)} if t.gone else {}),
+            **({"made_by": t.made_by} if t.made_by else {})}
 
 
 def idle_days(value: Any, default: int) -> int:
@@ -316,6 +322,34 @@ def owner_rests(state: AppState, user: User, created: float, days: int) -> Optio
     return True if state.signins.loaded else None
 
 
+def outlived(token: DeviceToken, makers: Iterable[PersonalToken], now: Optional[float] = None
+             ) -> bool:
+    """Is the access token it was made with gone, or (with `now`) over? It goes with it."""
+    return bool(token.made_by) and not any(
+        m.id == token.made_by and not (now is not None and m.expired(now)) for m in makers)
+
+
+def _maker_stops(state: AppState, token: DeviceToken, now: Optional[float]) -> Optional[Stop]:
+    """Why the access token a device token was made with doesn't work now, which stops it too."""
+    cfg = state.config
+    maker = next((t for t in cfg.personal_tokens if t.id == token.made_by), None)
+    if maker is None or maker.expired(now):
+        return Stop(401, "unauthorized", "the access token it was made with was revoked or has "
+                                         "expired")
+    if cfg.personal_tokens_enabled is not True:
+        return Stop(401, "unauthorized", "it was made with an access token, and those are "
+                                         "switched off")
+    owner = cfg.token_owner(maker)
+    if owner is None or ROLE_RANK.get(owner.role, 0) < ROLE_RANK["operator"]:
+        return Stop(401, "unauthorized", "the account whose access token made it can't sign in "
+                                         "or is no longer an operator")
+    rests = owner_rests(state, owner, maker.created, cfg.personal_token_idle_days)
+    if rests is None:
+        return Stop(503, "starting", "the server has just started: try again in a moment")
+    return Stop(401, "unauthorized", "the access token it was made with rests: its account has "
+                f"not signed in for {cfg.personal_token_idle_days} days") if rests else None
+
+
 def stopped(state: AppState, token: DeviceToken, now: Optional[float] = None) -> Optional[Stop]:
     """Why the token answers nothing now, or None: expired, switched off with all of them, its
     account gone, unable to sign in, below operator or away for too long, paused, all paused."""
@@ -337,6 +371,8 @@ def stopped(state: AppState, token: DeviceToken, now: Optional[float] = None) ->
         if rests:
             return Stop(401, "unauthorized", "the token's account has not signed in for "
                         f"{cfg.device_token_idle_days} days: the token works again after it does")
+    if token.made_by and (stop := _maker_stops(state, token, now)):
+        return stop
     # (at once, also while the setting is still being saved)
     if state.desk.paused:
         return Stop(403, "paused", "a person paused all device tokens")
