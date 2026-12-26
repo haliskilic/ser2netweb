@@ -240,6 +240,10 @@ async def test_half_command(a):
     runner.inputs["client 10.0.0.5:51234"] = now
     look._lines[O] = dataclasses.replace(half, at=now)
     assert look.look(O, "", b"version\r") == ""
+    # (... also when that is what cut it off)
+    assert half.writer in runner.inputs, (half, runner.inputs)
+    look.left(O, half.who, half.data, now, False, half.writer)
+    assert look.look(O, half.who) == ""
     await until(lambda: odd.heard.endswith(b"x"))
     runner.inputs.clear()
     a.tools.acting.acts.clear()

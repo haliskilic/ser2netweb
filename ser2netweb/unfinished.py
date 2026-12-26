@@ -35,7 +35,7 @@ class _Half:
     port: Any       # what the mapping was connected to
     at: float
     binary: bool
-    writer: str = ""         # who had written to the port last then (runner.inputs)
+    writer: str = ""         # what its writes are called (runner.inputs)
     clearing: bool = False   # a call that clears it was let through
 
 
@@ -62,13 +62,15 @@ class Unfinished:
         self.state = state
         self._lines: dict[str, _Half] = {}   # one a line, of the lines there are
 
-    def left(self, line: str, who: str, sent: bytes, at: float, binary: bool = False) -> None:
+    def left(self, line: str, who: str, sent: bytes, at: float, binary: bool = False,
+             writer: str = "") -> None:
         """What `who` (Who.label, a token's audit label) wrote on `line` ("m-<mapping id>") was cut
-        off after `sent`, the last of it at `at` (monotonic). `binary`: it was given as bytes."""
+        off after `sent`, the last of it at `at` (monotonic). `binary`: it was given as bytes;
+        `writer`: what the port knows it by (RunnerLink.label)."""
         self._lines = {k: h for k, h in self._lines.items() if self._stands(k, h)}
         if rest := bytes(sent) if binary else rest_of(sent):
             self._lines[line] = _Half(who, rest[:SHOWN_MAX], len(rest), self._port(line), at,
-                                      binary, self._written(line)[0])
+                                      binary, writer)
 
     def look(self, line: str, who: str, data: bytes = b"") -> str:
         """What stands there and how to clear it, for a call of `who` that sends `data` next, and
@@ -101,17 +103,13 @@ class Unfinished:
         mapping = self.state.config.get_mapping(line.partition("-")[2])
         return mapping.serial.port if mapping is not None else None
 
-    def _written(self, line: str) -> tuple[str, float]:
-        """Who wrote to the line's port last, and when (monotonic)."""
-        runner: Optional[Any] = self.state.supervisor.get_runner(line.partition("-")[2])
-        inputs = getattr(runner, "inputs", None) or {"": 0.0}
-        return next(reversed(inputs.items()))   # (the newest is last)
-
     def _stands(self, line: str, half: _Half) -> bool:
         if time.monotonic() - half.at > KEPT_S or half.port != self._port(line):
             return False
         runner: Optional[Any] = self.state.supervisor.get_runner(line.partition("-")[2])
-        writer, at = self._written(line)
+        # (who wrote last, and when: the newest is last. The clock may have begun just now)
+        writer, at = next(reversed((getattr(runner, "inputs", None)
+                                    or {"": float("-inf")}).items()))
         after = max(at, getattr(runner, "lines_moved", 0.0))
         # (at the same moment, by a clock of 16 ms ticks: its own last byte, unless somebody else
         # wrote since, or what cleared it)

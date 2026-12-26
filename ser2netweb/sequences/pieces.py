@@ -38,6 +38,7 @@ class Pieces:
         self.data, self.byte_s, self.pause_s = data, byte_s, pause_s
         self.sent = 0       # what the port took
         self.at = 0.0       # ... and when, the last of it (monotonic)
+        self.writer = ""    # ... and what it was told of who writes (port.RunnerLink.label)
         size = 1 if pause_s else max(1, int(PIECE_S / byte_s)) if byte_s > 0 else len(data)
         self.parts = [data[i:i + size] for i in range(0, len(data), max(1, size))]
 
@@ -68,6 +69,7 @@ class Pieces:
     async def _send(self, link: Any, look: Callable[[], None], stall_s: float,
                     within_s: Optional[float]) -> None:
         begun, port = time.monotonic(), None
+        self.writer = getattr(link, "label", "")
         end = begun + within_s if within_s is not None else float("inf")
 
         async def one(part: bytes) -> None:
