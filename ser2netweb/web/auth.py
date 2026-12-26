@@ -757,7 +757,7 @@ def check_api_token(conn: HTTPConnection, cfg: AppConfig, state: AppState, what:
     given = bearer_token(conn)
     token = find_api_token(cfg, given)
     if isinstance(token, devtokens.DeviceToken):
-        return _check_device_token(conn, state, token, what), token
+        return _check_device_token(conn, state, token, what)
     acting = acting_token(cfg, token, state) if token is not None else None
     if token is None or token.expired() or acting is None:
         from .routes.common import client_ip
@@ -810,28 +810,33 @@ def check_api_token(conn: HTTPConnection, cfg: AppConfig, state: AppState, what:
 
 
 def _check_device_token(conn: HTTPConnection, state: AppState, token: DeviceToken,
-                        what: str) -> TokenRefusal | None:
+                        what: str) -> tuple[TokenRefusal | None, DeviceToken]:
     """check_api_token for a device token: whether it works now, and whether it reaches this
     request at all (devtokens.gate: default deny; a WebSocket never). What it needs is put on
-    the request (device_reach, devtokens.Reach)."""
+    the request (device_reach, devtokens.Reach). A paused one gets as far as POST /mcp, without
+    its lines (devtokens.at_rest)."""
     from .. import devtokens
     from . import proxy
 
+    method = str(conn.scope.get("method") or "") if conn.scope.get("type") == "http" else "WS"
+    path = proxy.route_path(conn)
     if stop := devtokens.stopped(state, token):
+        if stop.code == "paused" and (method, path) == ("POST", devtokens.MCP_PATH):
+            conn.state.device_reach = devtokens.Reach("", devtokens.READ)
+            return None, devtokens.at_rest(token)
         if stop.status == 401:
             from .routes.common import client_ip
 
             ip = client_ip(conn)
             state.api_auth_failures.note(ip, token.audit_label, "api_auth_failed",
                                          f"{what[:200]}: {stop.text}", key=(ip,))
-        return _stop_refusal(stop)
+        return _stop_refusal(stop), token
     state.api_token_used[token.id] = time.time()
-    method = str(conn.scope.get("method") or "") if conn.scope.get("type") == "http" else "WS"
-    stop, reach = devtokens.gate(state.config, token, method, proxy.route_path(conn))
+    stop, reach = devtokens.gate(state.config, token, method, path)
     if stop is not None:
-        return _stop_refusal(stop)
+        return _stop_refusal(stop), token
     conn.state.device_reach = reach
-    return None
+    return None, token
 
 
 def _stop_refusal(stop: Stop) -> TokenRefusal:

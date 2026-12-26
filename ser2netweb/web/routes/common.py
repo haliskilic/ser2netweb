@@ -379,6 +379,8 @@ class Ctx:
     def __init__(self, templates: Jinja2Templates, state: AppState) -> None:
         self.templates = templates
         self.state = state
+        # (settings.routes: a form's redirect to its section of the Settings page)
+        self.settings_done: Callable[..., Response]
 
     def render(self, request: Request, name: str, status_code: int = 200,
                headers: Mapping[str, str] | None = None, **ctx: Any) -> Response:

@@ -1,0 +1,72 @@
+{% extends "_shell.html" %}
+{% set title = _("Change a device token") if token else _("New device token") %}
+{% block title %}{{ title }} — ser2netweb{% endblock %}
+{% block head %}<script src="{{ base }}/static/devtokens.js?v={{ asset_version }}" defer></script>{% endblock %}
+{% block main %}
+<section class="panel panel-narrow">
+  <div class="panel-head"><h2>{{ title }}</h2><a class="btn sm" href="{{ base }}/settings#device-tokens">{{ _("← Settings") }}</a></div>
+  {% if error %}<div class="banner error" role="alert" tabindex="-1" data-feedback>{{ error }}</div>{% endif %}
+  {% if not enabled %}<div class="banner warn">{{ _("An admin has switched device tokens off: no new one can be made.") if not token else _("Device tokens are switched off: this one is refused until an admin switches them on again.") }}</div>{% endif %}
+  <form method="post" action="{{ base }}/settings/device-tokens/{{ token.id if token else 'new' }}" class="authform" data-device-token>
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    {% if token %}
+    <p><span class="mono">{{ token.name }}</span>{% if token.user %} <span class="muted">({{ token.user }})</span>{% endif %}</p>
+    {% else %}
+    <label>{{ _("Name") }} <input type="text" name="name" value="{{ form.name }}" placeholder="{{ _('e.g. %(example)s', example='claude-bench') }}" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" pattern="[A-Za-z0-9._\-]{1,64}" title="{{ _("A token name is 1-64 characters: English letters, digits, '.', '_' or '-'.") }}" required></label>
+    {% if may_be_nobodys %}
+    <label>{{ _("Belongs to") }}
+      <select name="owner"><option value="me"{% if form.owner != 'nobody' %} selected{% endif %}>{{ _("my account (%(name)s)", name=me.username) }}</option><option value="nobody"{% if form.owner == 'nobody' %} selected{% endif %}>{{ _("no account (a test rig)") }}</option></select>
+    </label>
+    {% elif nobodys %}<input type="hidden" name="owner" value="nobody">{% endif %}
+    {% endif %}
+
+    <fieldset data-lines>
+      <legend>{{ _("Lines it reaches") }}</legend>
+      <label class="chk"><input type="checkbox" name="all_lines" value="1"{% if all_lines in form.lines %} checked{% endif %}> {{ _("All lines, also those added later") }}</label>
+      {% if choices %}
+      <div data-line-list>
+        <label data-line-filter-box hidden>{{ _("Find a line") }} <input type="search" data-line-filter autocomplete="off" spellcheck="false" placeholder="{{ _('Name or port') }}"></label>
+        <div class="line-choices">
+          {% for c in choices %}
+          <label class="chk" data-line-choice><input type="checkbox" name="line" value="{{ c.key }}"{% if c.key in form.lines %} checked{% endif %}> <span class="chk-text">{{ c.name }} <span class="muted mono">{{ c.what }}</span></span></label>
+          {% endfor %}
+        </div>
+        <p class="muted" role="status" data-line-count data-text="{{ _('%(chosen)s of %(all)s lines chosen', chosen='{0}', all='{1}') }}"></p>
+      </div>
+      {% else %}<p class="muted">{{ _("There is no mapping and no CAN bus yet.") }}</p>{% endif %}
+    </fieldset>
+
+    <fieldset>
+      <legend>{{ _("What it may do there") }}</legend>
+      <div class="preset-row" data-presets hidden>
+        <span class="muted">{{ _("Start from:") }}</span>
+        <button type="button" class="btn sm" data-preset="{{ presets.look|tojson|forceescape }}">{{ _("Only look") }}</button>
+        <button type="button" class="btn sm" data-preset="{{ presets.work|tojson|forceescape }}">{{ _("Work on it (reset asks)") }}</button>
+        <button type="button" class="btn sm" data-preset="{{ presets.saved|tojson|forceescape }}">{{ _("Only saved sequences") }}</button>
+      </div>
+      {% for right, texts in rights.items() %}
+      <div class="right-row" role="radiogroup" aria-labelledby="right-{{ right }}">
+        <span id="right-{{ right }}"><b>{{ texts[0] }}</b> <span class="muted">{{ texts[1] }}</span></span>
+        <span class="right-choice">
+          {% set cur = form.rights.get(right, 'no') %}
+          <label class="chk"><input type="radio" name="right_{{ right }}" value="no"{% if cur not in ('free', 'ask') %} checked{% endif %}> {{ _("No") }}</label>
+          <label class="chk"><input type="radio" name="right_{{ right }}" value="free"{% if cur == 'free' %} checked{% endif %}> {{ _("Yes") }}</label>
+          {% if right != 'read' %}<label class="chk"><input type="radio" name="right_{{ right }}" value="ask"{% if cur == 'ask' %} checked{% endif %}> {{ _("Ask first") }}</label>{% endif %}
+        </span>
+      </div>
+      {% endfor %}
+      <p class="muted">{{ _("“Ask first”: an operator sees what is about to be sent and says yes or no; without an answer nothing happens. “Run” without “Send” lets it send only what somebody saved, with the values it fills in where a sequence has parameters.") }}</p>
+    </fieldset>
+
+    <div class="grid2">
+      <label>{{ _("Expires after (days)") }} <span class="muted">({% if token %}{{ _("empty = as it is: %(date)s · 0 = never", date=expires or _("never")) }}{% else %}{{ _("0 = never · at most %(max)s", max=days_max) }}{% endif %})</span>
+        <input type="number" name="expires_days" min="0" max="{{ days_max }}" value="{{ form.expires_days }}"{% if not token %} required{% endif %}>
+      </label>
+      <label>{{ _("May act for (hours), then only reads") }} <span class="muted">({% if token %}{{ _("empty = as it is: %(date)s · 0 = no limit", date=act_until or _("no limit")) }}{% else %}{{ _("empty or 0 = no limit") }}{% endif %})</span>
+        <input type="number" name="act_hours" min="0" max="{{ hours_max }}" step="any" value="{{ form.act_hours }}">
+      </label>
+    </div>
+    <button class="btn primary" type="submit"{% if not enabled and not token %} disabled{% endif %}>{{ _("Save") if token else _("Make the token") }}</button>
+  </form>
+</section>
+{% endblock %}
