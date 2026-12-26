@@ -19,7 +19,6 @@ of a line, and answer() here refuses it again)."""
 from __future__ import annotations
 
 import datetime
-import math
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -33,6 +32,7 @@ from ...desk import (ANSWERS, NOT, ONCE, WHILE, Activity, Approval, AtWork, Kept
                      Refused, shown_bytes, shown_text)
 from ...i18n import _
 from ..starlette_compat import Route as LimitedRoute
+from . import device
 from .common import Ctx, acting_user, client_ip, has_role, notice, read_form, unchanged_or
 
 if TYPE_CHECKING:
@@ -46,8 +46,6 @@ KEEP_OFF_H = (1, 8, 0)            # the page's choices, hours (0: until switched
 KEEP_OFF_MAX_H = 24 * 366
 BODY_MAX = 16 * 1024
 ACTIVITY_DATA = 200               # bytes of an action the list shows
-STATUS = {"paused": 403, "no_right": 403, "act_ended": 403, "denied": 403, "revoked": 403,
-          "limit": 429}           # (the others: 409)
 # what an action of the web UI brings up to date
 CHANGED = {"HX-Trigger": "refreshAssistants, refreshMappings, refreshCan"}
 
@@ -267,17 +265,6 @@ def _error(status: int, code: str, detail: str = "", **extra: Any) -> JSONRespon
                         status_code=status)
 
 
-def _refused(e: Refused) -> Response:
-    out: dict[str, Any] = {"error": e.code, "detail": e.text}
-    if e.holder:
-        out["holder"] = e.holder
-    headers = {}
-    if 0 < e.retry_s < 10 * 365 * 86400:
-        out["retry_s"] = round(e.retry_s, 1)
-        headers["Retry-After"] = str(math.ceil(e.retry_s))
-    return JSONResponse(out, status_code=STATUS.get(e.code, 409), headers=headers)
-
-
 def _t(epoch: float) -> Optional[float]:
     return round(epoch, 3) if epoch else None
 
@@ -410,7 +397,7 @@ def api_routes(state: AppState) -> list[Route]:
         try:
             desk.reserve(token, line, reason, minutes)
         except Refused as e:
-            return _refused(e)
+            return device.refused(e)
         return JSONResponse(next((_work_json(w) for w in desk.at_work() if w.line == line), {}))
 
     async def end(request: Request) -> Response:

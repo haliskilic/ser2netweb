@@ -29,7 +29,8 @@ from typing import TYPE_CHECKING, Any, Optional
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
-from ...config import ROLE_RANK, ConfigError, ConfigWriteError, PersonalToken
+from ...config import (ROLE_RANK, ConfigError, ConfigWriteError, PersonalToken,
+                       console_encoding)
 from ... import devtokens, storage
 from ...history.manager import mapping_key
 from ...i18n import _
@@ -40,7 +41,8 @@ from ...sequences.model import (Command, Sequence, SequenceError, compile_sequen
                                 parse_command, parse_item, parse_sequence, resolve_params)
 from ...sequences.regexwork import check_params, check_regexes, probe_sequence
 from ...sequences.xmodem import FILE_MAX_BYTES, PROTOCOLS, FileSource, Source
-from .common import Ctx, acting_user, client_ip, current_user, person_acts
+from . import device
+from .common import Ctx, acting_user, client_ip, current_user, person_acts, plain_text
 
 if TYPE_CHECKING:
     from starlette.requests import HTTPConnection, Request
@@ -520,6 +522,10 @@ class ConsoleCalls:
         wait = _wait_s(request)
         if isinstance(wait, Response):
             return wait
+        if (token := devtokens.of_request(request)) is not None:
+            bad = await self._may_run(request, who, token, body, what, iid, level, bulk)
+            if bad is not None:
+                return bad
         try:
             if isinstance(what, Command):
                 if bulk:
@@ -529,6 +535,7 @@ class ConsoleCalls:
                 job = jobs.start_command(str(body.get("mapping") or ""), what, who, item=iid,
                                          level=level, repeat_for_s=body.get("repeat_for_s"),
                                          repeat_count=body.get("repeat_count"))
+                device.note_job(request, self.state, f"m-{job.mapping_id}", job.id)
             elif bulk:
                 targets = await self._targets(what, body)
                 await self._acts(who, (mid for mid, _params in targets), "ran a sequence")
@@ -543,12 +550,47 @@ class ConsoleCalls:
                 job = await jobs.start_sequence(str(body.get("mapping") or ""), what,
                                                 body.get("params"), who, item=iid,
                                                 level=level)
+                device.note_job(request, self.state, f"m-{job.mapping_id}", job.id)
         except SequenceError as e:
             return _invalid(e)
         except JobRefused as e:
             return self._refused(who, e)
         ended = await jobs.wait(job, wait) if wait else False
         return JSONResponse({"job": job.status()}, status_code=200 if ended else 202)
+
+    async def _may_run(self, request: Request, who: Who, token: devtokens.DeviceToken,
+                       body: dict[str, Any], what: Command | Sequence, iid: str, level: str,
+                       bulk: bool) -> Optional[Response]:
+        """Before a device token's run: only what a person saved, on one line of its own, once
+        the desk lets it (routes/device.py). None: go on."""
+        if not iid or bulk:
+            return _error(400, "validation", "a device token runs saved commands and sequences "
+                                             "only, on one mapping: give item (a library id) "
+                                             "and mapping")
+        mid = str(body.get("mapping") or "")
+        mapping = self.state.config.get_mapping(mid)
+        if mapping is None or not token.may(f"m-{mid}", devtokens.RUN):
+            return self._no_mapping(who)
+        found = self._visible(who, iid)
+        if found is None or (level == "mapping" and found[1] != mid):
+            return self._no_item(who)   # (another line's own: as one that doesn't exist)
+        seq = what.as_sequence() if isinstance(what, Command) else what
+        repeat = ""
+        try:
+            values = {} if isinstance(what, Command) else resolve_params(seq, body.get("params"))
+            await check_regexes(seq)
+            await check_params(seq, values)
+            shown = [a.shown for a in compile_sequence(
+                seq, values, console_encoding(mapping.options))]
+            if isinstance(what, Command) and what.repeat_s:
+                for_s, count = (body.get(k) for k in ("repeat_for_s", "repeat_count"))
+                repeat = f" every {what.repeat_s:g} s" + (
+                    f" for {plain_text(for_s, 20)} s" if for_s is not None else "") + (
+                    f", at most {plain_text(count, 20)} times" if count is not None else "")
+        except SequenceError as e:
+            return _invalid(e)
+        return await device.permit(request, self.state, f"m-{mid}", device.saved_run(
+            iid, level, what, values, shown, repeat))
 
     # ---------------- jobs
     def _job(self, request: Request) -> Optional[Job]:
@@ -564,6 +606,8 @@ class ConsoleCalls:
         wait = _wait_s(request)
         if isinstance(wait, Response):
             return wait
+        if not await device.own_job(request, self.state, jid):
+            return self._no_job(who)
         job = self._job(request)
         if job is not None and wait:
             await self.state.sequences.wait(job, wait)
@@ -575,6 +619,8 @@ class ConsoleCalls:
 
     async def job_transcript(self, request: Request, who: Who) -> Response:
         jid = request.path_params["jid"]
+        if not await device.own_job(request, self.state, jid):
+            return self._no_job(who)
         text = await self.state.sequences.transcript_text(jid)
         if text is None:
             return self._no_job(who)
@@ -583,6 +629,8 @@ class ConsoleCalls:
                                  f'attachment; filename="job-{jid}.txt"'})
 
     async def job_stop(self, request: Request, who: Who) -> Response:
+        if not await device.own_job(request, self.state, request.path_params["jid"]):
+            return self._no_job(who)
         if (job := self._job(request)) is not None and job.running:
             await self._acts(who, [job.mapping_id], "stopped a job")
         status = self.state.sequences.stop(request.path_params["jid"], who)

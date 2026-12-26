@@ -327,7 +327,7 @@ def stopped(state: AppState, token: DeviceToken, now: Optional[float] = None) ->
     if token.paused:
         return Stop(403, "paused", "a person paused this device token")
     # (at once, also while the setting is still being saved)
-    if (desk := getattr(state, "desk", None)) is not None and desk.paused:
+    if state.desk.paused:
         return Stop(403, "paused", "a person paused all device tokens")
     return None
 

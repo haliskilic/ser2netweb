@@ -51,9 +51,11 @@ from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _coer
                        valid_mapping_id)
 from ... import devtokens, live
 from ...changes import secret_field
+from ...desk import Action
 from ...history.manager import bus_key
 from ...i18n import _
 from .. import proxy
+from . import device
 from .common import Ctx, acting_user, client_ip, current_user, person_acts
 
 if TYPE_CHECKING:
@@ -835,6 +837,11 @@ class CanCalls:
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
+        if action == "restart" and not bus.enabled and devtokens.of_request(request):
+            return _stopped(c)
+        if no := await device.permit(request, self.state, f"c-{bus.id}", Action(
+                devtokens.RESTART, f"{action} the CAN bus")):
+            return no
         was_running = self._hub(bus) is not None
         if action == "restart":
             if bus.enabled and not self.state.can.lend.is_lent(bus.id):   # (it will run)
@@ -1066,6 +1073,18 @@ class CanCalls:
                     "Frame {0}: {1}").format(i + 1, e))
             reqs.append(req)
             refs.append(ref)
+        if self._hub(bus) is None:
+            return _stopped(c)
+        if devtokens.of_request(request) is not None:   # (none waits long in the queue)
+            most = min(max(1, bus.tx.max_age_ms), device.CAN_MAX_AGE_MS) * 1_000_000
+            reqs = [r._replace(max_age_ns=min(r.max_age_ns or most,
+                                              device.CAN_MAX_AGE_MS * 1_000_000)) for r in reqs]
+        if no := await device.permit(request, self.state, f"c-{bus.id}",
+                                     device.can_frames(reqs)):
+            return no
+        bus = self._bus(request)   # (a person may have been waited for)
+        if bus is None:
+            return _not_found(c)
         hub = self._hub(bus)
         if hub is None:
             return _stopped(c)

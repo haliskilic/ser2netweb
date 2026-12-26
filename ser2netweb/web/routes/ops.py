@@ -286,15 +286,15 @@ class ActionResult(NamedTuple):
     changed: bool = False               # False: it ran (or was stopped) already
 
 
-async def apply_action(state: AppState, mid: str, action: str,
-                       user: str = "") -> ActionResult:
+async def apply_action(state: AppState, mid: str, action: str, user: str = "", *,
+                       switched_on: bool = False) -> ActionResult:
     """Start/stop/restart a local mapping by id. Shared by the UI action endpoint, the
     cluster remote-control endpoint and the REST API: apply_actions for one mapping."""
-    return (await apply_actions(state, [mid], action, user))[0]
+    return (await apply_actions(state, [mid], action, user, switched_on=switched_on))[0]
 
 
-async def apply_actions(state: AppState, ids: Iterable[str], action: str,
-                        user: str = "") -> list[ActionResult]:
+async def apply_actions(state: AppState, ids: Iterable[str], action: str, user: str = "", *,
+                        switched_on: bool = False) -> list[ActionResult]:
     """Start/stop/restart the mappings with these ids (once each, in this order; the
     dashboard's bulk action) in one change.
 
@@ -306,7 +306,8 @@ async def apply_actions(state: AppState, ids: Iterable[str], action: str,
     made (e.g. the mapping shares a serial port with a running one) leaves that mapping as
     it was and gives `error`; the others go on. The change writes nothing to config.json,
     so none is lost for want of a write (until 3.3, a stop stayed in memory then, with a
-    warning)."""
+    warning). `switched_on`: a restart of mappings that are switched on only (a device token's:
+    it doesn't start what a person stopped); another one gives an `error`."""
     stop = action == "stop"
     ids = list(dict.fromkeys(ids))
     found: dict[str, MappingConfig] = {}
@@ -314,6 +315,8 @@ async def apply_actions(state: AppState, ids: Iterable[str], action: str,
     try:
         async with state.edit_config(backup=False):
             found = {mid: m for mid in ids if (m := state.config.get_mapping(mid)) is not None}
+            if switched_on and any(not m.enabled for m in found.values()):
+                raise ConfigError("the mapping is stopped: a person has to start it")
             flipped = [m for m in found.values() if m.enabled == stop]
             for m in flipped:
                 m.enabled = not stop
