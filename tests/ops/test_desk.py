@@ -10,7 +10,8 @@ limit is waited for whole:
     what became of an action, recorded by who did it;
   * a person's yes: waiting and joining (the newest call gets the answer), once is one action,
     15 minutes are this token, this line, this right; no; no answer; the bounds; what ends a
-    request meanwhile: a pause, a takeover, an edit, a revocation, a stop of ser2netweb;
+    request meanwhile: a pause, a takeover, an edit, a revocation, a stop of ser2netweb, a client
+    that takes its call back;
   * everything looked at again after the wait; a cancelled call never acts, and leaves the
     request for the next one;
   * reservations: the short one, idle, the limit, a job that runs, reading, the bounds;
@@ -553,6 +554,37 @@ def test_ends_while_waiting() -> None:
         d.answer(d.waiting()[0].id, "once", "ali")
         assert await call == "revoked"
     run(again, ask_token(lines=(A, B)), token("other"))
+
+    async def taken_back(w: World) -> None:
+        """The client takes the call back: nobody can answer any more, a yes that was not used
+        is gone, a no stays; another action's request is not touched."""
+        d, [rig] = w.desk, w.config.device_tokens
+        other = Action("send", "send 1 byte", b"x")
+        call = asyncio.ensure_future(w.code(rig, wait_s=50))
+        second = asyncio.ensure_future(w.code(rig, action=other, wait_s=50))
+        await ticks()
+        ask, kept = d.waiting()
+        d.withdraw(rig.id, B, SEND)
+        d.withdraw("id-other", A, SEND)
+        assert d.waiting() == [ask, kept]
+        d.withdraw(rig.id, A, SEND)
+        assert d.waiting() == [kept] and d.answer(ask.id, "once", "ali") == "gone"
+        assert d.activity[-1].result == "not_done", d.activity[-1]
+        assert await call == "revoked" and not second.done()
+        assert await w.code(rig) == "waiting"
+        d.answer(d.waiting()[-1].id, "once", "ali")
+        d.withdraw(rig.id, A, SEND)
+        assert await w.code(rig) == "waiting", "the yes was for the call that is gone"
+        d.answer(d.waiting()[-1].id, "no", "ali")
+        d.withdraw(rig.id, A, SEND)
+        assert await w.code(rig) == "denied"
+        d.answer(kept.id, "once", "ali")
+        assert await second == "ok"
+        w.inputs["client 1.2.3.4:5"] = w.loop.time()
+        assert d.in_use(A).code == "in_use" and d.in_use(B) is None and d.in_use(BUS) is None
+        await asyncio.sleep(D.CLIENT_S)
+        assert d.in_use(A) is None
+    run(taken_back, ask_token())
     print("waiting for a person: a pause, a takeover, keep off, an edit, a revocation or a stop "
           "ends it at once, whichever comes first; after a yes everything is looked at again  OK")
 

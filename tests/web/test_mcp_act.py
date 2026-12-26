@@ -13,10 +13,16 @@ scripted devices, a Modbus slave and a simulated CAN bus:
     pager, question; hex, keys, several lines, characters apart; a regular expression;
   * a board stopped in its boot prompt in one call: a line action, BREAK or a command, then
     the reply to the countdown;
-  * a client that hung up: nothing goes out that hadn't; what had goes on, and the same call
-    made again gets its answer and sends nothing;
+  * a client that hung up: nothing goes out that hadn't; what had goes on (a board that was reset
+    still gets its answer to the countdown), and the same call made again gets its answer and
+    sends nothing, whatever it waits for;
+  * a call the client takes back: no question, nothing more goes out, no answer;
   * a person: asked once, whatever is called again; no; a takeover in the middle; paused, kept
     off, reserved, a client that wrote (not the assistant itself);
+  * what ends the token's turn ends its call at once: frames that wait for their gap, a SysRq key
+    after its BREAK, points read one by one, a listener; the line became another device; another
+    client writes between two characters or before the reply;
+  * one call's time: waiting for a person, sending and reading together;
   * saved commands as jobs, their transcript from a character on; only the token's own jobs;
   * CAN frames and the replies by identifier; the limit over calls; Modbus points, their
     limits, the value read back; reservations; a restart;
