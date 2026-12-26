@@ -2017,6 +2017,7 @@
   "not done: the line was changed": "yapılmadı: hattın bağlantısı değişti",
   "the line was changed": "hattın bağlantısı değişti",
   "not done: too much at once": "yapılmadı: tek seferde çok fazla",
+  "not done: too long for somebody to look through": "yapılmadı: birinin bakıp onaylayamayacağı kadar uzun",
   "refused by a person": "bir kişi reddetti",
   "reservation ended": "ayırma sona erdi",
   "reserved the line": "hattı ayırdı",

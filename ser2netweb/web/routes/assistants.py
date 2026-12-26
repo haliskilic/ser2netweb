@@ -20,6 +20,7 @@ never, neither its own nor another's (devtokens.route_right lets it reach only t
 of a line, and answer() here refuses it again)."""
 from __future__ import annotations
 
+import asyncio
 import datetime
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Optional
@@ -44,6 +45,7 @@ from .console_seq import who_of_session
 if TYPE_CHECKING:
     from starlette.requests import Request
 
+    from ...config import MappingOptions
     from ...desk import Desk
     from ...state import AppState
 
@@ -52,6 +54,7 @@ KEEP_OFF_H = (1, 8, 0)            # the page's choices, hours (0: until switched
 KEEP_OFF_MAX_H = 24 * 366
 BODY_MAX = 16 * 1024
 ACTIVITY_DATA = 200               # bytes of an action the list shows
+SAVED_MAX = 50_000                # characters of a saved item on its page (an approval: 4000)
 # what an action of the web UI brings up to date
 CHANGED = {"HX-Trigger": "refreshAssistants, refreshMappings, refreshCan"}
 
@@ -82,6 +85,7 @@ def _result_text(a: Activity) -> str:
              "refused:denied": _("not done: no permission"),
              "refused:revoked": _("not done: the token doesn’t work any more"),
              "refused:limit": _("not done: too much at once"),
+             "refused:too_long": _("not done: too long for somebody to look through"),
              "changed": _("the line was changed"),
              "refused:changed": _("not done: the line was changed")}
     return texts.get(a.result, a.result)
@@ -95,6 +99,17 @@ def _saved(state: AppState, request: Request, iid: str
     if found is None or who is None or found[0] == "personal" and found[1] != who.account:
         return None
     return found
+
+
+def _saved_text(item: dict[str, Any], options: Optional[MappingOptions]) -> str:
+    """A saved item's parameters and steps as an approval shows them, only more of them. (Not on
+    the event loop: an item can have 2 MB.)"""
+    what = parse_item(item)
+    text = device.beginning([*shown.params_of(what), *shown.limits_of(what)],
+                            shown.steps_of(what, None, options), SAVED_MAX)
+    if len(text) > SAVED_MAX:   # (its parameters alone fill the page)
+        text = shown_text(text[:SAVED_MAX]) + f"… ({len(text) - SAVED_MAX} more characters)"
+    return text
 
 
 def _ask_view(a: Approval, saved: bool = False) -> dict[str, Any]:
@@ -179,7 +194,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return ctx.render(request, "assistants.html", on_assistants=True)
 
     async def saved(request: Request) -> Response:
-        """All of a saved item, as the text that an approval has the beginning of."""
+        """A saved item as the text that an approval has the beginning of (_saved_text)."""
         if deny := ctx.require_role(request, "operator"):
             return deny
         found = _saved(state, request, request.path_params["iid"])
@@ -190,12 +205,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             key if level == "mapping" else request.query_params.get("mapping", ""))
         text, problem = "", library.problem(item)
         if not problem:
-            what = parse_item(item)
-            text = shown_text("\n".join([
-                *shown.params_of(what), *shown.limits_of(what),
-                *shown.steps_of(what, None, mapping.options if mapping is not None else None)]))
-        return ctx.render(request, "saved_item.html", item=item, level=level, text=text,
-                          problem=problem, mapping=mapping,
+            text = await asyncio.to_thread(
+                _saved_text, item, mapping.options if mapping is not None else None)
+        # (whoever wrote it may be another than who reads it here)
+        name, about = (shown_text(str(item.get(key) or "")) for key in ("name", "description"))
+        return ctx.render(request, "saved_item.html", item={"name": name, "description": about},
+                          level=level, text=text, problem=shown_text(problem), mapping=mapping,
                           command=(item.get("kind") or (
                               "sequence" if "steps" in item else "command")) == "command")
 

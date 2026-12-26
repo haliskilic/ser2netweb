@@ -182,8 +182,9 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   at 0.
 - `sign-ins.json` (3.14.0) — when each account last signed in, so that it is still known once
   `audit.log` was rotated. Deleted, it is made again from what `audit.log` has. For a time that
-  neither covers (an older release ran for a while and `audit.log` was rotated) no LDAP or SSO
-  account counts as unused: the days without a sign-in are counted from the first record on.
+  neither covers (an older release ran for more than a day and `audit.log` was rotated) no LDAP
+  or SSO account counts as unused: the days without a sign-in are counted from the first record
+  on. Times later than now, from a clock that ran ahead, are ignored.
 - `hang.log` (and `hang.log.1`) — every thread's stack when the event loop watchdog ended
   ser2netweb (see [Run as a service](service.md)); `service.log` (and `.1`) — the Windows service's own
   log (above, with `all.log`).

@@ -104,7 +104,8 @@ _BY_TOKEN = re.compile(r"(?:assistant |exchange \(|.* \(job [0-9a-f]+, )(?:.* \(
 class Refused(Exception):
     """An action that may not go on. `code`: paused, kept_off, no_right, act_ended, taken_over,
     reserved, in_use, waiting (a person has not answered yet: the same call again joins), denied,
-    revoked, changed (the line is connected to something else now), limit. `text`: English, for the caller to act on; `holder`: who has the line;
+    revoked, changed (the line is connected to something else now), limit, too_long (nobody could
+    look through it). `text`: English, for the caller to act on; `holder`: who has the line;
     `retry_s`: when to try again (0: not by waiting); `left_s` (waiting): how long a person
     still has to answer."""
 
@@ -613,11 +614,11 @@ class Desk:
                         approval=ask.id, retry_s=left if ask.state == EXPIRED else 0.0)
                 del at.asks[key]
         if len(action.data) > ASK_DATA_MAX:
-            raise Refused("limit", f"A person has to look at this first: at most {ASK_DATA_MAX} "
-                                   "bytes at once. Send it in parts.")
+            raise Refused("too_long", f"A person has to look at this first: at most {ASK_DATA_MAX} "
+                                      "bytes at once. Send it in parts.")
         if len(action.detail) > DETAIL_MAX:
-            raise Refused("limit", "A person has to look at this first, and it is too long for "
-                                   f"that: at most {DETAIL_MAX} characters.")
+            raise Refused("too_long", "A person has to look at this first, and it is too long for "
+                                      f"that: at most {DETAIL_MAX} characters.")
         waiting = [a for a in self.approvals() if a.state == WAITING]
         if len(waiting) >= ASKS_MAX or \
                 sum(a.token_id == token.id for a in waiting) >= ASKS_PER_TOKEN:
