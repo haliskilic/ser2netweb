@@ -230,12 +230,9 @@ class LineCalls:
         async def play() -> Response:
             async with tapped(runner, CAPTURE_MAX_BYTES if seconds else 0) as tap:
                 try:
-                    device.still(request, self.state, line)()
                     await runner.play_lines(
                         steps, f"REST API, {who.label}", user=acting_user(request),
                         action=action, on_switched=on_switched)
-                except Refused as e:
-                    return device.refused(e)
                 except LineRefused as e:
                     held = runner.writer_hold
                     return busy(held) if e.code == "busy" and held is not None \
@@ -250,9 +247,11 @@ class LineCalls:
                 return JSONResponse({**runner.lines(), "action": action or None, **out})
         try:
             with self._counted():
-                return await while_connected(request, play())
+                return await while_connected(request, device.during(request, play()))
         except Hung:
             return _error(499, "client_closed")
+        except Refused as e:   # (cut off, the lines are as the pattern leaves them: play_lines)
+            return device.ended(request, e)
 
     # ---------------- serial BREAK
     async def break_post(self, request: Request) -> Response:
@@ -301,13 +300,15 @@ class LineCalls:
                     mapping.id, key, who, ms=ms, on_break=lambda j: self._audit(
                         request, "mapping_break", f"{mapping.name} (SysRq {key}, job {j.id})"))
                 device.note_job(request, self.state, line, job.id)
-                ended = await jobs.wait(job, SYSRQ_WAIT_S)
+                ended = await device.during(request, jobs.wait(job, SYSRQ_WAIT_S))
                 if ended and job.state != "done":
                     return _error(409, str(job.result.get("reason") or "failed"),
                                   str(job.result.get("detail") or ""), job=job.id)
                 return JSONResponse({"job": job.status()}, status_code=200 if ended else 202)
         except JobRefused as e:
             return refusal(e)
+        except Refused as e:
+            return device.ended(request, e, job=job.id)
         if self.waiting >= CALLS_MAX:
             return _error(429, "limit", f"{CALLS_MAX} calls wait for a device already")
 
@@ -320,10 +321,6 @@ class LineCalls:
                 device.went(request)
                 self._audit(request, "mapping_break", f"{mapping.name} ({length} ms)")
             async with tapped(runner):
-                try:
-                    device.still(request, self.state, line)()
-                except Refused as e:
-                    return device.refused(e)
                 if not await runner.send_break(f"REST API, {who.label}",
                                                user=acting_user(request), ms=ms or None,
                                                on_begin=on_begin):
@@ -335,8 +332,11 @@ class LineCalls:
                     return _error(409, "port", "no serial BREAK was sent: the serial port is not "
                                                "open, or it can't send one")
             return JSONResponse({"sent": True, "ms": length})
-        with self._counted():
-            return await send()
+        try:
+            with self._counted():
+                return await device.during(request, send())
+        except Refused as e:
+            return device.ended(request, e)
 
     # ---------------- a question and its answer
     @staticmethod
@@ -432,13 +432,13 @@ class LineCalls:
                                              key=(who.label, who.ip, line))
         try:
             with self._counted():
-                got = await while_connected(request, ex.exchange(
+                got = await while_connected(request, device.during(request, ex.exchange(
                     runner, data, until, timeout, max_bytes, who, encoding, on_sent,
-                    device.still(request, self.state, line)))
+                    device.still(request))))
         except Hung:
             return _error(499, "client_closed")
         except Refused as e:
-            return device.refused(e)
+            return device.ended(request, e)
         except ex.NoTurn:
             return _error(409, "busy", "other exchanges kept this mapping's port busy for "
                                        f"{timeout:g} s")

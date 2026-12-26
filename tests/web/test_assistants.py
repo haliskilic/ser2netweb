@@ -356,31 +356,7 @@ async def test_lines(lab: Lab) -> None:
 # ---------------------------------------------------------------- people win
 async def console(lab: Lab, user: str, *typed: bytes) -> None:
     """A console of the board: what is typed arrives there."""
-    sent: list[dict] = []
-    keys: asyncio.Queue = asyncio.Queue()
-    keys.put_nowait({"type": "websocket.connect"})
-
-    async def send(msg):
-        sent.append(msg)
-    task = asyncio.ensure_future(lab.app.app({
-        "type": "websocket", "asgi": {"version": "3.0", "spec_version": "2.4"},
-        "http_version": "1.1", "scheme": "ws", "path": "/api/mappings/aa11/console",
-        "raw_path": b"/api/mappings/aa11/console", "query_string": b"", "root_path": "",
-        "headers": [(b"host", b"127.0.0.1:8080"), (b"origin", b"http://127.0.0.1:8080"),
-                    (b"cookie", lab.cookies(user).encode())],
-        "client": ("10.0.0.9", 5), "server": ("127.0.0.1", 8080), "subprotocols": []},
-        keys.get, send))
-    try:
-        for piece in typed:
-            lab.board.heard.clear()
-            keys.put_nowait({"type": "websocket.receive", "bytes": piece})
-            end = time.monotonic() + 5
-            while piece not in lab.board.heard:
-                assert time.monotonic() < end and not task.done(), (piece, sent[:3])
-                await asyncio.sleep(0.01)
-    finally:
-        keys.put_nowait({"type": "websocket.disconnect", "code": 1000})
-        await asyncio.wait_for(task, 10)
+    await lab.app.console("aa11", lab.cookies(user), lab.board, *typed)
 
 
 async def test_people(lab: Lab) -> None:
