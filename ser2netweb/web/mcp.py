@@ -1,7 +1,8 @@
-"""The MCP endpoint (POST /mcp): an AI assistant reads the lines through it (3.13.0).
+"""The MCP endpoint (POST /mcp): an AI assistant reads the lines through it (3.13.0), and with a
+device token works on those the token names (3.14.0; the acting tools: web/mcp_act.py).
 
 Off by default (admin_ui.mcp, Settings → AI assistants). The Model Context Protocol is
-JSON-RPC 2.0 over HTTP; the little of it a server with read-only tools needs is written by hand
+JSON-RPC 2.0 over HTTP; the little of it a server with tools needs is written by hand
 here, for two generations of clients on the one address:
 
   * revision 2026-07-28: no handshake and no session. Every request names its version and the
@@ -22,6 +23,13 @@ that route: the scopes decide for a token with scopes, and the traffic itself is
 admins and the scope History: read (Who.content). Nothing here changes anything, so a viewer
 token may POST. Each token has a budget of calls (Budget; 429 past it), and reading the history
 takes the places and the CPU budget of routes/history.py (Work).
+
+A device token (devtokens.py; Caller.device) has rights on its own lines instead: each tool names
+the right it needs (Tool.right) and the kind of line it is for (Tool.fits). It is listed when the
+token has the right and such a line, and it takes only the token's lines: any other key or name
+is answered as one that doesn't exist, and no other line's name is in an answer
+(Tools.own_text). The acting tools are there for device tokens alone; for every other token this
+endpoint is what it was, and they are unknown tools.
 
 What a device sent is text from outside that a model is about to read, and it may be written to
 look like instructions. device_block() puts it between two marks with a random number the device
@@ -45,7 +53,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute
 
-from .. import __version__, explain
+from .. import __version__, devtokens, explain
 from ..config import node_label
 from ..history import export as hx
 from ..history import records as R
@@ -61,6 +69,7 @@ if TYPE_CHECKING:
 
     from ..config import AdminUI
     from ..state import AppState
+    from .mcp_act import Acting
 
 PATH = "/mcp"
 MODERN = "2026-07-28"
@@ -235,6 +244,34 @@ class Budget:
 
 
 # ---------------------------------------------------------------------------- the tools
+@dataclass(frozen=True)
+class Caller(history.Who):
+    """Who calls: as the traffic history's calls know them, and the device token, if it is one
+    (it reads what its rights let it, on its own lines)."""
+    device: Optional[devtokens.DeviceToken] = None
+
+    @property
+    def content(self) -> bool:
+        if self.device is not None:
+            return self.device.rights.get(devtokens.READ) == devtokens.FREE
+        return super().content
+
+    @property
+    def purse(self) -> str:
+        """Whose budget its calls are paid from."""
+        return self.label if self.device is None else f"device {self.device.id}"
+
+
+def caller_of(request: Request) -> Caller:
+    who, token = history.who_of_token(request), getattr(request.state, "api_token", None)
+    return Caller(who.user, who.role, who.label, who.ip, who.rest, who.scope, who.scopes,
+                  token if isinstance(token, devtokens.DeviceToken) else None)
+
+
+NO_LINE = "no line has this key or name: list_lines gives them"
+NOT_ALLOWED = "this token may not use this tool"
+
+
 class ToolError(Exception):
     """What a tool answers instead of a result, for the model to act on (isError)."""
 
@@ -256,7 +293,15 @@ class Tool:
     content: bool     # the traffic itself: Who.content
     properties: dict[str, dict[str, Any]]
     required: tuple[str, ...]
-    run: Callable[["Tools", Request, history.Who, dict[str, Any]], Awaitable[list[str]]]
+    run: Callable[["Tools", Request, Caller, dict[str, Any]], Awaitable[list[str]]]
+    # for device tokens: the rights it can be used with (any of them; (): none is needed), and
+    # what of a line's rights (Tools.usable) make it a line for this tool
+    rights: tuple[str, ...] = (devtokens.READ,)
+    kinds: tuple[str, ...] = ()        # the kinds of line it is for (Tools.kind_of; (): any)
+    # the hints: it changes something; what it changes may be lost; a second call is no other
+    acts: bool = False
+    destructive: bool = False
+    idempotent: bool = True
 
     def view(self) -> dict[str, Any]:
         schema: dict[str, Any] = {"type": "object", "properties": self.properties,
@@ -265,25 +310,29 @@ class Tool:
             schema["required"] = list(self.required)
         return {"name": self.name, "title": self.title, "description": self.description,
                 "inputSchema": schema,
-                "annotations": {"title": self.title, "readOnlyHint": True,
-                                "destructiveHint": False, "idempotentHint": True,
+                "annotations": {"title": self.title, "readOnlyHint": not self.acts,
+                                "destructiveHint": self.destructive,
+                                "idempotentHint": self.idempotent,
                                 "openWorldHint": self.content}}
 
-    def allowed(self, who: history.Who) -> bool:
+    def allowed(self, who: Caller) -> bool:
+        """For a token that is no device token (those: Tools.offered)."""
         return reaches(who, self.route) and (who.content or not self.content)
 
 
-def reaches(who: history.Who, route: str) -> bool:
+def reaches(who: Caller, route: str) -> bool:
     """May the token GET this REST route? (Its scopes decide; without any, every role may read
-    those the tools ask about.) What a tool answers comes only from routes it reaches."""
-    return auth.scopes_allow(who.scopes, "GET", route)
+    those the tools ask about.) What a tool answers comes only from routes it reaches. A device
+    token's right to read a line is all of these."""
+    return who.device is not None or auth.scopes_allow(who.scopes, "GET", route)
 
 
 # the routes whose data line_status and server_status have besides GET /status
 _MAPPING_ROUTE, _BUS_ROUTE = "/api/v1/mappings/x", "/api/v1/can/buses/x/status"
 
 
-_TYPES: dict[str, Any] = {"string": str, "integer": int, "boolean": bool}
+_TYPES: dict[str, Any] = {"string": str, "integer": int, "boolean": bool,
+                          "number": (int, float), "array": list, "object": dict}
 
 
 def check_arguments(tool: Tool, args: Any) -> dict[str, Any]:
@@ -300,18 +349,38 @@ def check_arguments(tool: Tool, args: Any) -> dict[str, Any]:
         if name not in args:
             raise ToolError(f"{name} is required")
     for name, value in args.items():
-        rule = tool.properties[name]
-        kind = str(rule["type"])
-        if not isinstance(value, _TYPES[kind]) or (kind == "integer" and isinstance(value, bool)):
-            raise ToolError(f"{name} must be of type {kind}")
-        if "enum" in rule and value not in rule["enum"]:
-            raise ToolError(f"{name} must be one of {', '.join(rule['enum'])}")
-        if kind == "string" and not rule.get("minLength", 0) <= len(value) <= rule["maxLength"]:
-            raise ToolError(f"{name} must have {rule.get('minLength', 0)} to "
-                            f"{rule['maxLength']} characters")
-        if kind == "integer" and not rule["minimum"] <= value <= rule["maximum"]:
-            raise ToolError(f"{name} must be from {rule['minimum']} to {rule['maximum']}")
+        _check_value(name, value, tool.properties[name])
     return dict(args)
+
+
+def _check_value(name: str, value: Any, rule: dict[str, Any]) -> None:
+    kinds = rule["type"] if isinstance(rule["type"], list) else [str(rule["type"])]
+    kind = next((k for k in kinds if isinstance(value, _TYPES[k])
+                 and (k == "boolean" or not isinstance(value, bool))), "")
+    if not kind or value != value:   # (NaN, which json.loads takes)
+        raise ToolError(f"{name} must be of type {' or '.join(kinds)}")
+    if "enum" in rule and value not in rule["enum"]:
+        raise ToolError(f"{name} must be one of {', '.join(rule['enum'])}")
+    if kind == "string" and not rule.get("minLength", 0) <= len(value) <= rule["maxLength"]:
+        raise ToolError(f"{name} must have {rule.get('minLength', 0)} to "
+                        f"{rule['maxLength']} characters")
+    if kind in ("integer", "number") and "minimum" in rule \
+            and not rule["minimum"] <= value <= rule["maximum"]:
+        raise ToolError(f"{name} must be from {rule['minimum']} to {rule['maximum']}")
+    if kind == "array":
+        if not rule.get("minItems", 0) <= len(value) <= rule["maxItems"]:
+            raise ToolError(f"{name} must have {rule.get('minItems', 0)} to {rule['maxItems']} "
+                            "entries")
+        for i, item in enumerate(value):
+            _check_value(f"{name}[{i}]", item, rule["items"])
+    if kind == "object" and "properties" in rule:
+        if unknown := sorted(set(value) - set(rule["properties"])):
+            raise ToolError(f"{name}: unknown field {label(unknown[0], 40)!r}; it takes "
+                            + ", ".join(rule["properties"]))
+        if missing := [k for k in rule.get("required", ()) if k not in value]:
+            raise ToolError(f"{name}.{missing[0]} is required")
+        for key, item in value.items():
+            _check_value(f"{name}.{key}", item, rule["properties"][key])
 
 
 def _json(obj: Any) -> str:
@@ -425,27 +494,117 @@ class Tools:
         self.calls = history.calls_of(state)
         self.budget = Budget()
         self._audited: dict[tuple[str, str, str], float] = {}
+        self.acting: Optional[Acting] = None   # the acting tools' side (web/mcp_act.py)
 
     # ------------------------------------------------------------ the lines
-    def _key(self, wanted: str) -> str:
-        """The key of the line `wanted` names: its key, else its name when only one has it."""
+    def _names(self, who: Caller) -> dict[str, str]:
+        """The lines of the configuration the caller may know of: key -> name."""
         cfg = self.state.config
-        if history.history_key_kind(wanted) is not None:
+        lines = {history.mapping_key(m.id): m.name for m in cfg.mappings}
+        lines.update((history.bus_key(b.id), b.name) for b in cfg.can_buses)
+        if who.device is None:
+            return lines
+        return {key: name for key, name in lines.items() if who.device.has_line(key)}
+
+    def _key(self, wanted: str, who: Caller) -> str:
+        """The key of the line `wanted` names: its key, else its name when only one has it. For
+        a device token among its own lines, as if there were no others."""
+        lines = self._names(who)
+        if (wanted in lines if who.device is not None
+                else history.history_key_kind(wanted) is not None):
             return wanted
-        keys = [history.mapping_key(m.id) for m in cfg.mappings if m.name == wanted]
-        keys += [history.bus_key(b.id) for b in cfg.can_buses if b.name == wanted]
+        keys = [key for key, name in lines.items() if name == wanted]
         if len(keys) == 1:
             return keys[0]
         raise ToolError(f"{len(keys)} lines have this name: give one of the keys "
-                        + ", ".join(keys[:10]) if keys else
-                        "no line has this key or name: list_lines gives them")
+                        + ", ".join(keys[:10]) if keys else NO_LINE)
 
-    async def list_lines(self, request: Request, who: history.Who, args: dict[str, Any]
+    def own_text(self, text: Any, who: Caller) -> Any:
+        """A message of this server (a line's last error, why a call failed) for the caller:
+        for a device token without the names and ids of lines that aren't its own."""
+        if who.device is None or not text:
+            return text
+        cfg, out = self.state.config, str(text)
+        others = [(m.id, m.name) for m in cfg.mappings
+                  if not who.device.has_line(history.mapping_key(m.id))]
+        others += [(b.id, b.name) for b in cfg.can_buses
+                   if not who.device.has_line(history.bus_key(b.id))]
+        for word in sorted({w for pair in others for w in pair if w}, key=len, reverse=True):
+            if word in out:
+                out = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", "another line", out)
+        return out
+
+    # ---- a device token's lines
+    def kind_of(self, key: str) -> str:
+        """What a line is for the tools: can, serial (bytes to one device), modbus (a gateway:
+        named points), or pair (a serial-to-serial bridge: nothing is sent from here)."""
+        kind, ident = history.history_key_kind(key) or ("", "")
+        if kind == "can":
+            return "can"
+        m = self.state.config.get_mapping(ident)
+        if m is None or m.kind != "net":
+            return "pair"
+        return "modbus" if m.network.protocol == "modbus" else "serial"
+
+    def usable(self, key: str, token: devtokens.DeviceToken) -> dict[str, str]:
+        """The token's rights on a line that do something there: right -> free or ask."""
+        kind, ident = self.kind_of(key), key.partition("-")[2]
+        m = self.state.config.get_mapping(ident) if kind != "can" else None
+        rights = {"can": (devtokens.READ, devtokens.SEND),
+                  "serial": devtokens.RIGHTS,
+                  "modbus": (devtokens.READ, devtokens.SEND, devtokens.RESTART)}.get(
+            kind, (devtokens.READ, devtokens.RESTART))
+        if kind == "serial" and m is not None and m.network.read_only is True:
+            rights = (devtokens.READ, devtokens.RESTART)
+        return {right: how for right in rights if (how := token.may(key, right))}
+
+    def offered(self, who: Caller) -> list[Tool]:
+        """The tools there are for the caller, for tools/list and a call."""
+        if who.device is None:
+            return [t for t in TOOLS.values() if t.allowed(who)]
+        lines = [(self.kind_of(key), self.usable(key, who.device)) for key in self._names(who)]
+        every = [*TOOLS.values(), *(self.acting.tools.values() if self.acting else ())]
+        return [t for t in every if not t.rights or any(
+            (not t.kinds or kind in t.kinds) and any(r in may for r in t.rights)
+            for kind, may in lines)]
+
+    def _may_use(self, who: Caller, tool: Tool, key: str) -> None:
+        """Raises ToolError when a device token may not use the tool on this line of its own."""
+        if who.device is None or not tool.rights:
+            return
+        if tool.kinds and self.kind_of(key) not in tool.kinds:
+            raise ToolError(f"{tool.name} is not for this kind of line (list_lines: kind and may)")
+        may = self.usable(key, who.device)
+        if not any(r in may for r in tool.rights):
+            raise ToolError(f"this token has no right to {' or '.join(tool.rights)} on this line. "
+                            "Don't look for another way: tell the person what you need")
+
+    def _own_row(self, key: str, token: devtokens.DeviceToken) -> dict[str, Any]:
+        """What list_lines adds for a device token: what it may do, and who works there."""
+        out: dict[str, Any] = {"may": self.usable(key, token)}
+        now = self.state.desk.line_view(key)
+        if (held := now.get("reserved")) is not None:
+            out["reserved"] = {"by": "this token" if held.token_id == token.id
+                               else label(held.label), "reason": label(held.reason, 200),
+                               "until": hx.iso_utc(int(held.until * 1e9))}
+        if now.get("kept_off"):
+            until = now.get("kept_off_until") or 0
+            out["kept_off_until"] = hx.iso_utc(int(until * 1e9)) if until else \
+                "a person lets assistants in again"
+        if (left := now.get("taken_over_s") or 0) > 0:
+            out["a_person_works_here_for_s"] = int(left) + 1
+        if self.acting is not None and (more := self.acting.about(key, out["may"])):
+            out.update(more)
+        return out
+
+    async def list_lines(self, request: Request, who: Caller, args: dict[str, Any]
                          ) -> list[str]:
         live = {"mapping": reaches(who, "/api/v1/status"), "can": reaches(who, _BUS_ROUTE)}
         wanted = args.get("name_contains", "").casefold()
+        own = self._names(who)
         rows = [i for i in await self.calls.history.lines()
-                if wanted in str(i["label"]).casefold()]
+                if wanted in str(i["label"]).casefold()
+                and (who.device is None or i["key"] in own)]
         start = args.get("offset", 0)
         out = []
         for item in rows[start:start + LINES_MAX]:
@@ -455,6 +614,12 @@ class Tools:
                 "history": "off" if item["off"] else "on",
                 "oldest_record": hx.iso_utc(item["oldest"]) or None,
                 "newest_record": hx.iso_utc(item["newest"]) or None}
+            if who.device is not None:
+                if not who.device.may(item["key"], devtokens.READ):
+                    row = {k: row[k] for k in ("line", "name", "kind")}
+                    out.append({**row, **self._own_row(item["key"], who.device)})
+                    continue
+                row.update(self._own_row(item["key"], who.device))
             if item["deleted"]:
                 row["deleted"] = True
             elif live[item["kind"]]:
@@ -470,9 +635,9 @@ class Tools:
             return self.state.supervisor.status(ident) or {}
         return self.state.can.status(ident) or {}
 
-    async def line_status(self, request: Request, who: history.Who, args: dict[str, Any]
+    async def line_status(self, request: Request, who: Caller, args: dict[str, Any]
                           ) -> list[str]:
-        key = self._key(args["line"])
+        key = self._key(args["line"], who)
         kind, ident = history.history_key_kind(key) or ("", "")
         cfg = self.state.config
         out: dict[str, Any] = {"line": key}
@@ -481,12 +646,12 @@ class Tools:
             if m is None:
                 raise ToolError("no such line now: list_lines gives the lines there are")
             st = self._state(key)
-            error = st.get("last_error") or st.get("link_error") or ""
+            error = self.own_text(st.get("last_error") or st.get("link_error") or "", who)
             out.update(name=label(m.name), kind="serial mapping",
                        state=st.get("state", "stopped"),
                        last_error=label(error, 300) or None,
                        meaning=explain.explain(error) if error else None,
-                       hint=label(st.get("hint"), 500) or None)
+                       hint=label(self.own_text(st.get("hint"), who), 500) or None)
             if reaches(who, _MAPPING_ROUTE):   # (its settings: not in GET /status)
                 out.update(enabled=m.enabled is True, device=label(m.serial.port),
                            serial=f"{m.serial.baudrate} baud, {m.serial.bytesize} data bits, "
@@ -508,7 +673,7 @@ class Tools:
                 raise ToolError("no such line now: list_lines gives the lines there are")
             st = self._state(key)
             link, settings = st.get("link") or {}, (st.get("settings") or {}).get("wanted") or {}
-            error = st.get("error") or ""
+            error = self.own_text(st.get("error") or "", who)
             out.update(name=label(bus.name), kind="CAN bus", enabled=bus.enabled is True,
                        state=st.get("state", "stopped"), last_error=label(error, 300) or None,
                        meaning=explain.explain(error) if error else None,
@@ -518,13 +683,17 @@ class Tools:
                        client_count=len(st.get("sessions") or ()),
                        totals={k: (st.get("totals") or {}).get(k)
                                for k in ("rx", "tx", "errors", "dropped")})
+        if who.device is not None:
+            out.update(self._own_row(key, who.device))
         return [_json(out)]
 
-    async def server_status(self, request: Request, who: history.Who, args: dict[str, Any]
+    async def server_status(self, request: Request, who: Caller, args: dict[str, Any]
                             ) -> list[str]:
         def counted(states: list[str]) -> dict[str, int]:
             return {s: states.count(s) for s in sorted(set(states))}
 
+        if who.device is not None:
+            return self._own_status(who)
         cfg, running = self.state.config, self.state.supervisor.all_status()
         names = {m.id: m.name for m in cfg.mappings}
         failing = [{"line": history.mapping_key(i), "name": label(names.get(i, i)),
@@ -545,8 +714,28 @@ class Tools:
             "with_problems": failing[:LINES_MAX], "certificates": certificates[:LINES_MAX],
             "clock_steps": self.state.clockwatch.steps})]
 
+    def _own_status(self, who: Caller) -> list[str]:
+        """server_status for a device token: its own lines alone."""
+        states: dict[str, list[str]] = {"mapping": [], "can": []}
+        failing = []
+        for key, name in self._names(who).items():
+            st, kind = self._state(key), (history.history_key_kind(key) or ("mapping", ""))[0]
+            state = str(st.get("state") or "stopped")
+            states[kind].append(state)
+            if state in ("error", "reconnecting", "device-missing"):
+                error = self.own_text(st.get("last_error") or st.get("error"), who)
+                failing.append({"line": key, "name": label(name), "state": state,
+                                "last_error": label(error, 300)})
+        cfg, clock = self.state.config, self.state.clockwatch.steps
+        return [_json({
+            "name": label(node_label(cfg.admin_ui)), "version": __version__,
+            **{what: {s: found.count(s) for s in sorted(set(found))}
+               for what, found in (("mappings", states["mapping"]), ("can_buses", states["can"]))},
+            "with_problems": failing[:LINES_MAX], "clock_steps": clock,
+            "note": "only the lines of this token"})]
+
     # ------------------------------------------------------------ the traffic
-    async def _page(self, request: Request, who: history.Who, key: str,
+    async def _page(self, request: Request, who: Caller, key: str,
                     make: Callable[[Any, threading.Event], Any]) -> Any:
         """make(reader, cancel) in the history's threads, within its limits (as an events page
         of the REST API: HistoryCalls.events); it ends when the client goes away."""
@@ -572,8 +761,8 @@ class Tools:
             cancel.set()
             work.leave("read", *slot)
 
-    async def _recorded(self, wanted: str) -> dict[str, Any]:
-        line = await history.quick_line(self.state, self._key(wanted))
+    async def _recorded(self, wanted: str, who: Caller) -> dict[str, Any]:
+        line = await history.quick_line(self.state, self._key(wanted, who))
         if line is None:
             raise ToolError("no such line: list_lines gives the lines there are")
         return line
@@ -585,9 +774,9 @@ class Tools:
             out["note"] = "The traffic history of this line is switched off: nothing new is recorded."
         return out
 
-    async def read_output(self, request: Request, who: history.Who, args: dict[str, Any]
+    async def read_output(self, request: Request, who: Caller, args: dict[str, Any]
                           ) -> list[str]:
-        line = await self._recorded(args["line"])
+        line = await self._recorded(args["line"], who)
         after, before = args.get("after"), args.get("before")
         if after is not None and before is not None:
             raise ToolError("give after or before, not both")
@@ -674,9 +863,9 @@ class Tools:
             head["hint"] = "This looks like binary data: format hex or modbus may show more."
         return [_json({**head, "notice": NOTICE}), device_block(text, nonce)]
 
-    async def search_history(self, request: Request, who: history.Who, args: dict[str, Any]
+    async def search_history(self, request: Request, who: Caller, args: dict[str, Any]
                              ) -> list[str]:
-        line = await self._recorded(args["line"])
+        line = await self._recorded(args["line"], who)
         given = [k for k in ("text", "hex", "can_id") if args.get(k)]
         if len(given) != 1:
             raise ToolError("give one of text, hex and can_id")
@@ -717,7 +906,7 @@ class Tools:
         return [_json({**head, "notice": NOTICE}), device_block(text, nonce)]
 
     # ------------------------------------------------------------ a call
-    def _note(self, who: history.Who, tool: Tool, line: str, sent: bool, result: str) -> None:
+    def _note(self, who: Caller, tool: Tool, line: str, sent: bool, result: str) -> None:
         """Every call in all.log; in the audit log a token's first use of a tool that shows
         traffic, on a line, in AUDIT_EVERY_S: an assistant calls often, and the audit log's
         room is for the changes to the configuration too. `sent`: it showed what was sent to
@@ -725,7 +914,7 @@ class Tools:
         on = (f" {line}" if line else "") + (
             " (with what was sent to it)" if sent and result == "ok" else "")
         self.state.log(f"MCP {who.ip} {tool.name}{on} -> {result} by {who.label}")
-        if not tool.content or result != "ok":
+        if not tool.content or tool.acts or result != "ok":   # (acting: the desk audits it)
             return
         now, what = time.monotonic(), (who.label, tool.name, on)
         if now - self._audited.get(what, -AUDIT_EVERY_S) < AUDIT_EVERY_S:
@@ -735,18 +924,25 @@ class Tools:
         self._audited[what] = now
         self.state.audit(who.ip, f"mcp_{tool.name}", on.strip(), user=who.label)
 
-    async def call(self, request: Request, who: history.Who, tool: Tool, args: Any
+    async def call(self, request: Request, who: Caller, tool: Tool, args: Any
                    ) -> dict[str, Any]:
         line, sent = "", False
         try:
-            if not tool.allowed(who):
-                raise ToolError("this token may not use this tool"
+            if who.device is not None:
+                if tool not in self.offered(who):
+                    raise ToolError(f"{NOT_ALLOWED} on any of its lines. Don't look for another "
+                                    "way: tell the person what you need")
+            elif not tool.allowed(who):
+                raise ToolError(NOT_ALLOWED
                                 + (": the traffic itself is for operator and admin tokens and "
                                    "the scope History: read" if tool.content else ""))
             checked = check_arguments(tool, args)
             if "line" in checked:   # (the logs name it by its key, whatever the call said)
                 line = label(checked["line"], 80)
-                line = checked["line"] = self._key(checked["line"])
+                line = checked["line"] = self._key(checked["line"], who)
+                self._may_use(who, tool, line)
+                if who.device is not None and not tool.acts:
+                    self.state.desk.touch(who.device, line)   # (its reservation goes on)
             sent = checked.get("include_sent", False) or checked.get("format") == "modbus"
             texts, failed = await tool.run(self, request, who, checked), False
         except ToolError as e:
@@ -773,7 +969,7 @@ TOOLS: dict[str, Tool] = {t.name: t for t in (
          {"name_contains": {"type": "string", "maxLength": NAME_MAX,
                             "description": "Only lines whose name contains this."},
           "offset": {**_NUMBER, "description": "Skip this many lines (next_offset)."}},
-         (), Tools.list_lines),
+         (), Tools.list_lines, rights=()),
     Tool("line_status", "Line status",
          "The state of one line now: running or not, the last error and what it means, "
          "the device and its settings, clients, byte or frame counters, how long the device "
@@ -897,10 +1093,12 @@ class Endpoint:
     """POST /mcp."""
 
     def __init__(self, state: AppState) -> None:
+        from .mcp_act import Acting   # (it is made of this module's parts)
         self.state = state
         self.tools = Tools(state)
+        self.tools.acting = Acting(self.tools)
 
-    def _spend(self, who: history.Who, messages: list[Any]) -> None:
+    def _spend(self, who: Caller, messages: list[Any]) -> None:
         """Take what the messages cost, all of it before the first one runs; one call was
         paid when the request came."""
         def cost(message: Any) -> float:
@@ -911,14 +1109,14 @@ class Endpoint:
             return CONTENT_COST if tool is not None and tool.content else 1.0
 
         more = sum(cost(m) for m in messages) - 1.0
-        if more and (wait := self.tools.budget.take(who.label, more, paid=1.0)):
+        if more and (wait := self.tools.budget.take(who.purse, more, paid=1.0)):
             raise TooFast(wait)
 
     async def __call__(self, request: Request) -> Response:
-        who = history.who_of_token(request)
+        who = caller_of(request)
         try:
             # (what the call costs is in its body, not read yet: the wait is for a costly one)
-            if wait := self.tools.budget.take(who.label, paid=CONTENT_COST - 1):
+            if wait := self.tools.budget.take(who.purse, paid=CONTENT_COST - 1):
                 raise TooFast(wait)
             return await self._answer(request, who)
         except TooFast as e:
@@ -926,7 +1124,7 @@ class Endpoint:
                 {"error": "busy", "detail": "too many calls with this token: slow down"},
                 status_code=429, headers={"Retry-After": str(int(e.wait_s) + 1)})
 
-    async def _answer(self, request: Request, who: history.Who) -> Response:
+    async def _answer(self, request: Request, who: Caller) -> Response:
         if request.headers.get("content-type", "").partition(";")[0].strip().lower() \
                 != "application/json":
             return _failure(None, RpcError(INVALID_REQUEST, "Content-Type must be "
@@ -953,14 +1151,15 @@ class Endpoint:
         self._spend(who, doc)
         answers = []
         for message in doc:
-            answer, _status = await self._message(request, who, message)
+            answer, _status = await self._message(request, who, message, alone=len(doc) == 1)
             if answer is not None:
                 answers.append(answer)
         return JSONResponse(answers) if answers else Response(status_code=202)
 
-    async def _message(self, request: Request, who: history.Who, message: Any
+    async def _message(self, request: Request, who: Caller, message: Any, alone: bool = True
                        ) -> tuple[Optional[dict[str, Any]], int]:
-        """(the answer to one message, None for one that gets none; the HTTP status)."""
+        """(the answer to one message, None for one that gets none; the HTTP status). `alone`:
+        it isn't one of several in a batch."""
         rid: Any = None
         modern = False
         try:
@@ -985,7 +1184,7 @@ class Endpoint:
             if "id" not in message:
                 return None, 202   # (a notification: none of them changes anything here)
             modern = check_version(request, method, params)
-            result = await self._method(request, who, method, params, modern)
+            result = await self._method(request, who, method, params, modern, alone)
             if modern:
                 result = {"resultType": "complete", **result,
                           "_meta": {_META + "serverInfo": self._server()}}
@@ -996,25 +1195,37 @@ class Endpoint:
             self.state.log(f"MCP request failed: {type(e).__name__}: {e}")
             return _error_body(rid, RpcError(INTERNAL_ERROR, "Internal error")), 500
 
+    def _instructions(self, who: Caller) -> str:
+        acting = self.tools.acting
+        return INSTRUCTIONS if who.device is None or acting is None else \
+            acting.instructions(self.tools.offered(who))
+
     @staticmethod
     def _server() -> dict[str, str]:
         return {"name": "ser2netweb", "title": "ser2netweb", "version": __version__}
 
-    async def _method(self, request: Request, who: history.Who, method: str,
-                      params: dict[str, Any], modern: bool) -> dict[str, Any]:
+    async def _method(self, request: Request, who: Caller, method: str,
+                      params: dict[str, Any], modern: bool, alone: bool) -> dict[str, Any]:
         # (whose tools: the token's, so no shared cache may keep the list)
         caching = {"ttlMs": TTL_MS, "cacheScope": "private"} if modern else {}
         if method == "tools/list":
-            return {"tools": [t.view() for t in TOOLS.values() if t.allowed(who)], **caching}
+            return {"tools": [t.view() for t in self.tools.offered(who)], **caching}
         if method == "tools/call":
             name = params.get("name")
             tool = TOOLS.get(name) if isinstance(name, str) else None
+            if tool is None and isinstance(name, str) and who.device is not None \
+                    and self.tools.acting is not None:
+                tool = self.tools.acting.tools.get(name)
             if tool is None:
                 raise RpcError(INVALID_PARAMS, f"Unknown tool: {label(name, 80)}")
+            if tool.acts and not alone:   # (they would wait for each other in one request)
+                return {"content": [{"type": "text", "text": f"nothing was done: {tool.name} "
+                                     "takes a request of its own, not one in a batch"}],
+                        "isError": True}
             return await self.tools.call(request, who, tool, params.get("arguments"))
         if modern and method == "server/discover":
             return {"supportedVersions": [MODERN, *LEGACY], "capabilities": {"tools": {}},
-                    "instructions": INSTRUCTIONS, **caching}
+                    "instructions": self._instructions(who), **caching}
         if not modern and method == "initialize":
             wanted = params.get("protocolVersion")
             info = params.get("clientInfo")
@@ -1023,7 +1234,7 @@ class Endpoint:
                            f"{who.label}")
             return {"protocolVersion": wanted if wanted in LEGACY else LEGACY[0],
                     "capabilities": {"tools": {}}, "serverInfo": self._server(),
-                    "instructions": INSTRUCTIONS}
+                    "instructions": self._instructions(who)}
         if not modern and method == "ping":
             return {}
         raise RpcError(NO_METHOD, f"Method not found: {label(method, 80)}", 404)
