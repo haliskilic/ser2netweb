@@ -615,6 +615,7 @@ def test_replay_leaves_out_what_never_was_on_the_bus():
         assert sink.wait(lambda k: len(k.of_kind("tx")) == 2, 5)
         assert _wait(lambda: len(bus.rec.frames()) >= 3, 5)
         t_to = time.time_ns()
+        assert _wait(lambda: time.time_ns() > t_to, 5)   # (not in the replay's own tick)
         found = preview(HistoryReader(bus.rec.folder),
                         HistoryReplaySpec.from_dict({"from": t_from, "to": t_to}))
         assert (found["frames"], found["rx"], found["tx"], found["skipped"]) == (2, 1, 1, 1), \
