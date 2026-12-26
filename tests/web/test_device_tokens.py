@@ -733,7 +733,7 @@ def main():
         test_clock(app)
         test_names_once(app)
         test_gone_line(app)
-    print("ALL OK")
+    print("PASS: device tokens, their checks and settings")
 
 
 if __name__ == "__main__":

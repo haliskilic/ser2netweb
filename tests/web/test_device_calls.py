@@ -942,7 +942,7 @@ def main() -> None:
     with App(CONFIG) as app:
         assert len(app.state.config.device_tokens) == 5, app.state.config.load_notes
         app.loop.run_until_complete(scenario(app))
-    print("ALL OK")
+    print("PASS: the REST calls that act on a line, with a device token")
 
 
 if __name__ == "__main__":
