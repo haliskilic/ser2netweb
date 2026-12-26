@@ -1694,7 +1694,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "approval": {"type": "string", "description": "... the id of what a person is "
                                                           "asked (waiting)"},
             "left_s": {"type": "number", "description": "... how long they still have to "
-                                                        "answer"}}},
+                                                        "answer"},
+            "sent": {"type": "boolean", "description": "true: something went out before the "
+                                                       "call failed or was ended"}}},
     })
     responses = {
         "BadRequest": _json("Error", "The request is not valid: a body that is not a JSON "
@@ -1726,8 +1728,13 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                    "token's action (3.14.0): a person is asked and hasn't "
                                    "answered yet (waiting: the same call again goes on "
                                    "waiting), a person took the line over (taken_over), "
-                                   "keeps the assistants off it (kept_off) or somebody else "
-                                   "has it (reserved, in_use)."),
+                                   "keeps the assistants off it (kept_off), somebody else "
+                                   "has it (reserved, in_use) or it is connected to "
+                                   "something else now (changed). A call under way that is "
+                                   "ended for one of these, or because its token may no "
+                                   "longer (403), is answered the same way: `sent` is true "
+                                   "when something went out before, and what the device "
+                                   "said is left out."),
         "NotFound": _json("Error", "No mapping (or CAN bus, or periodic frame) has this id "
                                    "(not_found)."),
         "UnsupportedMediaType": _json("Error", "The body is not application/json "

@@ -205,9 +205,11 @@ rig works on the line with a [device token](ai-assistants.md), why, and, for ope
 sent last. People come first:
 
 - **Type, or act on the line in any other way** (a command, DTR / RTS, BREAK, a restart, a frame
-  on the bus), and the line is yours: the assistant's reservation and its running jobs end, what
-  still waits for an answer is withdrawn, and no assistant acts there until a minute after your
-  last action. What the terminal answers to the device by itself is not typing.
+  on the bus), and the line is yours: the assistant's reservation, its running jobs and whatever
+  it is in the middle of end at once, what still waits for an answer is withdrawn, and no
+  assistant acts there until a minute after your last action. A DTR / RTS pattern that is cut off
+  leaves the lines as its last steps would, a BREAK is switched off, and bytes the port already
+  has still go out before yours. What the terminal answers to the device by itself is not typing.
 - **Take over** does the same without sending anything.
 - **Keep assistants off** closes the line to all of them for 1 hour, for 8 hours, or until someone
   lets them on again. Only the last one outlasts a restart of ser2netweb.
@@ -222,8 +224,11 @@ the lines assistants have or are kept off, their last 200 actions, and **Pause a
 which stops them at once and lasts until someone lets them act again, also after a restart. Every
 other page says when an action waits. *Allow once* is for that one action; *Allow for 15 minutes*
 covers everything of the kind the request names from that token on that line. An action of two kinds
-(a reset that also answers the boot prompt) is one request that says so. No answer within 2 minutes means
-no. The audit log keeps the answers as `assistant_approve` and `assistant_deny`.
+(a reset that also answers the boot prompt) is one request that says so. No answer within 2
+minutes means no. Both are for the device that is connected now: when the line's port, its serial
+settings, where it connects to on the network or the CAN bus's adapter or bit rate change,
+reservations, requests and permissions for it end. The audit log keeps the answers as
+`assistant_approve` and `assistant_deny`.
 
 ## BREAK and SysRq
 
