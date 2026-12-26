@@ -1931,6 +1931,54 @@ async def test_reserve_and_restart(a):
 
 
 @lab()
+async def test_restart_waits(a):
+    """A restart that has to wait for another change: the line is looked at again once it is its
+    turn, and a call that ended meanwhile restarts nothing."""
+    boards, can = a.state.supervisor, a.state.can
+
+    @contextlib.asynccontextmanager
+    async def turn():
+        async with boards._turn(ODD):
+            yield
+    for line, wait, running in ((O, lambda: a.state.config_lock, lambda: boards.get_runner(ODD)),
+                                (O, turn, lambda: boards.get_runner(ODD)),
+                                (C, lambda: can._lock, lambda: can.hub(CAN))):
+        for how in ("person", "pause", "cancel", "late"):
+            was = running()
+            async with wait():
+                call = a.begin("restart_line", 5, line=line)
+                await until(lambda: any(c.turn for c in a.tools.acting.calls))
+                await asyncio.sleep(0.1)
+                assert not call.done(), call.result()
+                if how in ("person", "late"):
+                    a.desk.person_acted(line, "op", "typed in the console")
+                elif how == "pause":   # (pause() itself would wait for the lock too)
+                    a.desk._pause_now = True
+                    a.desk._end_token(line, f"{1:016x}", "op")
+                else:
+                    await a.cancel(5)
+                if how == "late":   # (the call has given up waiting, and says so)
+                    st, body = await asyncio.wait_for(call, 4)
+            st, body = await asyncio.wait_for(call, 4)
+            await asyncio.sleep(0.2)
+            assert running() is was, (line, how, "restarted all the same")
+            if how != "cancel":
+                assert ": nothing was done. " in body["result"]["content"][0]["text"], (how, body)
+            note = a.desk.activity[-1]
+            assert note.result == "not_done" and "nothing went out" in note.what, (how, note)
+            a.desk._pause_now = False
+            a.desk._acted.clear()
+            a.desk._lines.clear()
+        async with wait():
+            call = a.begin("restart_line", 6, line=line)
+            await asyncio.sleep(0.2)
+        st, body = await call
+        assert '"restarted":true' in body["result"]["content"][0]["text"], body
+        assert running() is not was, line
+    print("a restart that waited: not once the line was taken, or the call was over  OK")
+
+
+@lab()
 async def test_bounds(a):
     waits = [asyncio.ensure_future(a.ok("send_and_read", line=line, wait_for="never", timeout_s=3))
              for line in (B, O)]

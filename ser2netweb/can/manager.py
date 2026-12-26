@@ -436,14 +436,17 @@ class CanManager:
                 return CanApplied()
             return await self._apply(list(buses))
 
-    async def restart(self, bus_id: str) -> str:
-        """Start the hub of an enabled bus afresh. "" when it was, else why not."""
+    async def restart(self, bus_id: str, before: Callable[[], None] = lambda: None) -> str:
+        """Start the hub of an enabled bus afresh. "" when it was, else why not. `before`: called
+        once nothing has to be waited for any more, right before the hub is stopped; what it
+        raises ends the call and leaves the bus as it runs."""
         async with self._lock:
             bus = self.state.config.get_can_bus(bus_id)
             if self._closed or bus is None or not bus.enabled:
                 return "the CAN bus is not running"
             if self.lend.is_lent(bus_id):
                 return "the CAN bus's adapter is lent out"
+            before()
             hub = self._hubs.pop(bus_id, None)
             if hub is not None:
                 await self._stop([(bus_id, hub)], STOP_TIMEOUT_S)

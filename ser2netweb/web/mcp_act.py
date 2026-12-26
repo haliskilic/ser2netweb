@@ -306,6 +306,8 @@ class Call:
         """Why the call may not go on with the line now; None while it may."""
         if self.cancelled:
             return Refused("cancelled", "The client took this call back.")
+        if self.ended:   # (what it left to end by itself: it said already what went out)
+            return Refused("cancelled", "This call has ended.")
         return self.desk.lost(self.turn) if self.turn is not None else None
 
     def check(self) -> None:
@@ -1648,10 +1650,8 @@ class Acting:
         await call.go()
 
         async def restart() -> str:
-            call.check()
-            call.out(f"a restart of the {what}", known=False)
             why = await self._restart(call, kind, ident)
-            call.note("it failed" if why else "restarted")
+            call.note("it failed" if why else "restarted", went=bool(call.sent))
             return why
         if why := await call.during(self._whole(restart())):
             raise ToolError(f"the {what} could not be restarted: "
@@ -1667,12 +1667,17 @@ class Acting:
                        **({"last_error": label(error, 300)} if error else {})})
 
     async def _restart(self, call: Call, kind: str, ident: str) -> str:
-        """Restarts a mapping or a CAN bus: "" or why it could not."""
+        """Restarts a mapping or a CAN bus: "" or why it could not. Raises Refused when the line
+        was no longer the call's by the time its turn came (another change was under way)."""
         from .routes.ops import apply_action
+
+        def before() -> None:
+            call.check()
+            call.out(f"a restart of the {'CAN bus' if kind == 'c' else 'mapping'}", known=False)
         if kind == "c":
-            return await self.state.can.restart(ident)
+            return await self.state.can.restart(ident, before)
         done = await apply_action(self.state, ident, "restart", user=acting_user(call.request),
-                                  switched_on=True)
+                                  switched_on=True, before=before)
         return "" if done.found and done.error is None else str(done.error or "it is gone")
 
     def _up(self, kind: str, ident: str, st: dict[str, Any]) -> bool:
