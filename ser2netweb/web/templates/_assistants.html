@@ -1,7 +1,7 @@
 {#- What the Assistants page shows (routes/assistants.py panel): `asks` (the oldest first; one that
     has its answer stays where it stood for a moment, with what became of it), `waiting` (how many
-    of them wait), `work`, `off`, `activity`, `paused`, `tokens` (how many there are). Everything of a token or an assistant is
-    escaped; bytes and texts come with what can't be seen written out (desk.shown_bytes,
+    of them wait), `pauses` (the tokens that may not ask for now), `work`, `off`, `activity`,
+    `paused`, `tokens` (how many there are). Everything of a token or an assistant is escaped; bytes and texts come with what can't be seen written out (desk.shown_bytes,
     shown_text). Times are absolute, so an unchanged page is not sent again. #}
 <section class="panel" aria-labelledby="ai-title">
   <div class="panel-head">
@@ -38,8 +38,9 @@
         all three while an answer is on its way) #}
     {%- set answers = [("once", _("Allow once"), " primary"), ("15min", _("Allow for 15 minutes"), ""), ("no", _("No"), " danger")] %}
     {%- if a.said %}
+    {#- (it takes the room the buttons and the line below them had, whatever it says) #}
     <div class="ai-result">
-      <div class="btn-group ai-answers" aria-hidden="true">{% for answer, text, look in answers %}<span class="btn">{{ text }}</span>{% endfor %}</div>
+      <div class="ai-room" aria-hidden="true"><div class="btn-group ai-answers">{% for answer, text, look in answers %}<span class="btn">{{ text }}</span>{% endfor %}</div><p class="sub ai-long">{{ a.long }}</p></div>
       <div class="ai-result-text"{% if a.take %} data-guard="{{ a.id }} take"{% endif %}><p id="ask-{{ a.id }}-said" tabindex="-1">{{ a.said }}</p>
       {%- if a.take %}<button type="button" class="btn sm" id="ask-{{ a.id }}-take" aria-disabled="true" aria-describedby="ask-{{ a.id }}-h" hx-post="{{ base }}/api/assistants/lines/{{ a.line }}/take-over" hx-swap="none" hx-disabled-elt="this">{{ _("Take over") }}</button>{% endif %}</div>
     </div>
@@ -49,11 +50,20 @@
       <button type="button" class="btn{{ look }}" id="ask-{{ a.id }}-{{ answer }}" aria-disabled="true" hx-post="{{ base }}/api/assistants/approvals/{{ a.id }}" hx-vals='{"answer": "{{ answer }}", "right": "{{ a.right }}"}' hx-swap="none" hx-disabled-elt="#ask-{{ a.id }}-answers button"{% if answer == "15min" %} aria-describedby="ask-{{ a.id }}-long"{% endif %}>{{ text }}</button>
       {%- endfor %}
     </div>
-    {%- endif %}
     <p class="sub ai-long" id="ask-{{ a.id }}-long">{{ a.long }}</p>
+    {%- endif %}
   </article>
   {% else %}<p class="muted">{{ _("Nothing waits for an answer.") }}</p>
   {% endfor %}
+  {% if pauses %}
+  <h3 class="mt-sm" id="ai-quiet-title">{{ _("They may not ask for now") }}</h3>
+  <ul class="ai-off" aria-labelledby="ai-quiet-title">
+    {% for p in pauses %}{% set pid = "ai-q-" ~ p.token ~ "-" ~ p.line %}
+    <li><span id="{{ pid }}">{{ p.text }}</span>
+      <button type="button" class="btn sm" id="{{ pid }}-ask" aria-describedby="{{ pid }}" hx-post="{{ base }}/api/assistants/lines/{{ p.line }}/ask-again" hx-vals='{"token": "{{ p.token }}"}' hx-swap="none" hx-disabled-elt="this">{{ _("Ask again now") }}</button></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
 </section>
 
 <section class="panel" aria-labelledby="ai-work-title">
