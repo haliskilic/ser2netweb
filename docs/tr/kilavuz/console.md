@@ -190,7 +190,7 @@ Ne kadarının tutulacağını eşleme formunda *Trace ve konsol* altındaki *Ko
   ser2netweb'in yeniden başlaması ve eşlemede kaydedilen bir değişiklik onu sıfırlar. Daha
   eskisi için [trafik geçmişini](traffic-history.md) kullanın.
 - Yalnızca cihazın gönderdiklerini tutar. Yazılanı geri yansıtan bir cihaz onu da gönderir;
-  konsolu sonra açan kişi, viewer'lar da, son komutları görür. Bunun istenmediği yerde `0` yap.
+  konsolu sonra açan kişi, viewer'lar da, son komutları görür. Bunu istemediğiniz yerde `0` yapın.
 - Tutulandan fazlası geldiyse bir sonraki satırın başından, satır sonu olmayan bir çıktıda bir
   sonraki satır başı karakterinden (CR) ya da kaçış dizisinden başlar.
 - Yalnızca web konsolunun metin görünümü gösterir: ağ istemcileri ve hex görünümü yalnızca
@@ -249,7 +249,7 @@ API'de `options.line_actions`). Her birinin bir adı ve virgülle ayrılmış ad
 
 *on*, hattın etkin olmasıdır. TTL adaptörlerinin çoğunda bu, pinde **düşük** seviyedir: RTS bir
 reset girişine bağlıysa `rts on` kartı sıfırlamada tutar. Formda başlangıç için örnekler var;
-kendi kartının bağlantısıyla karşılaştır:
+kendi kartınızın bağlantısıyla karşılaştırın:
 
 | Örnek | Nerede |
 |---|---|

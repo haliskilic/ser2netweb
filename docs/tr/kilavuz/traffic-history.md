@@ -129,7 +129,7 @@ oynatılması ve `ser2netweb history export --from --to`) `mark:<id>` o id'li en
 `no:<numara>` o numaralı kaydın yerine geçer. Sınırları:
 
 - İşaret de öbürleri gibi bir kayıttır: özet zincirinde, her indirmede ve arşivlerde yer alır.
-  Değiştirilemez ve silinemez; içine kişisel veri yazma. İzleyiciler işaretleri görür.
+  Değiştirilemez ve silinemez; içine kişisel veri yazmayın. İzleyiciler işaretleri görür.
 - Metin 1 ile 200 karakter, id 1 ile 64 arası harf, rakam, `.`, `_` ya da `-` olur. Her çalıştırmaya
   ayrı bir id verin: yeniden kullanılan bir id, en yeni işaretini gösterir.
 - Bir hatta dakikada en çok 60 işaret konur. Geçmişi kapalı bir hat işaret almaz (`409`); betik
