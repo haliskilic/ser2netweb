@@ -686,8 +686,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 
 ## Cihaz token'ları
 
-Cihaz token'ı (3.14.0; API 1.15.0, özellikler `device-tokens` ve `assistants`) bir test düzeneği, bir
-betik ya da bir [yapay zekâ asistanı](ai-lab.md) içindir: yalnızca adını verdiği hatlara ulaşır, orada
+Cihaz token'ı (3.14.0; API 1.15.0, özellikler `device-tokens`, `assistants` ve `/mcp`'deki iş yapan
+araçlar için `mcp-act`) bir test düzeneği, bir betik ya da bir [yapay zekâ asistanı](ai-lab.md) içindir: yalnızca adını verdiği hatlara ulaşır, orada
 da yalnızca haklarının izin verdiğini yapar. `GET /api/v1/info` ona ikisini de `caller.device_token`
 altında söyler.
 
@@ -705,6 +705,9 @@ bir admin token'ı ya da bir operatörün veya adminin kişisel erişim token'ı
 - `expires_days` (30; `0`: hiçbir zaman) ve `act_hours` (`0`: sınırsız); bu süreden sonra yalnızca
   okur. Başka bir token'la oluşturulan ya da uzatılan, ondan geç bitmez;
 - `account`: hiçbir hesaba ait olmayan bir token için `false` (adminler).
+
+Kişisel erişim token'ıyla oluşturulan, onunla birlikte gider (`made_with` onun adıdır): o iptal edilince
+ya da süresi dolunca oluşturduğu cihaz token'ları da iptal edilir.
 
 ```bash
 # bir test düzeneği için token: tek kart, sıfırlaması ve kayıtlı diziler, bir yıllığına
@@ -728,7 +731,7 @@ Geri kalan her şey `403` alır: eşleme listeleri, ayarlar, WebSocket'ler ve va
 başkalarının hatları.
 
 **Bir işlem o anda yapılamıyorsa** yanıtta `error`, `detail` ve biliniyorsa `holder` ile `retry_s`
-(`Retry-After` olarak da) bulunur: `403` ile `paused`, `no_right`, `act_ended`, `denied` ya da `revoked`;
+(`Retry-After` olarak da) bulunur: `403` ile `paused`, `act_ended`, `denied` ya da `revoked`;
 `409` ile `taken_over`, `reserved`, `kept_off`, `in_use` ya da `waiting`; `429` ile `limit`
 ([her biri ne demek](ai-lab.md#bir-çağrı-reddedilince)). Hakkı `ask` olan bir çağrı bir insanı 45
 saniyeye kadar bekler. `waiting`, henüz kimsenin yanıt vermediği anlamına gelir (`left_s`: daha ne kadar
@@ -736,8 +739,8 @@ yanıt verilebileceği); aynı çağrı yinelenince beklemeyi sürdürür, isten
 
 **Ayırma,** diğer cihaz token'larını bir hattan uzak tutar: `{"reason": "gece testi", "minutes": 60}`
 ile `POST /assistants/reservations/<hat>` (verilmezse 120, en çok 1440); `DELETE` hattı geri verir.
-Token'ın o hattaki son çağrısından 10 dakika sonra da biter. Ayırma yoksa her işlem hattı bir dakika
-tutar.
+Token'ın o hattaki son çağrısından 10 dakika sonra da biter. Ayırma yoksa yapılan her işlem hattı bir
+dakika tutar.
 
 **Onlara göz kulak olmak** operatör ya da admin token'ı ister, hiçbir zaman cihaz token'ı olmaz: `GET
 /assistants` onay bekleyenleri, hangi hattın kimde olduğunu ve son işlemleri verir; `POST

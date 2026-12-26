@@ -165,16 +165,19 @@ aynı şeyler sınırlar:
 - Yalnızca adını verdikleri hatlara ulaşırlar, orada da yalnızca verilen hakları kullanırlar: okuma,
   gönderme, sıfırlama, çalıştırma, yeniden başlatma. Gerisi reddedilir; başkasının hattı, olmayan bir
   hat gibi yanıtlanır.
-- Bir hak önce sorabilir: bir insan gönderilecek baytları olduğu gibi görür, evet ya da hayır der.
+- Bir hak önce sorabilir: bir insan gönderilecek baytları olduğu gibi, kayıtlı bir dizinin de
+  adımlarını görür, evet ya da hayır der.
   Cihaz token'ı hiçbir şeyi onaylayamaz, kendi isteklerini de.
 - Kendiliğinden biterler; oluşturan başka bir süre vermediyse 30 günde. Bir hesaba ait olan, hesap
   silinince, askıya alınınca ya da operatörlükten çıkınca çalışmaz; LDAP ya da SSO hesabınınki, hesap 30
   gün oturum açmazsa beklemeye geçer (`device_token_idle_days`; `0`: hiçbir zaman).
+- Bir hesabın erişim token'ıyla REST API üzerinden oluşturulan, o token'la birlikte iptal edilir.
 - Hatta yazan ya da işlem yapan bir insan hattı onlardan alır. Operatörler bir hattı onlara
   kapatabilir ya da hepsini tek tıkla duraklatabilir.
 - Adminler herkesinkini görür, duraklatır, iptal eder; bu türü bütünüyle de kapatabilir
   (`"device_tokens_enabled": false`). Token'ların yalnızca SHA-256 özeti tutulur (`config.json`'da
-  `device_tokens`); 3.14.0 öncesi bir sürüm onları atar.
+  `device_tokens`). Bir yedek onları yalnızca hesaplarla birlikte geri getirir, önizlemesi de onları
+  listeler. 3.14.0 öncesi bir sürüm onları yok sayar ve bir sonraki kayıtta atar.
 - Denetim kaydında bir token'daki her değişiklik (`device_token_create`, `_edit`, `_pause`, `_resume`,
   `_revoke`), her işlem ve her onay bulunur.
 

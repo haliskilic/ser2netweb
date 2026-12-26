@@ -212,8 +212,8 @@ itself.
   sessions aren't in its answers; the traffic can hold personal data and passwords. With a device
   token (3.14.0) it reads the lines the token names only, and may work on them; when a person works on
   such a line, the assistant is told that person's account name. `all.log` names the token, the tool and
-  the line of each call, the audit log what a device token did (how many bytes it sent, CAN frames and
-  Modbus values as they were) and who approved it or took over
+  the line of each call, the audit log what a device token did (how many bytes it sent, the first CAN
+  frames and Modbus values as they were) and who approved it or took over
   ([AI assistants](user-guide/ai-assistants.md), [in a lab](user-guide/ai-lab.md)).
 - **No telemetry.** ser2netweb makes no connection of its own beyond the ones above: no usage
   statistics, no crash reports, and the update check says nothing about this installation.

@@ -37,7 +37,7 @@ devralabilir.
 
     | Token | Hatlar | Haklar | Bitiş |
     |---|---|---|---|
-    | `claude-lab-1`, o kartta çalışan geliştiriciden | `lab-1` | hazır seçim **Üzerinde çalışsın (reset sorar)** | 30 gün sonra |
+    | `claude-lab-1`, o kartta çalışan geliştiriciden | `lab-1` | hazır seçim **Üzerinde çalışsın (sıfırlama sorar)** | 30 gün sonra |
     | `claude-reference`, herkesin karşılaştırma yaptığı kart için | `lab-2` | hazır seçim **Yalnız kayıtlı diziler** | 30 gün sonra |
     | `night-test`, bir adminden, *Sahibi: hesapsız* | `lab-2`, `lab-3` | *Oku*, *Çalıştır* | 365 gün sonra |
 

@@ -201,7 +201,7 @@ at most 256, `0` turns it off and the console opens empty as before. Limits:
 ## An AI assistant on the line
 
 Since 3.14.0 a console (and a CAN bus's page) says above the terminal which AI assistant or test
-rig works on the line with a [device token](ai-assistants.md), why, and, for operators, what it
+rig works on the line with a [device token](ai-lab.md), why, and, for operators, what it
 sent last. People come first:
 
 - **Type, or act on the line in any other way** (a command, DTR / RTS, BREAK, a restart, a frame

@@ -156,16 +156,18 @@ alike:
 
 - They reach the lines they name, and there the rights they were given: read, send, reset, run,
   restart. Everything else is refused, and a foreign line is answered like one that doesn't exist.
-- A right can ask first: a person sees the exact bytes and says yes or no. A device token can't approve
+- A right can ask first: a person sees the exact bytes, or a saved sequence's steps, and says yes or no. A device token can't approve
   anything, not its own requests either.
 - They end by themselves, after 30 days unless their maker says otherwise. One that belongs to an account
   stops when the account is deleted, suspended or no longer an operator; an LDAP or SSO account's rests
   after 30 days without a sign-in (`device_token_idle_days`; `0`: never).
+- One made over the REST API with an account's access token is revoked with that token.
 - A person who types or acts on a line takes it from them. Operators keep them off a line, or pause all
   of them with one click.
 - Admins see, pause and revoke everybody's and can switch the whole kind off
   (`"device_tokens_enabled": false`). Only the tokens' SHA-256 is kept (`device_tokens` in
-  `config.json`), and a release before 3.14.0 drops them.
+  `config.json`). A backup brings them back only with the accounts, and its preview lists them. A
+  release before 3.14.0 ignores them and drops them at its next save.
 - The audit log has every change of a token (`device_token_create`, `_edit`, `_pause`, `_resume`,
   `_revoke`), every action and every approval.
 

@@ -655,9 +655,10 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 
 ## Device tokens
 
-A device token (3.14.0; API 1.15.0, features `device-tokens` and `assistants`) is for a test rig, a
-script or an [AI assistant](ai-lab.md): it reaches the lines it names, and there only what its rights
-allow. `GET /api/v1/info` tells it both, under `caller.device_token`.
+A device token (3.14.0; API 1.15.0, features `device-tokens`, `assistants` and, for the acting tools at
+`/mcp`, `mcp-act`) is for a test rig, a script or an [AI assistant](ai-lab.md): it reaches the lines it
+names, and there only what its rights allow. `GET /api/v1/info` tells it both, under
+`caller.device_token`.
 
 **Making them:** in the web UI (*Settings → Device tokens*) or with `/api/v1/device-tokens`, which
 takes an admin token or the personal access token of an operator or admin. `GET` lists them, `POST`
@@ -671,6 +672,9 @@ at one, change it (also `"paused": true`) and revoke it. The fields:
 - `expires_days` (30; `0`: never) and `act_hours` (`0`: no limit), after which it only reads. A token
   made or prolonged by another one ends no later than that one;
 - `account`: `false` for a token that belongs to no account (admins).
+
+One made with a personal access token goes with it (`made_with` names it): when that one is revoked or
+expires, the device tokens it made are revoked too.
 
 ```bash
 # a token for a test rig: one board, its reset and the saved sequences, for a year
@@ -694,7 +698,7 @@ Everything else answers `403`: lists of mappings, settings, WebSockets, and line
 they exist or not.
 
 **When an action can't go on now** the answer has `error`, `detail` and, where known, `holder` and
-`retry_s` (also as `Retry-After`): `403` `paused`, `no_right`, `act_ended`, `denied` or `revoked`; `409`
+`retry_s` (also as `Retry-After`): `403` `paused`, `act_ended`, `denied` or `revoked`; `409`
 `taken_over`, `reserved`, `kept_off`, `in_use` or `waiting`; `429` `limit`
 ([what each means](ai-lab.md#when-a-call-is-refused)). A call whose right is `ask` waits up to 45
 seconds for a person. `waiting` means that nobody has answered yet (`left_s`: how long they still can);
@@ -702,8 +706,8 @@ the same call again goes on waiting, and what was asked is done only once.
 
 **A reservation** keeps other device tokens off a line: `POST /assistants/reservations/<line>` with
 `{"reason": "nightly test", "minutes": 60}` (120 when left out, at most 1440), `DELETE` gives it back.
-It also ends 10 minutes after the token's last call on the line. Without one, each action holds the line
-for a minute.
+It also ends 10 minutes after the token's last call on the line. Without one, each action that was
+carried out holds the line for a minute.
 
 **Looking after them** takes an operator or admin token, never a device token: `GET /assistants`
 answers what waits for approval, who has which line and the last actions; `POST

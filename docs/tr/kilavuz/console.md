@@ -200,12 +200,12 @@ Ne kadarının tutulacağını eşleme formunda *Trace ve konsol* altındaki *Ko
 ## Hatta bir yapay zekâ asistanı varken
 
 3.14.0'dan beri konsol (ve CAN hattının sayfası), terminalin üstünde o hatta hangi yapay zekâ
-asistanının ya da test düzeneğinin [cihaz token'ıyla](ai-assistants.md) çalıştığını, nedenini ve
+asistanının ya da test düzeneğinin [cihaz token'ıyla](ai-lab.md) çalıştığını, nedenini ve
 operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:
 
-- **Bir şey yazdığında ya da hatta başka bir işlem yaptığında** (komut, DTR / RTS, BREAK, yeniden
-  başlatma, CAN hattına bir çerçeve) hat senin olur: asistanın ayırması ve çalışan işleri biter,
-  yanıt bekleyen istekleri geri çekilir ve son işleminden bir dakika sonrasına kadar hiçbir
+- **Bir şey yazdığınızda ya da hatta başka bir işlem yaptığınızda** (komut, DTR / RTS, BREAK, yeniden
+  başlatma, CAN hattına bir çerçeve) hat sizin olur: asistanın ayırması ve çalışan işleri biter,
+  yanıt bekleyen istekleri geri çekilir ve son işleminizden bir dakika sonrasına kadar hiçbir
   asistan orada iş yapmaz. Terminalin cihaza kendiliğinden verdiği yanıtlar yazmak sayılmaz.
 - **Devral** hiçbir şey göndermeden aynısını yapar.
 - **Asistanlara kapat** hattı hepsine kapatır: 1 saatliğine, 8 saatliğine ya da biri yeniden açana

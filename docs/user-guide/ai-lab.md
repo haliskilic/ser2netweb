@@ -26,7 +26,7 @@ People come first. Type in the console, and the assistant on that line stops.
 3. **Make a device token:** *Settings → Device tokens → New device token…* Give it a name, tick the
    lines, start from a [preset](#which-rights-for-which-job) and leave the 30 days or choose other
    ones. Operators make tokens for their own account, admins also ones without an account. The
-   token is shown once.
+   token is shown once, beside it the assistant's configuration.
 4. **Give it to the assistant** through an [environment
    variable](#the-token-in-an-environment-variable).
 5. **Try it** with something harmless: "Which lines can you use, and what may you do there? Read
@@ -37,7 +37,7 @@ People come first. Type in the console, and the assistant on that line stops.
 | Right | What it allows |
 |---|---|
 | **Read** | the line's status, what the device sent, the traffic history |
-| **Send** | type to a serial device, send CAN frames, write a Modbus gateway's writable points |
+| **Send** | type to a serial device, send CAN frames, write a Modbus gateway's writable points or read its points from the device now |
 | **Reset** | the saved line actions, DTR and RTS, BREAK and Linux SysRq |
 | **Run** | the saved commands and sequences |
 | **Restart** | restart the mapping or the CAN bus in ser2netweb (not the device) |
@@ -65,21 +65,24 @@ and you can change every row afterwards:
 
 **Ask first.** When an assistant wants something that needs a person's yes, every operator sees a
 line at the top of the page, and **Assistants** shows the request: which token, which line, and the
-exact bytes as text and in hexadecimal. **Allow once** lets this one action through. **Allow for 15
-minutes** covers everything of the same kind from this token on this line, whatever it is. No answer
-within two minutes counts as **No**, and nothing is sent.
+exact bytes as text and in hexadecimal; for a saved command or sequence, its steps with the values
+filled in. **Allow once** lets this one action through. **Allow for 15 minutes** covers everything of
+the kind the question's heading names (switching the control lines, for example) from this token on
+this line, whatever it is; another kind asks again. No answer within two minutes counts as **No**, and
+nothing is sent.
 
 **On the line.** The mapping's or the CAN bus's row says **AI: name** while an assistant works there.
 The console has a bar with the name, the reason the assistant gave and what it sent last.
 
 **Take over.** Type in the console, or do anything else on the line in the web UI. The assistant's
-reservation ends, its running jobs stop, and assistants are refused there until a minute after
-your last action. **Take over** in the bar does the same without typing. **Keep assistants off**
+reservation ends, its running jobs stop, what still waits for an answer is withdrawn, and assistants
+are refused there until a minute after your last action. **Take over** in the bar does the same without typing. **Keep assistants off**
 closes the line to them for 1 hour, for 8 hours or until you let them on again.
 
 **Pause.** **Pause all assistants** on the *Assistants* page stops everything at once: no device
 token reads or does anything, also after a restart of ser2netweb, until somebody lets them act
-again. A single token is paused or revoked under *Settings → Device tokens*.
+again. The assistant is told that a person paused it. A single token is paused or revoked under
+*Settings → Device tokens*.
 
 **Between assistants.** An assistant can reserve a line with a reason; the others are refused
 meanwhile. A reservation ends 10 minutes after its last call, at its time limit (at most 24 hours)
@@ -140,11 +143,12 @@ export SER2NETWEB_TOKEN="s2n_..."      # Linux, macOS: in the shell's profile
 setx SER2NETWEB_TOKEN "s2n_..."        # Windows: for programs started from now on
 ```
 
-The three set-ups below follow these programs' own documentation as of December 2026.
+The three set-ups below follow these programs' own documentation as of December 2026. What *Settings*
+shows beside a new device token is the one for Claude Code and VS Code.
 
 ### Claude Code
 
-`.mcp.json` in the project's folder:
+`.mcp.json` in the project's folder (for the variable use this file, not `claude mcp add`):
 
 ```json
 {
@@ -165,8 +169,8 @@ Claude Code asks before it uses a tool. To allow the reading ones for good, add
 
 ### Cursor (now Grok Build)
 
-`.cursor/mcp.json` in the project, or `~/.cursor/mcp.json` for all projects. The variable is written
-`${env:NAME}`:
+`.cursor/mcp.json` in the project, or `~/.cursor/mcp.json` for all projects. Here the variable is
+written `${env:NAME}`:
 
 ```json
 {
@@ -184,7 +188,8 @@ It asks before it uses an MCP tool unless you choose another run mode
 
 ### VS Code
 
-Copilot in VS Code reads `~/.copilot/mcp-config.json`:
+`~/.copilot/mcp-config.json` for yourself, or a `.mcp.json` in the workspace's root folder to share it
+with a project:
 
 ```json
 {
@@ -199,17 +204,18 @@ Copilot in VS Code reads `~/.copilot/mcp-config.json`:
 }
 ```
 
-An older set-up in `.vscode/mcp.json` has `servers` instead of `mcpServers` and writes the variable
-as `${env:SER2NETWEB_TOKEN}`. VS Code keeps that format for existing set-ups only
+A `.vscode/mcp.json` belongs to VS Code's older local agent, which is deprecated. It has `servers`
+instead of `mcpServers` and writes the variable as `${env:SER2NETWEB_TOKEN}`
 ([its documentation](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)).
 
 ## A session with a U-Boot board
 
-The board *lab-3* no longer boots over the network. Its line has the action *Reset*, and the token
-*claude-bench* was made with the preset **Work on it (reset asks)**. You write:
+The new system was written to the second partition of the board *lab-3*, but the board still starts the
+old one. Its line has the action *Reset*, and the token *claude-bench* was made with the preset **Work
+on it (reset asks)**. You write:
 
-> The board on lab-3 doesn't boot over the network any more. Stop it in U-Boot and find out why.
-> Don't save anything.
+> The board on lab-3 still starts the old system; the new one is on the second partition. Stop it in
+> U-Boot and find out why. Don't save anything.
 
 **1. It looks.** `list_lines` answers with the token's lines and what it may do there: `read`, `send`
 and `run` are `free`, `control` (*Reset*) and `restart` are `ask`. `read_output` shows the last boot.
@@ -217,7 +223,8 @@ and `run` are `free`, `control` (*Reset*) and `restart` are `ask`. `read_output`
 **2. It reserves the line,** so that no other assistant gets in between:
 
 ```text
-reserve_line  line: lab-3   reason: Finding out why network boot fails   minutes: 20
+reserve_line  line: lab-3   minutes: 20
+              reason: Finding out why the old system starts
 ```
 
 **3. It resets the board and stops the countdown.** That takes one call, because a second one would
@@ -225,7 +232,8 @@ come too late: it plays the action, sends a space when the board prints *Hit any
 to the prompt.
 
 ```text
-set_lines  line: lab-3   action: Reset   reply_when: "Hit any key"   reply: " "   wait_for: "=> "   timeout_s: 30
+set_lines  line: lab-3   action: Reset   reply_when: "Hit any key"   reply: " "
+           wait_for: "=> "   timeout_s: 30
 ```
 
 *Reset* asks first, so the *Assistants* page shows “claude-bench” wants to switch control lines of
@@ -236,45 +244,58 @@ goes on:
 U-Boot 2023.01 (Jan 01 2024 - 00:00:00 +0000)
 
 DRAM:  512 MiB
+Loading Environment from Flash... OK
+In:    serial
+Out:   serial
+Err:   serial
 Hit any key to stop autoboot: 2
 =>
 ```
 
-**4. It asks the board,** one command per call:
+**4. It asks the board,** one command per call. An answer begins with the echo of the command and ends
+with the prompt:
 
 ```text
-send_and_read  line: lab-3   text: printenv ipaddr serverip   wait_for: "=> "
-ipaddr=192.0.2.17
-serverip=192.0.2.1
+send_and_read  line: lab-3   text: printenv bootcmd   wait_for: "=> "
 
-send_and_read  line: lab-3   text: ping 192.0.2.1   wait_for: "=> "   timeout_s: 40
-ping failed; host 192.0.2.1 is not alive
+printenv bootcmd
+bootcmd=run boot_a
+=>
+
+send_and_read  line: lab-3   text: printenv boot_a   wait_for: "=> "
+
+printenv boot_a
+boot_a=ext4load mmc 0:1 ${loadaddr} Image; booti ${loadaddr} - ${fdtaddr}
+=>
 ```
 
-**5. It gives the line back** with `release_line` and tells you what it found: the addresses are set,
-but the server doesn't answer. If you want to look yourself in the middle of it, just type in the
-console of *lab-3*. The assistant's next call is refused with `taken_over`, and it waits.
+**5. It gives the line back** with `release_line` and tells you what it found: `bootcmd` runs `boot_a`,
+which loads the system from the first partition (`mmc 0:1`). What to change is yours to decide. If you
+want to look yourself in the middle of it, just type in the console of *lab-3*. The assistant's next
+call is refused with `taken_over`, and it waits.
 
 ## When a call is refused
 
-A refused call says why, and that nothing was done. The assistant should then stop and tell you.
+A refused call says why, and that nothing was done. The assistant should then stop and tell you. The
+answer begins with one of these words; the REST API has them in `error`.
 
 | Answer | What happened | What you can do |
 |---|---|---|
 | `waiting` | nobody has answered yet; nothing was sent | answer under *Assistants*. The same call again goes on waiting and asks nobody twice |
-| `denied` | a person said no, or two minutes passed without an answer | tell the assistant what to do instead. After no answer it can ask again a minute later |
+| `denied` | a person said no, or two minutes passed without an answer | tell the assistant what to do instead. The same action can be asked for again a minute later |
 | `taken_over` | a person works on the line | nothing: a minute after the last action the line is free again |
 | `reserved` | another assistant has the line; the answer names it | wait, or **Take over** under *Assistants* |
 | `in_use` | another program wrote to the line in the last seconds | end that program, or wait until it is quiet |
 | `kept_off` | a person keeps assistants off this line | **Let assistants on again** in the console's bar or under *Assistants* |
-| `no_right` | the token may not do this here | change its rights under *Settings → Device tokens*, if you want it |
+| `no_right` (REST: `forbidden`) | the token may not do this here | change its rights under *Settings → Device tokens*, if you want it |
 | `act_ended` | the hours in which it may act are over; it still reads | give it more hours there |
 | `revoked`, or HTTP `401` | the token was revoked or has expired, or its account may no longer use it | look at the token under *Settings → Device tokens*, or make a new one |
-| `limit` | too much at once: over 4096 bytes in one call, three requests that wait, 32 reserved lines | let it work in smaller steps |
-| `paused`, or HTTP `403` | all assistants or this token are paused. After the first refusal the assistant's program may only show that the server refuses | let them act again under *Assistants* or *Settings → Device tokens* |
+| `limit` | too much at once: three requests wait for an answer already, or 32 lines are reserved | answer what waits under *Assistants*, or let it release lines |
+| `paused` | a person paused all assistants or this token | let them act again under *Assistants* or *Settings → Device tokens* |
 
 *No line has this key or name* means a line the token doesn't have. The answer is the same whether
-such a line exists or not.
+such a line exists or not. A call with a wrong or too long argument (more than 4096 bytes, for example)
+is refused in plain words, without such a code and before anybody is asked.
 
 ## Limits
 
@@ -288,9 +309,13 @@ such a line exists or not.
 - 50 device tokens per account, 500 in all, up to 1000 lines each or all lines.
 - Device tokens of an LDAP or SSO account rest once it hasn't signed in for 30 days (an admin can
   change that), and work again when it does.
+- A device token made over the REST API with an account's access token goes with it: revoke that one, or
+  let it expire, and the device token is revoked too.
+- A line that is deleted leaves the tokens. If it comes back from a backup, tick it again.
 - Reservations, requests and *Keep assistants off* for some hours are kept in memory: a restart of
   ser2netweb ends them.
-- A release before 3.14.0 drops device tokens from `config.json`: after a downgrade they stop working.
+- A release before 3.14.0 ignores device tokens and drops them from `config.json` at its next save
+  ([Going back](upgrading.md#going-back)).
 
 A test rig that speaks HTTP instead of MCP uses the same tokens, with the same limits:
 [REST API](rest-api.md#device-tokens).

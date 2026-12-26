@@ -29,16 +29,18 @@ there is nothing to install. It is off by default.
       REST API token → More tokens* also fits: it can change nothing, not through the REST API either.
 3. Copy the configuration *Settings* shows into your assistant and put the token in place of
    `TOKEN`. Better still, keep the token in an
-   [environment variable](ai-lab.md#the-token-in-an-environment-variable).
+   [environment variable](ai-lab.md#the-token-in-an-environment-variable), as the configuration shown
+   for a new device token does.
 
-Claude Code takes it in one command:
+Claude Code takes it in one command, with the token itself:
 
 ```bash
 claude mcp add --transport http ser2netweb http://HOST:8080/mcp --header "Authorization: Bearer TOKEN"
 ```
 
-Most other clients have a file with `mcpServers`, such as `.cursor/mcp.json` for Cursor and
-`~/.copilot/mcp-config.json` for VS Code:
+Most other clients have a file with `mcpServers`: Cursor (now Grok Build) `.cursor/mcp.json` in the
+project or `~/.cursor/mcp.json`, VS Code `~/.copilot/mcp-config.json` or a `.mcp.json` in the
+workspace's root folder:
 
 ```json
 {
@@ -119,8 +121,8 @@ is refused, the answer says why: [what each refusal means](ai-lab.md#when-a-call
   longer than the answer may be is cut, and the answer says so (`cut`).
 - A token has a budget of about 120 calls a minute, a call that reads traffic counting as four.
   Past it the answer is `429` with `Retry-After`.
-- An acting call waits at most 50 seconds and sends at most 4096 bytes; a token has two waiting calls
-  at a time ([more limits](ai-lab.md#limits)).
+- An acting call waits at most 50 seconds and sends at most 4096 bytes; a token has at most two waiting
+  calls at a time ([more limits](ai-lab.md#limits)).
 - A search looks for at most 3 seconds and then says where to go on. A text that came in two
   records isn't found as a whole, so short words work best.
 - The assistant's program must reach ser2netweb itself. An assistant that runs in the cloud can't
@@ -134,11 +136,10 @@ is refused, the answer says why: [what each refusal means](ai-lab.md#when-a-call
 | Answer | Why |
 |---|---|
 | `404` | the endpoint is switched off |
-| `401` | no token, a wrong or an expired one |
+| `401` | no token, or a wrong, expired or revoked one |
 | `403`, `host name … is not this machine's` | the address uses a name ser2netweb doesn't know. Use the IP address or the computer's own name, or enter the address as *Public URL* under *Settings → Reverse proxy*. A reverse proxy that sends a `Host` of its own must be listed under *Trusted proxies* and pass the public name in `X-Forwarded-Host` |
 | `403`, `Origin …` | a web page of another site sent the request; browser-based clients aren't supported |
 | `403`, `scope … does not reach` | a token with only Fleet or Bootloader scopes |
-| `403`, `paused` | a person paused this device token or all assistants: *Assistants* in the web UI |
 | `429` | too many calls: wait the seconds in `Retry-After` |
 
 `all.log` has a line for every call with the token's name, the tool and the line (`MCP … read_output

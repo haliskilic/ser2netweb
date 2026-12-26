@@ -31,16 +31,18 @@ parçasıdır, kurulacak bir şey yoktur. Varsayılan olarak kapalıdır.
       token'lar* altında **Geçmiş: okuma** kapsamlı bir token da uyar: REST API üzerinden de hiçbir
       şeyi değiştiremez.
 3. *Ayarlar*'ın gösterdiği yapılandırmayı asistanınıza kopyalayın ve `TOKEN` yerine token'ı yazın.
-   Token'ı bir [ortam değişkeninde](ai-lab.md#tokenı-ortam-değişkeninde-tutma) tutmak daha iyidir.
+   Token'ı bir [ortam değişkeninde](ai-lab.md#tokenı-ortam-değişkeninde-tutma) tutmak daha iyidir;
+   yeni bir cihaz token'ı için gösterilen yapılandırma öyledir.
 
-Claude Code'da tek komut yeter:
+Claude Code'da, token'ın kendisiyle, tek komut yeter:
 
 ```bash
 claude mcp add --transport http ser2netweb http://HOST:8080/mcp --header "Authorization: Bearer TOKEN"
 ```
 
-Diğer istemcilerin çoğunda `mcpServers` içeren bir dosya vardır; Cursor'da `.cursor/mcp.json`,
-VS Code'da `~/.copilot/mcp-config.json`:
+Diğer istemcilerin çoğunda `mcpServers` içeren bir dosya vardır: Cursor'da (yeni adıyla Grok Build)
+projedeki `.cursor/mcp.json` ya da `~/.cursor/mcp.json`, VS Code'da `~/.copilot/mcp-config.json` ya da
+çalışma alanının kök klasöründeki `.mcp.json`:
 
 ```json
 {
@@ -122,8 +124,8 @@ reddedilince yanıt nedenini söyler: [her ret ne demek](ai-lab.md#bir-çağrı-
   sığmayan bir kayıt kesilir ve yanıt bunu belirtir (`cut`).
 - Bir token'ın dakikada yaklaşık 120 çağrılık bütçesi vardır, trafik okuyan bir çağrı dört sayılır.
   Aşılırsa yanıt `Retry-After` ile `429` olur.
-- İş yapan bir çağrı en çok 50 saniye bekler ve en çok 4096 bayt gönderir; bir token'ın aynı anda iki
-  bekleyen çağrısı olur ([diğer sınırlar](ai-lab.md#sınırlar)).
+- İş yapan bir çağrı en çok 50 saniye bekler ve en çok 4096 bayt gönderir; bir token'ın aynı anda en
+  çok iki bekleyen çağrısı olur ([diğer sınırlar](ai-lab.md#sınırlar)).
 - Bir arama en çok 3 saniye sürer, sonra nereden devam edileceğini söyler. İki kayda bölünmüş bir
   metin bütün olarak bulunmaz; kısa sözcükler daha iyi sonuç verir.
 - Asistanın programı ser2netweb'e kendisi ulaşabilmelidir. Bulutta çalışan bir asistan LAN'ınızdaki
@@ -137,11 +139,10 @@ reddedilince yanıt nedenini söyler: [her ret ne demek](ai-lab.md#bir-çağrı-
 | Yanıt | Nedeni |
 |---|---|
 | `404` | uç nokta kapalı |
-| `401` | token yok, yanlış ya da süresi dolmuş |
+| `401` | token yok, yanlış, süresi dolmuş ya da iptal edilmiş |
 | `403`, `host name … is not this machine's` | adreste ser2netweb'in tanımadığı bir ad var. IP adresini ya da bilgisayarın kendi adını kullanın veya adresi *Ayarlar → Reverse proxy* altına *Genel URL* olarak yazın. Kendi `Host` adını gönderen bir reverse proxy, *Güvenilen proxy'ler* arasında olmalı ve dış adı `X-Forwarded-Host` ile iletmelidir |
 | `403`, `Origin …` | isteği başka bir sitenin sayfası gönderdi; tarayıcıda çalışan istemciler desteklenmez |
 | `403`, `scope … does not reach` | yalnızca Filo ya da Önyükleyici kapsamları olan bir token |
-| `403`, `paused` | bir insan bu cihaz token'ını ya da bütün asistanları duraklattı: web arayüzünde *Asistanlar* |
 | `429` | çok fazla çağrı: `Retry-After`'daki saniye kadar bekleyin |
 
 `all.log`'da her çağrı için token'ın adını, aracı ve hattı içeren bir satır vardır (`MCP … read_output

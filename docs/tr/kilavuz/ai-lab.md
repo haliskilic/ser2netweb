@@ -26,7 +26,7 @@ evet, hayır ya da "önce bir insana sor" der. Diğer bütün token'lar yalnızc
 3. **Cihaz token'ı oluşturun:** *Ayarlar → Cihaz token'ları → Yeni cihaz token'ı…* Bir ad yazın, hatları
    işaretleyin, bir [hazır seçimle](#hangi-iş-için-hangi-haklar) başlayın; 30 günlük süreyi olduğu gibi
    bırakın ya da değiştirin. Operatörler kendi hesapları için, adminler hesapsız da token oluşturur.
-   Token bir kez gösterilir.
+   Token bir kez gösterilir, yanında asistanın yapılandırması da.
 4. **Token'ı asistana** bir [ortam değişkeniyle](#tokenı-ortam-değişkeninde-tutma) **verin.**
 5. **Zararsız bir şeyle deneyin:** "Hangi hatları kullanabiliyorsun, orada ne yapabiliyorsun?
    *lab-3*'ün son çıktısını oku." Web arayüzündeki **Asistanlar** sayfası ne yaptığını gösterir.
@@ -36,7 +36,7 @@ evet, hayır ya da "önce bir insana sor" der. Diğer bütün token'lar yalnızc
 | Hak | Neye izin verir |
 |---|---|
 | **Oku** | hattın durumu, cihazın gönderdikleri, trafik geçmişi |
-| **Gönder** | seri cihaza yazmak, CAN çerçevesi göndermek, bir Modbus ağ geçidinin yazılabilir noktalarına yazmak |
+| **Gönder** | seri cihaza yazmak, CAN çerçevesi göndermek, bir Modbus ağ geçidinin yazılabilir noktalarına yazmak ya da noktalarını o anda cihazdan okumak |
 | **Sıfırla** | kayıtlı hat eylemleri, DTR ve RTS, BREAK ve Linux SysRq |
 | **Çalıştır** | kayıtlı komutlar ve diziler |
 | **Yeniden başlat** | eşlemeyi ya da CAN hattını ser2netweb'de yeniden başlatmak (cihazı değil) |
@@ -47,7 +47,7 @@ seçim formu doldurur, sonra her satırı değiştirebilirsiniz:
 | İş | Hazır seçim | Ne ayarlar |
 |---|---|---|
 | Bir açılış log'unu açıklamak, bir hatanın ilk ne zaman çıktığını bulmak | **Yalnız baksın** | *Oku* |
-| Masanızdaki bir kartı ayağa kaldırmak ya da hatasını aramak | **Üzerinde çalışsın (reset sorar)** | *Oku*, *Gönder* ve *Çalıştır*; *Sıfırla* ve *Yeniden başlat* önce sorar |
+| Masanızdaki bir kartı ayağa kaldırmak ya da hatasını aramak | **Üzerinde çalışsın (sıfırlama sorar)** | *Oku*, *Gönder* ve *Çalıştır*; *Sıfırla* ve *Yeniden başlat* önce sorar |
 | Başkalarının da kullandığı bir kartta bir testi yinelemek | **Yalnız kayıtlı diziler** | *Oku* ve *Çalıştır* |
 | Hareket eden, ısınan ya da yerine yenisi konamayacak bir şeyle çalışmak | yok | *Oku*; *Gönder* ve *Sıfırla* önce sorar |
 
@@ -65,22 +65,24 @@ seçim formu doldurur, sonra her satırı değiştirebilirsiniz:
 
 **Önce sor.** Asistan bir insanın onayını gerektiren bir şey istediğinde bütün operatörler sayfanın
 üstünde bir satır görür; **Asistanlar** sayfası isteği gösterir: hangi token, hangi hat, gönderilecek
-baytların metin ve onaltılık hâli. **Bir kez izin ver** yalnızca bu işlemi geçirir. **15 dakika izin
-ver**, bu token'ın bu hatta yapacağı aynı türden her şeyi kapsar, ne olursa olsun. İki dakika içinde
-yanıt gelmezse **Hayır** sayılır ve hiçbir şey gönderilmez.
+baytların metin ve onaltılık hâli; kayıtlı bir komut ya da dizi için, değerleri yerine konmuş adımları.
+**Bir kez izin ver** yalnızca bu işlemi geçirir. **15 dakika izin ver**, bu token'ın bu hatta yapacağı,
+sorunun başlığındaki türden her şeyi (örneğin kontrol hatlarını değiştirmeyi) kapsar, ne olursa olsun;
+başka bir tür yeniden sorulur. İki dakika içinde yanıt gelmezse **Hayır** sayılır ve hiçbir şey
+gönderilmez.
 
 **Hatta.** Bir asistan çalışırken eşlemenin ya da CAN hattının satırında **AI: ad** yazar. Konsolda
 asistanın adını, bildirdiği nedeni ve en son ne gönderdiğini gösteren bir çubuk vardır.
 
 **Devralma.** Konsola yazın ya da web arayüzünde o hatta başka bir işlem yapın. Asistanın ayırdığı hat
-boşalır, çalışan işleri durur ve asistanlar orada son işleminizden bir dakika sonrasına kadar
-reddedilir. Çubuktaki **Devral** aynısını bir şey yazmadan yapar. **Asistanlara kapat** hattı onlara 1
+boşalır, çalışan işleri durur, yanıt bekleyen istekleri geri çekilir ve asistanlar orada son
+işleminizden bir dakika sonrasına kadar reddedilir. Çubuktaki **Devral** aynısını bir şey yazmadan yapar. **Asistanlara kapat** hattı onlara 1
 saatliğine, 8 saatliğine ya da siz yeniden açana kadar kapatır.
 
 **Duraklatma.** *Asistanlar* sayfasındaki **Tüm asistanları duraklat** her şeyi bir anda durdurur:
 biri yeniden izin verene kadar hiçbir cihaz token'ı okuyamaz, bir şey yapamaz; ser2netweb yeniden
-başlasa da böyle kalır. Tek bir token *Ayarlar → Cihaz token'ları* altında duraklatılır ya da iptal
-edilir.
+başlasa da böyle kalır. Asistana, bir insanın onu duraklattığı söylenir. Tek bir token *Ayarlar →
+Cihaz token'ları* altında duraklatılır ya da iptal edilir.
 
 **Asistanlar arasında.** Bir asistan bir hattı nedenini yazarak kendine ayırabilir; o sırada diğerleri
 reddedilir. Ayırma, asistanın son çağrısından 10 dakika sonra, süresi dolunca (en çok 24 saat) ya da
@@ -141,11 +143,12 @@ export SER2NETWEB_TOKEN="s2n_..."      # Linux, macOS: kabuk profilinde
 setx SER2NETWEB_TOKEN "s2n_..."        # Windows: bundan sonra açılan programlar için
 ```
 
-Aşağıdaki üç kurulum, bu programların Aralık 2026'daki kendi belgelerine göredir.
+Aşağıdaki üç kurulum, bu programların Aralık 2026'daki kendi belgelerine göredir. *Ayarlar*'ın yeni bir
+cihaz token'ının yanında gösterdiği, Claude Code ve VS Code içindir.
 
 ### Claude Code
 
-Proje klasöründeki `.mcp.json`:
+Proje klasöründeki `.mcp.json` (değişken için `claude mcp add` yerine bu dosyayı kullanın):
 
 ```json
 {
@@ -166,8 +169,8 @@ Claude Code bir aracı kullanmadan önce sorar. Okuyan araçlara kalıcı izin v
 
 ### Cursor (yeni adıyla Grok Build)
 
-Projede `.cursor/mcp.json`, bütün projeler için `~/.cursor/mcp.json`. Değişken `${env:AD}` biçiminde
-yazılır:
+Projede `.cursor/mcp.json`, bütün projeler için `~/.cursor/mcp.json`. Değişken burada `${env:AD}`
+biçiminde yazılır:
 
 ```json
 {
@@ -185,7 +188,8 @@ Başka bir çalışma kipi seçmediyseniz bir MCP aracını kullanmadan önce so
 
 ### VS Code
 
-VS Code'daki Copilot `~/.copilot/mcp-config.json` dosyasını okur:
+Kendiniz için `~/.copilot/mcp-config.json`, bir projeyle paylaşmak için çalışma alanının kök
+klasöründeki `.mcp.json`:
 
 ```json
 {
@@ -200,17 +204,18 @@ VS Code'daki Copilot `~/.copilot/mcp-config.json` dosyasını okur:
 }
 ```
 
-`.vscode/mcp.json`'daki eski bir kurulumda `mcpServers` yerine `servers` bulunur, değişken de
-`${env:SER2NETWEB_TOKEN}` diye yazılır. VS Code bu biçimi yalnızca var olan kurulumlar için tutuyor
+`.vscode/mcp.json`, VS Code'un kullanımdan kaldırılmakta olan eski yerel ajanına aittir. Onda
+`mcpServers` yerine `servers` bulunur, değişken de `${env:SER2NETWEB_TOKEN}` diye yazılır
 ([kendi belgesi](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)).
 
 ## U-Boot'lu bir kartla örnek oturum
 
-*lab-3* kartı artık ağdan açılmıyor. Hattında *Reset* adlı bir eylem var; *claude-bench* token'ı
-**Üzerinde çalışsın (reset sorar)** hazır seçimiyle oluşturuldu. Asistana şunu yazarsınız:
+*lab-3* kartının ikinci bölümüne yeni sistem yazıldı, ama kart hâlâ eskisini başlatıyor. Hattında
+*Reset* adlı bir eylem var; *claude-bench* token'ı **Üzerinde çalışsın (sıfırlama sorar)** hazır
+seçimiyle oluşturuldu. Asistana şunu yazarsınız:
 
-> lab-3'teki kart artık ağdan açılmıyor. Kartı U-Boot'ta durdur ve nedenini bul.
-> Hiçbir şey kaydetme.
+> lab-3'teki kart hâlâ eski sistemi başlatıyor; yenisi ikinci bölümde. Kartı U-Boot'ta durdur ve
+> nedenini bul. Hiçbir şey kaydetme.
 
 **1. Önce bakar.** `list_lines` token'ın hatlarını ve orada ne yapabildiğini verir: `read`, `send` ve
 `run` için `free`, `control` (*Sıfırla*) ve `restart` için `ask`. `read_output` son açılışı gösterir.
@@ -218,14 +223,16 @@ VS Code'daki Copilot `~/.copilot/mcp-config.json` dosyasını okur:
 **2. Hattı kendine ayırır;** böylece araya başka bir asistan girmez:
 
 ```text
-reserve_line  line: lab-3   reason: Ağdan açılış neden başarısız, ona bakıyorum   minutes: 20
+reserve_line  line: lab-3   minutes: 20
+              reason: Neden eski sistem başlıyor, ona bakıyorum
 ```
 
 **3. Kartı sıfırlar ve geri sayımı durdurur.** Bunların hepsi tek çağrıdır, çünkü ikincisi geç kalırdı:
 eylemi uygular, kart *Hit any key* yazınca bir boşluk gönderir ve isteme kadar okumayı sürdürür.
 
 ```text
-set_lines  line: lab-3   action: Reset   reply_when: "Hit any key"   reply: " "   wait_for: "=> "   timeout_s: 30
+set_lines  line: lab-3   action: Reset   reply_when: "Hit any key"   reply: " "
+           wait_for: "=> "   timeout_s: 30
 ```
 
 *Sıfırla* önce sorduğu için *Asistanlar* sayfasında “claude-bench”, “lab-3” hattının kontrol hatlarını
@@ -236,46 +243,57 @@ ver**'i seçersiniz, çağrı devam eder:
 U-Boot 2023.01 (Jan 01 2024 - 00:00:00 +0000)
 
 DRAM:  512 MiB
+Loading Environment from Flash... OK
+In:    serial
+Out:   serial
+Err:   serial
 Hit any key to stop autoboot: 2
 =>
 ```
 
-**4. Karta sorar,** her çağrıda tek komut:
+**4. Karta sorar,** her çağrıda tek komut. Yanıt, komutun yankısıyla başlar ve istemle biter:
 
 ```text
-send_and_read  line: lab-3   text: printenv ipaddr serverip   wait_for: "=> "
-ipaddr=192.0.2.17
-serverip=192.0.2.1
+send_and_read  line: lab-3   text: printenv bootcmd   wait_for: "=> "
 
-send_and_read  line: lab-3   text: ping 192.0.2.1   wait_for: "=> "   timeout_s: 40
-ping failed; host 192.0.2.1 is not alive
+printenv bootcmd
+bootcmd=run boot_a
+=>
+
+send_and_read  line: lab-3   text: printenv boot_a   wait_for: "=> "
+
+printenv boot_a
+boot_a=ext4load mmc 0:1 ${loadaddr} Image; booti ${loadaddr} - ${fdtaddr}
+=>
 ```
 
-**5. Hattı `release_line` ile geri verir** ve ne bulduğunu söyler: adresler tanımlı, ama sunucu yanıt
-vermiyor. Ortasında kendiniz bakmak isterseniz *lab-3*'ün konsoluna yazmanız yeter. Asistanın sonraki
-çağrısı `taken_over` ile reddedilir ve asistan bekler.
+**5. Hattı `release_line` ile geri verir** ve ne bulduğunu söyler: `bootcmd`, `boot_a`'yı çalıştırıyor,
+o da sistemi birinci bölümden (`mmc 0:1`) yüklüyor. Neyin değişeceğine siz karar verirsiniz. Ortasında
+kendiniz bakmak isterseniz *lab-3*'ün konsoluna yazmanız yeter. Asistanın sonraki çağrısı `taken_over`
+ile reddedilir ve asistan bekler.
 
 ## Bir çağrı reddedilince
 
 Reddedilen çağrı nedenini ve hiçbir şey yapılmadığını söyler. Asistanın bundan sonra durup size haber
-vermesi gerekir.
+vermesi gerekir. Yanıt şu sözcüklerden biriyle başlar; REST API'de bunlar `error` alanındadır.
 
 | Yanıt | Ne oldu | Siz ne yapabilirsiniz |
 |---|---|---|
 | `waiting` | henüz kimse yanıt vermedi; hiçbir şey gönderilmedi | *Asistanlar* sayfasında yanıtlayın. Aynı çağrı yinelenince beklemeyi sürdürür, kimseye ikinci kez sorulmaz |
-| `denied` | bir insan hayır dedi ya da iki dakika yanıt gelmedi | asistana bunun yerine ne yapacağını söyleyin. Yanıt gelmediyse bir dakika sonra yeniden sorabilir |
+| `denied` | bir insan hayır dedi ya da iki dakika yanıt gelmedi | asistana bunun yerine ne yapacağını söyleyin. Aynı işlem bir dakika sonra yeniden sorulabilir |
 | `taken_over` | hatta bir insan çalışıyor | bir şey yapmanız gerekmez: hat, son işlemden bir dakika sonra yeniden açılır |
 | `reserved` | hat başka bir asistanda; yanıtta adı yazar | bekleyin ya da *Asistanlar* sayfasında **Devral**'ı seçin |
 | `in_use` | başka bir program son saniyelerde hatta yazdı | o programı kapatın ya da susmasını bekleyin |
 | `kept_off` | bir insan bu hattı asistanlara kapattı | konsoldaki çubukta ya da *Asistanlar* sayfasında **Asistanlara yeniden aç** |
-| `no_right` | token'ın burada buna hakkı yok | istiyorsanız haklarını *Ayarlar → Cihaz token'ları* altında değiştirin |
+| `no_right` (REST: `forbidden`) | token'ın burada buna hakkı yok | istiyorsanız haklarını *Ayarlar → Cihaz token'ları* altında değiştirin |
 | `act_ended` | işlem yapabileceği süre doldu; okumayı sürdürür | orada yeni bir süre verin |
 | `revoked` ya da HTTP `401` | token iptal edildi, süresi doldu ya da hesabı onu artık kullanamıyor | *Ayarlar → Cihaz token'ları* altında token'a bakın ya da yenisini oluşturun |
-| `limit` | bir seferde çok fazla: tek çağrıda 4096 bayttan çok, bekleyen üç istek, ayrılmış 32 hat | daha küçük adımlarla çalışsın |
-| `paused` ya da HTTP `403` | bütün asistanlar ya da bu token duraklatıldı. İlk retten sonra asistanın programı yalnızca sunucunun reddettiğini gösterebilir | *Asistanlar* sayfasında ya da *Ayarlar → Cihaz token'ları* altında yeniden izin verin |
+| `limit` | bir seferde çok fazla: üç istek zaten yanıt bekliyor ya da 32 hat ayrılmış | *Asistanlar* sayfasında bekleyenleri yanıtlayın ya da asistan hat bıraksın |
+| `paused` | bir insan bütün asistanları ya da bu token'ı duraklattı | *Asistanlar* sayfasında ya da *Ayarlar → Cihaz token'ları* altında yeniden izin verin |
 
 *No line has this key or name*, token'da olmayan bir hat demektir. Böyle bir hat olsa da olmasa da
-yanıt aynıdır.
+yanıt aynıdır. Yanlış ya da fazla uzun bir değerle yapılan çağrı (örneğin 4096 bayttan çok), kimseye
+sorulmadan, böyle bir kod olmadan, düz bir cümleyle reddedilir.
 
 ## Sınırlar
 
@@ -289,9 +307,13 @@ yanıt aynıdır.
 - Hesap başına 50, toplam 500 cihaz token'ı; her birinde en çok 1000 hat ya da bütün hatlar.
 - LDAP ya da SSO hesabının cihaz token'ları, hesap 30 gün oturum açmazsa beklemeye geçer (bir admin bu
   süreyi değiştirebilir), oturum açınca yeniden çalışır.
+- Bir hesabın erişim token'ıyla REST API üzerinden oluşturulan cihaz token'ı onunla birlikte gider: o
+  iptal edilince ya da süresi dolunca cihaz token'ı da iptal edilir.
+- Silinen bir hat token'lardan çıkar. Bir yedekten geri gelirse onu yeniden işaretleyin.
 - Ayrılan hatlar, istekler ve saatli *Asistanlara kapat* yalnızca bellekte tutulur: ser2netweb yeniden
   başlayınca biterler.
-- 3.14.0 öncesi bir sürüm cihaz token'larını `config.json`'dan atar: eski sürüme dönünce çalışmazlar.
+- 3.14.0 öncesi bir sürüm cihaz token'larını yok sayar ve bir sonraki kayıtta `config.json`'dan atar
+  ([Geri dönme](upgrading.md#geri-dönme)).
 
 MCP yerine HTTP konuşan bir test düzeneği aynı token'ları aynı sınırlarla kullanır:
 [REST API](rest-api.md#cihaz-tokenları).
