@@ -906,6 +906,20 @@ details[open] > summary .fold-caret::before, details[open] > summary .fsec-caret
 .sub-fold > summary { color: var(--text); font-size: var(--fs-ui); padding: 4px 0; }
 .chk-text { display: block; min-width: 0; }
 .chk-text .hint { display: block; margin-top: 2px; }
+/* a device token's form (Settings -> Device tokens): its lines, its rights, the presets */
+.line-choices { max-height: 16rem; overflow-y: auto; margin: var(--sp-2) 0; padding: 0 4px; }
+.line-choices label.chk { margin: 0 0 8px; }
+.line-choices .chk-text { overflow-wrap: anywhere; }
+.preset-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: var(--sp-3); }
+.right-row { padding: 8px 0; border-top: 1px solid var(--border); font-size: var(--fs-ui); }
+.right-row:first-of-type { border-top: 0; }
+.right-choice { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 4px; }
+.right-choice label.chk { margin: 0; }
+/* ... and the list of them */
+.token-list { list-style: none; margin: 0 0 var(--sp-3); padding: 0; font-size: var(--fs-ui); }
+.token-list > li { padding: 10px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.token-list > li > div + div { margin-top: 4px; }
+.token-acts { display: flex; flex-wrap: wrap; gap: 6px; }
 /* (a checkbox lines up with the first line of its label, which may have a hint under it) */
 label.chk { align-items: flex-start; }
 label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2em; flex: none; }

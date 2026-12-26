@@ -91,6 +91,7 @@ PORTABLE = [
     "web/test_api_tokens.py",     # named REST API tokens (role, expiry, audit name)
     "web/test_device_tokens.py",  # API tokens limited to lines and rights
     "web/test_device_calls.py",   # ... acting on a line: the desk first, runs, jobs
+    "web/test_device_token_admin.py",  # ... made, changed, paused and revoked: UI and REST
     "ops/test_desk.py",           # the gate of device tokens: refusals, approvals, reservations, jobs
     "web/test_mcp.py",            # POST /mcp: both protocol forms, who gets in, tools, marked output
     "modbus/test_modbus_frame.py",

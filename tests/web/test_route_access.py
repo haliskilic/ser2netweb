@@ -131,6 +131,14 @@ ROUTES = {
     ("POST", "/settings/access-tokens"): (ACCOUNT, FORM),
     ("POST", "/settings/access-tokens/revoke"): (ACCOUNT, FORM),
     ("POST", "/settings/access-tokens/enabled"): (ADMIN, FORM),  # every account's: on / off
+    # device tokens (3.14.0): operators and admins make their own
+    ("GET", "/settings/device-tokens/new"): (OPERATOR, NONE),
+    ("POST", "/settings/device-tokens/new"): (OPERATOR, FORM),
+    ("POST", "/settings/device-tokens/options"): (ADMIN, FORM),
+    ("GET", "/settings/device-tokens/{tid}"): (OPERATOR, NONE),
+    ("POST", "/settings/device-tokens/{tid}"): (OPERATOR, FORM),
+    ("POST", "/settings/device-tokens/{tid}/pause"): (OPERATOR, FORM),
+    ("POST", "/settings/device-tokens/{tid}/revoke"): (OPERATOR, FORM),
     ("POST", "/settings/users"): (ADMIN, FORM),
     ("POST", "/settings/users/password"): (ADMIN, FORM),
     ("POST", "/settings/users/role"): (ADMIN, FORM),  # the user name in a form field
@@ -242,6 +250,12 @@ ROUTES = {
     ("GET", "/api/v1/fleet/actions"): (TOKEN_ADMIN_READ, NONE),
     ("POST", "/api/v1/fleet/actions"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/fleet/enroll"): (TOKEN_CREDENTIALS, NONE),
+    # (a personal token of an operator: its own account's, tests/web/test_device_token_admin.py)
+    ("GET", "/api/v1/device-tokens"): (TOKEN_ADMIN_READ, NONE),
+    ("POST", "/api/v1/device-tokens"): (TOKEN_ADMIN, NONE),
+    ("GET", "/api/v1/device-tokens/{tid}"): (TOKEN_ADMIN_READ, NONE),
+    ("PATCH", "/api/v1/device-tokens/{tid}"): (TOKEN_ADMIN, NONE),
+    ("DELETE", "/api/v1/device-tokens/{tid}"): (TOKEN_ADMIN, NONE),
     # ---- routes/replay.py: a mapping's traffic history replayed as a virtual device, and
     #      the replays (an operator token starts and stops one; any token lists them)
     ("POST", "/api/v1/history/{key}/replay"): (TOKEN_WRITE, NONE),

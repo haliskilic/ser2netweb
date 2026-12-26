@@ -132,6 +132,80 @@
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <label class="chk"><input type="checkbox" name="personal_tokens_enabled" {% if personal_tokens_enabled %}checked{% endif %}> {{ _("Accounts can make and use access tokens") }}</label>
     <p class="muted">{{ _("Off: no account can make a token, and every account’s tokens are refused (401) until this is on again; they are kept, not deleted. The tokens under REST API token keep working.") }}</p>
+    <label>{{ _("LDAP / SSO accounts’ tokens rest after (days without a sign-in)") }} <span class="muted">({{ _("0 = never, the default") }})</span>
+      <input type="number" name="personal_token_idle_days" min="0" max="{{ idle_days_max }}" value="{{ personal_idle_days }}">
+    </label>
+    <button class="btn" type="submit">{{ _("Save") }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if device_tokens.makes or device_tokens.mine or device_tokens.others %}
+<section class="panel panel-narrow" id="device-tokens">
+  <div class="panel-head"><h2>{{ _("Device tokens (AI assistants, test rigs)") }}</h2></div>
+  {{ feedback('device-tokens') }}
+  <p class="muted mb-sm">{{ _("A device token reaches only the lines you choose, and does there only what you allow: read, send, reset, run saved commands, restart. For each you can also say that a person is asked first. It sees no other line and no setting.") }}</p>
+  {% if not device_tokens.enabled %}
+  <div class="banner warn">{{ _("Device tokens are switched off: no new one can be made, and the tokens below are refused until an admin switches them on again. They are kept, not deleted.") }}</div>
+  {% endif %}
+  {% if new_device_token %}
+  <div class="banner ok">{{ _("New token (copy now — shown only once):") }}
+    <div class="mono token-box">{{ new_device_token }}</div>
+    <button type="button" class="btn sm mt-sm" data-copy>{{ _("Copy") }}</button>
+  </div>
+  {% if admin.mcp %}
+  <p class="muted mb-sm">{{ _("For an AI assistant, this goes into its MCP settings (the new token is in it):") }}</p>
+  <div class="snippet-row mb-sm"><code class="mono token-box" id="device-mcp-config">{{ device_mcp_config }}</code><button type="button" class="btn sm" data-copy aria-describedby="device-mcp-config">{{ _("Copy") }}</button></div>
+  {% if mcp_foreign %}<div class="banner warn">{{ _("Assistants are refused at the address this page was opened with: open Settings at this computer’s IP address or host name, or let an admin set the public URL.") }}</div>{% endif %}
+  {% else %}
+  <p class="muted mb-sm">{{ _("The token works with the REST API. AI assistants can connect once an admin switches on “AI assistants (MCP)” in Settings.") }}</p>
+  {% endif %}
+  {% endif %}
+  {% macro device_rows(rows, show_user) %}
+  <ul class="token-list">
+  {% for t in rows %}
+    <li>
+      <div><b class="mono">{{ t.name }}</b>{% if show_user %} <span class="muted">({{ t.user }})</span>{% endif %}{% if t.state %} <span class="tag{% if t.paused %} tag-warn{% endif %}">{{ t.state }}</span>{% endif %}</div>
+      <div>{% for name, asks in t.rights %}<span class="tag"{% if asks %} title="{{ _('A person is asked each time') }}"{% endif %}>{{ name }}{% if asks %} · {{ _("asks first") }}{% endif %}</span> {% else %}<span class="muted">{{ _("nothing") }}</span>{% endfor %}</div>
+      <div>{% if t.all_lines %}{{ _("on all lines") }}{% elif t.names %}{{ _("on %(lines)s", lines=t.names[:4]|join(', ')) }}{% if t.names|length > 4 %} <span title="{{ t.names[4:]|join(', ') }}">{{ ngettext("and %(num)s more", "and %(num)s more", t.names|length - 4) }}</span>{% endif %}{% else %}{{ _("on no line") }}{% endif %}{% if t.gone %} · {{ ngettext("%(num)s line was deleted", "%(num)s lines were deleted", t.gone) }}{% endif %}</div>
+      <div class="muted">{% if t.act_until %}{% if t.act_ended %}{{ _("only reads since %(time)s", time=t.act_until) }}{% else %}{{ _("acts until %(time)s", time=t.act_until) }}{% endif %} · {% endif %}{{ _("created %(date)s", date=t.created) }} · {% if t.expires %}{{ _("expires %(date)s", date=t.expires) }}{% else %}{{ _("never expires") }}{% endif %} · {{ _("last used: %(time)s", time=t.last_used) }}</div>
+      {% if t.why %}<div class="muted">{{ t.why }}</div>{% endif %}
+      <div class="token-acts">
+        {% if t.edits %}<a class="btn sm" href="{{ base }}/settings/device-tokens/{{ t.id }}" aria-label="{{ _('Change %(name)s', name=t.name) }}">{{ _("Change…") }}</a>{% endif %}
+        {% if not t.paused or t.resumes %}
+        <form method="post" action="{{ base }}/settings/device-tokens/{{ t.id }}/pause" class="inline">
+          <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+          <input type="hidden" name="on" value="{{ 0 if t.paused else 1 }}">
+          <button class="btn sm" type="submit" aria-label="{{ (_('Let it go on') if t.paused else _('Pause')) ~ ': ' ~ t.name }}">{{ _("Let it go on") if t.paused else _("Pause") }}</button>
+        </form>
+        {% endif %}
+        <form method="post" action="{{ base }}/settings/device-tokens/{{ t.id }}/revoke" class="inline"
+              data-confirm="{{ _('Revoke the token “%(name)s”? Everything that uses it gets 401, and what it does on the lines stops.', name=t.name) }}">
+          <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+          <button class="btn sm danger" type="submit" aria-label="{{ _('Revoke') ~ ': ' ~ t.name }}">{{ _("Revoke") }}</button>
+        </form>
+      </div>
+    </li>
+  {% endfor %}
+  </ul>
+  {% endmacro %}
+  {% if device_tokens.mine %}{{ device_rows(device_tokens.mine, false) }}{% endif %}
+  {% if device_tokens.makes and device_tokens.enabled %}
+  <p><a class="btn" href="{{ base }}/settings/device-tokens/new">{{ _("New device token…") }}</a></p>
+  {% endif %}
+  {% if device_tokens.others %}
+  <h3 class="mt-sm">{{ _("Other accounts’ tokens") }}</h3>
+  {{ device_rows(device_tokens.others, true) }}
+  {% endif %}
+  {% if is_admin %}
+  <form method="post" action="{{ base }}/settings/device-tokens/options" class="authform mt-sm">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <label class="chk"><input type="checkbox" name="device_tokens_enabled" {% if device_tokens.enabled %}checked{% endif %}> {{ _("Device tokens can be made and used") }}</label>
+    <label>{{ _("LDAP / SSO accounts’ tokens rest after (days without a sign-in)") }} <span class="muted">({{ _("0 = never") }})</span>
+      <input type="number" name="device_token_idle_days" min="0" max="{{ device_tokens.idle_max }}" value="{{ device_tokens.idle_days }}">
+    </label>
+    <p class="muted">{{ _("The directory can lock an account without ser2netweb hearing of it: a token whose account stays away rests until the account signs in again.") }}</p>
     <button class="btn" type="submit">{{ _("Save") }}</button>
   </form>
   {% endif %}
@@ -1096,7 +1170,7 @@
   <div class="panel-head"><h2>{{ _("REST API token") }}</h2></div>
   {{ feedback('api-token') }}
   <p class="muted mb-sm">{{ _('A bearer token for the JSON API at <span class="mono">/api/v1</span> (automation, Ansible, fleet tools). Send it as <span class="mono">Authorization: Bearer &lt;token&gt;</span>. Spec: <a href="%(url)s">openapi.json</a>.', url=base ~ '/api/v1/openapi.json') }}</p>
-  <p class="muted mb-sm">{{ _('The token here has the role you choose, admin unless you pick another; the ones under More tokens are viewer or operator at most. None of them belongs to an account. A token that acts as you, admin included (scripts, the ser2netweb-can client), is made under <a href="#access-tokens">Access tokens</a>.') }}</p>
+  <p class="muted mb-sm">{{ _('The token here has the role you choose, admin unless you pick another; the ones under More tokens are viewer or operator at most. None of them belongs to an account. A token that acts as you, admin included (scripts, the ser2netweb-can client), is made under <a href="#access-tokens">Access tokens</a>.') }} {{ _('One for an AI assistant or a test rig, limited to chosen lines and actions, is a <a href="#device-tokens">device token</a>.') }}</p>
   {% if new_api_token %}
   <div class="banner ok">{{ _("New token (copy now — shown only once):") }}
     <div class="mono token-box">{{ new_api_token }}</div>
