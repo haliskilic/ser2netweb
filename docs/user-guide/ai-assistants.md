@@ -93,7 +93,7 @@ These tools act. Only a device token has them (3.14.0), and only those its right
 | `modbus_read` | the named points of a Modbus gateway with the values polled last; asking the device now needs *Send* | Read |
 | `modbus_write` | writes one value to a writable point, within its limits, and reads it back | Send |
 | `reserve_line`, `release_line` | keeps other assistants off a line for a while, with a reason for the people in the lab | any of them but Read |
-| `restart_line` | restarts the mapping or the CAN bus, not the device | Restart |
+| `restart_line` | restarts the mapping or the CAN bus, not the device, unless something somebody else started runs there | Restart |
 
 `set_lines` and `send_break` need *Send* as well when they are to answer a countdown. When something
 is refused, the answer says why: [what each refusal means](ai-lab.md#when-a-call-is-refused). A call

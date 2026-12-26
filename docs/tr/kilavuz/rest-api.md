@@ -744,7 +744,11 @@ başkalarının hatları.
 ([istemde yarım bir komut](ai-lab.md#bir-çağrı-yarıda-kalınca) duruyor); `429` ile `limit`; bir insanın
 gözden geçiremeyeceği kadar uzun olana `400` ile `too_long`
 ([her biri ne demek](ai-lab.md#bir-çağrı-reddedilince)). Başladıktan sonra bitirilen bir çağrı da böyle
-yanıtlanır; bir şey gönderilmişse yanıtta `"sent": true` bulunur. Hakkı `ask` olan bir çağrı bir insanı 45
+yanıtlanır; bir şey gönderilmişse yanıtta `"sent": true` bulunur, `retry_s` bulunmaz: yeniden göndermeden
+önce cihazın çıktısına bakın. `retry_s` olmadan gelen `in_use`, hatta birinin işinin çalıştığı ya da onu
+başka bir şeyin tuttuğu anlamına gelir; `detail` adını verir, onay da çağrıyı geçirmez. `limit`, bir
+insanın o hatta hayır demesinden sonra bir dakika, üst üste üçüncüsünden sonra 10 dakika boyunca da gelir.
+Hakkı `ask` olan bir çağrı bir insanı 45
 saniyeye kadar bekler. `waiting`, henüz kimsenin yanıt vermediği anlamına gelir (`left_s`: daha ne kadar
 yanıt verilebileceği); aynı çağrı yinelenince beklemeyi sürdürür, istenen de yalnızca bir kez yapılır.
 
@@ -758,7 +762,9 @@ bundan 5 saniye sonrasına kadar bekler.
 /assistants` onay bekleyenleri, hangi hattın kimde olduğunu ve son işlemleri verir; `POST
 /assistants/approvals/<id>` `{"answer": "once"}`, `"15min"` ya da `"no"` alır, isterseniz isteği
 okuduğunuzda onda yazan `right`'ı da: bu arada başka bir yanıt onu kapsamışsa ve `15min` artık başka bir
-şeye izin verecekse hiçbir şeye izin verilmez, yanıt `409` `changed` olur; `POST /assistants/pause` ve
+şeye izin verecekse hiçbir şeye izin verilmez, yanıt `409` `changed` olur. Yanıtlanmış bir istek 10 dakika
+boyunca `409` `answered` verir; içinde `answer`, `by`, `at` ve `went` (bir şey gönderilip gönderilmediği;
+`null`: henüz bilinmiyor) bulunur. Sonra `404` gelir. `POST /assistants/pause` ve
 `/assistants/resume` bütün cihaz token'larını durdurur ve yeniden çalıştırır; `DELETE
 /assistants/reservations/<hat>` hattı devralır; `PUT /assistants/kept-off/<hat>` `{"hours": 8}` ile (`0`:
 yeniden açılana kadar) hattı onlara kapatır, `DELETE` açar.

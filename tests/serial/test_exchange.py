@@ -36,7 +36,8 @@ from ser2netweb.config import MappingConfig
 from ser2netweb.engine.writerhold import WriterHold
 from ser2netweb.sequences import exchange as ex
 from ser2netweb.sequences.engine import LinkError
-from ser2netweb.sequences.port import Busy
+from ser2netweb.sequences.pieces import Pieces
+from ser2netweb.sequences.port import Busy, attach
 from ser2netweb.web.auth import hash_password, hash_token
 from ser2netweb.web.routes import line_calls
 
@@ -293,6 +294,74 @@ def test_after_it_was_sent():
     print("exchange: recorded once it was sent, its end in time, a port that goes away  OK")
 
 
+def test_in_pieces():
+    """A device token's bytes (exchange(out=Pieces)): never more than a moment of the line's time
+    in the port, no gap between them, a look before each; the others' go in whole."""
+    async def run():
+        port, logs = SlowPort(), []
+        async with running(_mapping(), port, logs) as runner:
+            await opened(port)
+            port.pace(960)   # (9600 baud)
+            byte_s, writes, real = 1 / 960, [], runner.serial_write
+
+            async def write(data, *args, **kw):
+                writes.append(len(data))
+                got = await real(data, *args, **kw)
+                most[0] = max(most[0], len(port.waiting))
+                return got
+            runner.serial_write = write
+            most, data = [0], bytes(range(256)) * 5
+            out, looks = Pieces(data, byte_s), []
+            began = time.monotonic()
+            r = await ex.exchange(runner, data, ex.Until(gap_ms=50), 0.3, 100, WHO, "utf-8",
+                                  before=lambda: looks.append(out.sent), out=out)
+            took = time.monotonic() - began
+            assert r.ended == "timeout" and out.whole and out.said() == "1280 bytes", r
+            assert len(writes) == len(looks) == 7 and max(writes) == 192, (writes, looks)
+            assert most[0] <= 400, ("in the port at once", most)
+            assert port.heard == data and 1.2 < took < 2.2, (took, len(port.heard))
+            # the look before one of them says no: it ends there, and says how much went
+            port.heard.clear()
+            out, sent = Pieces(data, byte_s), []
+
+            def look():
+                if out.sent >= 384:
+                    raise ValueError("stop")
+            try:
+                await ex.exchange(runner, data, ex.Until(gap_ms=50), 1, 100, WHO, "utf-8",
+                                  lambda: sent.append(out.sent), look, out)
+                raise AssertionError("it went on")
+            except ValueError as e:
+                assert str(e) == "stop", e
+            await asyncio.sleep(0.5)
+            assert sent == [384] and port.heard == data[:384] and not out.whole, (sent, port.heard)
+            assert out.said() == "384 of 1280 bytes" and runner.writer_hold is None
+            # a port that sends no more (flow control): no piece is added to what it holds
+            port.pace(0)
+            port.heard.clear()
+            out = Pieces(data, byte_s)
+            try:
+                await ex.exchange(runner, data, ex.Until(gap_ms=50), 0.4, 100, WHO, "utf-8",
+                                  out=out)
+                raise AssertionError("sent to a port that is held up")
+            except LinkError as e:
+                assert e.reason == "port" and "flow control" in str(e), e
+            assert out.sent == 192 == len(port.waiting), (out.sent, len(port.waiting))
+            # ... with a pause between two characters: one at a time, at the line's own speed
+            port.pace(960)
+            await asyncio.sleep(0.3)
+            began, slow = time.monotonic(), Pieces(b"x" * 30, byte_s, 0.01)
+            async with attach(runner, "t", exclusive=False) as held:
+                await slow.send(held.link, lambda: None, 1.0)
+            assert slow.whole and len(slow.parts) == 30 and time.monotonic() - began > 0.3
+            # anybody else's: all of it at once
+            writes.clear()
+            await ask(runner, ex.Until(gap_ms=50), data, timeout=0.1)
+            assert writes == [1280], writes
+    asyncio.run(run())
+    print("in pieces: a moment of line time at once, a look before each, the count  OK")
+
+
 def test_open_on_connect():
     async def run():
         port = SlowPort()
@@ -419,6 +488,7 @@ def main():
     test_hold_and_turns()
     test_after_it_was_sent()
     test_open_on_connect()
+    test_in_pieces()
     test_server()
     print("\nPASS: POST /mappings/{id}/exchange")
 

@@ -47,6 +47,7 @@ from ser2netweb import desk as D
 from ser2netweb.config import AppConfig, ConfigError, ConfigStore, User
 from ser2netweb.desk import Action, Desk, NotSaved, Refused
 from ser2netweb.devtokens import DeviceToken
+from ser2netweb.engine.writerhold import WriterHold
 from ser2netweb.signins import SignIns
 from ser2netweb.state import AppState
 
@@ -82,9 +83,16 @@ def token(name="rig", tid="", lines=(A,), rights=None, **more) -> DeviceToken:
 
 
 class Job:
-    def __init__(self) -> None:
+    """A console job (`who`: who started it) or, `can`, one of a bus."""
+
+    def __init__(self, label="device-token:rig", line=A, kind="sequence", title="flash",
+                 can=False, transmits=True) -> None:
         self.running, self.finished, self.why = True, False, ""
-        self.task = None
+        self.task, self.id = None, "t1"
+        self.mapping_id, self.kind, self.title = line[2:], kind, title
+        self.who = SimpleNamespace(label=label, rest="token" in label)
+        self.starter, self.user = (self.who if can else None), label
+        self.transmits, self.configures = transmits, False
 
     def revoke(self, why: str) -> None:
         self.why, self.finished = why, True
@@ -106,10 +114,19 @@ class World:
         self.serial: dict[str, Job] = {}
         self.can_jobs: dict[str, Job] = {}
         self.stopped: list[tuple] = []
-        self.supervisor = SimpleNamespace(
-            get_runner=lambda mid: SimpleNamespace(inputs=self.inputs) if mid == A[2:] else None)
-        self.sequences = SimpleNamespace(get=self.serial.get, stop=self.stop)
-        self.can = SimpleNamespace(jobs=SimpleNamespace(get=self.can_jobs.get))
+        self.hold = None    # who has the port alone (WriterHold)
+        self.lease = None   # the bus's adapter is lent out
+        self.senders: list[str] = []   # whose periodic frames the bus sends
+        self.supervisor = SimpleNamespace(get_runner=lambda mid: SimpleNamespace(
+            inputs=self.inputs, writer_hold=self.hold) if mid == A[2:] else None)
+        self.sequences = SimpleNamespace(
+            get=self.serial.get, stop=self.stop, running_on=lambda mid: [
+                j for j in self.serial.values() if j.mapping_id == mid and j.running])
+        self.can = SimpleNamespace(
+            jobs=SimpleNamespace(get=self.can_jobs.get, jobs=lambda bid: [
+                j for j in self.can_jobs.values() if j.mapping_id == bid]),
+            lend=SimpleNamespace(lease=lambda bid: self.lease),
+            senders=lambda bid: self.senders)
         self.signins = SignIns()
         self.signins.restore({"since": {"ldap": 1}, "recorded": {"from": 1, "until": time.time()}})
         self.signins.load([])   # (on record since 1970)
@@ -314,7 +331,7 @@ def test_approvals() -> None:
         await call
         assert [a[0] for a in w.audits] == ["assistant_approve", "assistant_send"], w.audits
         assert w.audits[0][1:] == ("board-a: send 7 bytes, asked by device-token:rig", "ali")
-        assert d.answer(ask.id, "once", "ali") == "gone"
+        assert d.answer(ask.id, "once", "ali") == "answered"
         # once was once: the same action asks anew
         e = await w.refused(rig)
         assert e.code == "waiting" and e.approval != ask.id
@@ -334,8 +351,8 @@ def test_approvals() -> None:
         assert d.answer(ask.id, "no", "ali") == ""
         assert (await call).code == "denied" and await w.code(rig) == "denied"
         assert w.audits[-1][0] == "assistant_deny"
-        assert await w.code(rig, action=Action("send", "send 7 bytes", b"REBOOT\n")) == "waiting"
         await asyncio.sleep(D.DENIED_S + 0.1)
+        assert await w.code(rig, action=Action("send", "send 7 bytes", b"REBOOT\n")) == "waiting"
         assert await w.code(rig) == "waiting"
         # nobody answers: no
         start = w.loop.time()
@@ -447,6 +464,7 @@ def test_approvals() -> None:
         assert await w.code(rig, action=Action("control", "reset")) == "ok"
         assert await w.code(rig) == "waiting", "nobody allowed typing"
         d.answer(d.waiting()[0].id, "no", "ali")
+        await asyncio.sleep(D.NO_S + 0.1)
         assert await w.code(rig, action=both) == "waiting", "15 minutes for resets, not for typing"
         [ask] = d.waiting()
         assert ask.right == "send" and d.answer(ask.id, "15min", "ali") == ""
@@ -499,6 +517,217 @@ def test_approvals() -> None:
     print("approvals: waiting, joined, once is one action whoever calls, 15 minutes are this "
           "token, line and right; no, no answer, too late, the bounds; a call that is gone "
           "does nothing  OK")
+
+
+def test_answered() -> None:
+    """What is remembered of a question that waits no more: who answered it and what became of it;
+    where it stood on the page; a person's no is one to asking too."""
+    async def go(w: World) -> None:
+        d, rig = w.desk, w.config.device_tokens[0]
+        two = Action("send", "send 1 byte", b"x")
+
+        async def asks(action=SEND):
+            call = asyncio.ensure_future(d.permit(rig, A, action, wait_s=50, record=False))
+            await ticks()
+            return call, next(a for a in d.waiting() if a.action is action)
+
+        # yes, and what went out: whoever is late hears both
+        call, first = await asks()
+        _other, second = await asks(two)
+        assert d.answered(first.id) is None and d.answer(first.id, "once", "ali") == ""
+        await call
+        got = d.answered(first.id)
+        assert (got.answer, got.by, got.went, got.state) == ("once", "ali", None, D.USED), got
+        assert abs(got.at - time.time()) < 5
+        d.done(rig, A, SEND, went=True)
+        assert d.answer(first.id, "no", "eve") == "answered" and d.answered(first.id).went is True
+        assert d.answered(first.id).by == "ali", "the first one's answer stands"
+        # it stays where it stood, the new ones below it
+        assert [a.id for a in d.questions()] == [first.id, second.id]
+        await asyncio.sleep(1)
+        _third, third = await asks(Action("control", "reset"))
+        assert [a.id for a in d.questions()] == [first.id, second.id, third.id]
+        assert d.answer(second.id, "no", "ali") == ""
+        await asyncio.sleep(D.SHOWN_S - 2)
+        assert [a.id for a in d.questions()] == [first.id, second.id, third.id]
+        await asyncio.sleep(2.1)
+        assert [a.id for a in d.questions()] == [first.id, third.id], "shown longer: eve was late"
+        await asyncio.sleep(D.LATE_S)
+        assert [a.id for a in d.questions()] == [third.id]
+        # nothing went: said too; 15 minutes; a yes nobody took
+        d.withdraw(rig.id, A, third.action)
+        assert d.answer(third.id, "once", "ali") == "gone" and d.answered(third.id) is None
+        assert d.questions()[-1].state == D.WITHDRAWN
+        call, ask = await asks()
+        d.answer(ask.id, "15min", "ali")
+        await call
+        d.done(rig, A, SEND, "nothing went out", went=False)
+        assert (d.answered(ask.id).answer, d.answered(ask.id).went) == ("15min", False)
+        d.token_changed(rig.id)
+        call, ask = await asks(two)
+        call.cancel()
+        d.answer(ask.id, "once", "ali")
+        await asyncio.sleep(D.APPROVED_S + D.SWEEP_S + 0.1)
+        assert d.answered(ask.id).went is False
+        # taken over in between: the yes counted, and is told
+        call, ask = await asks(two)
+        call.cancel()
+        d.answer(ask.id, "once", "ali")
+        d.person_acted(A, "eve", "typed")
+        assert (ask.state, ask.by, ask.answer, ask.went) == (D.WITHDRAWN, "ali", "once", False), ask
+        # not for ever, and not without a bound
+        await asyncio.sleep(D.OVER_S + 1)
+        assert d.answered(first.id) is None and d.answer(first.id, "no", "eve") == "gone"
+        for i in range(D.OVER_KEPT + 5):
+            act = Action("send", "x", b"%d" % i)
+            call, ask = await asks(act)
+            if i == 0:
+                d.answer(ask.id, "once", "ali")
+                kept = ask.id
+            else:
+                d.withdraw(rig.id, A, act)
+            with contextlib.suppress(Refused):
+                await call
+        assert len(d._over) == D.OVER_KEPT and d.answered(kept), "what was answered stays longest"
+        assert len(d.questions()) <= D.SHOWN_MAX
+    run(go, ask_token())
+
+    async def noes(w: World) -> None:
+        d = w.desk
+        rig, other = w.config.device_tokens
+
+        async def no(i, answer="no"):
+            assert await w.code(rig, action=Action("send", f"send {i}")) == "waiting", i
+            assert d.answer(d.waiting()[-1].id, answer, "ali") == ""
+
+        def left(e):
+            assert e.code == "limit" and "said no" in e.text and "person you work for" in e.text, e
+            return round(e.retry_s)
+        await no(1)
+        assert left(await w.refused(rig, action=Action("send", "another way"))) == D.NO_S
+        assert await w.code(rig, B) == "waiting" and await w.code(other) == "waiting"
+        d.withdraw(rig.id, B, SEND)
+        await asyncio.sleep(D.NO_S + 0.1)
+        await no(2)
+        await asyncio.sleep(D.NO_S + 0.1)
+        await no(3)
+        e = await w.refused(rig, action=Action("control", "reset"))
+        assert left(e) == D.NOS_S and "3 times" in e.text, e
+        await asyncio.sleep(D.NO_S + 0.1)
+        assert left(await w.refused(rig, action=Action("send", "send 3"))) < D.NOS_S
+        await asyncio.sleep(D.NOS_S - D.NO_S)
+        # a yes in between: counted from the start
+        await no(4, "once")
+        await no(5)
+        assert left(await w.refused(rig)) == D.NO_S
+        # a person changed the token: asked anew
+        d.token_changed(rig.id)
+        assert await w.code(rig) == "waiting"
+        for i in range(D.NOS_KEPT + 10):
+            d._count_no((f"t{i}", A), True)
+        assert len(d._noes) <= D.NOS_KEPT
+    run(noes, ask_token(lines=(A, B)), ask_token("other"))
+
+    async def nobody(w: World) -> None:
+        """Without an answer: written down as that, whoever notices it first; and the line has
+        the name it has now."""
+        d, rig = w.desk, w.config.device_tokens[0]
+        for wait in (True, False):
+            d.activity.clear()
+            w.audits.clear()
+            call = asyncio.ensure_future(w.refused(rig, wait_s=50))
+            await ticks()
+            w.config.get_mapping(A[2:]).name = "renamed"
+            for _ in range(2):
+                assert (await call).code == "waiting"
+                call = asyncio.ensure_future(w.refused(rig, wait_s=50))
+            if wait:
+                assert (await call).code == "denied"
+            else:
+                call.cancel()
+                await asyncio.sleep(D.ANSWER_S)
+            await asyncio.sleep(D.SWEEP_S * 2)
+            assert [a.result for a in d.activity] == ["asked", "expired"], list(d.activity)
+            [(action, detail, user)] = w.audits
+            assert (action, user) == ("assistant_unanswered", rig.audit_label) and \
+                detail.startswith("renamed: send 7 bytes: nobody answered within"), detail
+            await asyncio.sleep(D.DENIED_S)
+        await w.code(rig)
+        d.answer(d.waiting()[0].id, "no", "ali")
+        assert w.audits[-1][1].startswith("renamed: send 7 bytes")
+    run(nobody, ask_token())
+
+    async def last(w: World) -> None:
+        """Refusals push nothing out that was done."""
+        d, rig, ro = w.desk, *w.config.device_tokens
+        for i in range(3):
+            await w.code(rig, action=Action("send", f"send {i}"))
+        for i in range(D.ACTIVITY_KEPT * 2):
+            await w.code(ro, action=Action("send", f"try {i}"))
+        d.person_acted(A, "ali", "typed")
+        assert len(d.activity) == D.NOT_DONE_KEPT + 4
+        assert [a.what for a in d.activity if a.result == "done"] == ["send 0", "send 1", "send 2"]
+        assert [a.result for a in d.activity][-2:] == ["refused:no_right", "taken_over"]
+        assert next(reversed(d.activity)) is d.activity[-1]
+    run(last, token(), token("ro", rights={"read": "free"}))
+    print("answered questions: who, when, what became of it; they stay where they stood; a no is "
+          "one to asking too; nobody answered; what was done isn't pushed out  OK")
+
+
+def test_somebodys_job() -> None:
+    """A person's job runs on the line, however long it only waits: nothing goes in between."""
+    async def go(w: World) -> None:
+        d, rig = w.desk, w.config.device_tokens[0]
+        restart = Action("restart", "restart the mapping")
+
+        async def busy(line, *said, action=SEND, free=False):
+            for act in (action, restart):
+                if free and act is not restart:
+                    assert await w.code(rig, line, act) == "ok"
+                    continue
+                e = await w.refused(rig, line, act)
+                assert (e.code, e.retry_s) == ("in_use", 0), e
+                assert all(x in e.text for x in said), e.text
+                looked = d.in_use(line, act.right)
+                assert looked is not None and looked.text == e.text
+        for label, name in (("ali", "ali"), ("api-token:ci", "api-token:ci"),
+                            ("(no login)", "a person"), ("Eve (device-token:x)", "Eve")):
+            w.serial["j"] = job = Job(label)
+            job.who.rest = label.startswith("api")
+            await busy(A, "The sequence “flash” runs on this line", f"(started by {name}")
+            assert await w.code(rig, B) == "ok"
+        for kind in ("repeat", "command", "transfer", "program", "new"):
+            w.serial["j"] = job = Job("ali", kind=kind, title="fw\u202e.bin")
+            await busy(A, "“fw.bin”")
+        # a device token's own (another one's is `reserved`)
+        w.serial["j"] = Job("ali (device-token:rig)")
+        w.serial["j"].who.rest = True
+        assert await w.code(rig) == "ok"
+        w.serial.clear()
+        w.hold = WriterHold("exchange (api-token:ci)")
+        await busy(A, "Another client has the port now", "api-token:ci")
+        w.hold = WriterHold("exchange (ali (device-token:rig))")
+        assert await w.code(rig) == "ok"
+        w.hold = None
+        # a CAN bus: what sends; what only listens would end with a restart
+        w.can_jobs["j"] = job = Job("ali", BUS, "replay", can=True)
+        await busy(BUS, "A job runs on this CAN bus: replay t1 (started by ali)")
+        job.transmits = False
+        await busy(BUS, "replay t1", free=True)
+        job.starter = None
+        await busy(BUS, "(started by ali)", free=True)
+        job.finished = True
+        assert await w.code(rig, BUS, restart) == "ok"
+        w.lease = SimpleNamespace(user="ali")
+        await busy(BUS, "lent out (started by ali)")
+        w.lease = None
+        w.senders = ["ali"]
+        await busy(BUS, "Frames are sent again and again", free=True)
+        w.senders = []
+        assert d.in_use(BUS, "restart") is None and d.in_use(A) is None
+    run(go, token(lines=(A, B, BUS), rights={"read": "free", "send": "free", "restart": "free"}))
+    print("somebody's job on the line: named with who started it; a restart also spares what only "
+          "listens  OK")
 
 
 def test_ends_while_waiting() -> None:
@@ -1317,6 +1546,8 @@ def test_line_changed() -> None:
 def main() -> None:
     test_refusals()
     test_approvals()
+    test_answered()
+    test_somebodys_job()
     test_ends_while_waiting()
     test_reservations()
     test_jobs()

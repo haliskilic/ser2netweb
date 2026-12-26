@@ -213,6 +213,10 @@ operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:
   adımlarının bırakacağı durumda bırakır, BREAK kapatılır, porta çoktan verilmiş baytlar da
   sizinkilerden önce gider. Terminalin cihaza kendiliğinden verdiği yanıtlar yazmak sayılmaz.
 - **Devral** hiçbir şey göndermeden aynısını yapar.
+- **Sizin başlattığınız iş sonuna kadar sürer**: hatta bir konsol işiniz, bir CAN gönderimi, önyükleyici
+  üzerinden bir yazma ya da benzeri bir iş çalışırken asistanın işlemi, en başta da yeniden
+  başlatma, geri çevrilir. Asistana neyin çalıştığı ve kimin başlattığı söylenir. Onay vermek de
+  bunu değiştirmez.
 - **Asistanlara kapat** hattı hepsine kapatır: 1 saatliğine, 8 saatliğine ya da biri yeniden açana
   kadar. ser2netweb'in yeniden başlaması bunu değiştirmez: süre işlemeye devam eder.
 
@@ -223,15 +227,26 @@ istemcinin yazdığı son bayttan 5 saniye sonrasına kadar bekler.
 
 **Asistanlar** sayfası (operatörler ve yöneticiler için; bağlantısı bir cihaz token'ı olunca
 görünür) hepsini bir arada gösterir: bir kişinin yanıtını bekleyen işlemler bütün baytlarıyla,
-asistanların çalıştığı ve asistanlara kapalı hatlar, son 200 işlem ve **Tüm asistanları
-duraklat**. Bu düğme hepsini anında durdurur ve ser2netweb yeniden başlasa bile, biri yeniden izin
-verene kadar sürer. Öteki sayfaların hepsi, bekleyen bir işlem olduğunu söyler. *Bir kez izin ver*
-yalnızca o işlem içindir; *15 dakika izin ver* o token'ın o hattaki, istekte adı geçen
-türden her işlemini kapsar. İki türden bir işlem (önyükleme istemini de yanıtlayan bir sıfırlama)
-bunu söyleyen tek bir istektir. 2 dakika içinde yanıt gelmezse hayır sayılır. İkisi de o an bağlı
-olan cihaz içindir: hattın portu, seri ayarları, ağda bağlandığı adres ya da CAN hattının adaptörü
-veya bit hızı değişince o hattaki ayırmalar, istekler ve izinler biter. Denetim kaydı yanıtları
-`assistant_approve` ve `assistant_deny` olarak tutar.
+asistanların çalıştığı ve asistanlara kapalı hatlar, son 200 işlem, onlardan ayrı olarak geri
+çevrilen son 100 işlem ve **Tüm asistanları duraklat**. Bu düğme hepsini anında durdurur ve
+ser2netweb yeniden başlasa bile, biri yeniden izin verene kadar sürer. Her sayfanın üst
+çubuğunda, bağlantının yanındaki sayı kaç işlemin beklediğini gösterir.
+
+- *Bir kez izin ver* yalnızca o işlem içindir; *15 dakika izin ver* o token'ın o hattaki, istekte
+  adı geçen türden her işlemini kapsar. İki türden bir işlem (önyükleme istemini de yanıtlayan bir
+  sıfırlama) bunu söyleyen tek bir istektir.
+- **Hayır** yanıtından sonra token o hatta bir dakika, üst üste üçüncüsünden sonra 10 dakika
+  boyunca yeni istek gönderemez. 2 dakika içinde yanıt gelmezse o da hayır sayılır.
+- Bir istek, yeri bir saniye boyunca değişmeden kalınca yanıtlanabilir; o ana kadar düğmeleri
+  soluk durur. Böylece çift tıklama ya da başka bir şey için yaptığınız tıklama sıradaki isteğe izin
+  vermez. Yanıtlanan istek kısa bir süre yerinde kalır; kimin, ne zaman yanıtladığı ve bir şey
+  gönderilip gönderilmediği üstünde yazar. Biri sizden önce davrandıysa aynı bilgiyi, yanında
+  **Devral** ile görürsünüz.
+- Yanıt o an bağlı olan cihaz içindir: hattın portu, seri ayarları, ağda bağlandığı adres ya da CAN
+  hattının adaptörü veya bit hızı değişince o hattaki ayırmalar, istekler ve izinler biter.
+
+Denetim kaydı yanıtları `assistant_approve` ve `assistant_deny`, kimsenin yanıtlamadığı bir isteği
+de `assistant_unanswered` olarak tutar.
 
 ## BREAK ve SysRq
 

@@ -47,7 +47,7 @@
   </div>
   {% if bus.notes %}<p class="muted mb-sm notes-text">{{ bus.notes }}</p>{% endif %}
 
-  {% if assistants|default(false) %}<div class="ai-bar" id="ai-bar" hx-get="{{ base }}/api/assistants/lines/c-{{ bus.id }}/bar" hx-trigger="load, every 2s, refreshAssistants from:body" hx-swap="innerHTML"></div>{% endif %}
+  {% with line = "c-" ~ bus.id %}{% include "_assistant_bar_box.html" %}{% endwith %}
   <div id="can-header" hx-get="{{ base }}/api/can/buses/{{ bus.id }}/header" hx-trigger="every 2s, refreshCan from:body" hx-swap="innerHTML">
     {% include "_can_header.html" %}
   </div>

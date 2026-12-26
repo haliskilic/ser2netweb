@@ -179,7 +179,8 @@ aynı şeyler sınırlar:
   gün oturum açmazsa beklemeye geçer (`device_token_idle_days`; `0`: hiçbir zaman).
 - REST API üzerinden oluşturulan, onu oluşturan token'la birlikte iptal edilir: bir hesabın erişim
   token'ı, adlı bir token ya da ana token.
-- Hatta yazan ya da işlem yapan bir insan hattı onlardan alır, orada verilmiş izinler de biter.
+- Hatta yazan ya da işlem yapan bir insan hattı onlardan alır, orada verilmiş izinler de biter. Başka
+  birinin başlattığı bir iş sonuna kadar sürer; onay bunu değiştirmez.
   Operatörler bir hattı onlara kapatabilir ya da hepsini tek tıkla duraklatabilir; ikisi de yeniden
   başlatmadan sonra sürer. Bir token'daki her değişiklik onun o an yaptığını bitirir.
 - Adminler herkesinkini görür, duraklatır, iptal eder; bu türü bütünüyle de kapatabilir

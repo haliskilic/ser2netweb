@@ -170,7 +170,8 @@ alike:
   after 30 days without a sign-in (`device_token_idle_days`; `0`: never).
 - One made over the REST API is revoked with the token it was made with: an account's access token, a
   named token or the main one.
-- A person who types or acts on a line takes it from them and ends every permission given there.
+- A person who types or acts on a line takes it from them and ends every permission given there. A job
+  that somebody else started runs to its end, and no approval changes that.
   Operators keep them off a line, or pause all of them with one click; both outlast a restart. Any change
   of a token ends what it is doing.
 - Admins see, pause and revoke everybody's and can switch the whole kind off

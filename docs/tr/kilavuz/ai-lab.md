@@ -72,13 +72,18 @@ seçim formu doldurur, sonra her satırı değiştirebilirsiniz:
 
 ## Kim ne görür, nasıl araya girer
 
-**Önce sor.** Asistan bir insanın onayını gerektiren bir şey istediğinde bütün operatörler sayfanın
-üstünde bir satır görür; **Asistanlar** sayfası isteği gösterir: hangi token, hangi hat, gönderilecek
-baytların metin ve onaltılık hâli; kayıtlı bir komut ya da dizi için, birinin kişisel kitaplığından
+**Önce sor.** Asistan bir insanın onayını gerektiren bir şey istediğinde üst çubuktaki **Asistanlar**
+bağlantısının yanındaki sayı bunu bütün operatörlere bildirir; o sayfa isteği gösterir: hangi token, hangi
+hat, gönderilecek baytların metin ve onaltılık hâli; kayıtlı bir komut ya da dizi için, birinin kişisel kitaplığından
 gelse de, değerleri yerine konmuş adımları. **Bir kez izin ver** yalnızca bu işlemi geçirir. **15 dakika
 izin ver**, bu token'ın bu hatta yapacağı, sorunun başlığındaki türden her şeyi (örneğin kontrol hatlarını
 değiştirmeyi) kapsar, ne olursa olsun; başka bir tür yeniden sorulur. İki dakika içinde yanıt gelmezse
-**Hayır** sayılır ve hiçbir şey gönderilmez.
+**Hayır** sayılır ve hiçbir şey gönderilmez. Bir insan **Hayır** dedikten sonra token o hatta bir dakika,
+üst üste üçüncüsünden sonra 10 dakika boyunca hiçbir şey soramaz.
+
+Bir istek, yerinde bir saniye durduktan sonra yanıtlanabilir; böylece başka bir şey için yapılan bir
+tıklama hiçbir şeye izin vermez. Yanıtlanan istek birkaç saniye daha orada kalır; kimin, ne zaman
+yanıtladığını ve bir şey gönderilip gönderilmediğini söyler.
 
 İki türden bir işlem, örneğin açılış istemini de yanıtlayan bir sıfırlama, bunu söyleyen tek bir sorudur
 ve **Bir kez izin ver** hepsini kapsar. Her izin o an bağlı olan cihaz içindir: hattın portu, seri
@@ -105,11 +110,16 @@ reddedilir. Ayırma, asistanın son çağrısından 10 dakika sonra, süresi dol
 bir insan hattı devralınca biter. Hattın TCP portuna bağlı bir program da, sıradan bir REST API
 token'ı kullanan bir betik de hesaba katılır: biri son 5 saniyede cihaza yazdıysa asistan bekler.
 
+**Başkalarının başlattığı** iş sonuna kadar sürer. Hatta başka birinin konsol işi, dosya aktarımı ya da
+CAN yeniden oynatması varken ya da hattın adaptörü ödünç verilmişken asistanın işlemleri, onaylanmış
+olanlar da, orada reddedilir. Yeniden başlatma, bir kayıt ve birinin düzenli aralıklarla gönderdiği
+çerçeveler sürerken de reddedilir.
+
 **Sonradan.** [Trafik geçmişi](traffic-history.md) asistanın gönderdiklerini *AI: ad* ile işaretler.
 Denetim kaydı token'ı hesabıyla birlikte yazar (`ayse (device-token:claude-bench)`):
 `assistant_send`, `assistant_control`, `assistant_run`, `assistant_restart`, kimin izin verdiği ya da
-reddettiği (`assistant_approve`, `assistant_deny`) ve kimin devraldığı (`assistant_takeover`). Bir
-token'ın dakikada en çok 60 kaydını tek tek yazar, gerisini tek kayıtta toplar (`assistant_actions`).
+reddettiği (`assistant_approve`, `assistant_deny`), kimsenin yanıtlamadığı istekler
+(`assistant_unanswered`) ve kimin devraldığı (`assistant_takeover`). Bir token'ın dakikada en çok 60 kaydını tek tek yazar, gerisini tek kayıtta toplar (`assistant_actions`).
 
 ## Güvene kalanlar
 
@@ -303,14 +313,14 @@ sözcüklerden biriyle başlar; REST API'de bunlar `error` alanındadır.
 | `denied` | bir insan hayır dedi ya da iki dakika yanıt gelmedi | asistana bunun yerine ne yapacağını söyleyin. Aynı işlem bir dakika sonra yeniden sorulabilir |
 | `taken_over` | hatta bir insan çalışıyor | bir şey yapmanız gerekmez: hat, son işlemden bir dakika sonra yeniden açılır |
 | `reserved` | hat başka bir asistanda; yanıtta adı yazar | bekleyin ya da *Asistanlar* sayfasında **Devral**'ı seçin |
-| `in_use` | başka bir program ya da betik son saniyelerde hatta yazdı | o programı kapatın ya da susmasını bekleyin |
+| `in_use` | başka bir program ya da betik son saniyelerde hatta yazdı ya da orada birinin işi çalışıyor; yanıtta adı yazar | onu bitirin ya da bitmesini bekleyin |
 | `changed` | hat artık başka bir şeye ya da başka ayarlarla bağlı | bir şey yapmanız gerekmez: asistan hatta yeniden bakar ve yeniden sorar |
 | `kept_off` | bir insan bu hattı asistanlara kapattı | konsoldaki çubukta ya da *Asistanlar* sayfasında **Asistanlara yeniden aç** |
 | `no_right` (REST: `forbidden`) | token'ın burada buna hakkı yok | istiyorsanız haklarını *Ayarlar → Cihaz token'ları* altında değiştirin |
 | `act_ended` | işlem yapabileceği süre doldu; okumayı sürdürür | orada yeni bir süre verin |
 | `revoked` ya da HTTP `401` | token iptal edildi, az önce değiştirildi ya da süresi doldu; ya da hesabı veya onu oluşturan token artık çalışmıyor | *Ayarlar → Cihaz token'ları* altında token'a bakın ya da yenisini oluşturun. Bir değişiklikten sonra asistan yeniden sorabilir |
 | `unfinished` | cihazın isteminde yarıda kesilmiş bir komut duruyor; hiçbir şey gönderilmedi | bir şey yapmanız gerekmez: yanıt asistana [onu nasıl temizleyeceğini](#bir-çağrı-yarıda-kalınca) söyler |
-| `limit` | bir seferde çok fazla: üç istek zaten yanıt bekliyor ya da 32 hat ayrılmış | *Asistanlar* sayfasında bekleyenleri yanıtlayın ya da asistan hat bıraksın |
+| `limit` | bir seferde çok fazla: üç istek zaten yanıt bekliyor ya da 32 hat ayrılmış. Ya da bir insan az önce bu hatta hayır dedi | *Asistanlar* sayfasında bekleyenleri yanıtlayın ya da asistan hat bıraksın. Hayır dendiyse asistana bunun yerine ne yapacağını söyleyin |
 | `paused` | bir insan bütün asistanları ya da bu token'ı duraklattı | *Asistanlar* sayfasında ya da *Ayarlar → Cihaz token'ları* altında yeniden izin verin |
 
 *No line has this key or name*, token'da olmayan bir hat demektir. Böyle bir hat olsa da olmasa da

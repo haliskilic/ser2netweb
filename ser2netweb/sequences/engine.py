@@ -362,6 +362,9 @@ class Session:
             for lit, rx in errors]
         self.transcript = transcript if transcript is not None else Transcript()
         self.on_sent = on_sent
+        # what a send has sent so far, until all of it is out (unfinished.py)
+        self.part: Optional[bytearray] = None
+        self.part_secret, self.part_at = False, 0.0
         self.bytes_sent = 0
         self._stop = asyncio.Event()
         self._failure: Optional[StepFailed] = None
@@ -616,6 +619,9 @@ class Session:
         except LinkError as e:
             raise StepFailed(e.reason, str(e)) from None
         self.bytes_sent += len(data)
+        if self.part is not None:
+            self.part += data
+            self.part_at = time.monotonic()
         if self.on_sent is not None:
             self.on_sent(data)
 
@@ -639,7 +645,9 @@ class Session:
         self.check()
         self._marks()
         self.transcript.add("sent", "******" if secret else (shown or data.hex(" ")))
+        self.part, self.part_secret = bytearray(), secret
         await self.write_paced(data)
+        self.part = None
         await self.delay(self.options.line_delay)
 
     async def send_line(self, text: str, eol: bytes = b"\r", *, echo: bool = False,
@@ -657,11 +665,13 @@ class Session:
         line = data if data is not None else text.encode(encoding)
         self.transcript.add("sent", ("******" if secret else text) + {
             b"\r": "⏎", b"\n": "↵", b"\r\n": "⏎↵"}.get(eol, ""))
+        self.part, self.part_secret = bytearray(), secret
         if echo and line and not secret:
             await self._echoed(line, text)
         else:
             await self.write_paced(line)
         await self.write_paced(eol)
+        self.part = None
         await self.delay(self.options.line_delay)
 
     async def send_break(self, ms: int = 0) -> None:

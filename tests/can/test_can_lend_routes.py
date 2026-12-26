@@ -81,6 +81,9 @@ def test_page():
                                     headers={"Cookie": op, "X-CSRF-Token": CSRF,
                                              "Content-Type": "application/json"})
         assert st == 201 and lab.lend.lease("lab").user == "op", (st, body[:300])
+        # (an assistant that has the bus loses it: a person's action)
+        acted = lab.state.desk._acted
+        assert acted.pop("c-lab").how == "asked to borrow the bus's adapter" and not acted, acted
         # another operator can't give it back; its holder can
         st, ans = lab.ui(lab.sign_in("op2"), "DELETE")
         assert st == 403 and ans["error"] == "forbidden" and ans["detail"].startswith(
@@ -89,6 +92,7 @@ def test_page():
         assert lab.lend.lease("lab") is not None
         st, ans = lab.ui(op, "DELETE")
         assert st == 200 and ans["changed"] is True and lab.lend.lease("lab") is None, ans
+        assert acted["c-lab"].who == "op", acted
     print("the bus page: no session refused; a body that is no JSON takes the defaults; "
           "only the holder (or an admin) gives the lease back  OK")
 

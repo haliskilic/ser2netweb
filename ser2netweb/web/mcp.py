@@ -8,10 +8,13 @@ here, for two generations of clients on the one address:
   * revision 2026-07-28: no handshake and no session. Every request names its version and the
     client's capabilities in params._meta, and repeats the version, the method and the tool in
     headers, which must match the body (else 400, HeaderMismatch); server/discover says what
-    there is;
+    there is. A client takes a request back by closing its connection;
   * revisions 2025-03-26 to 2025-11-25: initialize, then notifications/initialized, ping, the
-    same tools. No session id is given out (it is optional there), so nothing is kept for a
-    client between two requests in either form.
+    same tools. A client takes a request back with notifications/cancelled, and a connection
+    that ends is not that. For a device token initialize gives out an Mcp-Session-Id, by which two
+    clients with one token are told apart then (Sender). It is a label only: nothing is kept for
+    it, any other is as good (one from before a restart), and no session ever ends here. Other
+    tokens get none.
 
 Every request is answered with one JSON object, never a stream; there is nothing to subscribe
 to, so GET and DELETE get 405.
@@ -78,6 +81,8 @@ LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26")
 BATCHES = "2025-03-26"           # the only revision with JSON-RPC batches
 BATCH_MAX = 10                   # (each may cost CONTENT_COST: within a full BURST)
 BODY_MAX = 64 * 1024
+CANCEL_MAX = 4096                # a notifications/cancelled that the budget lets by
+SESSION_MAX = 128                # characters of an Mcp-Session-Id
 OUTPUT_MAX = 32 * 1024           # characters of device output in one answer, at most
 OUTPUT_DEFAULT = 8 * 1024
 EVENTS_MAX = 2000                # records one read_output looks at, at most
@@ -260,6 +265,23 @@ class Caller(history.Who):
     def purse(self) -> str:
         """Whose budget its calls are paid from."""
         return self.label if self.device is None else f"device {self.device.id}"
+
+
+@dataclass(frozen=True)
+class Sender:
+    """Which request of a device token's this is, for a client that takes one back
+    (Acting.cancelled): its JSON-RPC id, which every client counts from the same number, and the
+    session its client says it is of ("": none)."""
+    rid: Any = None
+    session: str = ""
+    hangs_up: bool = False   # of the 2026-07-28 revision: a closed connection takes it back
+
+
+def sender_of(request: Request, rid: Any, modern: bool) -> Sender:
+    if modern:   # (it has no sessions: such a header is to be ignored)
+        return Sender(rid, "", True)
+    given = request.headers.getlist("mcp-session-id")
+    return Sender(rid, given[0] if len(given) == 1 and len(given[0]) <= SESSION_MAX else "")
 
 
 def caller_of(request: Request) -> Caller:
@@ -1125,6 +1147,13 @@ def check_version(request: Request, method: str, params: dict[str, Any]) -> bool
     return True
 
 
+def _names_modern(request: Request, params: dict[str, Any]) -> bool:
+    """Does a notification say it is of the 2026-07-28 revision?"""
+    meta = params.get("_meta")
+    return request.headers.get("mcp-protocol-version", "").strip() == MODERN or \
+        isinstance(meta, dict) and meta.get(_META + "protocolVersion") == MODERN
+
+
 class Endpoint:
     """POST /mcp."""
 
@@ -1153,12 +1182,30 @@ class Endpoint:
         try:
             # (what the call costs is in its body, not read yet: the wait is for a costly one)
             if wait := self.tools.budget.take(who.purse, paid=CONTENT_COST - 1):
-                raise TooFast(wait)
+                if who.device is None or not await self._takes_back(request, who):
+                    raise TooFast(wait)
+                return Response(status_code=202)
             return await self._answer(request, who)
         except TooFast as e:
             return JSONResponse(
                 {"error": "busy", "detail": "too many calls with this token: slow down"},
                 status_code=429, headers={"Retry-After": str(int(e.wait_s) + 1)})
+
+    async def _takes_back(self, request: Request, who: Caller) -> bool:
+        """A device token's budget is used up, but what comes is a notifications/cancelled: it is
+        done all the same, for something may be going out just now."""
+        raw = await request.body()
+        if len(raw) > CANCEL_MAX:
+            return False
+        try:
+            doc = json.loads(raw)
+        except (ValueError, RecursionError):
+            return False
+        if not isinstance(doc, dict) or doc.get("method") != "notifications/cancelled" \
+                or "id" in doc:
+            return False
+        await self._message(request, who, doc)
+        return True
 
     async def _answer(self, request: Request, who: Caller) -> Response:
         if request.headers.get("content-type", "").partition(";")[0].strip().lower() \
@@ -1177,7 +1224,11 @@ class Endpoint:
         if not isinstance(doc, list):
             self._spend(who, [doc])
             answer, status = await self._message(request, who, doc)
-            return Response(status_code=202) if answer is None else JSONResponse(answer, status)
+            if answer is None:
+                return Response(status_code=202)
+            session = getattr(request.state, "mcp_session", "")   # (of an initialize)
+            return JSONResponse(answer, status,
+                                headers={"Mcp-Session-Id": session} if session else None)
         # a batch: only the 2025-03-26 revision has them (it has no version header yet)
         if request.headers.get("mcp-protocol-version", BATCHES) != BATCHES or \
                 not 1 <= len(doc) <= BATCH_MAX:
@@ -1218,11 +1269,14 @@ class Endpoint:
                 raise RpcError(INVALID_REQUEST, "Invalid request: method must be a string and "
                                "params an object", 400)
             if "id" not in message:   # (a notification: one of them changes something here)
-                if method == "notifications/cancelled" and self.tools.acting is not None:
-                    self.tools.acting.cancelled(who, params.get("requestId"))
+                acting, taken = self.tools.acting, params.get("requestId")
+                if method == "notifications/cancelled" and acting is not None \
+                        and not isinstance(taken, bool) and isinstance(taken, (str, int)) \
+                        and not _names_modern(request, params):   # (it has none of these)
+                    acting.cancelled(who, sender_of(request, taken, False))
                 return None, 202
-            request.state.mcp_id = rid   # (what the client takes the call back by)
             modern = check_version(request, method, params)
+            request.state.mcp_sender = sender_of(request, rid, modern)
             result = await self._method(request, who, method, params, modern, alone)
             if modern:
                 result = {"resultType": "complete", **result,
@@ -1246,10 +1300,10 @@ class Endpoint:
         tools, acting = self.tools.offered(who), self.tools.acting
         return [acting.shown(t, who) for t in tools] if listed and acting is not None else tools
 
-    def _instructions(self, who: Caller) -> str:
+    def _instructions(self, who: Caller, modern: bool) -> str:
         acting = self.tools.acting
         return INSTRUCTIONS if who.device is None or acting is None else \
-            acting.instructions(self._offered(who))
+            acting.instructions(self._offered(who), modern)
 
     @staticmethod
     def _server() -> dict[str, str]:
@@ -1276,16 +1330,18 @@ class Endpoint:
             return await self.tools.call(request, who, tool, params.get("arguments"))
         if modern and method == "server/discover":
             return {"supportedVersions": [MODERN, *LEGACY], "capabilities": {"tools": {}},
-                    "instructions": self._instructions(who), **caching}
+                    "instructions": self._instructions(who, True), **caching}
         if not modern and method == "initialize":
             wanted = params.get("protocolVersion")
             info = params.get("clientInfo")
             client = label(info.get("name"), 60) if isinstance(info, dict) else ""
             self.state.log(f"MCP {who.ip} initialize ({client or 'no client name'}) by "
                            f"{who.label}")
+            if who.device is not None:
+                request.state.mcp_session = secrets.token_hex(16)
             return {"protocolVersion": wanted if wanted in LEGACY else LEGACY[0],
                     "capabilities": {"tools": {}}, "serverInfo": self._server(),
-                    "instructions": self._instructions(who)}
+                    "instructions": self._instructions(who, False)}
         if not modern and method == "ping":
             return {}
         raise RpcError(NO_METHOD, f"Method not found: {label(method, 80)}", 404)

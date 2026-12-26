@@ -711,8 +711,11 @@ they exist or not.
 `taken_over`, `reserved`, `kept_off`, `in_use`, `changed`, `waiting` or `unfinished` (half a command
 [stands at the prompt](ai-lab.md#when-a-call-is-cut-off)); `429` `limit`; `400` `too_long` for more than a
 person can look through ([what each means](ai-lab.md#when-a-call-is-refused)). A call that is ended after
-it began is answered the same way, with `"sent": true` when something had gone out. A call whose right is
-`ask` waits up to 45 seconds for a person. `waiting` means that nobody has answered yet (`left_s`: how long they still can);
+it began is answered the same way, with `"sent": true` when something had gone out, and then without
+`retry_s`: look at the device's output before you send again. `in_use` without `retry_s` means that
+somebody's job runs on the line, or something else holds it; `detail` names it, and an approval doesn't
+let the call through. `limit` also comes for a minute after a person's no on that line, for 10 minutes
+after the third in a row. A call whose right is `ask` waits up to 45 seconds for a person. `waiting` means that nobody has answered yet (`left_s`: how long they still can);
 the same call again goes on waiting, and what was asked is done only once.
 
 **A reservation** keeps other device tokens off a line: `POST /assistants/reservations/<line>` with
@@ -725,7 +728,9 @@ serial device, a device token waits until 5 seconds after that.
 answers what waits for approval, who has which line and the last actions; `POST
 /assistants/approvals/<id>` takes `{"answer": "once"}`, `"15min"` or `"no"` and, if you like, the `right`
 the request had when you read it: when another answer has covered that meanwhile and `15min` would allow
-something else, nothing is allowed and the answer is `409` `changed`; `POST /assistants/pause` and
+something else, nothing is allowed and the answer is `409` `changed`. A request that has its answer gets
+`409` `answered` for 10 minutes, with `answer`, `by`, `at` and `went` (whether anything went out; `null`:
+not known yet), then `404`. `POST /assistants/pause` and
 `/assistants/resume` stop all device tokens and let them go on; `DELETE
 /assistants/reservations/<line>` takes a line over; `PUT /assistants/kept-off/<line>` with `{"hours": 8}`
 (`0`: until let on again) keeps them off it, `DELETE` lets them on.
