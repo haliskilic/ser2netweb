@@ -199,6 +199,8 @@ class Lab:
     async def _start(self) -> None:
         for d in self.devices.values():
             await d.start()
+        for m in self.state.config.mappings:   # (only now: a device may have got the first one)
+            m.network.port = free_port()
         await self.state.write_config()
         await self.state.history.start()
         await self.state.sequences.load()   # (the regex workers, after another lab's end)
