@@ -276,7 +276,7 @@ class LineCalls:
                     mapping.id, key, who, ms=ms, on_break=lambda j: self._audit(
                         request, "mapping_break", f"{mapping.name} (SysRq {key}, job {j.id})"))
                 ended = await jobs.wait(job, SYSRQ_WAIT_S)
-                if job.state == "failed":
+                if ended and job.state != "done":
                     return _error(409, str(job.result.get("reason") or "failed"),
                                   str(job.result.get("detail") or ""), job=job.id)
                 return JSONResponse({"job": job.status()}, status_code=200 if ended else 202)
@@ -286,15 +286,23 @@ class LineCalls:
             return _error(429, "limit", f"{CALLS_MAX} calls wait for a device already")
 
         async def send() -> Response:
+            length, on_line = ms or mapping.options.break_ms, False
+
+            def on_begin() -> None:
+                nonlocal on_line
+                on_line = True
+                self._audit(request, "mapping_break", f"{mapping.name} ({length} ms)")
             async with tapped(runner):
                 if not await runner.send_break(f"REST API, {who.label}",
-                                               user=acting_user(request), ms=ms or None):
+                                               user=acting_user(request), ms=ms or None,
+                                               on_begin=on_begin):
+                    if on_line:
+                        return _error(409, "port", "the serial BREAK was cut short: the serial "
+                                                   "port closed or the mapping stopped")
                     if (held := runner.writer_hold) is not None:
                         return busy(held)
                     return _error(409, "port", "no serial BREAK was sent: the serial port is not "
                                                "open, or it can't send one")
-            length = ms or mapping.options.break_ms
-            self._audit(request, "mapping_break", f"{mapping.name} ({length} ms)")
             return JSONResponse({"sent": True, "ms": length})
         with self._counted():
             return await send()

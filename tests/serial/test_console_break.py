@@ -24,6 +24,7 @@ import json
 import os
 import select
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -311,10 +312,111 @@ def test_repeat_and_sysrq():
     print("BREAK menu and REST: long, repeated until stopped, SysRq, refusals, audit  OK")
 
 
+def test_sysrq_ended():
+    """What the console and the REST API say of a SysRq that is stopped (before its BREAK,
+    during it) or takes longer than the call waits (1 s here); the audit log has each BREAK
+    that went on the line, once."""
+    if not hasattr(os, "openpty"):
+        print("SKIP: no pseudo-terminals on this platform")
+        return
+    master, slave = os.openpty()
+    tty.setraw(slave)
+    os.set_blocking(master, False)
+
+    def heard():
+        try:
+            return os.read(master, 100)
+        except BlockingIOError:
+            return b""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    with tempfile.TemporaryDirectory() as tmp:
+        script = os.path.join(tmp, "short_wait.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(f"""import runpy, sys
+sys.path[0] = {root!r}
+sys.path.insert(1, {os.path.join(root, "lib")!r})
+from ser2netweb.web.routes import console, line_calls
+console.SYSRQ_WAIT_S = line_calls.SYSRQ_WAIT_S = 1.0
+sys.argv[0] = {os.path.join(root, "ser2netweb.py")!r}
+runpy.run_path(sys.argv[0], run_name="__main__")
+""")
+        token = "op-" + "t" * 30
+        conf = {"users": [{"username": n, "password_hash": hash_password(PW), "role": "operator",
+                           "pwd_version": 1} for n in ("op", "ann")],
+                "api_tokens": [{"id": f"{1:016x}", "name": "op", "sha256": hash_token(token),
+                                "role": "operator", "created": 1}],
+                "mappings": [{**_mapping("open00000001", "Con", os.ttyname(slave)), "options": {"break_ms": 1600}}]}
+        try:
+            with Server(conf, script=script) as srv:
+                op, ann = Browser(srv.base), Browser(srv.base)
+                op.login("op", PW)
+                ann.login("ann", PW)
+                assert _wait(lambda: "serial open: " + os.ttyname(slave) in srv.output()), srv.output()[-1500:]
+                url = "/api/mappings/open00000001/break"
+
+                def running_jobs():
+                    return [j for j in json.loads(ann.get("/api/console/jobs?mapping=open00000001")[2])["jobs"]
+                            if j["state"] not in ("done", "failed", "stopped")]
+
+                def audited():
+                    with open(os.path.join(srv.data, "audit.log"), encoding="utf-8") as fh:
+                        return [ln.split("\t")[3].strip() for ln in fh if "mapping_break" in ln]
+
+                def web():
+                    st, h, body = op.post(url, {"how": "sysrq", "key": "b"}, htmx=True)
+                    return st, json.loads(urllib.parse.unquote(h["X-Notice"]))["text"] if st == 204 else body
+
+                def rest():
+                    st, got = _api(srv, "open00000001", {"sysrq": "b"}, token=token)
+                    return st, json.dumps(got)
+
+                def during(call, stop=True):
+                    out = []
+                    t = threading.Thread(target=lambda: out.append(call()))
+                    t.start()
+                    time.sleep(0.4)
+                    if stop:
+                        (job,) = running_jobs()
+                        assert ann.post(f"/api/console/jobs/{job['id']}/stop", {}, htmx=True)[0] in (200, 204)
+                    t.join()
+                    return out[0]
+                for call in (web, rest):
+                    n = len(audited())
+                    # stopped while it waits for another BREAK: nothing went out for it
+                    other = threading.Thread(target=lambda: ann.post(url, {}, htmx=True))
+                    other.start()
+                    time.sleep(0.4)
+                    st, said = during(call)
+                    other.join()
+                    assert st == 409 and "stopped" in said and "were sent" not in said, (st, said)
+                    assert audited()[n:] == ["Con"], audited()[n:]
+                    # stopped during its own BREAK
+                    st, said = during(call)
+                    assert st == 409 and "stopped" in said, (st, said)
+                    assert len(audited()) == n + 2 and "SysRq b" in audited()[-1], audited()[n:]
+                    time.sleep(0.2)
+                    assert heard() == b"", "the key of a stopped SysRq went out"
+                    # longer than the call waits: it goes on
+                    st, said = during(call, stop=False)
+                    assert (st == 204 and "not finished yet" in said) if call is web else \
+                        (st == 202 and '"running"' in said), (st, said)
+                    assert _wait(lambda: not running_jobs()), running_jobs()
+                    got = bytearray()
+                    assert _wait(lambda: got.extend(heard()) or got), \
+                        (ann.get("/api/console/jobs?mapping=open00000001")[2][:1500], srv.output()[-1500:])
+                    assert got == b"b", got
+                    assert len(audited()) == n + 3, audited()[n:]
+        finally:
+            os.close(slave)
+            os.close(master)
+    print("SysRq stopped, or longer than the call waits: what is said and audited  OK")
+
+
 def main():
     test_length()
     test_console_break()
     test_repeat_and_sysrq()
+    test_sysrq_ended()
     print("\nPASS: the web console's serial BREAK")
 
 
