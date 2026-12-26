@@ -38,6 +38,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests.can.test_can_lend import (ADMIN_TOKEN, OP_TOKEN, Attached, Lab, app_config, attach, bus,
@@ -48,6 +49,7 @@ from ser2netweb.can import lend as lend_mod
 from ser2netweb.can import usbip
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.config import AppConfig
+from ser2netweb.signins import SignIns
 from ser2netweb.web import auth
 
 LINUX = sys.platform.startswith("linux")
@@ -135,6 +137,18 @@ def test_pure_parts():
     assert lend_mod.holder_problem(cfg, lease("viv", token="00000000000000c2"), now) == \
         "viv: the token acts below operator now"
     assert lend_mod.holder_problem(cfg, lease("olga", token="00000000000000c3"), now) == ""
+    # its account rests (LDAP / SSO, not signed in for so many days): as a request of its
+    lu, lent = cfg.get_user("lu"), lease("lu", token="00000000000000c1")
+    st = types.SimpleNamespace(config=cfg, signins=SignIns())
+    cfg.ldap.enabled, cfg.personal_token_idle_days = True, 30
+    assert cfg.token_owner(cfg.personal_tokens[0]) is lu
+    assert lend_mod.holder_problem(cfg, lent, now, st) == "", "the sign-ins aren't read yet"
+    st.signins.loaded = True
+    assert lend_mod.holder_problem(cfg, lent, now, st) == \
+        "lu: its account has not signed in for 30 days"
+    st.signins.note("lu", "ldap")
+    assert lend_mod.holder_problem(cfg, lent, now, st) == ""
+    cfg.ldap.enabled, cfg.personal_token_idle_days = False, 0
     assert lend_mod.holder_problem(cfg, lease("ghost", account=True), now) == \
         "ghost: the account was deleted"
     assert lend_mod.holder_problem(cfg, lease("lu", account=True), now) == \
