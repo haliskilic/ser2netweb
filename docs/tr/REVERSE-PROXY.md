@@ -59,7 +59,7 @@ ya da WebSocket reddedilir (`Origin` ya da `Sec-Fetch-Site`).
 
 **Genel URL** — `http://` ya da `https://`, bir host adı ya da IP adresi, isteğe bağlı olarak
 bir port ve bir yol; kullanıcı adı, sorgu ya da parça olmaz, bir yol da arayüzün kendi
-sayfalarından biri gibi başlayamaz (`/api`, `/settings`, `/static`, …). Şuralarda kullanılır:
+sayfalarından biri gibi başlayamaz (`/api`, `/settings`, `/static`, 3.14.0'dan beri `/assistants`, …). Şuralarda kullanılır:
 
 - bu arayüzün kendi sayfalarının bir adresi olarak: o adresteki bir sayfanın gönderdiği bir form
   ya da konsol, proxy hangi `Host`'u iletirse iletsin kabul edilir;

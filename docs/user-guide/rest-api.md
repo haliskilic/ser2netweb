@@ -344,7 +344,8 @@ on the *Automatic and fleet updates* page); every other route refuses them. They
 which a release before 3.5.0 drops: there they stop working. Two more scopes (3.6.0):
 **History: read** reaches the traffic history's reading calls only (below),
 `GET /api/v1/info` and, since 3.13.0, the reading tools of the
-[MCP endpoint](ai-assistants.md); **Bootloader: apply** (`bootenv-apply`) reaches only the
+[MCP endpoint](ai-assistants.md) (for an AI assistant or a test rig that is to work on some lines
+only, make a [device token](#device-tokens)); **Bootloader: apply** (`bootenv-apply`) reaches only the
 [bootloader environment](bootloader.md)'s calls (`/api/v1/bootenv/...`,
 `/api/v1/mappings/<id>/bootenv...`) and applies there as an admin does, in every mode. A
 release before 3.6.0 ignores a token with only these (it stops working there; see below).
@@ -651,6 +652,88 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 curl -X POST -H "Authorization: Bearer $TOKEN" \
   "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
 ```
+
+## Device tokens
+
+A device token (3.14.0; API 1.15.0, features `device-tokens`, `assistants` and, for the acting tools at
+`/mcp`, `mcp-act`) is for a test rig, a script or an [AI assistant](ai-lab.md): it reaches the lines it
+names, and there only what its rights allow. `GET /api/v1/info` tells it both, under
+`caller.device_token`.
+
+**Making them:** in the web UI (*Settings → Device tokens*) or with `/api/v1/device-tokens`, which
+takes an admin token or the personal access token of an operator or admin. `GET` lists them, `POST`
+makes one and answers `201` with the token, once; `GET`, `PATCH` and `DELETE /device-tokens/<id>` look
+at one, change it (also `"paused": true`) and revoke it. The fields:
+
+- `name`: 1 to 64 letters, digits, `.`, `_`, `-`;
+- `lines`: a list of `m-<mapping id>` and `c-<CAN bus id>`, or `"*"` for all lines, also later ones;
+- `rights`: `read`, `send`, `control` (DTR / RTS, BREAK), `run` (saved commands and sequences) and
+  `restart`, each `free`, `ask` (a person agrees to each action first) or `no`; `read` is never `ask`,
+  and each of the others needs it;
+- `expires_days` (30; `0`: never) and `act_hours` (`0`: no limit), after which it only reads. A token
+  made or prolonged by another one ends no later than that one;
+- `account`: `false` for a token that belongs to no account (admins).
+
+One made over the REST API goes with the token it was made with, a personal access token, a named token
+or the main one (`made_with` names it, the main one as `api-token`): when that one is revoked, replaced
+or expires, the device tokens it made are revoked too, and while it doesn't work, they don't either. The
+access token of an LDAP or SSO account that hasn't signed in for `device_token_idle_days` makes none and
+changes no lines, rights or ends: `403` `resting`.
+
+A `PATCH` is done whole or not at all, and ends what the token is doing at that moment. The answers about
+one token have an `ETag`. Sent back as `If-Match` with `PATCH` or `DELETE`, it lets the call through only
+while the token's lines, rights and ends are still those; otherwise nothing changes and the answer is
+`412` `precondition_failed`. A pause doesn't change the `ETag`.
+
+```bash
+# a token for a test rig: one board, its reset and the saved sequences, for a year
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"rig-1","lines":["m-<id>"],"rights":{"read":"free","control":"free","run":"free"},
+       "expires_days":365,"account":false}' http://HOST:8080/api/v1/device-tokens
+```
+
+**What it reaches,** on its own lines and nothing else:
+
+| Right | Calls |
+|---|---|
+| `read` | `GET /mappings/<id>` and `/lines`; `GET /can/buses/<id>` with `/status`, `/ids`, `/frames`, `/diagnosis` and `/signals`; `GET /history/<line>` with `/sessions`, `/events`, `/export`, `/verify` and `/marks` |
+| `send` | `POST /mappings/<id>/exchange`; `POST /can/buses/<id>/send`, and `GET` and `DELETE` of that job |
+| `control` | `POST /mappings/<id>/lines` and `/break` |
+| `run` | `POST /console/run` with a saved `item` on one `mapping`; the jobs it started itself: `GET /console/jobs/<job id>`, `/transcript`, `POST …/stop` |
+| `restart` | `POST /mappings/<id>/restart`, `POST /can/buses/<id>/restart` |
+| any but `read` | `POST` and `DELETE /assistants/reservations/<line>` |
+
+Everything else answers `403`: lists of mappings, settings, WebSockets, and lines of others, whether
+they exist or not.
+
+**When an action can't go on now** the answer has `error`, `detail` and, where known, `holder` and
+`retry_s` (also as `Retry-After`): `403` `paused`, `act_ended`, `denied` or `revoked`; `409`
+`taken_over`, `reserved`, `kept_off`, `in_use`, `changed`, `waiting` or `unfinished` (half a command
+[stands at the prompt](ai-lab.md#when-a-call-is-cut-off)); `429` `limit`; `400` `too_long` for more than a
+person can look through ([what each means](ai-lab.md#when-a-call-is-refused)). A call that is ended after
+it began is answered the same way, with `"sent": true` when something had gone out, and then without
+`retry_s`: look at the device's output before you send again. `in_use` without `retry_s` means that
+somebody's job runs on the line, or something else holds it; `detail` names it, and an approval doesn't
+let the call through. `limit` also comes for a minute after a person's no on that line, for 10 minutes
+after the third in a row. A call whose right is `ask` waits up to 45 seconds for a person. `waiting` means that nobody has answered yet (`left_s`: how long they still can);
+the same call again goes on waiting, and what was asked is done only once.
+
+**A reservation** keeps other device tokens off a line: `POST /assistants/reservations/<line>` with
+`{"reason": "nightly test", "minutes": 60}` (120 when left out, at most 1440), `DELETE` gives it back.
+It also ends 10 minutes after the token's last call on the line. Without one, each action that was
+carried out holds the line for a minute. Other tokens are not bound by it. Where one of them wrote to a
+serial device, a device token waits until 5 seconds after that.
+
+**Looking after them** takes an operator or admin token, never a device token: `GET /assistants`
+answers what waits for approval, who has which line and the last actions; `POST
+/assistants/approvals/<id>` takes `{"answer": "once"}`, `"15min"` or `"no"` and, if you like, the `right`
+the request had when you read it: when another answer has covered that meanwhile and `15min` would allow
+something else, nothing is allowed and the answer is `409` `changed`. A request that has its answer gets
+`409` `answered` for 10 minutes, with `answer`, `by`, `at` and `went` (whether anything went out; `null`:
+not known yet), then `404`. `POST /assistants/pause` and
+`/assistants/resume` stop all device tokens and let them go on; `DELETE
+/assistants/reservations/<line>` takes a line over; `PUT /assistants/kept-off/<line>` with `{"hours": 8}`
+(`0`: until let on again) keeps them off it, `DELETE` lets them on.
 
 ---
 

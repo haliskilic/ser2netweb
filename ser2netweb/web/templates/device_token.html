@@ -59,6 +59,7 @@
       {% endfor %}
       <p class="muted">{{ _("Everything but “Read” needs “Read” too: what the device answers comes with it.") }}</p>
       <p class="muted">{{ _("“Ask first”: an operator sees what is about to be sent and says yes or no; without an answer nothing happens. “Run” without “Send” lets it send only what somebody saved, with the values it fills in where a sequence has parameters.") }}</p>
+      {% include "_ask_open.html" %}
     </fieldset>
 
     <div class="grid2">

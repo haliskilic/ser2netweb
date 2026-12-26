@@ -25,8 +25,9 @@ from starlette.responses import JSONResponse, Response
 
 from ...can.lend import LendError, commands
 from ...config import WILDCARDS, valid_mapping_id
+from ...history.manager import bus_key
 from ..starlette_compat import Route
-from .common import Ctx, client_ip
+from .common import Ctx, acting_user, client_ip, person_acts
 
 if TYPE_CHECKING:
     from ...state import AppState
@@ -215,6 +216,8 @@ def ui_routes(ctx: Ctx) -> list[Route]:
             body = {}
         minutes = body.get("minutes") if isinstance(body, dict) else None
         me = ctx.current_user(request)
+        await person_acts(state, acting_user(request), [bus_key(bus.id)],
+                          "asked to borrow the bus's adapter", c.ip)
         try:
             lease, new = await state.can.lend.take(
                 bus.id, user=c.user, client=c.ip, minutes=minutes,
@@ -232,6 +235,8 @@ def ui_routes(ctx: Ctx) -> list[Route]:
         bus = bus_of(request)
         if bus is None or c is None:
             return missing()
+        await person_acts(state, acting_user(request), [bus_key(bus.id)],
+                          "gave the bus's adapter back", c.ip)
         try:
             lease = await state.can.lend.give_back(bus.id, user=c.user,
                                                    admin=c.role == "admin")

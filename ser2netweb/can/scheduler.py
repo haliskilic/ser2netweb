@@ -684,6 +684,11 @@ class TxScheduler:
             sids = [j.session.id for j in self._jobs.values() if not j.owned and j.source is None]
         return sids.count(sid), len(sids)
 
+    def senders(self) -> set[int]:
+        """The sessions of clients that have periodic frames (job_counts), or a simulation."""
+        with self._cv:
+            return {j.session.id for j in self._jobs.values() if not j.owned}
+
     def owned_jobs(self) -> dict[str, tuple[Any, ...]]:
         """The hub's own jobs: id -> (can_id, flags, data, period_ns)."""
         with self._cv:

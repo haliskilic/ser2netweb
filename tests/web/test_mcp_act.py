@@ -16,7 +16,8 @@ scripted devices, a Modbus slave and a simulated CAN bus:
   * a client that hung up: nothing goes out that hadn't; what had goes on (a board that was reset
     still gets its answer to the countdown), and the same call made again gets its answer and
     sends nothing, whatever it waits for;
-  * a call the client takes back: no question, nothing more goes out, no answer;
+  * a call the client takes back: no question, nothing more goes out, no answer (test_mcp_act2.py
+    has more on calls that end early);
   * a person: asked once, whatever is called again; no; a takeover in the middle; paused, kept
     off, reserved, a client that wrote (not the assistant itself);
   * what ends the token's turn ends its call at once: frames that wait for their gap, a SysRq key
@@ -55,9 +56,11 @@ from tests._server import Server, free_port
 from tests._uboot_sim import PtySim, UBootSim, device_sim
 from tests.history.test_history_modbus import Slave
 
+from ser2netweb import desk
 from ser2netweb.can.frame import CAN_EFF_FLAG
 from ser2netweb.can.hub import HubError
 from ser2netweb.can.sim import SimBus, SimNode
+from ser2netweb.desk import Refused
 from ser2netweb.engine import serial_io, serial_link
 from ser2netweb.web import auth, mcp, mcp_act, mcp_listen
 from ser2netweb.web.mcp_listen import Ear, Echo, standing
@@ -68,7 +71,7 @@ MINE = [f"m-{BOARD}", f"m-{ODD}", f"m-{GW}", f"c-{CAN}"]
 B, O, G, C = MINE
 RIGHTS = ("read", "send", "control", "run", "restart")
 FREE = {r: "free" for r in RIGHTS}
-NEW = "2026-07-28"
+NEW, OLD = "2026-07-28", "2025-11-25"
 META = "io.modelcontextprotocol/"
 FOREIGN = ("Neighbour", OTHER, "Foreign bus", CAN2, "/dev/other")
 READING = ["list_lines", "line_status", "read_output", "search_history", "server_status"]
@@ -168,10 +171,12 @@ class Odd(FakeDevice):
 
 
 class Client:
-    """What a test's HTTP client does: `gone` set: it hung up."""
+    """What a test's HTTP client does: `gone` set: it hung up. It speaks `revision` and sends
+    `session` (an Mcp-Session-Id) with everything."""
 
-    def __init__(self) -> None:
-        self.gone = asyncio.Event()
+    def __init__(self, revision: str = NEW, session: str = "") -> None:
+        self.gone, self.revision, self.session = asyncio.Event(), revision, session
+        self.headers = {}   # (of the last answer)
 
 
 class Lab:
@@ -189,6 +194,7 @@ class Lab:
             sim.state = "prompt"
         self.app = App(config(self.channel, **extra))
         self.state, self.desk = self.app.state, self.app.state.desk
+        self.refills = True   # the token's budget is full at each request
         route = next(r for r in self.app.app.routes if getattr(r, "path", "") == "/mcp")
         cells = [c.cell_contents for c in route.endpoint.__closure__]
         self.tools = next(c for c in cells if isinstance(c, mcp.Endpoint)).tools
@@ -249,16 +255,21 @@ class Lab:
     # ---- the assistant
     async def rpc(self, method, params=None, who="rig", client=None, batch=None, rid=1):
         """(HTTP status, the JSON answer) of a request."""
-        body = batch or {"jsonrpc": "2.0", "id": rid, "method": method, "params": {
-            **(params or {}), "_meta": {META + "protocolVersion": NEW,
-                                        META + "clientCapabilities": {}}}}
-        headers = {"Authorization": f"Bearer {raw_token(who)}", "MCP-Protocol-Version": NEW,
-                   "Mcp-Method": method} if batch is None else \
-            {"Authorization": f"Bearer {raw_token(who)}", "MCP-Protocol-Version": "2025-03-26"}
-        if method == "tools/call":
-            headers["Mcp-Name"] = params["name"]
-        self.tools.budget._left.clear()
-        gone = (client or Client()).gone
+        client = client or Client(NEW if batch is None else "2025-03-26")
+        body = batch or {"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}}
+        headers = {"Authorization": f"Bearer {raw_token(who)}",
+                   "MCP-Protocol-Version": client.revision}
+        if client.session:
+            headers["Mcp-Session-Id"] = client.session
+        if batch is None and client.revision == NEW:
+            headers["Mcp-Method"] = method
+            body["params"] = {**body["params"], "_meta": {
+                META + "protocolVersion": NEW, META + "clientCapabilities": {}}}
+            if method == "tools/call":
+                headers["Mcp-Name"] = params["name"]
+        if self.refills:
+            self.tools.budget._left.clear()
+        gone = client.gone
         data = json.dumps(body).encode()
         hdrs = [(b"host", b"127.0.0.1:8080"), (b"content-type", b"application/json"),
                 (b"content-length", str(len(data)).encode())]
@@ -279,19 +290,21 @@ class Lab:
         async def send(msg):
             if msg["type"] == "http.response.start":
                 out["status"] = msg["status"]
+                client.headers = {k.decode(): v.decode() for k, v in msg["headers"]}
             else:
                 out["body"] += msg.get("body", b"")
         await asyncio.wait_for(self.app.app(scope, receive, send), 65)
         return out["status"], json.loads(out["body"] or b"null")
 
     def begin(self, name, rid, who="rig", client=None, **args):
-        """A tool call under way as request `rid`: a task with (HTTP status, the JSON answer)."""
+        """A tool call under way as request `rid`: a task with (HTTP status, the JSON answer).
+        (No client given: one of a revision with notifications/cancelled, for cancel().)"""
         return asyncio.ensure_future(self.rpc("tools/call", {"name": name, "arguments": args},
-                                              who, client, rid=rid))
+                                              who, client or Client(OLD), rid=rid))
 
-    async def cancel(self, rid, who="rig") -> None:
+    async def cancel(self, rid, who="rig", client=None) -> None:
         """The client takes its request `rid` back."""
-        got = await self.rpc("", who=who, batch={
+        got = await self.rpc("", who=who, client=client, batch={
             "jsonrpc": "2.0", "method": "notifications/cancelled",
             "params": {"requestId": rid, "reason": "the person pressed Esc"}})
         assert got == (202, None), got
@@ -703,13 +716,13 @@ async def test_hung_up(a):
     odd = a.odd
     odd.on_line = lambda line: odd.later((1.2, "done\r\n$ "))
     # it hung up before anything went out
-    gone = Client()
+    gone = Client(OLD)
     gone.gone.set()
     head, _ = await a.use("send_and_read", client=gone, line=O, text="never")
     assert "nothing was sent" in head and not odd.heard, (head, odd.heard)
     a.desk._lines.clear()   # (its short reservation)
     # ... while a person was asked: the question stays, and the next call takes the answer
-    gone = Client()
+    gone = Client(OLD)
     call = asyncio.ensure_future(a.use("send_and_read", "asks", gone, line=O, text="asked"))
     await until(lambda: a.desk.waiting())
     gone.gone.set()
@@ -722,7 +735,7 @@ async def test_hung_up(a):
     assert "done" in out and bytes(odd.heard) == b"asked\r", (head, odd.heard)
     # ... once it had gone out: the call goes on, and the same call gets its answer
     a.desk._lines.clear()
-    gone = Client()
+    gone = Client(OLD)
     call = asyncio.ensure_future(a.use("send_and_read", client=gone, line=O, text="long"))
     await until(lambda: odd.heard.endswith(b"long\r"))
     gone.gone.set()
@@ -742,7 +755,7 @@ async def test_hung_up(a):
     assert odd.heard.count(b"more\r") == 1, odd.heard
     assert not any(c.sent for c in a.tools.acting.calls), a.tools.acting.calls
     # ... with another timeout_s, or another end to wait for: it is what goes out that counts
-    gone = Client()
+    gone = Client(OLD)
     call = asyncio.ensure_future(a.use("send_and_read", client=gone, line=O, text="other",
                                        timeout_s=5))
     await until(lambda: odd.heard.endswith(b"other\r"))
@@ -751,7 +764,7 @@ async def test_hung_up(a):
     head, out = await a.ok("send_and_read", line=O, text="other", timeout_s=20, wait_for="$ ")
     assert "repeated" in head and "done" in out and odd.heard.count(b"other\r") == 1, odd.heard
     # ... after a reset: the board is still stopped in its boot prompt, for who asks again
-    boots, gone = a.board.boots, Client()
+    boots, gone = a.board.boots, Client(OLD)
     stop = {"reply_when": "Hit any key", "reply": " ", "wait_for": "=> ", "timeout_s": 20}
     call = asyncio.ensure_future(a.use("set_lines", client=gone, line=B, action="Reset", **stop))
     await until(lambda: a.board.boots > boots)
@@ -765,7 +778,7 @@ async def test_hung_up(a):
     # ... with an error in the end: said to who asks again, and to nobody else (asyncio's log)
     lost = []
     asyncio.get_running_loop().set_exception_handler(lambda _loop, what: lost.append(what))
-    gone = Client()
+    gone = Client(OLD)
     call = asyncio.ensure_future(a.use("send_and_read", client=gone, line=O, text="fails",
                                        wait_regex="(a+)+$"))
     await until(lambda: odd.heard.endswith(b"fails\r"))
@@ -780,7 +793,7 @@ async def test_hung_up(a):
     asyncio.get_running_loop().set_exception_handler(None)
     assert not lost, lost
     # ... in the middle of what goes out a character at a time: all of it goes, once
-    gone, text = Client(), "abcdefghijklmnopqrst"
+    gone, text = Client(OLD), "abcdefghijklmnopqrst"
     call = asyncio.ensure_future(a.use("send_and_read", client=gone, line=O, text=text,
                                        char_delay_ms=40))
     await until(lambda: odd.heard.endswith(b"abc"))
@@ -791,7 +804,7 @@ async def test_hung_up(a):
     assert odd.heard.count(b"abc") == 1 and text.encode() + b"\r" in odd.heard, odd.heard
     # an answer that was ready, but never read
     odd.on_line = lambda line: odd.later((0.02, "quick\r\n$ "))
-    gone = Client()
+    gone = Client(OLD)
     with mock.patch.object(mcp_act, "GONE_POLL_S", 5):
         call = asyncio.ensure_future(a.use("send_and_read", client=gone, line=O, text="last"))
         await until(lambda: odd.heard.endswith(b"last\r"))
@@ -823,7 +836,7 @@ async def test_taken_back(a):
     assert await asyncio.wait_for(call, 1) == (202, None) and not odd.heard, odd.heard
     assert a.desk.activity[-1].result == "not_done", a.desk.activity[-1]
     # ... whose connection was lost before: the question goes too
-    gone = Client()
+    gone = Client(OLD)
     call = a.begin("send_and_read", 8, "asks", gone, line=O, text="asked")
     await until(lambda: a.desk.waiting())
     gone.gone.set()
@@ -832,13 +845,13 @@ async def test_taken_back(a):
     await a.cancel(8, "asks")
     assert not a.desk.waiting() and not odd.heard
     # ... but not under a later call that asks the same
-    gone = Client()
+    gone = Client(OLD)
     call = a.begin("send_and_read", 8, "asks", gone, line=O, text="asked")
     await until(lambda: a.desk.waiting())
     gone.gone.set()
     await call
     call = a.begin("send_and_read", 9, "asks", line=O, text="asked", timeout_s=1)
-    await until(lambda: any(c.rid == 9 and c.asking for c in a.tools.acting.calls))
+    await until(lambda: any(c.sender.rid == 9 and c.asking for c in a.tools.acting.calls))
     await a.cancel(8, "asks")
     a.desk.answer(a.desk.waiting()[0].id, "once", "admin")
     st, body = await call
@@ -895,7 +908,6 @@ async def test_taken_back(a):
     assert not a.tools.acting._waiting and not a.tools.acting._looking
     print("a call that was taken back: no question, nothing more goes out, no answer  OK")
 
-
 # ---------------------------------------------------------------- a person
 @lab()
 async def test_asked(a):
@@ -914,7 +926,20 @@ async def test_asked(a):
         assert "U-Boot" in out and bytes(a.board.heard) == b"version\r", (out, a.board.heard)
         await a.no("send_and_read", "NOT DONE YET", text="version", **rig)   # (once was once)
         a.desk.answer(a.desk.waiting()[0].id, "no", "admin")
-        await a.no("send_and_read", "denied: nothing was done", text="version", **rig)
+        # a person's no: the model is told to stop, and no time after which it could try again
+        for code, text in (("denied", "version"), ("limit", "printenv")):
+            said = await a.no("send_and_read", f"{code}: nothing was done. A person said no", text=text,
+                              **rig)
+            assert said.endswith("tell the person you work for.") and "ossible" not in said, said
+        a.desk._noes.clear()   # (it may ask for something else at once)
+        # ... nobody's answer: it tells the person, and may ask again later
+        await a.no("send_and_read", "NOT DONE YET", text="help", **rig)
+        [ask] = [x for x in a.desk._lines[B].asks.values() if x.state == desk.WAITING]
+        ask.deadline = time.monotonic()
+        said = await a.no("send_and_read", "denied: nothing was done. Nobody answered", text="help",
+                          **rig)
+        assert "Tell the person that this waits for an answer, and don't try it another way. " \
+            "Possible again in " in said, said
         # a call that needs two rights asks once, for all it does; one yes is one to all of it
         act = {"action": "Reset", "reply_when": "Hit any key", "reply": "hunter2",
                "wait_for": "=> ", "timeout_s": 20}
@@ -936,6 +961,7 @@ async def test_asked(a):
         # ... (once was once), and so is a no; a BREAK with a reply asks once too
         await a.no("set_lines", "NOT DONE YET", **act, **rig)
         a.desk.answer(a.desk.waiting()[0].id, "no", "admin")
+        a.desk._noes.clear()   # (it may ask for something else at once)
         await a.no("set_lines", "denied", **act, **rig)
         await a.no("send_break", "NOT DONE YET", reply_when="Hit", reply=" ", **rig)
         [ask] = a.desk.waiting()
@@ -977,6 +1003,7 @@ async def test_asked(a):
         await a.no("send_and_read", "NOT DONE YET", text="version", **rig)
         assert [x.right for x in a.desk.waiting()] == ["send"], a.desk.waiting()
         a.desk.answer(a.desk.waiting()[0].id, "no", "admin")
+        a.desk._noes.clear()   # (it may ask for something else at once)
         await a.no("set_lines", "NOT DONE YET", **act, **rig)
         assert [x.right for x in a.desk.waiting()] == ["send"], a.desk.waiting()
     await a.ok("set_lines", action="Reset", timeout_s=1, **rig)
@@ -1026,6 +1053,7 @@ async def test_person_wins(a):
     head, _ = await a.ok("line_status", line=B)
     assert head["kept_off_until"].startswith("20") and head["line_actions"] == ["Reset"], head
     assert await a.desk.let_on(B, "op")
+    await a.ok("send_and_read", line=B, key="ctrl-u", timeout_s=0.2)   # (x... at the prompt)
     # another client writes to the board; the assistant's own bytes are not another client's
     runner = a.state.supervisor.get_runner(BOARD)
     _r, w = await asyncio.open_connection("127.0.0.1", a.state.config.get_mapping(
@@ -1089,7 +1117,7 @@ async def test_turn_ends(a):
         call = asyncio.ensure_future(a.no(
             "send_break", "taken_over: the call was ended", "went out before: a BREAK of 60 ms.",
             line=B, ms=60, sysrq="b"))
-        await until(lambda: any(x.sent for x in a.tools.acting.calls))
+        await until(lambda: any(x.noted for x in a.tools.acting.calls))
         a.desk.person_acted(B, "op", "typed in the console")
         await asyncio.wait_for(call, 0.4)
         await asyncio.sleep(0.5)
@@ -1097,15 +1125,16 @@ async def test_turn_ends(a):
     a.desk._acted.clear()
     # the last look and the write are one step, also where a write is a task of its own (Python
     # 3.10 and 3.11): a person who comes between the two is seen
-    real = mcp_act.asyncwait.wait_for
+    real, seen = mcp_act.asyncwait.wait_for, []
 
     async def late(aw, timeout):
-        if getattr(aw, "__qualname__", "").endswith("_write.<locals>.out"):
+        if re.fullmatch(r"Pieces\..*\.one", getattr(aw, "__qualname__", "")):
+            seen.append(aw)
             a.desk.person_acted(B, "op", "typed in the console")
         return await real(aw, timeout)
     with mock.patch.object(mcp_act.asyncwait, "wait_for", late):
         await a.no("send_and_read", "taken_over: nothing was done", line=B, text="late")
-    assert not a.board.heard, a.board.heard
+    assert seen and not a.board.heard, a.board.heard
     a.desk._acted.clear()
     # points read one after another
     base = a.state.config.get_mapping(GW).modbus_poll.points
@@ -1201,6 +1230,8 @@ async def test_others_write(a):
                     "output before you go on."), head
     await asyncio.sleep(0.3)
     assert odd.heard.count(b"x") == count < 20, odd.heard
+    # (what stands at the prompt is no longer the cut command alone: nothing is said of it)
+    assert O in a.desk.unfinished._lines and not a.desk.unfinished.look(O, "")
     # before the reply
     runner.inputs.clear()
     odd.heard.clear()
@@ -1212,8 +1243,25 @@ async def test_others_write(a):
     odd.say(b"Hit any key\r\n")
     head, out = await asyncio.wait_for(call, 2)
     assert (head["ended"], head["reply_sent"], head["sent"]) == ("in_use", False, "5 bytes"), head
-    assert "reply was not sent" in head["hint"] and "Hit" in out and odd.heard.endswith(b"mine")
+    assert head["hint"].startswith("reply was not sent. Another client wrote to this line "
+                                   "meanwhile. ") and "Hit" in out and odd.heard.endswith(b"mine")
     w.close()
+    # what else the desk finds on the line is told in its own words
+    runner.inputs.clear()
+    said = Refused("in_use", "The sequence “Flash” of op runs on this line.")
+    call = asyncio.ensure_future(a.ok("send_and_read", line=O, text="boot", reply_when="Hit",
+                                      reply="stop", timeout_s=20))
+    await until(lambda: odd.heard.endswith(b"boot\r"))
+    with mock.patch.object(a.desk, "in_use", lambda *args: said):
+        odd.say(b"Hit any key\r\n")
+        head, _out = await asyncio.wait_for(call, 2)
+        assert head["hint"].startswith(f"reply was not sent. {said.text} Look at "), head
+    call = a.begin("send_and_read", 5, line=O, text="x" * 60, char_delay_ms=50)
+    await until(lambda: odd.heard.count(b"x") > count + 2)
+    with mock.patch.object(a.desk, "in_use", lambda *args: said):
+        st, body = await asyncio.wait_for(call, 1)
+    assert f" of 61 bytes. {said.text} Look at the line's latest output" in \
+        body["result"]["content"][0]["text"], body
     print("another client writes in between: its bytes arrive, the assistant stops  OK")
 
 
@@ -1626,15 +1674,16 @@ async def _lab():
           "it never gets a byte  OK")
 
 
-def main() -> None:
+def run(tests, what) -> None:
+    """Runs the test_... of a module's `tests` (all, or those named on the command line)."""
     wanted = sys.argv[1:]
-    for test in [v for k, v in list(globals().items()) if k.startswith("test_")]:
+    for test in [v for k, v in list(tests.items()) if k.startswith("test_")]:
         if not wanted or any(w in test.__name__ for w in wanted):
             t0 = time.monotonic()
             test()
             print(f"    ({test.__name__}: {time.monotonic() - t0:.1f} s)", flush=True)
-    print("\nPASS: the acting tools of the MCP endpoint")
+    print(f"\nPASS: {what}")
 
 
 if __name__ == "__main__":
-    main()
+    run(globals(), "the acting tools of the MCP endpoint")

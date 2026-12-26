@@ -338,12 +338,15 @@ class Supervisor:
             log(f"stopping failed: {e!r}")
 
     async def apply_mapping(self, mapping: MappingConfig,
-                            mqtt_notes: Optional[list[str]] = None) -> tuple[bool, str]:
+                            mqtt_notes: Optional[list[str]] = None,
+                            before: Callable[[], None] = lambda: None) -> tuple[bool, str]:
         """Create/replace and (if enabled) start the runner for a mapping, from its config
         when its turn comes. A start that fails because the listener can't bind is tried
         again later (_retry). ``mqtt_notes``: its mqtt_warnings, when the caller has them
-        already (start_all)."""
+        already (start_all). ``before`` is called when its turn has come, before anything is
+        stopped: what it raises ends the call with nothing changed."""
         async with self._turn(mapping.id):
+            before()
             return await self._apply(mapping.id, self._current(mapping), mqtt_notes)
 
     async def _apply(self, mapping_id: str, mapping: Optional[MappingConfig],
@@ -366,6 +369,7 @@ class Supervisor:
             # (who wrote to the device last outlives a restart of the mapping: a feature
             # that resets boards waits a quiet while after someone's input)
             runner.inputs.update(getattr(old, "inputs", None) or {})
+            runner.lines_moved = getattr(old, "lines_moved", 0.0)
         if mapping.id not in self._order:
             self._order.append(mapping.id)
         self._runners[mapping.id] = runner
@@ -506,8 +510,9 @@ class Supervisor:
             await self._stop_runner(runner)
             return True
 
-    async def restart_mapping(self, mapping: MappingConfig) -> tuple[bool, str]:
-        return await self.apply_mapping(mapping)  # which stops the old runner first
+    async def restart_mapping(self, mapping: MappingConfig,
+                              before: Callable[[], None] = lambda: None) -> tuple[bool, str]:
+        return await self.apply_mapping(mapping, before=before)   # (it stops the old one first)
 
     async def remove_mapping(self, mapping_id: str) -> None:
         if mapping_id in self._late and mapping_id not in self._runners:

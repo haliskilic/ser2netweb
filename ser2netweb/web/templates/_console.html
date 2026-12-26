@@ -31,9 +31,7 @@
     <button type="button" class="btn sm" id="console-close" data-cancel>{{ _("Close") }}</button>
   </div>
 </div>
-{#- (3.14.0) which assistant has the line, and Take over / Keep assistants off: only where a
-    device token can act on it (routes/assistants.py) #}
-{% if assistants|default(false) %}<div class="ai-bar" id="ai-bar" hx-get="{{ base }}/api/assistants/lines/m-{{ mid }}/bar" hx-trigger="load, every 2s, refreshAssistants from:body" hx-swap="innerHTML"></div>{% endif %}
+{% with line = "m-" ~ mid %}{% include "_assistant_bar_box.html" %}{% endwith %}
 <p class="muted mb-sm" data-mode-help>{% if interactive %}{{ _("Text view: what the device sends; what you type goes to the device.") }}{% else %}{{ _("Text view: what the device sends.") }}{% endif %} {% if bridge %}{{ _("Hex view: both directions with timestamps (A → B / B → A).") }}{% elif to_device %}{{ _("Hex view: both directions with timestamps (from / to the device).") }}{% else %}{{ _("Hex view: what the device sends, with timestamps.") }}{% endif %}{% if encoding and encoding != 'utf-8' %} {{ _("Text encoding: %(encoding)s.", encoding=encoding|upper) }}{% endif %}</p>
 {#- with the commands panel (operators and admins, a mapping a console types to: the saved
     commands and sequences, run on the server by static/console-commands.js) the terminal

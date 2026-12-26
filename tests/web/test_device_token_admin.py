@@ -616,7 +616,7 @@ def main():
         test_restore(srv, admin, Person(srv, "op"), tid, raw)
     test_main_token()
     test_odd_times()
-    print("ALL OK")
+    print("PASS: device tokens on the pages, over REST and in a restore")
 
 
 if __name__ == "__main__":

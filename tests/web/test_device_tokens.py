@@ -75,6 +75,12 @@ def config(tokens, **extra) -> dict:
             "admin_ui": {"mcp": True}, "device_tokens": tokens, **extra}
 
 
+def forget(state) -> None:
+    """Nobody has a sign-in on record, for as far back as they go."""
+    state.signins._last.clear()
+    state.signins._since.clear()
+
+
 def bearer(n: int, **more) -> dict:
     return {"Authorization": f"Bearer {raw_token(n)}", **more}
 
@@ -141,6 +147,15 @@ def test_may():
     assert t.may("m-b", "read") == "" and not t.acts_on("m-b") and t.acts_on("m-a")
     everywhere = dataclasses.replace(t, lines=("*",), rights={"read": "free"})
     assert everywhere.may("c-x", "read") == "free" and not everywhere.acts_on("c-x")
+    # one that names a thousand lines is asked for each of them, at every /info
+    class Lines(tuple):
+        def __contains__(self, key):
+            raise AssertionError("its lines are looked through one by one")
+    wide = dataclasses.replace(t, lines=Lines(f"m-{n:012x}" for n in range(1000)))
+    assert sum(wide.may(key, r) == "free" for key in wide.lines for r in ("read", "run")) == 2000
+    assert not wide.has_line("m-a") and wide == dataclasses.replace(wide), "not a field of it"
+    wide.lines = ("m-a",)
+    assert wide.has_line("m-a") and not wide.has_line("m-000000000001")
     print("may: a line and a right it was given, nothing else; reading never asks  OK")
 
 
@@ -398,7 +413,7 @@ def test_works(app):
     assert ask(8)[0] == 401
     state.signins.note("eve", "oidc")
     assert ask(8)[0] == 200
-    state.signins._last.clear()
+    forget(state)
     cfg.device_token_idle_days = 0
     assert ask(8)[0] == 200
     cfg.device_token_idle_days = 30
@@ -445,7 +460,7 @@ def test_made_with(app):
         cfg.personal_tokens_enabled = False
         assert ask(20)[0] == 401 and "switched off" in ask(20)[1] and ask(23)[0] == 200
         cfg.personal_tokens_enabled, cfg.personal_token_idle_days = True, 20
-        state.signins._last.clear()
+        forget(state)
         assert ask(20)[0] == 401 and "rests" in ask(20)[1] and ask(23)[0] == 200, ask(20)
         cfg.personal_token_idle_days, eve = 0, cfg.get_user("eve")
         eve.role = "viewer"
@@ -565,7 +580,7 @@ def test_resting_maker(app):
         st, h, text = app.call(method, "/api/v1/device-tokens" + path, json_body=body,
                                headers=bearer(9))
         return st, json.loads(text), dict(h)
-    state.signins._last.clear()
+    forget(state)
     try:
         cfg.device_tokens = [*before, dataclasses.replace(
             before[0], id=f"{30:016x}", name="hers", user="eve", source="oidc", paused=False)]
@@ -590,14 +605,14 @@ def test_resting_maker(app):
                 "Authorization": "Bearer " + made["token"]})[0]
         # it was made just now, but that is no sign-in of eve's: the access token's making was
         assert works() == 200
-        state.signins._last.clear()
+        forget(state)
         assert works() == 401
         maker.created = time.time()
         assert works() == 200
         assert ask("DELETE", path)[0] == 200
     finally:
         maker.created, cfg.device_tokens = time.time() - 100 * 86400, before
-        state.signins._last.clear()
+        forget(state)
     print("an access token of a resting account makes and changes no device token  OK")
 
 
@@ -634,7 +649,7 @@ def test_clock(app):
             assert abs(t.created - time.time()) < 60 and abs(t.expires - time.time() - 86400) < 60
             assert abs(t.act_until - time.time() - 3600) < 60 and not t.expired(), t
             eve = cfg.get_user("eve")
-            app.state.signins._last.clear()
+            forget(app.state)
             assert devtokens.owner_rests(app.state, eve, time.time() - 31 * 86400, 30) is True
     finally:
         cfg.device_tokens = before
@@ -718,7 +733,7 @@ def main():
         test_clock(app)
         test_names_once(app)
         test_gone_line(app)
-    print("ALL OK")
+    print("PASS: device tokens, their checks and settings")
 
 
 if __name__ == "__main__":

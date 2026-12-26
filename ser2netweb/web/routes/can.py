@@ -660,7 +660,10 @@ class CanCalls:
         """A LINE_EVENT by the caller in the bus's traffic history, its store opened first
         when the history is on (a new bus): live-change (change: added, changed, removed),
         start, stop, restart, as the mappings' (history/capture.py)."""
-        from ...can.history import bus_event
+        await self._history_open(bus_id)
+        self._event(bus_id, what, c, **details)
+
+    async def _history_open(self, bus_id: str) -> None:
         history = getattr(self.state, "history", None)
         if history is not None:
             from ...history.manager import bus_key
@@ -668,6 +671,9 @@ class CanCalls:
                 await history.ensure(bus_key(bus_id))
             except Exception:  # (bus_event() records nothing when there is no store)
                 pass
+
+    def _event(self, bus_id: str, what: str, c: Caller, **details: Any) -> None:
+        from ...can.history import bus_event
         bus_event(self.state, bus_id, what, **self._who(c), **details)
 
     def _session(self, hub: CanHub, c: Caller, sink: Any = None) -> Session:
@@ -864,10 +870,17 @@ class CanCalls:
             return no
         was_running = self._hub(bus) is not None
         if action == "restart":
-            if bus.enabled and not self.state.can.lend.is_lent(bus.id):   # (it will run)
-                await self._note(bus.id, "restart", c)
+            still, bid = device.still(request), bus.id
+
+            def begin() -> None:   # (nothing is waited for any more)
+                still()
+                self._event(bid, "restart", c)
                 device.went(request)   # (also when it doesn't start again)
-            why = await self.state.can.restart(bus.id)
+            await self._history_open(bid)
+            try:
+                why = await self.state.can.restart(bid, begin)
+            except Refused as e:
+                return device.ended(request, e)
             if why:
                 if not c.rest:   # (the same reason in the page's language)
                     why = (_("The CAN bus is not running: start it first.") if not bus.enabled
@@ -1574,19 +1587,20 @@ CALLS: tuple[tuple[str, str, str, str], ...] = (
     ("DELETE", "/buses/{bid}/lock", "operator", "lock_release"),
 )
 # the calls that act on the bus (the handler's name, also of can_tools and can_record: what a
-# person did, for the desk, which takes the bus from an assistant then)
+# person did, for the desk, which takes the bus from an assistant then: before it is done, so what
+# may be refused is only what they asked for)
 ON_THE_BUS = {
     "update_bus": "changed the bus", "patch_bus": "changed the bus",
     "delete_bus": "deleted the bus", "start_bus": "started the bus",
     "stop_bus": "stopped the bus", "restart_bus": "restarted the bus",
-    "bus_revert": "put the bus back to default", "send": "sent frames",
-    "periodic_add": "sent periodic frames", "periodic_remove": "stopped periodic frames",
+    "bus_revert": "put the bus back to default", "send": "asked to send frames",
+    "periodic_add": "asked to send periodic frames", "periodic_remove": "stopped periodic frames",
     "settings": "changed the bus settings", "flush": "flushed the transmit path",
     "busrestart": "restarted the adapter after bus-off", "lock_take": "locked the bus",
-    "job_start": "started a job", "job_cancel": "stopped a job", "signal_send": "sent signals",
+    "job_start": "started a job", "job_cancel": "stopped a job", "signal_send": "asked to send signals",
     "restbus_start": "started the simulation", "restbus_stop": "stopped the simulation",
     "restbus_reset": "reset the simulation", "restbus_values": "changed the simulation",
-    "restbus_send": "sent frames of the simulation", "replay_start": "started a replay",
+    "restbus_send": "asked to send frames of the simulation", "replay_start": "started a replay",
     "replay_history_start": "started a replay", "replay_resume": "went on with a replay",
     "replay_step": "stepped a replay", "replay_pause": "paused a replay",
     "replay_stop": "stopped a replay"}

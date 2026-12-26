@@ -36,6 +36,7 @@ from ...config import (
 )
 from ...engine import netinfo, portlist
 from ...history.capture import peer_user
+from ...history.manager import mapping_key
 from ...engine.cluster import (ACTOR_FIELD, ACTOR_MAX, ACTOR_NODE_FIELD, AUTH_HEADER, AUTH_SCHEME,
                                REFUSALS, peer_addr, peer_port, peer_url)
 from ...i18n import _
@@ -49,8 +50,8 @@ from .. import auth
 from ..starlette_compat import Route
 from . import ops
 from .common import (
-    Ctx, LiveTable, bytesize, csrf_failed, current_user, domid, has_role, notice, plain_text,
-    read_form, reason, start_failed,
+    Ctx, LiveTable, bytesize, csrf_failed, current_user, domid, has_role, notice,
+    person_acts, plain_text, read_form, reason, start_failed,
 )
 from .forms import (
     _TEXT_INPUTS, MQTT_PASSWORD_CLEAR, MQTT_PASSWORD_WRITE_ONLY, _build_mapping_dict,
@@ -859,6 +860,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         mid = form.get("mapping_id", "")
         op = live.save_default if save else live.revert
         changes.act_as(_peer_actor(a, form))   # (the change history's author)
+        if not save and state.config.get_mapping(mid) is not None:   # (else nobody is on it)
+            await person_acts(state, peer_user(_peer_actor(a, form)), [mapping_key(mid)],
+                              "put the mapping back to default", client_ip(request))
         try:
             outcome = await op(state, mappings=[mid], can_buses=(), ip=client_ip(request),
                                user=_peer_actor(a, form), actor=peer_user(_peer_actor(a, form)))

@@ -153,10 +153,50 @@ kaydına yazılır (`login_notice_set`). Varsayılan olarak hiçbiri yoktur.
 **Yapay zekâ asistanları (MCP):** `/mcp` varsayılan olarak kapalıdır (*Ayarlar → Yapay zekâ
 asistanları*, `admin_ui.mcp`; denetim kaydında `mcp_set`). Yalnızca REST API token'larını kabul eder,
 oturumu etmez; başka sitelerin sayfalarını (`Origin`, `Sec-Fetch-Site`) ve bu makinenin ya da genel
-URL'nin olmayan host adlarını (DNS rebinding) reddeder. Araçları token'ın rolüyle yalnızca okur. Bir
-cihazın gönderdikleri veri olarak işaretlenir, kaçış dizilerinden ve görünmez karakterlerden
-arındırılır; bu, prompt injection riskini azaltır ama bitirmez:
+URL'nin olmayan host adlarını (DNS rebinding) reddeder. Sıradan bir token'la araçları, token'ın
+rolüyle, yalnızca okur. Bir cihazın gönderdikleri veri olarak işaretlenir, kaçış dizilerinden ve
+görünmez karakterlerden arındırılır; bu, prompt injection riskini azaltır ama bitirmez:
 [Yapay zekâ asistanları](ai-assistants.md#kullanmadan-önce).
+
+**Cihaz token'ları** (3.14.0; *Ayarlar → Cihaz token'ları*), bir asistanın ya da test düzeneğinin
+operatör rolü olmadan bir hatta işlem yapabildiği tek token türüdür. Onları MCP'de de REST API'de de
+aynı şeyler sınırlar:
+
+- Yalnızca adını verdikleri hatlara ulaşırlar, orada da yalnızca verilen hakları kullanırlar: okuma,
+  gönderme, sıfırlama, çalıştırma, yeniden başlatma. Gerisi reddedilir; başkasının hattı, olmayan bir
+  hat gibi yanıtlanır.
+- Bir şey yapma hakkı her zaman okuma hakkını gerektirir ve önce sorabilir: bir insan gönderilecek
+  baytları olduğu gibi, kayıtlı bir dizinin de (kişisel olsa bile) adımlarını ve değerlerini görür, evet
+  ya da hayır der. Cihaz token'ı hiçbir şeyi onaylayamaz, kendi isteklerini de.
+- Ziyaretçilerin operatör olduğu açık erişimde web arayüzüne ulaşan herkes bu izni verebilir, asistanın
+  kendi bilgisayarından da. Önce soran bir token oluşturmadan önce girişi zorunlu kılın.
+- Kayıtlı dizileri çalıştırma hakkı, dizilerin parametreleri kadar dardır. Her metni kabul eden bir
+  parametreyle asistan istediğini yazar (`1; setenv bootcmd …`): ona seçenekler, bir tür ya da bir desen
+  verin ([Konsol](console.md)). Değerleri izin istenen kişi görür, denetim kaydında da kalırlar; oraya
+  parola yazılmaz.
+- Kendiliğinden biterler; oluşturan başka bir süre vermediyse 30 günde. Bir hesaba ait olan, hesap
+  silinince, askıya alınınca ya da operatörlükten çıkınca çalışmaz; LDAP ya da SSO hesabınınki, hesap 30
+  gün oturum açmazsa beklemeye geçer (`device_token_idle_days`; `0`: hiçbir zaman).
+- REST API üzerinden oluşturulan, onu oluşturan token'la birlikte iptal edilir: bir hesabın erişim
+  token'ı, adlı bir token ya da ana token.
+- Hatta yazan ya da işlem yapan bir insan hattı onlardan alır, orada verilmiş izinler de biter. Başka
+  birinin başlattığı bir iş sonuna kadar sürer; onay bunu değiştirmez.
+  Operatörler bir hattı onlara kapatabilir ya da hepsini tek tıkla duraklatabilir; ikisi de yeniden
+  başlatmadan sonra sürer. Bir token'daki her değişiklik onun o an yaptığını bitirir.
+- Adminler herkesinkini görür, duraklatır, iptal eder; bu türü bütünüyle de kapatabilir
+  (`"device_tokens_enabled": false`). Token'ların yalnızca SHA-256 özeti tutulur (`config.json`'da
+  `device_tokens`). Bir yedek onları yalnızca hesaplarla birlikte geri getirir, önizlemesi de onları
+  listeler; şu an duraklatılmış olan duraklatılmış kalır. 3.14.0 öncesi bir sürüm onları yok sayar ve
+  bir sonraki kayıtta atar.
+- Denetim kaydında bir token'daki her değişiklik (`device_token_create`, `_edit`, `_pause`, `_resume`,
+  `_revoke`), her işlem ve her onay bulunur; bir token'ın dakikada 60 kaydı aşanları tek kayıtta
+  toplanır (`assistant_actions`).
+
+Bir eşlemenin TCP portunu bunlar sınırlamaz: porta ulaşan herkes onu kullanabilir; bu yüzden **İzin
+verilen istemci IP’leri**'ni girin. Dahası [güvene kalanlar](ai-lab.md#güvene-kalanlar) bölümünde.
+
+LDAP ve SSO hesaplarının sıradan erişim token'ları da aynı biçimde beklemeye geçebilir: *Ayarlar →
+Erişim token'ları*, `personal_token_idle_days`; varsayılan olarak kapalıdır (`0`).
 
 **Başka sitelerden gelen istekler:** tarayıcı bir değişikliği (web arayüzüne giden her
 POST, PUT, PATCH ya da DELETE) başka bir sitenin sayfasının gönderdiğini söylüyorsa istek

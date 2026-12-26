@@ -1,5 +1,6 @@
-{#- What the Assistants page shows (routes/assistants.py panel): `asks`, `work`, `off`,
-    `activity`, `paused`, `tokens` (how many there are). Everything of a token or an assistant is
+{#- What the Assistants page shows (routes/assistants.py panel): `asks` (the oldest first; one that
+    has its answer stays where it stood for a moment, with what became of it), `waiting` (how many
+    of them wait), `work`, `off`, `activity`, `paused`, `tokens` (how many there are). Everything of a token or an assistant is
     escaped; bytes and texts come with what can't be seen written out (desk.shown_bytes,
     shown_text). Times are absolute, so an unchanged page is not sent again. #}
 <section class="panel" aria-labelledby="ai-title">
@@ -13,12 +14,13 @@
   </div>
   <p class="muted mb-sm">{{ _("AI assistants and test rigs that act on the lines with a device token. People come first: type in a line’s console or act on it, and the assistant there stops; it waits until a minute after your last action.") }}{% if not tokens %} {{ _("There are no device tokens yet: they are made in the settings.") }}{% endif %}</p>
   {% if paused %}<div class="banner warn" id="ai-paused">{{ _("All assistants are paused: they neither read nor do anything, also after a restart of ser2netweb, until someone lets them act again.") }}</div>{% endif %}
+  {% if tokens %}{% include "_ask_open.html" %}{% endif %}
 </section>
 
 <section class="panel" aria-labelledby="ai-asks-title">
-  <div class="panel-head"><h2 id="ai-asks-title" tabindex="-1" data-focus-back>{{ _("Waiting for your answer") }}{% if asks %} <span class="tag tag-warn">{{ asks|length }}</span>{% endif %}</h2></div>
+  <div class="panel-head"><h2 id="ai-asks-title" tabindex="-1" data-focus-back>{{ _("Waiting for your answer") }}{% if waiting %} <span class="tag tag-warn">{{ waiting }}</span>{% endif %}</h2></div>
   {% for a in asks %}
-  <article class="ai-request" id="ask-{{ a.id }}" aria-labelledby="ask-{{ a.id }}-h">
+  <article class="ai-request{% if a.said %} ai-over{% endif %}" id="ask-{{ a.id }}" aria-labelledby="ask-{{ a.id }}-h">
     <h3 id="ask-{{ a.id }}-h">{{ a.head }}</h3>
     <p class="sub">{{ _("Asked at %(time)s from %(ip)s.", time=a.asked, ip=a.ip or "?") }}{% if a.user %} {{ _("The token belongs to %(user)s.", user=a.user) }}{% endif %} {{ _("No answer until %(time)s means no.", time=a.until) }}</p>
     {% if a.also %}<p class="ai-also">{{ a.also }}</p>{% endif %}
@@ -31,11 +33,23 @@
       {% endif %}
       {% if a.detail %}<dt>{{ _("Details") }}</dt><dd><div class="ai-bytes ai-detail" id="ask-{{ a.id }}-detail" lang="en" tabindex="0" role="group" aria-label="{{ _('Details') }}">{{ a.detail }}</div>{% if a.item %}<a id="ask-{{ a.id }}-item" href="{{ base }}/assistants/saved/{{ a.item|urlencode }}?mapping={{ a.mapping|urlencode }}" target="_blank" rel="noopener">{{ _("All of what is saved") }}</a>{% endif %}</dd>{% endif %}
     </dl>
-    <div class="btn-group ai-answers" role="group" aria-labelledby="ask-{{ a.id }}-h">
-      {%- for answer, text, look in [("once", _("Allow once"), " primary"), ("15min", _("Allow for 15 minutes"), ""), ("no", _("No"), " danger")] %}
-      <button type="button" class="btn{{ look }}" id="ask-{{ a.id }}-{{ answer }}" hx-post="{{ base }}/api/assistants/approvals/{{ a.id }}" hx-vals='{"answer": "{{ answer }}", "right": "{{ a.right }}"}' hx-swap="none" hx-disabled-elt="closest .ai-answers"{% if answer == "15min" %} aria-describedby="ask-{{ a.id }}-long"{% endif %}>{{ text }}</button>
+    {#- data-guard: these buttons do nothing until their request has stood here, unmoved, for a
+        second (app.js 8c): a click meant for something else answers nothing. (hx-disabled-elt:
+        all three while an answer is on its way) #}
+    {%- set answers = [("once", _("Allow once"), " primary"), ("15min", _("Allow for 15 minutes"), ""), ("no", _("No"), " danger")] %}
+    {%- if a.said %}
+    <div class="ai-result">
+      <div class="btn-group ai-answers" aria-hidden="true">{% for answer, text, look in answers %}<span class="btn">{{ text }}</span>{% endfor %}</div>
+      <div class="ai-result-text"{% if a.take %} data-guard="{{ a.id }} take"{% endif %}><p id="ask-{{ a.id }}-said" tabindex="-1">{{ a.said }}</p>
+      {%- if a.take %}<button type="button" class="btn sm" id="ask-{{ a.id }}-take" aria-disabled="true" aria-describedby="ask-{{ a.id }}-h" hx-post="{{ base }}/api/assistants/lines/{{ a.line }}/take-over" hx-swap="none" hx-disabled-elt="this">{{ _("Take over") }}</button>{% endif %}</div>
+    </div>
+    {%- else %}
+    <div class="btn-group ai-answers" id="ask-{{ a.id }}-answers" role="group" aria-labelledby="ask-{{ a.id }}-h" data-guard="{{ a.id }} {{ a.right }}">
+      {%- for answer, text, look in answers %}
+      <button type="button" class="btn{{ look }}" id="ask-{{ a.id }}-{{ answer }}" aria-disabled="true" hx-post="{{ base }}/api/assistants/approvals/{{ a.id }}" hx-vals='{"answer": "{{ answer }}", "right": "{{ a.right }}"}' hx-swap="none" hx-disabled-elt="#ask-{{ a.id }}-answers button"{% if answer == "15min" %} aria-describedby="ask-{{ a.id }}-long"{% endif %}>{{ text }}</button>
       {%- endfor %}
     </div>
+    {%- endif %}
     <p class="sub ai-long" id="ask-{{ a.id }}-long">{{ a.long }}</p>
   </article>
   {% else %}<p class="muted">{{ _("Nothing waits for an answer.") }}</p>

@@ -31,7 +31,9 @@ from ...sequences import exchange as ex
 from ...sequences.engine import LinkError
 from ...sequences.jobs import BREAK_REPEAT_MAX_S, JobRefused, is_sysrq
 from ...sequences.model import LINE_ENDINGS, hex_bytes
-from ...sequences.port import PORT_OPEN_WAIT_S, Busy, Gone, unsupported_code
+from ...sequences.pieces import Pieces
+from ...sequences.port import (PORT_OPEN_WAIT_S, Busy, Gone, frame_seconds,
+                               unsupported_code)
 from ...sequences.regexwork import POOL as REGEX_POOL
 from ...sequences.regexwork import RegexInvalid, RegexTimeout, RegexUnavailable
 from . import device
@@ -51,6 +53,7 @@ CAPTURE_MAX_BYTES = 64 * 1024
 CALLS_MAX = 32          # calls waiting on a device at once, all mappings together
 SYSRQ_WAIT_S = 10.0     # for a BREAK and its SysRq key to go out
 GONE_POLL_S = 0.25      # how often a waiting call looks whether its client hung up
+SENDING_MAX_S = 60.0    # what the bytes of a device token's exchange may take on the line
 
 
 class Hung(Exception):
@@ -414,31 +417,47 @@ class LineCalls:
         if self.waiting >= CALLS_MAX:
             return _error(429, "limit", f"{CALLS_MAX} calls wait for a device already")
         who, line = who_of_token(request), f"m-{mapping.id}"
-        if no := await device.permit(request, self.state, line, Action(
-                devtokens.SEND, f"send {device.plural(len(data), 'byte')} and read the answer",
-                data)):
+        token = devtokens.of_request(request)
+        byte_s = frame_seconds(runner.serial_instance, mapping.serial)
+        if token is not None and byte_s * len(data) > SENDING_MAX_S:
+            return _error(400, "validation", f"these bytes take {byte_s * len(data):.0f} s on this "
+                                             f"line, and a call sends for {SENDING_MAX_S:g} s at "
+                                             "most: send them in parts")
+        action = Action(devtokens.SEND,
+                        f"send {device.plural(len(data), 'byte')} and read the answer", data)
+        if no := device.unfinished(request, self.state, line, action, data):
+            return no
+        if no := await device.permit(request, self.state, line, action):
             return no
         mapping, runner, bad = self._target(request)   # (a person may have been waited for)
         if bad is not None or mapping is None:
             return bad or _error(404, "not_found")
+        if no := device.unfinished(request, self.state, line, action, data):
+            return no
         name = mapping.name
+        # (a device token's can be stopped between two pieces of it)
+        out = Pieces(data, byte_s if token is not None else 0.0)
         sent: dict[str, Any] = {}   # {"sent": True} from when the port has the bytes on
 
         def on_sent() -> None:
             # (who writes to the device: the first, then every EXCHANGE_REPEAT_S with a count)
             sent["sent"] = True
-            device.went(request)
+            if token is not None and not out.whole:
+                sent["sent_bytes"] = out.sent
+                self.state.desk.unfinished.left(line, token.audit_label, data[:out.sent],
+                                                out.at, body.get("text") is None)
+            device.went(request, "" if out.whole else f"{out.said()} went out")
             self.state.exchange_records.note(who.ip, who.label, "api_exchange", name,
                                              key=(who.label, who.ip, line))
         try:
             with self._counted():
                 got = await while_connected(request, device.during(request, ex.exchange(
                     runner, data, until, timeout, max_bytes, who, encoding, on_sent,
-                    device.still(request))))
+                    device.still(request), out)))
         except Hung:
             return _error(499, "client_closed")
         except Refused as e:
-            return device.ended(request, e)
+            return device.ended(request, e, **{k: v for k, v in sent.items() if k != "sent"})
         except ex.NoTurn:
             return _error(409, "busy", "other exchanges kept this mapping's port busy for "
                                        f"{timeout:g} s")

@@ -9,35 +9,47 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 ## [3.14.0] — 2026-12-26
 AI assistants can work on a lab's boards, not only read them: with a token that is limited to
 the lines and the actions you choose, a person who can be asked first, and people who always come
-first on a line. Nothing changes until such a token is made.
+first on a line. No assistant can act until you make such a token.
 
 ### Added
-- **Device tokens** (*Settings → Device tokens*) for AI assistants and test rigs: chosen lines,
-  and for each of reading, sending, reset lines and BREAK, saved commands and restart *No*, *Yes*
-  or *Ask first*. They have an end date and, if wanted, a time after which they only read.
-  Operators make them for their own work; admins see, pause and revoke all of them and can switch
-  them off. The same limits hold over MCP and the REST API.
+- **Device tokens** (*Settings → Device tokens*) for AI assistants and test rigs reach only the
+  lines you choose. Reading is allowed or not; sending, reset lines and BREAK, saved commands and
+  restart are each *No*, *Yes* or *Ask first*. They have an end date and, if wanted, a time after
+  which they only read. Operators make them for their own work; admins see, pause and revoke all
+  of them and can switch them off. The same limits hold over MCP and the REST API.
 - **AI assistants can work on devices (MCP):** with a device token an assistant can send a command
   and read the answer, switch DTR / RTS, send a BREAK, run saved commands and sequences, send CAN
   frames, read and write Modbus points, reserve a line and restart it. One call can reset a board
-  and stop its boot countdown. A call repeated after a lost connection gets the first one's
-  answer; nothing is sent twice.
+  and stop its boot countdown. A call repeated after a lost connection is told what the first one
+  did; nothing is sent twice by it.
 - **Assistants page:** who works on which line, what waits for a person's yes (with exactly what
-  would be sent), what was done, and *Pause all*. The console shows an assistant at work, with
-  *Take over* and *Keep assistants off*; typing takes the line over as well.
+  would be sent, also the steps of a saved sequence), the last actions, and *Pause all
+  assistants*.
+- **People come first:** typing or acting on a line ends what an assistant does there at once, and
+  no assistant interrupts a job somebody else started. The console and the CAN pages show an
+  assistant at work, with *Take over* and *Keep assistants off* (which outlasts a restart, as the
+  pause does); the tables of mappings and buses and the traffic history name it too. After a *No*
+  a token can't ask again on that line for a while.
 - **Reservations:** an assistant or a script reserves a line, so that two of them don't work on
   the same board; a reservation ends by itself when it is not used.
 - **LDAP / SSO accounts:** a device token rests when its account has not signed in for 30 days
   (adjustable). The same can be set for access tokens, off by default.
-- **REST API 1.15.0:** `/device-tokens`, `/assistants` and the reservations; answers that say why a
-  device token was refused.
+- **REST API 1.15.0:** `/device-tokens` (with `ETag` and `If-Match`) and `/assistants` with its
+  approvals, reservations and lines kept off; features `device-tokens`, `assistants` and
+  `mcp-act`. Refusals name their reason.
+- **Audit log:** what a device token does, what is refused to it and what nobody answered; above 60
+  records a minute the rest of that minute is summed.
 - **Guide:** *AI assistants in a lab* and a use case for shared lab boards, in English and
   Turkish.
 
 ### Changed
+- **The path of the public URL** can't begin with `/assistants` any more; a stored one is left out
+  with a note.
+- **Last sign-ins** of LDAP / SSO accounts are kept in `sign-ins.json` in the data folder. Whether
+  an account counts as unused no longer depends on how far back the audit log reaches.
 - **Restore preview:** it lists device tokens with their lines and rights.
-- **Going back to 3.13** drops the device tokens and their settings; 3.13 never lets such a token
-  in.
+- **Going back to 3.13** drops the device tokens, *Pause all assistants* and the lines kept off;
+  3.13 refuses such tokens. Access tokens that rest work again there.
 
 ### Fixed
 - **Traffic history:** a mark set after the system clock was set back no longer waits at the last

@@ -54,7 +54,7 @@ CAN_MAX_AGE_MS = 10_000  # a device token's frame waits no longer for its turn: 
 #                          the bus over is not surprised by one much later
 STATUS = {"paused": 403, "no_right": 403, "act_ended": 403, "denied": 403, "revoked": 403,
           "kept_off": 409, "taken_over": 409, "reserved": 409, "in_use": 409, "waiting": 409,
-          "changed": 409, "limit": 429}
+          "changed": 409, "too_long": 400, "limit": 429}
 
 
 @dataclass
@@ -160,13 +160,15 @@ def over(request: Request, state: AppState) -> Callable[[], Optional[Refused]]:
 
 def ended(request: Request, e: Refused, **more: Any) -> Response:
     """The answer of a call that during() ended: why, and whether something went out before
-    (`more`: what else is known of that)."""
+    (`more`: what else is known of that): then no time to try again after either, so that nobody
+    sends it twice."""
     act = _act_of(request)
     sent = act is not None and act.out
     return refused(Refused(e.code, (
         "This call was ended after it had begun: what it sent went out, and what the device "
         "answered is not told here. " if sent else "This call was ended and nothing was sent. ")
-        + e.text, holder=e.holder, retry_s=e.retry_s), **({"sent": True} if sent else {}), **more)
+        + e.text, holder=e.holder, retry_s=0.0 if sent else e.retry_s),
+        **({"sent": True} if sent else {}), **more)
 
 
 def refused(e: Refused, **more: Any) -> Response:
@@ -211,9 +213,20 @@ def still(request: Request) -> Callable[[], None]:
 
     def look() -> None:
         if act is not None and (why := act.desk.lost(act.turn)
-                                or act.desk.in_use(act.line)) is not None:
+                                or act.desk.in_use(act.line, act.action.right)) is not None:
             raise why
     return look
+
+
+def unfinished(request: Request, state: AppState, line: str, action: Action, data: bytes
+               ) -> Optional[Response]:
+    """Before permit() and right after it, for a call that is about to send `data` to a serial
+    device: 409 "unfinished", once, when half a command stands at the prompt there
+    (Desk.leftover). None: go on."""
+    token = devtokens.of_request(request)
+    said = state.desk.leftover(token, line, action, data) if token is not None else ""
+    return JSONResponse({"error": "unfinished", "detail": f"Nothing was sent. {said}. The same "
+                         "call once more is sent as it is."}, status_code=409) if said else None
 
 
 def note_job(request: Request, state: AppState, line: str, job_id: str) -> None:
@@ -265,16 +278,11 @@ class SavedRun:
         level, key = found[:2] if found is not None else ("", "")
         whose = {"shared": "from the shared library", "mapping": "from this mapping's own library",
                  "personal": f"from the personal library of {key}"}
-        head = [shown_text(line) for line in (
+        head = [
             whose.get(level, "no longer in the library"),
             *(f"{name} = {shown.quoted(value)}" for name, value in self.values.items()),
-            *shown.limits_of(self.what))]
-        steps, left = shown.steps_of(self.what, self.values, options), DETAIL_MAX
-        for i, step in enumerate(steps):   # (no further than can be shown)
-            if left <= 0:
-                break
-            steps[i] = shown_text(step[:left]) + step[left:]
-            left -= len(steps[i])
+            *shown.limits_of(self.what)]
+        steps = shown.steps_of(self.what, self.values, options)
         all_of_it: list[Any] = [self.what.to_dict(), self.values, level, key]
         if options is not None:   # (what the mapping makes of it)
             named = {} if isinstance(self.what, Command) else {
@@ -283,7 +291,7 @@ class SavedRun:
                           [[name, a.steps if a is not None else ""] for name, a in named.items()]]
         kind = "command" if isinstance(self.what, Command) else "sequence"
         return Action(devtokens.RUN, f"run the saved {kind} “{self.what.name}”" + self._repeat(),
-                      detail=shown.cut(head, steps, DETAIL_MAX), item=self.item,
+                      detail=beginning(head, steps, DETAIL_MAX), item=self.item,
                       version=hashlib.sha256(json.dumps(all_of_it).encode()).hexdigest())
 
     def _repeat(self) -> str:
@@ -304,6 +312,18 @@ class SavedRun:
                 or parse_item(found[2]) != self.what or self.action() != asked
         except SequenceError:
             return True
+
+
+def beginning(head: list[str], steps: list[str], limit: int) -> str:
+    """shown.cut() of an item's lines as whoever decides about it sees them (desk.shown_text),
+    worked out no further than can be shown."""
+    left = limit
+    for i, step in enumerate(steps):
+        if left <= 0:
+            break
+        steps[i] = shown_text(step[:left]) + step[left:]
+        left -= len(steps[i])
+    return shown.cut([shown_text(line) for line in head], steps, limit)
 
 
 def frame_text(r: TxRequest) -> str:

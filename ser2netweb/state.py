@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import copy
 import dataclasses
+import functools
 import hmac
 import logging
 import os
@@ -33,7 +34,8 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Sequence
+import traceback
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress as _suppress
 from logging.handlers import RotatingFileHandler
 from typing import Any, Optional
@@ -120,6 +122,13 @@ VIEW_RECORDS = 50
 # FAILED_LOGIN_RECORDS in FAILED_LOGIN_WINDOW_S (its all.log line: REFUSED_LOG_S).
 EXCHANGE_REPEAT_S = 600  # POST .../exchange: one record per token and mapping in this long
 API_AUTH_REPEAT_S = 60
+# What a device token does is recorded where it happens, by the desk, the console's jobs, the
+# routes ...: of each token at most TOKEN_RECORDS in TOKEN_RECORDS_S seconds one by one, the
+# rest of them as one record with how often it did what on which line (TokenRecords). One that
+# runs a saved sequence again and again would push everybody's records out of audit.log.
+TOKEN_RECORDS = 60
+TOKEN_RECORDS_S = 60.0
+ACTIONS_SUMMED = "assistant_actions"
 # A request refused before it reached a handler (CSRF, no session, a bad API token, a
 # console WebSocket without a session or from another site): one all.log line per
 # address and kind in REFUSED_LOG_S seconds, the next one says how many there were.
@@ -376,8 +385,10 @@ class BoundedRecords:
 
     MAX_ADDRESSES = 1000  # addresses counted one by one past the limit (others: in total)
 
-    def __init__(self, audit, limit: int, window_s: float, summary: str, what: str) -> None:
+    def __init__(self, audit, limit: int, window_s: float, summary: str, what: str,
+                 summed=None) -> None:
         self._audit = audit  # AppState.audit
+        self._summed = summed or audit   # what the summary goes to
         self.limit, self.window_s = limit, window_s
         self._summary, self._what = summary, what
         self._start: float | None = None  # time.monotonic() when the window began
@@ -424,9 +435,9 @@ class BoundedRecords:
         if rest:
             parts.append(f"{rest} from other addresses")
         ip = top[0][0] if len(parts) == 1 and not rest else ""  # one address: its column
-        self._audit(ip, self._summary, f"{self._more} more {self._what} since "
-                    f"{self._since}, not recorded one by one: {', '.join(parts)}",
-                    user=self._user or "")
+        self._summed(ip, self._summary, f"{self._more} more {self._what} since "
+                     f"{self._since}, not recorded one by one: {', '.join(parts)}",
+                     user=self._user or "")
         self._more, self._by_ip, self._user = 0, {}, None
 
 
@@ -449,8 +460,8 @@ class RepeatRecords(BoundedRecords):
     MAX_KEYS = 4096  # keys remembered (past that, one is recorded within the limit)
 
     def __init__(self, audit, limit: int, window_s: float, repeat_s: float, summary: str,
-                 what: str, again: str = "{n} more after {at}") -> None:
-        super().__init__(audit, limit, window_s, summary, what)
+                 what: str, again: str = "{n} more after {at}", summed=None) -> None:
+        super().__init__(audit, limit, window_s, summary, what, summed)
         self.repeat_s, self._again = repeat_s, again
         self._seen: dict[tuple, list] = {}  # key -> [recorded (monotonic), counted since, at]
 
@@ -485,6 +496,131 @@ class ViewRecords(RepeatRecords):
     def open(self, ip: str, user: str, action: str, detail: str, key: tuple) -> bool:
         """A console or hex view opened: True if it got its own record."""
         return self.note(ip, user, action, detail, key)
+
+
+@dataclasses.dataclass
+class _TokenMinute:
+    """What one device token did since `start` (time.monotonic())."""
+    start: float
+    written: int = 0     # recorded one by one
+    since: str = ""      # when the first of those only counted came (wall clock)
+    ip: str = ""         # the address all of those came from ("": several)
+    counts: dict[tuple[str, str], int] = dataclasses.field(default_factory=dict)
+    #                      (line, action) -> how often: those only counted
+    names: Optional[dict[str, str]] = None   # the lines' names, by name and by key
+
+
+class TokenRecords:
+    """The audit records of what device tokens do (AppState.audit, which all of them pass): of
+    each token up to `limit` one by one in `window_s` seconds, then only counted until that
+    time is over, when one ACTIONS_SUMMED record says how often it did what on which line.
+    Refusals count as anything else. `write`: AppState.write_audit; `names`: the lines' names, by
+    name and by key."""
+
+    MAX_TOKENS = 1000       # labels kept (past that, those whose time is over go first)
+    MAX_COUNTS = 5000       # (line, action) of one token counted apart, the rest by action
+    REST_ROOM = 160         # characters of the record for the lines that have no room in it
+
+    def __init__(self, write: Callable[..., None], names: Callable[[], dict[str, str]],
+                 limit: int = TOKEN_RECORDS, window_s: float = TOKEN_RECORDS_S) -> None:
+        self._write, self._names = write, names
+        self.limit, self.window_s = limit, window_s
+        self._minutes: dict[str, _TokenMinute] = {}   # the token's label in the audit log ->
+        self._lock = threading.Lock()   # (a CAN bus's records come from its threads)
+        self.loop: Optional[asyncio.AbstractEventLoop] = None   # its timers' (start_engine)
+
+    def add(self, ip: str, action: str, detail: str, user: str) -> bool:
+        """One more record of the token `user`: True if it is written, False if only counted."""
+        now = time.monotonic()
+        with self._lock:
+            minute = self._minutes.get(user)
+            over = [user] if minute is not None and now - minute.start >= self.window_s else []
+            if minute is None and len(self._minutes) >= self.MAX_TOKENS:
+                over = [u for u, m in self._minutes.items() if now - m.start >= self.window_s] \
+                    or [next(iter(self._minutes))]
+            ended = [(u, self._minutes.pop(u)) for u in over]
+            minute = self._minutes.setdefault(user, _TokenMinute(now))
+            one = minute.written < self.limit
+            if one:
+                minute.written += 1
+            else:
+                self._count(minute, ip, action, detail, user, now)
+        for u, m in ended:
+            self._sum_up(u, m)
+        if one:
+            self._write(ip, action, detail, user=user)
+        return one
+
+    def _count(self, minute: _TokenMinute, ip: str, action: str, detail: str, user: str,
+               now: float) -> None:
+        if not minute.counts:
+            minute.since, minute.ip = time.strftime("%H:%M:%S"), ip
+            minute.names = self._names()
+            with _suppress(RuntimeError):   # (in a thread: the one known already)
+                self.loop = asyncio.get_running_loop()
+            if self.loop is not None:
+                with _suppress(RuntimeError):   # (it is closed: flush() was the last)
+                    self.loop.call_soon_threadsafe(
+                        self.loop.call_later, minute.start + self.window_s - now, self._end,
+                        user, minute)
+        elif ip != minute.ip:
+            minute.ip = ""
+        key = (self._line(detail, minute.names or {}), action)
+        if key not in minute.counts and len(minute.counts) >= self.MAX_COUNTS:
+            key = ("", action)
+        minute.counts[key] = minute.counts.get(key, 0) + 1
+
+    @staticmethod
+    def _line(detail: str, names: dict[str, str]) -> str:
+        """The line a record is about, which its detail begins with ("NAME: ...", "NAME (...)" or
+        nothing else); "" for a record about none."""
+        detail = detail[:AUDIT_FIELD_MAX[2]]
+        ends = [len(detail)] + [i for i, c in enumerate(detail)
+                                if c in ": " and detail.startswith((": ", " ("), i)]
+        return next((names[detail[:i]] for i in sorted(ends, reverse=True)
+                     if detail[:i] in names), "")
+
+    def _end(self, user: str, minute: _TokenMinute) -> None:
+        """Its time is over (the timer)."""
+        with self._lock:
+            if self._minutes.get(user) is minute:
+                del self._minutes[user]
+        self._sum_up(user, minute)
+
+    def flush(self) -> None:
+        """Write the records of what was only counted so far (the stop)."""
+        with self._lock:
+            ended, self._minutes = self._minutes, {}
+        for user, minute in ended.items():
+            self._sum_up(user, minute)
+
+    def _sum_up(self, user: str, minute: _TokenMinute) -> None:
+        counts, minute.counts = minute.counts, {}
+        if not counts:
+            return
+
+        def shown(some: dict[str, int]) -> str:
+            return ", ".join(f"{n} {action}" for action, n in
+                             sorted(some.items(), key=lambda e: (-e[1], e[0])))
+        lines: dict[str, dict[str, int]] = {}
+        for (line, action), n in counts.items():
+            lines.setdefault(line, {})[action] = n
+        text = (f"{sum(counts.values())} more since {minute.since}, not recorded one by one: ")
+        parts: list[str] = []
+        rest: dict[str, int] = {}   # what the lines that have no room come to, by action
+        more, room = 0, AUDIT_FIELD_MAX[2] - self.REST_ROOM - len(text)
+        for line, done in sorted(lines.items(), key=lambda e: (-sum(e[1].values()), e[0])):
+            part = f"{line}: {shown(done)}" if line else shown(done)
+            if len(part) + 2 > room:
+                more += 1
+                for action, n in done.items():
+                    rest[action] = rest.get(action, 0) + n
+                continue
+            room -= len(part) + 2
+            parts.append(part)
+        if more:
+            parts.append(f"on {more} more: {shown(rest)}")
+        self._write(minute.ip, ACTIONS_SUMMED, text + "; ".join(parts), user=user)
 
 
 class LineLimiter:
@@ -792,6 +928,7 @@ class AppState:
         # step and the Fleet updates enrolment share them (web/routes/totp.py, fleet.py)
         self.totp_limiter = LoginRateLimiter(max_attempts=5, window_s=300)
         self.totp_steps: dict[str, int] = {}
+        self.token_records = TokenRecords(self.write_audit, self._line_names)
         self.failed_logins = FailedLoginRecords(self.audit)  # their audit records
         self.view_records = ViewRecords(self.audit)          # console / hex view opens
         self.console_writes = BoundedRecords(self.audit, VIEW_RECORDS, FAILED_LOGIN_WINDOW_S,
@@ -800,10 +937,10 @@ class AppState:
         # questions a script asks a device over REST, one a second say (api_exchange)
         self.exchange_records = RepeatRecords(
             self.audit, VIEW_RECORDS, FAILED_LOGIN_WINDOW_S, EXCHANGE_REPEAT_S,
-            "api_exchange", "REST exchanges with devices")
+            "api_exchange", "REST exchanges with devices", summed=self.write_audit)
         self.api_auth_failures = RepeatRecords(
             self.audit, FAILED_LOGIN_RECORDS, FAILED_LOGIN_WINDOW_S, API_AUTH_REPEAT_S,
-            "api_auth_failed", "refused REST API requests")
+            "api_auth_failed", "refused REST API requests", summed=self.write_audit)
         self.refused_lines = LineLimiter()  # requests refused before reaching a handler
         self.revoked_sessions = RevokedSessions()  # sessions ended by a logout
         # when each REST API token was last used: token id ('' for api_token_hash's) ->
@@ -813,6 +950,7 @@ class AppState:
         # issued); the file as it was read or written last, the task that writes it
         self.signins = SignIns()
         self._signins_kept, self._signins_due = "", False
+        self._signins_failed = False
         self._signins_task: Optional[asyncio.Task[None]] = None
         self._signins_stop = asyncio.Event()
         # sessions issued per account (Ctx.set_session), and that count with the account's
@@ -995,6 +1133,19 @@ class AppState:
         return os.path.join(self.data_dir, "audit.log")
 
     def audit(self, actor_ip: str, action: str, detail: str = "", user: str = "") -> None:
+        """An audit record; a device token's (`user`: its audit_label) past TOKEN_RECORDS a
+        minute is only counted (TokenRecords; what sums such records up already is written)."""
+        if "device-token:" in user and action != ACTIONS_SUMMED:
+            self.token_records.add(actor_ip, action, detail, user)
+        else:
+            self.write_audit(actor_ip, action, detail, user)
+
+    def _line_names(self) -> dict[str, str]:
+        """The names of the lines as audit records begin with them, by name and by key."""
+        names = devtokens.line_names(self.config)
+        return {**names, **{name: name for name in names.values()}}
+
+    def write_audit(self, actor_ip: str, action: str, detail: str = "", user: str = "") -> None:
         """Append a config-change audit record (write_audit_record), separate from
         all.log, and note it in all.log."""
         _time, ip, action, detail, user = write_audit_record(
@@ -1346,32 +1497,27 @@ class AppState:
         return len(logs) + len(backups)
 
     async def _log_maintenance_loop(self) -> None:
-        await self.load_sign_ins()
+        await self._maintain("reading the sign-ins on record", self.load_sign_ins)
         while True:
-            await self.run_log_maintenance()
-            try:
-                await self.run_retention()
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"retention failed: {e}")
-            try:
-                await self.run_trace_maintenance()
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"trace maintenance failed: {e}")
-            try:
-                await self.can.run_trace_maintenance()
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"CAN trace maintenance failed: {e}")
-            try:
-                await self.expire_external_accounts()
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"removing unused LDAP/OIDC accounts failed: {e}")
-            try:
-                await self.revoke_outlived_tokens()
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"removing device tokens of expired access tokens failed: {e}")
-            # (without the accounts that are gone; until when they are all on record)
-            self.keep_sign_ins(refresh=True)
+            for what, step in (
+                    ("log maintenance", self.run_log_maintenance),
+                    ("retention", self.run_retention),
+                    ("trace maintenance", self.run_trace_maintenance),
+                    ("CAN trace maintenance", self.can.run_trace_maintenance),
+                    ("removing unused LDAP/OIDC accounts", self.expire_external_accounts),
+                    ("removing device tokens of expired access tokens",
+                     self.revoke_outlived_tokens),
+                    # (without the accounts that are gone; until when they are all on record)
+                    ("keeping the sign-ins on record", self._refresh_sign_ins)):
+                await self._maintain(what, step)
             await asyncio.sleep(LOG_MAINTENANCE_INTERVAL)
+
+    async def _maintain(self, what: str, step: Callable[[], Awaitable[Any]]) -> None:
+        """One step of the maintenance: what it raises ends neither the others nor the loop."""
+        try:
+            await step()
+        except Exception as e:
+            self.log(f"{what} failed: {e or type(e).__name__}")
 
     # ---------------- sign-ins: last sign-in, unused LDAP/OIDC accounts ----------------
     async def load_sign_ins(self) -> None:
@@ -1379,15 +1525,18 @@ class AppState:
         self._signins_stop.clear()
         try:
             self.signins.restore(await asyncio.to_thread(signins.read_file, self.signins_path))
-        except (OSError, ValueError) as e:
+        except Exception as e:   # (whatever is wrong with it: as if there were none)
             self.log(f"{signins.FILE} could not be read, the sign-ins come from the audit log "
-                     f"alone: {e}")
+                     f"alone: {e or type(e).__name__}")
         try:
             await asyncio.to_thread(lambda: self.signins.load(self.read_audit()))
-        except Exception as e:  # still usable: sign-ins from now on count
-            self.signins.loaded = True
-            self.log(f"could not read the sign-ins in the audit log: {e}")
+        except Exception as e:  # still usable: the file's, and sign-ins from now on
+            self.signins.load(())
+            self.log(f"could not read the sign-ins in the audit log: {e or type(e).__name__}")
         self.keep_sign_ins()
+
+    async def _refresh_sign_ins(self) -> None:
+        self.keep_sign_ins(refresh=True)
 
     @property
     def signins_path(self) -> str:
@@ -1423,10 +1572,12 @@ class AppState:
             try:
                 await asyncio.to_thread(signins.write_file, self.signins_path,
                                         self.signins.text(users, now))
-            except OSError as e:   # (tried again with the next sign-in, and hourly)
-                self.log(f"{signins.FILE} could not be written: {e}")
+            except Exception as e:   # (tried again with the next sign-in, and hourly)
+                if not self._signins_failed:   # (said once, until it works again)
+                    self.log(f"{signins.FILE} could not be written: {e or type(e).__name__}")
+                self._signins_failed = True
                 return
-            self._signins_kept = text
+            self._signins_kept, self._signins_failed = text, False
             with _suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._signins_stop.wait(), SIGN_INS_EVERY_S)
 
@@ -1719,10 +1870,23 @@ class AppState:
         """What a device token that was changed, revoked or stopped by a change of the settings
         (`before`: the tokens there were) still does on the lines ends now, and what any does on
         a line that is connected to something else since."""
-        for token in before:
+        def changed(token: devtokens.DeviceToken) -> None:
             if devtokens.live(self, token.id) != token:
                 self.desk.token_changed(token.id)
-        self.desk.lines_changed()
+        todo: list[Callable[[], None]] = [functools.partial(changed, t) for t in before]
+        for tell in (*todo, self.desk.lines_changed):
+            try:
+                tell()
+            except Exception as e:   # (the change is made: it is not the desk's to undo)
+                self.desk_failed(e)
+
+    def desk_failed(self, e: Exception) -> None:
+        """The desk raised where a person's action needed nothing of it but to be told: they are
+        not held up by that; one line in the log for each place in a while."""
+        at = traceback.extract_tb(e.__traceback__)[-1:]
+        where = f" ({os.path.basename(at[0].filename)}:{at[0].lineno})" if at else ""
+        self.log_refused(("desk", where), "device tokens: the desk failed, what a person did "
+                         f"went on without it: {type(e).__name__}: {e}{where}")
 
     def _layers(self) -> tuple[list[dict], list[dict]]:
         return ([m.to_dict() for m in self.config.mappings],
@@ -1835,6 +1999,7 @@ class AppState:
         # a pip update's way back comes before anything runs (UpdateChecker.before_start)
         await self.updates.before_start()
         self.desk.open()
+        self.token_records.loop = asyncio.get_running_loop()
         # drop the logs and traces of mappings (and the files of CAN buses) that no longer exist
         self.prune_mapping_logs()
         self.prune_orphan_traces()
@@ -1897,6 +2062,7 @@ class AppState:
         await self.replays.close()  # (their ends are recorded in the lines' histories)
         await self.history.close()  # (after the lines: what they closed is recorded)
         await self.ports.stop()
+        self.token_records.flush()  # (after the last job's end)
         await asyncio.to_thread(self.syslog.stop)  # drain queued Syslog records cleanly
         await changes.stop_background(self)   # (halted above: its thread is done by now)
         # (last: the power-on requests not answered yet get their tail — scaled to how many

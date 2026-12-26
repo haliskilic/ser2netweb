@@ -498,8 +498,9 @@ def llms_txt(texts: dict, version: str) -> str:
         "Windows, Linux and macOS. It shares RS-232 / RS-485 and USB-serial ports over raw "
         "TCP, telnet, RFC 2217, UDP or a Modbus RTU-TCP gateway, and USB-CAN adapters "
         "(SocketCAN, Kvaser) as network CAN buses, managed in a browser or through a REST "
-        "API. AI assistants can read device output and the traffic history at its MCP endpoint "
-        "(/mcp: read-only, off by default). License: GNU AGPL-3.0 or a commercial license. It "
+        "API. At its MCP endpoint (/mcp, off by default) AI assistants can read device output and "
+        "the traffic history and, with a device token, work on the lines chosen for them within "
+        "the token's rights. License: GNU AGPL-3.0 or a commercial license. It "
         "is an independent Python project, not the classic ser2net daemon (whose configuration "
         "files it can import).",
         "",

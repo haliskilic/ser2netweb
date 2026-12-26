@@ -121,9 +121,11 @@ class App:
         'websocket.close' with its code)."""
         return self.loop.run_until_complete(self._websocket(path, headers, client, host))
 
-    async def console(self, mid: str, cookie: str, board, *typed: bytes) -> None:
+    async def console(self, mid: str, cookie: str, board, *typed: bytes, say: bytes = b""
+                      ) -> None:
         """A person's web console of the mapping `mid`: each piece typed arrives at `board`
-        (a _device.FakeDevice, whose `heard` is emptied before)."""
+        (a _device.FakeDevice, whose `heard` is emptied before). `say`: what the board sends to
+        it first."""
         sent: list[dict] = []
         keys: asyncio.Queue = asyncio.Queue()
         keys.put_nowait({"type": "websocket.connect"})
@@ -141,6 +143,16 @@ class App:
             keys.get, send))
         loop = asyncio.get_running_loop()
         try:
+            for text in filter(None, (say,)):
+                while not any(m["type"] == "websocket.accept" for m in sent):
+                    await asyncio.sleep(0.01)
+                await asyncio.sleep(0.05)
+                for end in list(board._ends):   # (more than one mapping may have it)
+                    end.write(text)
+                end = loop.time() + 5
+                while text not in b"".join(m.get("bytes") or b"" for m in sent):
+                    assert loop.time() < end and not task.done(), (text, sent[:3])
+                    await asyncio.sleep(0.01)
             for piece in typed:
                 board.heard.clear()
                 keys.put_nowait({"type": "websocket.receive", "bytes": piece})

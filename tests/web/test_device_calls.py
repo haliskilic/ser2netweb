@@ -28,6 +28,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import sys
 import time
 from types import SimpleNamespace
@@ -38,7 +39,7 @@ from tests._asgi import App, header
 from tests._device import FakeDevice
 from tests._server import free_port
 
-from ser2netweb import devtokens
+from ser2netweb import desk, devtokens
 from ser2netweb.desk import DETAIL_MAX
 from ser2netweb.engine import serial_io, serial_link
 from ser2netweb.sequences import exchange
@@ -181,9 +182,11 @@ class Lab:
         for line in list(self.desk._lines):
             self.desk._end_line(line, "test", "test")
         self.desk._acted.clear()
+        self.desk._noes.clear()
         for runner in (self.state.supervisor.get_runner(m) for m in (MINE, OTHER)):
             if runner is not None:
                 runner.inputs.clear()
+        self.desk.unfinished._lines.clear()
         self.mine.heard.clear()
 
 
@@ -486,7 +489,8 @@ async def test_saved(lab: Lab) -> None:
         lab.fresh()
         post = {"item": long["id"], "mapping": MINE}
         st, got, _h = await lab.call("ask", "POST", "/api/v1/console/run", post)
-        assert st == 429 and "too long" in got["detail"] and not lab.desk.waiting(), got
+        assert (st, got["error"]) == (400, "too_long") and not lab.desk.waiting(), got
+        assert "too long" in got["detail"] and "retry_s" not in got, got
         # how often and how long a command repeats, as it will
         tick = next(i for i in shared if i["id"] == TICK)
         assert run(tick).action().what.endswith(" every 1 s for 3600 s")
@@ -530,6 +534,23 @@ async def test_saved(lab: Lab) -> None:
         assert st == 200 and "send &#34;whoami {arg}&#34; CR" in page, page
         assert "arg = &#34;-a&#34; unless given" in page, page
         assert (await lab.page("eve", "/assistants/saved/nosuch"))[0] == 404
+        # a long one: its beginning, as the approval shows it, whatever it is called
+        long.update(name="Lo\u202eng", description="for\u2066 all", params=[], steps=[
+            {"type": "send", "text": f"{n}\u202e " + "x" * 90} for n in range(500)])
+        st, page = await lab.page("eve", f"/assistants/saved/{long['id']}")
+        assert st == 200 and "1. send &#34;0\\u202e xxx" in page, page[:3000]
+        assert "\n… and " in page and " more steps</div>" in page and "500. send" not in page
+        assert "Lo\\u202eng" in page and "for\\u2066 all" in page, page[:3000]
+        assert "\u202e" not in page and "\u2066" not in page
+        size = len(page)
+        long["steps"] = [{"type": "send", "text": "\u202e" * 4000}] * 400   # (megabytes, marked)
+        st, page = await lab.page("eve", f"/assistants/saved/{long['id']}")
+        assert st == 200 and len(page) < size + 5000, len(page)
+        # ... and one whose parameters alone are too long
+        long.update(steps=[{"type": "delay", "seconds": 1}], params=[
+            {"name": f"p{n}", "default": "\u202e" * 256} for n in range(32)])
+        st, page = await lab.page("eve", f"/assistants/saved/{long['id']}")
+        assert st == 200 and len(page) < size + 5000 and "\u202e" not in page, len(page)
     finally:
         if long in shared:
             shared.remove(long)
@@ -581,7 +602,53 @@ async def test_runs(lab: Lab) -> None:
     theirs = f"/api/v1/console/jobs/{got['job']['id']}/stop"
     assert (await lab.call("free", "POST", theirs))[0] == 404
     assert (await lab.call("ci", "POST", theirs))[0] == 200
+    end = time.monotonic() + 5
+    while lab.state.sequences.running_on(MINE):   # (until then nobody else may do anything there)
+        assert time.monotonic() < end
+        await asyncio.sleep(0.01)
     print("runs: saved items on its own line, its own jobs only  OK")
+
+
+async def test_flood(lab: Lab) -> None:
+    """A token that runs something again and again doesn't fill the audit log: 60 records in a
+    minute, then one with how often. The runs go on."""
+    lab.fresh()
+    state, records = lab.state, lab.state.token_records
+    records.flush()
+    quick = {"id": "e1" * 8, "name": "One", "eol": "none", "params": [{"name": "a"}],
+             "steps": [{"type": "delay", "seconds": 0.001}]}
+    state.config.console_library["shared"].append(quick)
+
+    def audited():
+        return [r for r in reversed(state.read_audit()) if r["user"].endswith("device-token:run)")
+                or r["user"] == "device-token:run"]
+    before, runs = len(audited()), 50
+    try:
+        for n in range(runs):
+            st, got, _h = await lab.call("run", "POST", "/api/v1/console/run", {
+                "item": quick["id"], "mapping": MINE, "params": {"a": f"{n} " + "y" * 200}})
+            assert st == 202, (n, st, got)
+            job = state.sequences.get(got["job"]["id"])
+            while job.running:
+                await asyncio.sleep(0.001)
+        for _n in range(10):   # (refused: not its line)
+            assert (await lab.call("run", "POST", f"/api/v1/mappings/{OTHER}/exchange",
+                                   {"text": "x"}))[0] in (403, 404)
+        mine = audited()[before:]
+        assert len(mine) == 60, len(mine)
+        state.audit("10.0.0.1", "mapping_update", "x", user="ali")   # (a person's: as ever)
+        assert state.read_audit()[0]["user"] == "ali"
+        records.flush()
+        last = audited()[-1]
+        assert last["action"] == "assistant_actions" and len(audited()) == before + 61, last
+        name = state.config.get_mapping(MINE).name
+        assert f"not recorded one by one: {name}: " in last["detail"], last
+        # nothing is lost: each run has its start, its end and what the desk notes
+        counted = sum(int(n) for n in re.findall(r"(\d+) api_console_run_end", last["detail"]))
+        assert counted + sum(r["action"] == "api_console_run_end" for r in mine) == runs, last
+    finally:
+        state.config.console_library["shared"].remove(quick)
+    print("a flood of runs: 60 audit records in the minute, the rest in one  OK")
 
 
 async def test_jobs_end(lab: Lab) -> None:
@@ -687,7 +754,8 @@ async def test_cut(lab: Lab) -> None:
         assert took < 1.5 and got["error"] == code and st == device.STATUS[code], (took, where)
         assert got["sent"] is True and "went out" in got["detail"], where
         assert "DEV" not in json.dumps(got), where
-        assert set(got) <= {"error", "detail", "sent", "holder", "retry_s", "job"}, where
+        # (what was sent is not to be sent again after a while: no time for that either)
+        assert set(got) <= {"error", "detail", "sent", "holder", "job"} and not header(h, "retry-after"), where
         assert ser.dtr and not ser.break_condition, where
         assert not lab.under_way(line), where
         if "job" in got:
@@ -736,6 +804,82 @@ async def test_cut(lab: Lab) -> None:
           "nothing told of what the device says; the person's first key arrives  OK")
 
 
+async def test_long_exchange(lab: Lab) -> None:
+    """What takes long on the line can be stopped in the middle, and the next call is told what
+    stands at the prompt then."""
+    lab.fresh()
+    lab.mine.echo = False
+    line, runner = f"m-{MINE}", lab.state.supervisor.get_runner(MINE)
+    ser, writes, real = runner.serial_instance, [], runner.serial_write
+    was = ser.baudrate
+
+    async def write(data, *args, **kw):
+        writes.append(len(data))
+        return await real(data, *args, **kw)
+    ask = {"text": "z" * 2000, "until": {"gap_ms": 50}, "timeout_s": 0.3}
+    with mock.patch.object(runner, "serial_write", write):
+        ser.baudrate = 9600
+        call = asyncio.ensure_future(lab.call("free", "POST", M + "/exchange", ask))
+        while len(lab.mine.heard) < 300:
+            assert not call.done(), call.result()
+            await asyncio.sleep(0.01)
+        lab.desk.person_acted(line, "op", "typed")
+        st, got, _h = await asyncio.wait_for(call, 1)
+        await asyncio.sleep(0.4)
+        n = len(lab.mine.heard)
+        assert (st, got["error"], got["sent"], got["sent_bytes"]) == (409, "taken_over", True, n), (
+            got, n)
+        assert 300 < n < 1200 and max(writes) == 192, (n, writes)
+        assert lab.desk.activity[-1].what.endswith(f": {n} of 2001 bytes went out"), \
+            lab.desk.activity[-1]
+        # the next one there: refused once, over each way to send something
+        half = lab.desk.unfinished._lines[line]
+        for name, path, body in ((n, *x) for n in ("free", "ask") for x in (
+                (M + "/exchange", {"text": "x"}),
+                ("/api/v1/console/run", {"item": WHO, "mapping": MINE}))):
+            lab.fresh()
+            lab.desk.unfinished._lines[line] = half
+            st, got, _h = await asyncio.wait_for(lab.call(name, "POST", path, body), 5)
+            assert (st, got["error"]) == (409, "unfinished") and "sent" not in got, (path, st, got)
+            assert f"{n} bytes of a command" in got["detail"] and "ctrl-u" in got["detail"], got
+            assert not lab.mine.heard and line not in lab.desk.unfinished._lines
+            assert not lab.desk.waiting(), "a person was asked about it"
+        # ... after bytes (hex, base64) it is a device with frames that is meant, not a prompt
+        for given, frame in (("hex", "02 0d " + "41 " * 1998), ("base64", "Ag1B" + "QUFB" * 665)):
+            lab.fresh()
+            call = asyncio.ensure_future(lab.call("free", "POST", M + "/exchange", {
+                "until": {"gap_ms": 50}, "timeout_s": 0.3, given: frame}))
+            while len(lab.mine.heard) < 300:
+                assert not call.done(), call.result()
+                await asyncio.sleep(0.01)
+            lab.desk.person_acted(line, "op", "typed")
+            st, got, _h = await asyncio.wait_for(call, 1)
+            n = got["sent_bytes"]
+            frame_half = lab.desk.unfinished._lines[line]
+            lab.fresh()
+            lab.desk.unfinished._lines[line] = frame_half
+            st, got, _h = await lab.call("free", "POST", M + "/exchange", {"hex": "03 06"})
+            assert (st, got["error"]) == (409, "unfinished") and f"after {n} bytes (02 0d 41 " in \
+                got["detail"] and "own timeout" in got["detail"], (given, st, got)
+            assert "ctrl-" not in got["detail"] and not lab.mine.heard, got
+        # ... but not one that clears it, nor another kind of token, whose bytes also go in whole
+        for name, text in (("free", "\x15help"), ("ci", "z" * 2000)):
+            lab.fresh()
+            lab.desk.unfinished._lines[line] = half
+            writes.clear()
+            st, got, _h = await lab.call(name, "POST", M + "/exchange", {**ask, "text": text})
+            assert (st, got["error"]) == (504, "no_reply") and writes == [len(text) + 1], (
+                name, st, got, writes)
+        # more than one call sends
+        ser.baudrate = 110
+        st, got, _h = await lab.call("free", "POST", M + "/exchange", ask)
+        assert st == 400 and "send them in parts" in got["detail"], (st, got)
+        assert (await lab.call("ci", "POST", M + "/exchange", ask))[0] == 504
+        ser.baudrate = was
+    lab.fresh()
+    print("a long exchange: stopped in the middle, how much went out, the prompt cleared  OK")
+
+
 async def test_cut_can(lab: Lab) -> None:
     """Frames that wait in the queue never go once the bus is taken, also after the answer."""
     line, hub = f"c-{BUS}", lab.state.can.hub(BUS)
@@ -779,9 +923,12 @@ async def test_reading_ends(lab: Lab) -> None:
     look = asyncio.ensure_future(lab.call("run", "GET", path))
     await asyncio.sleep(0.1)
     assert not look.done()
-    await lab.change("run", paused=True)
-    st, got, _h = await asyncio.wait_for(look, 2)
-    assert (st, got["error"]) == (403, "paused") and set(got) == {"error", "detail"}, (st, got)
+    # (the pause stops the job too: its end may be there before the call is told of the pause)
+    with mock.patch.object(lab.desk, "_end_reading", lambda: None), \
+            mock.patch.object(desk, "CALL_LOOK_S", 30.0):
+        await lab.change("run", paused=True)
+        st, got, _h = await asyncio.wait_for(look, 5)
+    assert (st, got.get("error")) == (403, "paused") and set(got) == {"error", "detail"}, (st, got)
     await lab.change("run", paused=False)
     st, got, _h = await lab.call("run", "POST", "/api/v1/console/run",
                                  {"item": WHO, "mapping": MINE})
@@ -862,7 +1009,9 @@ async def scenario(app: App) -> None:
             await test_ask(lab)
             await test_saved(lab)
             await test_runs(lab)
+            await test_flood(lab)
             await test_cut(lab)
+            await test_long_exchange(lab)
             await test_cut_can(lab)
             await test_reading_ends(lab)
             await test_jobs_end(lab)
@@ -880,7 +1029,7 @@ def main() -> None:
     with App(CONFIG) as app:
         assert len(app.state.config.device_tokens) == 5, app.state.config.load_notes
         app.loop.run_until_complete(scenario(app))
-    print("ALL OK")
+    print("PASS: the REST calls that act on a line, with a device token")
 
 
 if __name__ == "__main__":

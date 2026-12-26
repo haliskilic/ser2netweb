@@ -433,8 +433,11 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   3.0 (`/api/v1/openapi.json`). The token is generated in Settings. A change is live until it
   is saved as default (`/live-changes`, `.../save-default`, `.../revert`).
 - **AI assistants (MCP):** an assistant that speaks the Model Context Protocol lists the lines,
-  reads what the devices sent and searches the traffic history at `/mcp`, with a REST API token.
-  It only reads; off by default ([more](ai-assistants.md)).
+  reads what the devices sent and searches the traffic history at `/mcp`, with a REST API token;
+  off by default ([more](ai-assistants.md)). With a **device token** (3.14.0) it also works on the
+  lines chosen for it: sends commands, resets a board, runs saved sequences, sends CAN frames. Each
+  right is off, on or asks a person first; whoever types in the console takes the line over, and
+  one click pauses all assistants ([in a lab](ai-lab.md)).
 - **LAN cluster (fleet management):** nodes on the same network **auto-discover** each
   other (signed UDP broadcast — no mDNS) and one node shows **every node's mappings in a
   single table** (the dashboard's **LAN cluster** panel: it folds away, each browser

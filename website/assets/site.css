@@ -146,6 +146,8 @@ nav a:hover { color: var(--link); text-decoration: underline; }
 .cases, .features { list-style: none; margin: 0; padding: 0; display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(19rem, 100%), 1fr)); gap: 1.6rem 2rem; }
 .cases li { border-top: 2px solid var(--accent); padding-top: .8rem; }
+/* seven: in two and in three columns the last one would stand alone, so it takes the whole row */
+.cases li:last-child:nth-child(6n+1) { grid-column: 1 / -1; }
 .cases p, .features p { margin: 0 0 .45rem; color: var(--muted); }
 .features { gap: 1.25rem 2rem; }
 .features li { border-top: 1px solid var(--line); padding-top: .7rem; }

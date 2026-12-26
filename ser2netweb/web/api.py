@@ -25,7 +25,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from .. import __version__, capture, config, devtokens, importer, live
 from ..config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, MappingConfig,
                       mapping_revision, valid_mapping_id)
-from ..desk import Action
+from ..desk import Action, Refused
 from . import auth, can_openapi, proxy
 from .starlette_compat import Route
 from .routes import can as can_routes
@@ -690,8 +690,12 @@ def build_api_routes(state: AppState) -> list[Route]:
             if no := await device.permit(request, state, f"m-{mid}", Action(
                     devtokens.RESTART, "restart the mapping (its clients are disconnected)")):
                 return no
-        res = await ops.apply_action(state, mid, action, acting_user(request),
-                                     switched_on=token is not None)
+        try:
+            res = await ops.apply_action(state, mid, action, acting_user(request),
+                                         switched_on=token is not None,
+                                         before=device.still(request))
+        except Refused as e:   # (while it waited for its turn: the mapping runs on as it did)
+            return device.ended(request, e)
         if not res.found:
             return JSONResponse({"error": "not_found"}, status_code=404)
         if res.error is not None:  # nothing changed
@@ -1711,7 +1715,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                      "(validation), "
                                      "an unknown action "
                                      "(unknown_action) or query value (invalid_parameter), a "
-                                     "body that is nothing importable (invalid_import)."),
+                                     "body that is nothing importable (invalid_import). A "
+                                     "device token's action (3.14.0) that a person has to look "
+                                     "at first and that is too long for that (too_long)."),
         "Unauthorized": _json("Error", "No token, a wrong or expired one (unauthorized), or no API "
                                        "token configured (api_token_not_configured)."),
         "Forbidden": _json("Error", "The token's role may only read (forbidden); trace files "
@@ -1732,11 +1738,14 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                    "waiting), a person took the line over (taken_over), "
                                    "keeps the assistants off it (kept_off), somebody else "
                                    "has it (reserved, in_use) or it is connected to "
-                                   "something else now (changed). A call under way that is "
+                                   "something else now (changed), or half a command that was "
+                                   "cut off stands at the device's prompt (unfinished: said "
+                                   "once, `detail` has how to clear it). A call under way that is "
                                    "ended for one of these, or because its token may no "
                                    "longer (403), is answered the same way: `sent` is true "
-                                   "when something went out before, and what the device "
-                                   "said is left out."),
+                                   "when something went out before (`sent_bytes`: how much, "
+                                   "when an exchange was cut off in the middle), and what the "
+                                   "device said is left out."),
         "NotFound": _json("Error", "No mapping (or CAN bus, or periodic frame) has this id "
                                    "(not_found)."),
         "UnsupportedMediaType": _json("Error", "The body is not application/json "

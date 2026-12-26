@@ -30,9 +30,14 @@ klasörünü verin:
   sürümün yazdığını gösterir. Ayarlar → *Yapılandırma yedekleri*'nden indirilir ya da geri
   yüklenir. Geri yükleme önce giriş ve
   erişim için neyin değişeceğini gösterir, sonra eşlemeleri ve ayarları geri getirir;
-  kullanıcı hesapları ve parolaları, REST API token'ları (hesapların kendi token'ları ve
-  bunların açık olup olmadığı da) ve cluster anahtarı, onları da geri yüklemek için kutu
-  işaretlenmedikçe olduğu gibi kalır (işaretlenirse diğer herkesin oturumu da kapanır). *Yalnızca eşlemeleri* (ve CAN hatlarını, eşlemelerinin önyükleyicilerini de gizli alanları olmadan) içe aktarma önizlemesinden geçer. Geri yükleme,
+  kullanıcı hesapları ve parolaları, REST API token'ları (hesapların kendi token'ları, cihaz
+  token'ları ve bunların açık olup olmadığı da) ve cluster anahtarı, onları da geri yüklemek için kutu
+  işaretlenmedikçe olduğu gibi kalır (işaretlenirse diğer herkesin oturumu da kapanır). Önizleme, geri
+  gelecek ya da değişecek her cihaz token'ını hatları ve haklarıyla, kalkacak olanları da listeler
+  (3.14.0). Asistanların duraklatılmış ya da bir hattın onlara kapalı olması, kutu işaretlense de şimdiki
+  gibi kalır; şu an duraklatılmış bir cihaz token'ı da duraklatılmış kalır. *Yalnızca eşlemeleri* (ve
+  CAN hatlarını, eşlemelerinin önyükleyicilerini de gizli alanları olmadan) içe aktarma önizlemesinden
+  geçer. Geri yükleme,
   `config.json`'un yeniden yüklenmesi gibi uygulanır (aşağıya bakın): değiştirmediği
   eşlemeler istemcileriyle çalışmayı sürdürür, yönetim arayüzü TLS ayarı hemen kullanılır
   (yüklenemeyen dosyalar geri yüklemeyi reddettirir), yönetim arayüzü adresi bir sonraki
@@ -186,6 +191,17 @@ klasörünü verin:
   tutar: `shared`, `mappings` (eşleme kimliğine göre) ve `users` (hesaba göre); her biri REST
   API'nin gösterdiği gibi öğelerden oluşan bir liste
   ([Konsol komutları ve diziler](console.md)).
+- `config.json`'daki [cihaz token'ı](ai-lab.md) anahtarları (3.14.0); her biri yalnızca varsayılanından
+  farklıysa yazılır: `device_tokens` (her birinin adı, SHA-256'sı, hatları, hakları, bitişleri,
+  hesabı ve hangi REST API token'ıyla oluşturulduğu), `device_tokens_enabled` (`false`: hiçbiri oluşturulamaz ve kullanılamaz),
+  `device_token_idle_days` (30: LDAP ya da SSO hesabınınkiler, o kadar gün oturum açılmazsa beklemeye
+  geçer; `0`: hiçbir zaman), `assistants_paused` (`true`: hepsi duraklatılmış) ve `assistants_kept_off`
+  (onlara kapalı hatlar, her biri 1970'ten beri saniye olarak bitiş zamanıyla; `0`: biri yeniden açana
+  kadar): `{"m-<eşleme kimliği>": 1798300800, "c-<CAN hattı kimliği>": 0}`. Buraya elle, kullanılabilir
+  bir zaman verilmeden yazılan hat, biri yeniden açana kadar kapalı kalır; günlüğe bir not düşer.
+  `personal_token_idle_days` (`0`: hiçbir zaman) hesapların kendi erişim token'ları için aynı gün
+  sayısıdır. Silinen bir hat cihaz token'larından çıkar; bir yedekten ya da değişiklik geçmişinden geri
+  gelince onu yeniden işaretleyin.
 - `ha-discovery.json` (3.13.0) — eşlemelerin Home Assistant'a tanıttıkları, broker'a ve
   eşlemeye göre; artık istenmeyenler oradan geri alınsın diye. Silinirse bu arada kaldırılan bir
   nokta Home Assistant'ta kalır.
@@ -194,8 +210,9 @@ klasörünü verin:
   açılış 0'dan başlar.
 - `sign-ins.json` (3.14.0) — her hesabın son girişi; `audit.log` döndürüldükten sonra da
   bilinsin diye. Silinirse `audit.log`'dakilerden yeniden oluşur. İkisinin de kapsamadığı bir
-  süre için (bir ara eski bir sürüm çalıştı ve `audit.log` döndürüldü) hiçbir LDAP ya da SSO
-  hesabı kullanılmıyor sayılmaz: girişsiz günler ilk kayıttan itibaren sayılır.
+  süre için (eski bir sürüm bir günden uzun çalıştı ve `audit.log` döndürüldü) hiçbir LDAP ya da
+  SSO hesabı kullanılmıyor sayılmaz: girişsiz günler ilk kayıttan itibaren sayılır. Saat bir ara
+  ileri gittiyse o sırada yazılan, şimdiden sonraki zamanlar dikkate alınmaz.
 - `hang.log` (ve `hang.log.1`) — event loop watchdog'u ser2netweb'i sonlandırdığında bütün
   thread'lerin stack'i (bkz. [Servis olarak çalıştırma](service.md)); `service.log` (ve `.1`) — Windows
   servisinin kendi log'u (yukarıda, `all.log` ile).
@@ -213,8 +230,8 @@ iki adımlı giriş kullanan her hesabın anahtarını, trafik geçmişinin arş
 bilgilerini (`history.archive`), kartların otomatik açılışı durduran metinlerini, Linux
 parolalarını ve sıfırlama webhook'larını (`bootenv.boards.<id>.credentials`) ve *Filo güncellemeleri*'nin uzak
 düğümlerinin REST API token'larını (`fleet.nodes[].token`: bu düğüm onları gönderir) açık
-metin olarak tutar. Yerel parolalar scrypt hash'i, bu düğümün kendi REST API token'ları da
-yalnızca hash'leri olarak saklanır. `backups/` aynı dosyanın önceki kopyalarını tutar (indirilen bir yedekte oturum
+metin olarak tutar. Yerel parolalar scrypt hash'i, bu düğümün kendi REST API token'ları da,
+cihaz token'larıyla birlikte, yalnızca hash'leri olarak saklanır. `backups/` aynı dosyanın önceki kopyalarını tutar (indirilen bir yedekte oturum
 anahtarı yoktur), eşleme dışa aktarımı da MQTT parolalarını ve MQTT ile TLS anahtar
 parolalarını içerir. Bu
 makinede bunları yalnızca ser2netweb'in çalıştığı hesap okuyabilir; her kopyayı — kopyalanan bir
@@ -324,7 +341,9 @@ orada olan sürümlerin işaretleri yeniden geçerli olur. 3.13'ten 3.12'ye ya d
 eşlemenin konsoldaki önceki çıktısı, BREAK süresi ve hat eylemleri (`options.console_replay_kb`,
 `break_ms`, `line_actions`) ilk kayıtta dışarıda kalır (konsol boş açılır, BREAK 0,25 sn sürer);
 DTR / RTS adımı ya da kendi süresinde bir BREAK içeren kayıtlı bir dizi kitaplıkta kalır ama orada
-çalıştırılamaz. Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
+çalıştırılamaz. 3.14'ten 3.13'e ya da daha eskiye: cihaz token'ları ve çevresindeki ayarlar
+(yukarıdaki `device_tokens` ve yanındaki anahtarlar) bilinmeyen olarak bildirilir ve ilk kayıtta
+dışarıda bırakılır; bu token'lar orada çalışmaz, yedek onları tutar. Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
 (SIGHUP'ı durdurma sayardı) ve systemd onu durmuş bırakır: eski sürümün unit'ini geri koyun
 ve böyle bir sürümün hiç yanıtlamadığı `notify.conf` drop-in'ini kaldırın.
 

@@ -1,6 +1,6 @@
 ---
 title: "Kullanım örnekleri: adım adım eksiksiz kurulumlar"
-description: "Adım adım ser2netweb kurulumları: USB seri cihaz paylaşma, RFC 2217 sunucusu, MQTT ile Modbus ağ geçidi, Home Assistant, konsol sunucusu, Ethernet üzerinden CAN."
+description: "Adım adım ser2netweb kurulumları: USB seri cihaz paylaşma, RFC 2217 sunucusu, Modbus ağ geçidi, Home Assistant, konsol sunucusu, laboratuvar kartları, CAN."
 ---
 
 **🌐 [Türkçe](index.md) · [English](../../use-cases/index.md)**
@@ -22,5 +22,8 @@ Gerekenlerden çalıştığının denetimine kadar eksiksiz kurulumlar; her biri
 - [Ağ cihazları ve kartlar için konsol sunucusu](console-server.md): switch, router ve
   kartların seri konsolları telnet ile ve tarayıcıda: son çıktı, kart sıfırlama, BREAK ve
   geçmiş.
+- [Laboratuvar kartları: insanlar, yapay zekâ asistanları ve test düzenekleri](lab-boards-ai.md):
+  asistan ona seçtiğiniz kartlarda çalışır, test düzeneği kayıtlı bir testi yineler, bir insan
+  istediği an devralır.
 - [Ethernet üzerinden CAN hattı](can-over-ethernet.md): bir USB-CAN adaptörü geliştiricilerin
   PC'leriyle tarayıcı, bir istemci, python-can ya da socketcand üzerinden paylaşılır.
