@@ -846,6 +846,7 @@ class CanCalls:
         if action == "restart":
             if bus.enabled and not self.state.can.lend.is_lent(bus.id):   # (it will run)
                 await self._note(bus.id, "restart", c)
+                device.went(request)   # (also when it doesn't start again)
             why = await self.state.can.restart(bus.id)
             if why:
                 if not c.rest:   # (the same reason in the page's language)
@@ -1094,6 +1095,9 @@ class CanCalls:
             await asyncio.wait({batch.sink.done}, timeout=wait)
         batch.settle()
         answer = batch.view(bus.id, answer=True)
+        if answer["done"] and not any(r["result"] in ("sent", "failed")   # (it may have gone)
+                                      for r in answer["results"]):
+            device.went(request, anything=False)
         if not kept:
             answer["batch"] = None
         return JSONResponse(answer)
@@ -1567,7 +1571,7 @@ def _api_endpoint(handler: Handler, role: str) -> Callable[..., Any]:
         if c.rank < ROLE_RANK[role]:
             return _error(403, "forbidden", f"an {role} token is needed" if role == "admin"
                           else f"an {role} or admin token is needed")
-        return await handler(request, c)
+        return await device.recorded(request, handler(request, c))
     return endpoint
 
 

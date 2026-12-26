@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
 from starlette.responses import JSONResponse, Response
@@ -223,14 +223,17 @@ class LineCalls:
             return bad or _error(404, "not_found")
         encoding, name = console_encoding(mapping.options), mapping.name
 
+        def on_switched() -> None:
+            device.went(request)
+            self._audit(request, "mapping_lines", f"{name}: {shown}")
+
         async def play() -> Response:
             async with tapped(runner, CAPTURE_MAX_BYTES if seconds else 0) as tap:
                 try:
                     device.still(request, self.state, line)()
                     await runner.play_lines(
                         steps, f"REST API, {who.label}", user=acting_user(request),
-                        action=action, on_switched=lambda: self._audit(
-                            request, "mapping_lines", f"{name}: {shown}"))
+                        action=action, on_switched=on_switched)
                 except Refused as e:
                     return device.refused(e)
                 except LineRefused as e:
@@ -314,6 +317,7 @@ class LineCalls:
             def on_begin() -> None:
                 nonlocal on_line
                 on_line = True
+                device.went(request)
                 self._audit(request, "mapping_break", f"{mapping.name} ({length} ms)")
             async with tapped(runner):
                 try:
@@ -423,6 +427,7 @@ class LineCalls:
         def on_sent() -> None:
             # (who writes to the device: the first, then every EXCHANGE_REPEAT_S with a count)
             sent["sent"] = True
+            device.went(request)
             self.state.exchange_records.note(who.ip, who.label, "api_exchange", name,
                                              key=(who.label, who.ip, line))
         try:
@@ -484,7 +489,12 @@ def api_routes(state: AppState) -> list[Route]:
     """The calls under /api/v1/mappings/{mid} (before its catch-all POST .../{action})."""
     from ..starlette_compat import Route as LimitedRoute
     calls = LineCalls(state)
-    return [LimitedRoute("/api/v1/mappings/{mid}" + path, getattr(calls, name),
+
+    def recorded(handler: Callable[[Request], Awaitable[Response]]) -> Callable[..., Any]:
+        async def endpoint(request: Request) -> Response:
+            return await device.recorded(request, handler(request))
+        return endpoint
+    return [LimitedRoute("/api/v1/mappings/{mid}" + path, recorded(getattr(calls, name)),
                          methods=[method], max_body_size=BODY_MAX if method == "POST" else None)
             for method, path, name in CALLS]
 

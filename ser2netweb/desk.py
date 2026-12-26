@@ -62,6 +62,7 @@ GRANT_S = 900.0          # "for 15 minutes"
 WAIT_MAX_S = 60.0        # the longest wait of one call (a proxy cuts longer requests)
 ASKS_PER_TOKEN = 3       # requests waiting for an answer
 ASKS_MAX = 30
+HELD_CALLS = 64           # actions of the last minute a short reservation remembers
 ASK_DATA_MAX = 4096      # nobody can look through more bytes than that before saying yes
 TEXT_MAX = 200           # `what` of an action, a reservation's reason
 DETAIL_MAX = 4000
@@ -221,6 +222,9 @@ class _Held:
     last: float
     idle_s: float
     short: bool
+    # of a short one: until when each action let go in the last SHORT_S keeps it, and a job
+    calls: list[float] = field(default_factory=list)
+    job: float = 0.0
 
 
 class _Line:
@@ -350,8 +354,10 @@ class Desk:
     def done(self, token: DeviceToken, line: str, action: Action, outcome: str = "", *,
              went: bool = True, right: str = "", ip: str = "") -> None:
         """Writes down an action permit() let go, in the audit log and the last actions.
-        `outcome`: what became of it, `went` False: nothing of it was done; `right`: the one
-        this part of it used ("": each it needed)."""
+        `outcome`: what became of it, `went` False: nothing of it was done (so it doesn't keep
+        the line any longer); `right`: the one this part of it used ("": each it needed)."""
+        if not went:
+            self._let_go(token.id, line)
         what = _plain(action.what) + (f": {_plain(outcome)}" if outcome else "")
         self._note(token.name, token.audit_label, line, what, "done" if went else "not_done",
                    data=action.data)
@@ -569,9 +575,12 @@ class Desk:
         return sorted((a for a in self.approvals()
                        if a.state == WAITING and now < a.deadline), key=lambda a: a.deadline)
 
-    def answer(self, approval_id: str, answer: str, who: str, ip: str = "") -> str:
+    def answer(self, approval_id: str, answer: str, who: str, ip: str = "",
+               right: str = "") -> str:
         """A person's answer (ANSWERS) to a request: "" when it counts, else why not: "gone"
-        (no such request any more), "answered" (somebody else was first)."""
+        (no such request any more), "answered" (somebody else was first), "changed" (`right`,
+        the kind who answers was shown, is no longer the one 15 minutes would be for: another
+        answer covered it meanwhile)."""
         if answer not in ANSWERS:
             raise ValueError(answer)
         now = self._now()
@@ -582,6 +591,8 @@ class Desk:
             return "gone"
         if ask.state != WAITING:
             return "answered"
+        if answer == WHILE and right and right != ask.right:
+            return "changed"
         at, right = self._lines[ask.line], ask.right
         what = _plain(ask.action.what)
         ask.settle(DENIED if answer == NOT else APPROVED, now, who)
@@ -681,7 +692,8 @@ class Desk:
                 owner == held.token_id and self._runs(*job) for job, owner in at.jobs.items()):
             held.last = now
             if held.short:
-                held.ends, held.until = now + SHORT_S, time.time() + SHORT_S
+                held.ends = held.job = now + SHORT_S
+                held.until = time.time() + SHORT_S
             return held
         at.held = None
         if not held.short:
@@ -696,9 +708,24 @@ class Desk:
         if held is not None and not held.short:
             held.last = now
             return
+        ends = now + SHORT_S
+        calls = [t for t in held.calls if t > now][-HELD_CALLS:] if held is not None else []
         self._at(line).held = _Held(
             token.id, token.name, token.audit_label, "", held.since if held else time.time(),
-            time.time() + SHORT_S, now + SHORT_S, now, SHORT_S, True)
+            time.time() + SHORT_S, ends, now, SHORT_S, True, [*calls, ends],
+            held.job if held is not None else 0.0)
+
+    def _let_go(self, token_id: str, line: str) -> None:
+        """An action permit() let go did nothing: the short reservation it took ends, unless
+        another action of the token, or its job, keeps the line."""
+        held = self._held(line)
+        if held is None or held.token_id != token_id or not held.short or not held.calls:
+            return
+        held.calls.pop()
+        now = self._now()
+        held.ends = min(held.ends, max([held.job, *held.calls]))
+        held.until = time.time() + max(0.0, held.ends - now)
+        self._held(line)   # (over: gone now)
 
     # ---------------------------------------------------------------- people
     def person_acted(self, line: str, who: str, how: str, ip: str = "") -> None:

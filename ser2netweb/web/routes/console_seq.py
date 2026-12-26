@@ -804,7 +804,7 @@ def _api_endpoint(handler: Handler, role: str) -> Callable[..., Any]:
         who = who_of_token(request)
         if _rank(who) < ROLE_RANK[role]:
             return _error(403, "forbidden", f"an {role} or admin token is needed")
-        return await handler(request, who)
+        return await device.recorded(request, handler(request, who))
     return endpoint
 
 

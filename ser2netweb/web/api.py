@@ -672,6 +672,9 @@ def build_api_routes(state: AppState) -> list[Route]:
         return await _all_live(request, save=False)
 
     async def mapping_action(request: Request) -> Response:
+        return await device.recorded(request, act_on_mapping(request))
+
+    async def act_on_mapping(request: Request) -> Response:
         mid = request.path_params["mid"]
         action = request.path_params["action"]
         if action not in ("start", "stop", "restart"):

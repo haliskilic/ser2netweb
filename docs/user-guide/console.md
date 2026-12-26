@@ -221,7 +221,8 @@ shows all of it at a glance: the actions that wait for a person's answer with ev
 the lines assistants have or are kept off, their last 200 actions, and **Pause all assistants**,
 which stops them at once and lasts until someone lets them act again, also after a restart. Every
 other page says when an action waits. *Allow once* is for that one action; *Allow for 15 minutes*
-covers everything of the same kind from that token on that line. No answer within 2 minutes means
+covers everything of the kind the request names from that token on that line. An action of two kinds
+(a reset that also answers the boot prompt) is one request that says so. No answer within 2 minutes means
 no. The audit log keeps the answers as `assistant_approve` and `assistant_deny`.
 
 ## BREAK and SysRq

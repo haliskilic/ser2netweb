@@ -220,8 +220,9 @@ görünür) hepsini bir arada gösterir: bir kişinin yanıtını bekleyen işle
 asistanların çalıştığı ve asistanlara kapalı hatlar, son 200 işlem ve **Tüm asistanları
 duraklat**. Bu düğme hepsini anında durdurur ve ser2netweb yeniden başlasa bile, biri yeniden izin
 verene kadar sürer. Öteki sayfaların hepsi, bekleyen bir işlem olduğunu söyler. *Bir kez izin ver*
-yalnızca o işlem içindir; *15 dakika izin ver* o token'ın o hattaki aynı türden her işlemini
-kapsar. 2 dakika içinde yanıt gelmezse hayır sayılır. Denetim kaydı yanıtları `assistant_approve`
+yalnızca o işlem içindir; *15 dakika izin ver* o token'ın o hattaki, istekte adı geçen
+türden her işlemini kapsar. İki türden bir işlem (önyükleme istemini de yanıtlayan bir sıfırlama)
+bunu söyleyen tek bir istektir. 2 dakika içinde yanıt gelmezse hayır sayılır. Denetim kaydı yanıtları `assistant_approve`
 ve `assistant_deny` olarak tutar.
 
 ## BREAK ve SysRq
