@@ -259,6 +259,10 @@ class _Withdrawn(Exception):
     """A write that is not wanted any more once its turn on the bus has come (_Write.wanted)."""
 
 
+class NotWritten(ValueError):
+    """A write (write_now) that never went on the bus."""
+
+
 class ReadError(str):
     """Why the test read (read_now) could not read a point: the text in English, and for the
     page, which words it in the user's language, its ``kind`` (unread, stopped, no-reply,
@@ -1285,6 +1289,23 @@ class ModbusGatewayRunner:
             self._sparkplug.forget(names)
 
     # ---------------- writes from MQTT (plain <topic>/<point>/set, Sparkplug DCMD) ----
+    async def write_now(self, point: ModbusPoint, value: Any, *, session: Any = None,
+                        source: str = "", wanted: Optional[Callable[[], bool]] = None) -> Any:
+        """One write of a caller that waits for it (web/mcp_act.py), in its turn on the bus like
+        read_now's; `session`: as there. `wanted` is asked right before the request goes out.
+        Returns the value read back (write_point). Raises NotWritten when nothing went out;
+        after any other error the device may have it."""
+        _REQUESTER.set((session, {"point": point.name}))  # (the caller's task)
+        job = _Write(point, value, source=source, wanted=wanted)
+        try:
+            return await self.write_point(point, value, job)
+        except _Withdrawn:
+            raise NotWritten("it was not wanted any more when its turn on the bus came") from None
+        except ValueError as e:
+            if job.stage == "queued":
+                raise NotWritten(str(e)) from e
+            raise
+
     async def write_point(self, point, value, job: Optional[_Write] = None,
                           source: str = "") -> Any:
         """Write one value to one writable point, and nothing beyond it: a coil takes a
