@@ -63,7 +63,7 @@ Web arayüzüyle çalışmak: eşleme eklemek, başlatmak, durdurmak, kopyalamak
   seçilmedikçe 16 KB): bkz. [Önceki çıktı](console.md#önceki-çıktı). Operator'ün metin görünümü bir terminaldir: cihazın çıktısında bir terminal
   sorgusu (`ESC [ c`) varsa, tam ekran programların beklediği gibi, cihaza kendiliğinden yanıt
   verir; ikili protokol konuşan bir cihazı yalnızca izlemek için kendiliğinden bir şey
-  göndermeyen hex görünümünü kullan. Hex görünümü iki yönü gösterir; viewer'lar yalnızca cihazın
+  göndermeyen hex görünümünü kullanın. Hex görünümü iki yönü gösterir; viewer'lar yalnızca cihazın
   gönderdiklerini görür. Eşleme durunca ya da yeniden başlayınca konsol bunu söyler ve
   kendiliğinden yeniden bağlanır; yetişemeyen bir tarayıcıya kaç bayt kaçırdığı söylenir.
   Türkçe (ya da başka) harfleri tek baytlı bir kod sayfasıyla gönderen bir cihaz için

@@ -87,8 +87,10 @@ GROUPS = (
          "Buradan başlayın: kurulumdan güncellemelere okuma sırası, ardından rehberin her "
          "konusu ayrı bir sayfada"),
         ("user-guide/features.md", "Features",
-         "Bridges, protocols, the web UI, monitoring, notifications, accounts",
-         "Özellikler", "Köprüler, protokoller, web arayüzü, izleme, bildirimler, hesaplar"),
+         "Bridges, protocols, the web UI, monitoring, notifications, accounts, AI assistants",
+         "Özellikler",
+         "Köprüler, protokoller, web arayüzü, izleme, bildirimler, hesaplar, yapay zekâ "
+         "asistanları"),
         ("use-cases/index.md", "Use cases",
          "Complete set-ups step by step, from the prerequisites to a check that it works",
          "Kullanım örnekleri",
@@ -104,18 +106,20 @@ GROUPS = (
          "Uzak bir program yerel bir COM portu ya da tty açar; baud hızı, parite, RTS ve DTR "
          "cihaza ulaşır"),
         ("use-cases/modbus-gateway-mqtt.md", "Modbus gateway with MQTT",
-         "Several Modbus/TCP masters on one RTU line, polled registers on MQTT or Sparkplug B",
+         "Several masters on one RTU line, polled registers on MQTT or Sparkplug B",
          "MQTT ile Modbus ağ geçidi",
-         "Tek RTU hattında birden çok Modbus/TCP master, sorgulanan register'lar MQTT'de ya da "
+         "Tek RTU hattında birden çok master, sorgulanan register'lar MQTT'de ya da "
          "Sparkplug B'de"),
         ("use-cases/home-assistant.md", "Modbus and serial lines in Home Assistant",
          "Points, units and lines announced by MQTT discovery, with units and limits",
          "Home Assistant'ta Modbus ve seri hatlar",
          "Noktalar, unit'ler ve satırlar MQTT keşfiyle, birimleri ve sınırlarıyla"),
         ("use-cases/console-server.md", "Console server",
-         "Serial consoles of switches, routers and boards over telnet and in the browser",
+         "Serial consoles of switches, routers and boards over telnet and in the browser, with "
+         "reset and BREAK",
          "Konsol sunucusu",
-         "Switch, router ve kartların seri konsolları telnet ile ve tarayıcıda"),
+         "Switch, router ve kartların seri konsolları telnet ile ve tarayıcıda, sıfırlama ve "
+         "BREAK ile"),
         ("use-cases/can-over-ethernet.md", "CAN bus over Ethernet",
          "A USB-CAN adapter shared with developers' PCs: browser, client, python-can, socketcand",
          "Ethernet üzerinden CAN",
@@ -161,8 +165,10 @@ GROUPS = (
          "Değişiklik hemen çalışır; Varsayılan olarak kaydet onu yeniden başlatmadan sonra da "
          "korur"),
         ("user-guide/console.md", "Console commands",
-         "Saved commands, sequences on many mappings, file sending",
-         "Konsol komutları", "Kayıtlı komutlar, birçok eşlemede diziler, dosya gönderme"),
+         "Saved commands, sequences on many mappings, file sending, BREAK and SysRq, DTR / RTS",
+         "Konsol komutları",
+         "Kayıtlı komutlar, birçok eşlemede diziler, dosya gönderme, BREAK ve SysRq, DTR / "
+         "RTS"),
         ("user-guide/line-history.md", "Line traffic history",
          "What a mapping records, replayed as a virtual device",
          "Hatların trafik geçmişi", "Bir eşlemenin kaydettikleri, sanal cihaz olarak oynatma"),
@@ -200,9 +206,9 @@ GROUPS = (
          "Bir yapay zekâ asistanı hatları listeler, cihaz çıktısını okur, geçmişte arar; salt "
          "okunur"),
         ("user-guide/modbus-mqtt.md", "Modbus and MQTT: overview",
-         "How the Modbus gateway, Modbus points, MQTT and Sparkplug B behave",
+         "How the Modbus gateway, Modbus points, MQTT, Home Assistant and Sparkplug B behave",
          "Modbus ve MQTT: genel bakış",
-         "Modbus ağ geçidi, Modbus noktaları, MQTT ve Sparkplug B nasıl davranır"),
+         "Modbus ağ geçidi, Modbus noktaları, MQTT, Home Assistant ve Sparkplug B nasıl davranır"),
         ("MODBUS-MQTT.md", "MQTT, Modbus, Sparkplug B: reference",
          "What is published and accepted, point by point",
          "MQTT, Modbus, Sparkplug B: başvuru",
@@ -225,9 +231,9 @@ GROUPS = (
          "Passwords, TLS, roles, before opening it to a network",
          "Güvenlik", "Parolalar, TLS, roller, ağa açmadan önce"),
         ("SSO.md", "LDAP / AD and OIDC sign-in",
-         "Single sign-on against a directory or an OIDC provider",
+         "Single sign-on against a directory or an OIDC provider, and who may sign in",
          "LDAP / AD ve OIDC ile giriş",
-         "Bir dizine ya da bir OIDC sağlayıcısına karşı tek oturum açma"),
+         "Bir dizine ya da bir OIDC sağlayıcısına karşı tek oturum açma, kimin girebileceği"),
         ("REVERSE-PROXY.md", "Reverse proxy",
          "nginx, Apache, Caddy, Traefik and IIS in front of the UI",
          "Reverse proxy", "Arayüzün önünde nginx, Apache, Caddy, Traefik ve IIS"),

@@ -1,13 +1,13 @@
 ---
 title: "Özellikler: seri port, ağ, web arayüzü, güvenlik"
-description: "ser2netweb neler yapar: TCP, UDP ve seri↔seri köprüler, raw, telnet, RFC 2217 ve TLS, web arayüzü, izleme, bildirimler, hesaplar, REST API, CAN."
+description: "ser2netweb neler yapar: TCP, UDP ve seri↔seri köprüler, raw, telnet, RFC 2217 ve TLS, web arayüzü, bildirimler, hesaplar, REST API, yapay zekâ asistanları, CAN."
 ---
 
 **🌐 [Türkçe](features.md) · [English](../../user-guide/features.md)**
 
 # Özellikler
 
-ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü, izleme, bildirimler, hesaplar, REST API ve LAN cluster, CAN ve platformlar. Modbus ağ geçidinin ve MQTT'nin [kendi sayfası](modbus-mqtt.md) var.
+ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü, izleme, bildirimler, hesaplar, REST API, yapay zekâ asistanları ve LAN cluster, CAN ve platformlar. Modbus ağ geçidinin ve MQTT'nin [kendi sayfası](modbus-mqtt.md) var.
 
 ## Seri port ve ağ
 
@@ -38,7 +38,7 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   log'a yazılır. **Seri BREAK:** telnet istemcisinin BREAK'i (IAC BRK: PuTTY'de *Special
   Command → Break*, telnet'te `send brk`) ve RFC 2217 istemcisininki (SET-CONTROL BREAK
   on/off ya da IAC BRK), kendilerinden önce gönderilen veriden sonra seri hatta ulaşır
-  (telnet BREAK'i 0,25 sn sürer); salt okunur eşleme BREAK göndermez, bir RFC 2217
+  (telnet BREAK'i, eşleme başka bir süre vermiyorsa 0,25 sn sürer); salt okunur eşleme BREAK göndermez, bir RFC 2217
   istemcisinin açık bırakıp ayrıldığı BREAK de kapatılır. Aralarında veri olmadan bir
   kerede gönderilen BREAK'ler tek sayılır ve bir seferde en çok birkaçı uygulanır. Raw
   TCP'de bant içi BREAK yoktur. Komutlar veriyle sıralarını korur: istemcinin bir RFC 2217 ayar

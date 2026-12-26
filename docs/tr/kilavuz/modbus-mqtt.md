@@ -1,6 +1,6 @@
 ---
 title: "Modbus RTU↔TCP ağ geçidi ve MQTT: genel bakış"
-description: "Modbus ağ geçidi (tek RTU hattında birden çok Modbus/TCP master), MQTT'de ve Sparkplug B'de Modbus noktaları, MQTT'de seri satırlar: ser2netweb nasıl davranır."
+description: "Modbus ağ geçidi (tek RTU hattında birden çok master), MQTT'de, Home Assistant'ta ve Sparkplug B'de Modbus noktaları, MQTT'de seri satırlar: ser2netweb nasıl davranır."
 ---
 
 **🌐 [Türkçe](modbus-mqtt.md) · [English](../../user-guide/modbus-mqtt.md)**
@@ -91,6 +91,17 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   sonra yeniden uygula** işaretli değilse yok sayılır (ve loglanır); retained bir
   Sparkplug NCMD/DCMD her zaman yok sayılır, boş bir mesaj (retained mesajı temizleyen)
   komut değildir ve ser2netweb bağlı değilken yayınlanan bir komut sonradan iletilmez.
+- **Tek hatta birden çok master** (3.13.0, her biri varsayılan kapalı):
+  [yanıt vermeyen unit'lere ara verme](../MODBUS-MQTT.md#yanıt-vermeyen-unitler) (kapalı bir
+  slave böylece diğerlerini bekletmez);
+  [öne geçen istekler](../MODBUS-MQTT.md#öne-geçen-istekler);
+  [TCP üzerinden RTU konuşan master'lar](../MODBUS-MQTT.md#tcp-üzerinden-rtu-konuşan-masterlar);
+  az önce okunan register'lar için [bellekten yanıt](../MODBUS-MQTT.md#bellekten-verilen-yanıtlar).
+  Eşlemenin Geçmiş sayfasındaki **Modbus** sekmesi
+  [unit başına istatistikleri](../MODBUS-MQTT.md#unit-başına-istatistikler) gösterir.
+- **Home Assistant** (3.13.0): **Home Assistant'a tanıt**, eşlemeyi, Modbus unit'lerini ve
+  noktalarını ya da bir seri hattın son satırını orada MQTT keşfiyle gösterir
+  ([adım adım](../use-cases/home-assistant.md)).
 - **MQTT komutları (edge modu):** `/set` ve Sparkplug DCMD yazmaları geldikleri sırayla,
   tek tek yapılır ve hatta poll ile Modbus/TCP master'larıyla sırayla erişir;
   `.../set/result` cevapları da bu sırayı korur. Hat için en çok 32 yazma bekler: fazlası

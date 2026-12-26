@@ -36,9 +36,14 @@ kimin kullandığı kayıt altında kalır.
    **Yazabilen istemci IP'leri / CIDR'lar** dışındaki herkes yalnızca izler.
 3. **Oluştur ve varsayılan olarak kaydet.**
 4. **Bir telnet istemcisiyle bağlanın:** bilgisayarın adresine ve konsolun portuna. BREAK
-   için PuTTY'nin *Special Command → Break*'i ya da telnet'te `send brk` (0,25 sn sürer).
-5. **Ya da tarayıcıyı kullanın:** satırdaki **Konsol** bir terminal açar (xterm.js).
-   Operatörler cihaza yazar; **BREAK gönder** hattı 0,25 sn break durumuna sokar. Tek
+   için PuTTY'nin *Special Command → Break*'i ya da telnet'te `send brk` (eşlemenin **BREAK süresi
+   (ms)** ayarı değiştirilmediyse 0,25 sn sürer).
+5. **Ya da tarayıcıyı kullanın:** satırdaki **Konsol** bir terminal açar (xterm.js); cihazın
+   en son gönderdikleri hazır gelir. Operatörler cihaza yazar. **BREAK gönder** hattı aynı süre
+   break durumuna sokar; yanındaki **▾** menüsünde uzun ya da tekrarlanan BREAK ve
+   [Linux SysRq](../kilavuz/console.md#break-ve-sysrq) vardır. **DTR / RTS** menüsü eşlemenin
+   [adlandırılmış eylemlerini](../kilavuz/console.md#dtr-rts-ve-sıfırlama-desenleri), örneğin bir
+   kartın sıfırlanmasını uygular. Tek
    baytlık bir kod sayfasıyla gönderen bir cihaz için eşlemenin **Konsol metin
    kodlaması**'nı ayarlayın (**Trace ve konsol** bölümünde: ISO-8859-9, Windows-1254, CP857,
    ISO-8859-1, Windows-1252, CP437; varsayılan UTF-8).
@@ -68,6 +73,8 @@ kimin kullandığı kayıt altında kalır.
 - **DTR'de sıfırlanan kartlar:** Linux'ta çekirdek port açılırken DTR ve RTS'yi yükseltir; bu
   yüzden RTS/DTR `off` yalnızca bu darbeyi kısaltır ve DTR'de sıfırlanan bir kart (bir
   Arduino) her açılışta sıfırlanır. Windows'ta `off` ayarlı bir hat hiç darbe vermez.
+- **Son çıktıyı viewer'lar da görür**; yazılanı geri yansıtan bir cihazda yazılanlar da
+  bunun içindedir. Eşleme formunda **Konsoldaki önceki çıktı (KB)** `0` yapılırsa kapanır.
 - **Komutlar** paneli operatörler ve yöneticiler içindir ve cihaza yazan bir konsolda görünür
   (salt okunur bir eşlemede ya da Modbus ağ geçidinde değil).
 - **Önyükleyici ortamı** (bir kartın U-Boot ortamını konsolu üzerinden okumak ve yazmak)
