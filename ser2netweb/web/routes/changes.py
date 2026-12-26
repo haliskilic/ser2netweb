@@ -74,7 +74,7 @@ def section_label(section: str) -> str:
     """A settings section's name for the page (its key in config.json when it has none)."""
     labels = {changes.GENERAL: _("General"), "admin_ui": _("Admin interface"),
               "users": _("User accounts"), "api_tokens": _("REST API tokens"),
-              "personal_tokens": _("Access tokens"),
+              "personal_tokens": _("Access tokens"), "device_tokens": _("Device tokens"),
               "scoped_api_tokens": _("Tokens with a scope"), "pools": _("Port pools"),
               "ldap": "LDAP", "oidc": "OIDC", "cluster": _("LAN cluster"),
               "notifications": _("Notifications"), "syslog": _("Syslog"),

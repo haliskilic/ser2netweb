@@ -49,7 +49,7 @@ from ...can.frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_RAW_
                           Frame, TxRequest, dlc_of, fmt_id, parse_id)
 from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _coerce, _new_id,
                        valid_mapping_id)
-from ... import live
+from ... import devtokens, live
 from ...changes import secret_field
 from ...i18n import _
 from .. import proxy
@@ -1525,6 +1525,8 @@ STREAM_PATH = f"{API_BASE}/buses/{{bid}}/stream"
 def _api_endpoint(handler: Handler, role: str) -> Callable[..., Any]:
     async def endpoint(request: Request) -> Response:
         c = caller_of_token(getattr(request.state, "api_token", None), client_ip(request))
+        if devtokens.of_request(request) is not None:
+            c = dataclasses.replace(c, role=devtokens.role_for(request))
         if c.rank < ROLE_RANK[role]:
             return _error(403, "forbidden", f"an {role} token is needed" if role == "admin"
                           else f"an {role} or admin token is needed")

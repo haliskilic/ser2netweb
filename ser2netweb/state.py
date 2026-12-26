@@ -37,7 +37,8 @@ from contextlib import suppress as _suppress
 from logging.handlers import RotatingFileHandler
 from typing import Any, Optional
 
-from . import accounts, changes, clock, clockwatch, envvars, logsetup, storage, tlsreload
+from . import (accounts, changes, clock, clockwatch, devtokens, envvars, logsetup, storage,
+               tlsreload)
 from .can.manager import CanManager
 from .capture import Captures
 from .certwatch import CertWatch
@@ -1377,7 +1378,8 @@ class AppState:
             gone = self.signins.expired(self.config.users, days, storage.now())
             if not gone:
                 return []
-            before, tokens = self.config.users, self.config.personal_tokens
+            before = self.config.users
+            tokens, devices = self.config.personal_tokens, self.config.device_tokens
             library = copy.deepcopy(self.config.console_library)
             self.config.users = [u for u in before if not any(u is g for g in gone)]
             self.config.prune_personal_tokens()  # (their access tokens go with them,
@@ -1386,6 +1388,7 @@ class AppState:
                 await self.write_config(validate=False)
             except Exception as e:   # (whatever the save raised: nothing is half removed)
                 self.config.users, self.config.personal_tokens = before, tokens
+                self.config.device_tokens = devices
                 self.config.console_library = library
                 self.log(f"could not save the removal of unused LDAP/OIDC accounts: {e}")
                 return []
@@ -1601,6 +1604,10 @@ class AppState:
     def _mapping_ids(self) -> set[str]:
         return {m.id for m in self.config.mappings} | {m.id for m in self.saved.mappings}
 
+    def _line_keys(self) -> set[str]:
+        """The keys of the lines there are, live or saved."""
+        return {*devtokens.line_keys(self.config), *devtokens.line_keys(self.saved)}
+
     def _layers(self) -> tuple[list[dict], list[dict]]:
         return ([m.to_dict() for m in self.config.mappings],
                 [b.to_dict() for b in self.config.can_buses])
@@ -1630,6 +1637,7 @@ class AppState:
             snapshot = _snapshot(self.config)
             saved_snapshot = _snapshot(self.saved)
             layers = self._layers()
+            lines = self._line_keys()
             before = self.disk_config().to_dict()
             edit = ConfigEdit()
 
@@ -1646,6 +1654,11 @@ class AppState:
                 self._prune_library()
                 # (and a gone mapping's default bootloader environment and board)
                 bootenv_section.prune(self.config.bootenv, self._mapping_ids())
+                # (and a gone line in the device tokens: one that comes back under its id is
+                # theirs again only when a person says so)
+                if gone := lines - self._line_keys():
+                    self.config.device_tokens = devtokens.forget_lines(
+                        self.config.device_tokens, gone)
             except UnicodeEncodeError as e:   # (the block measured or wrote such a text)
                 refusal = self._unstorable()
                 undo()

@@ -5392,9 +5392,9 @@ def external_name_problem(name: str) -> Optional[str]:
         return ("a name that starts in parentheses is how the CAN buses name who acts "
                 "without an account, such as '(no login) 10.0.0.5'")
     folded = name.casefold()
-    if folded == "api-token" or folded.startswith("api-token:"):
-        return ("'api-token' and 'api-token:NAME' are the names of the REST API's tokens "
-                "(in the audit log and as the holder of a CAN lock)")
+    if folded == "api-token" or folded.startswith(("api-token:", "device-token:")):
+        return ("'api-token', 'api-token:NAME' and 'device-token:NAME' are the names of the REST "
+                "API's tokens (in the audit log and as the holder of a CAN lock)")
     return None
 
 
@@ -5928,6 +5928,16 @@ class AppConfig:
     # written only when off (a release without the switch drops the key: the tokens work
     # there again)
     personal_tokens_enabled: bool = field(default=True, metadata=_ONLY_TRUE)
+    # an LDAP / OIDC account's access tokens rest (are refused, but kept) once it has not
+    # signed in for this many days (3.14.0; 0: never, the default; written only when set)
+    personal_token_idle_days: int = 0
+    # device tokens (3.14.0; ser2netweb/devtokens.py): API tokens limited to lines and rights,
+    # of an account or made by an admin for none; their own switch, and the days without a
+    # sign-in after which those of an LDAP / OIDC account rest. Each written only when it isn't
+    # the default: a release before 3.14.0 drops the keys, and the tokens stop working there
+    device_tokens: list[_devtokens.DeviceToken] = field(default_factory=list)
+    device_tokens_enabled: bool = field(default=True, metadata=_ONLY_TRUE)
+    device_token_idle_days: int = 30
     # port pools (optional; written only when there are any): Settings -> Port pools
     pools: list[PortPool] = field(default_factory=list)
     # lifetime of a web-UI sign-in (cookie + signed token); Settings -> Web UI access
@@ -6007,7 +6017,8 @@ class AppConfig:
                "external_users_expire_days", "users", "ldap", "oidc", "cluster",
                "notifications", "syslog", "updates", "mappings", "can_buses", "load_notes",
                "console_library", "bootenv",
-               "ids_created", "tolerated", "unknown_keys", "newer_writer", "bootenv_migrated")
+               "ids_created", "tolerated", "unknown_keys", "newer_writer", "bootenv_migrated",
+               "device_tokens", "device_token_idle_days", "personal_token_idle_days")
         top = _read_fields(AppConfig, d, notes, skip=own,
                            keep=("password_hash", "pwd_version", "written_by"))
         admin = dict(_section(d, "admin_ui"))
@@ -6027,6 +6038,9 @@ class AppConfig:
         personal_tokens, personal_notes = _personal_tokens(d.get("personal_tokens"), notes)
         scoped_tokens, scoped_notes = _scoped_tokens(d.get("scoped_api_tokens"), api_tokens,
                                                      notes)
+        device_tokens, device_notes = _devtokens.load(
+            d.get("device_tokens"),
+            {t.id for t in (*api_tokens, *personal_tokens, *scoped_tokens)}, notes)
         pools, pool_notes = _pools(d.get("pools"), notes)
         fleet_notes: list[str] = []
         fleet = FleetSettings.from_dict(d.get("fleet"), fleet_notes, notes)
@@ -6043,6 +6057,10 @@ class AppConfig:
             api_tokens=api_tokens,
             personal_tokens=personal_tokens,
             scoped_api_tokens=scoped_tokens,
+            device_tokens=device_tokens,
+            device_token_idle_days=_devtokens.idle_days(d.get("device_token_idle_days"),
+                                                        _devtokens.IDLE_DAYS_DEFAULT),
+            personal_token_idle_days=_devtokens.idle_days(d.get("personal_token_idle_days"), 0),
             pools=pools,
             session_timeout_s=_session_timeout(d.get("session_timeout_s")),
             external_users_expire_days=_expire_days(d.get("external_users_expire_days")),
@@ -6117,6 +6135,11 @@ class AppConfig:
                 f"external_users_expire_days {raw_days!r} is not 0 (never) or "
                 f"{EXPIRE_DAYS_MIN}..{EXPIRE_DAYS_MAX} days: {cfg.external_users_expire_days} "
                 "is used")
+        for key in ("device_token_idle_days", "personal_token_idle_days"):
+            if d.get(key) is not None and d[key] != getattr(cfg, key):
+                cfg.load_notes.append(f"{key} {_shown(d[key])} is not 0 (never) to "
+                                      f"{_devtokens.IDLE_DAYS_MAX} days: {getattr(cfg, key)} is "
+                                      "used")
         spellings: dict[str, list[str]] = {}
         for u in cfg.users:
             if u.source == "ldap":
@@ -6140,6 +6163,7 @@ class AppConfig:
         cfg.load_notes += token_notes
         cfg.load_notes += personal_notes
         cfg.load_notes += scoped_notes
+        cfg.load_notes += device_notes
         if gone := cfg.prune_personal_tokens():
             cfg.load_notes.append(
                 f"Access tokens: {len(gone)} token(s) of accounts that no longer exist were "
@@ -6334,6 +6358,16 @@ class AppConfig:
             # tokens stop working there (never more than their scope)
             **({"scoped_api_tokens": [scoped_token_dict(t) for t in self.scoped_api_tokens]}
                if self.scoped_api_tokens else {}),
+            **({"personal_token_idle_days": self.personal_token_idle_days}
+               if self.personal_token_idle_days else {}),
+            # device tokens and what goes with them, the same way (a release before 3.14.0
+            # drops the keys: none works there, so none reaches more than its lines)
+            **({"device_tokens": [_devtokens.to_raw(t) for t in self.device_tokens]}
+               if self.device_tokens else {}),
+            **({"device_tokens_enabled": False} if self.device_tokens_enabled is not True
+               else {}),
+            **({"device_token_idle_days": self.device_token_idle_days}
+               if self.device_token_idle_days != _devtokens.IDLE_DAYS_DEFAULT else {}),
             # the same for port pools (a release without them drops the key)
             **({"pools": [asdict(p) for p in self.pools]} if self.pools else {}),
             "session_timeout_s": self.session_timeout_s,
@@ -6376,8 +6410,8 @@ class AppConfig:
     def get_user(self, username: str) -> Optional[User]:
         return next((u for u in self.users if u.username == username), None)
 
-    def token_owner(self, token: PersonalToken) -> Optional[User]:
-        """The account a personal token acts as: None when it is gone, has another sign-in
+    def token_owner(self, token: Union[PersonalToken, _devtokens.DeviceToken]) -> Optional[User]:
+        """The account a personal token acts as, or a device token belongs to: None when it is gone, has another sign-in
         method now, can't sign in (LDAP/OIDC switched off) or was refused by its directory or
         identity provider since (User.no_role). Whether personal tokens are switched on is
         the caller's to check (auth.acting_token)."""
@@ -6387,18 +6421,25 @@ class AppConfig:
             return None
         return user
 
-    def prune_personal_tokens(self) -> list[PersonalToken]:
-        """Drop the personal tokens whose account no longer exists (or has another sign-in
-        method now), so an account made again under the same name never gets them; returns
-        them. state.edit_config() calls it with every change."""
-        kept: list[PersonalToken] = []
-        gone: list[PersonalToken] = []
-        for t in self.personal_tokens:
-            user = self.get_user(t.user)
-            (kept if user is not None and user.source == t.source else gone).append(t)
+    def owned_tokens(self) -> list[Union[PersonalToken, _devtokens.DeviceToken]]:
+        """The tokens of accounts: their access tokens and device tokens."""
+        return [*self.personal_tokens, *(t for t in self.device_tokens if t.user)]
+
+    def prune_personal_tokens(self) -> list[Union[PersonalToken, _devtokens.DeviceToken]]:
+        """Drop the personal tokens and the device tokens whose account no longer exists (or has
+        another sign-in method now), so an account made again under the same name never gets
+        them; returns them. state.edit_config() calls it with every change."""
+        sources = {u.username: u.source for u in self.users}
+        gone = [t for t in self.owned_tokens() if sources.get(t.user) != t.source]
         if gone:
-            self.personal_tokens = kept
+            self.drop_tokens(gone)
         return gone
+
+    def drop_tokens(self, gone: Iterable[ApiToken]) -> None:
+        """Take these access tokens and device tokens out."""
+        ids = {t.id for t in gone}
+        self.personal_tokens = [t for t in self.personal_tokens if t.id not in ids]
+        self.device_tokens = [t for t in self.device_tokens if t.id not in ids]
 
     def named(self, name: str, source: Optional[str] = None) -> list[User]:
         """The accounts (of `source`, if given) whose name is `name` apart from letter
@@ -6516,8 +6557,8 @@ class AppConfig:
         if source == "oidc" and identity[1] and identity != (u.oidc_from, u.oidc_sub):
             if u.oidc_sub:
                 u.pwd_version += 1
-                self.personal_tokens = [t for t in self.personal_tokens
-                                        if (t.user, t.source) != (u.username, "oidc")]
+                self.drop_tokens([t for t in self.owned_tokens()
+                                  if (t.user, t.source) == (u.username, "oidc")])
             u.oidc_from, u.oidc_sub = identity
         if source == "oidc" and identity[1]:
             url = self.oidc.issuer.strip().rstrip("/")
@@ -8347,13 +8388,14 @@ def _drop_backup_account(doc: dict, username: str) -> bool:
         doc.pop("password_hash", None)
         doc.pop("pwd_version", None)
         found = True
-    tokens = doc.get("personal_tokens")
-    if isinstance(tokens, list):  # (the account's own access tokens go with it)
-        left = [t for t in tokens if not (isinstance(t, dict) and t.get("user") == username)]
-        if len(left) != len(tokens):
-            doc["personal_tokens"], found = left, True
-            if not left:
-                del doc["personal_tokens"]
+    for key in ("personal_tokens", "device_tokens"):   # (the account's own tokens go with it)
+        tokens = doc.get(key)
+        if isinstance(tokens, list):
+            left = [t for t in tokens if not (isinstance(t, dict) and t.get("user") == username)]
+            if len(left) != len(tokens):
+                doc[key], found = left, True
+                if not left:
+                    del doc[key]
     commands = _backup_commands(doc)
     if username in commands:   # (and its saved commands, by its name)
         del commands[username]
@@ -8461,3 +8503,4 @@ def remove_when_free(path: str) -> None:
 # CanBusConfig (AppConfig.can_buses) is read with this module's helpers, so its module comes
 # last: whichever of the two is imported first, the other finds what it needs
 from .can import config as _can
+from . import devtokens as _devtokens

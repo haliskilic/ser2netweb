@@ -22,7 +22,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
-from .. import __version__, capture, config, importer, live
+from .. import __version__, capture, config, devtokens, importer, live
 from ..config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, MappingConfig,
                       mapping_revision, valid_mapping_id)
 from . import auth, can_openapi, proxy
@@ -927,6 +927,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         # scope - which another node's Fleet updates page shows; 1.10.0: "scopes", all of
         # them, where "scope" stays the one a release before 3.6.0 goes by)
         token = getattr(request.state, "api_token", None)
+        device = devtokens.of_request(request)   # (3.14.0: its lines and rights, by name)
         return JSONResponse({"version": __version__, "api": API_VERSION,
                              "features": list(API_FEATURES),
                              "preview": list(API_PREVIEW),
@@ -934,7 +935,10 @@ def build_api_routes(state: AppState) -> list[Route]:
                              "id": state.config.instance_id,
                              "caller": {"role": _token_role(request, state),
                                         "scope": auth.token_scope(token),
-                                        "scopes": list(auth.token_scopes(token))}})
+                                        "scopes": list(auth.token_scopes(token))
+                                        if device is None else [],
+                                        **({"device_token": devtokens.view(state.config, device)}
+                                           if device is not None else {})}})
 
     specs: dict[str, bytes] = {}   # openapi.json's bytes by the base path it was asked under
     making_spec = asyncio.Lock()

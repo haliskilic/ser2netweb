@@ -30,7 +30,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
 from ...config import ROLE_RANK, ConfigError, ConfigWriteError, PersonalToken
-from ... import storage
+from ... import devtokens, storage
 from ...i18n import _
 from ...sequences import library as lib
 from ...sequences.jobs import (REPEAT_FOR_DEFAULT_S, REPEAT_FOR_MAX_S, WAIT_MAX_S, Job,
@@ -60,12 +60,16 @@ Handler = Callable[["Request", Who], Awaitable[Response]]
 
 def who_of_token(request: Request) -> Who:
     """The Who of a REST token (GuardMiddleware put it on the request; a personal access
-    token acts as its account, with its account's personal library)."""
+    token acts as its account, with its account's personal library; a device token as itself,
+    with its account's library too)."""
     token = getattr(request.state, "api_token", None)
     ip = client_ip(request)
     actor = acting_user(request)   # (the traffic history's name of the job's session)
     if token is None:
         return Who("api-token", "viewer", "api-token", ip, True, actor=actor)
+    if isinstance(token, devtokens.DeviceToken):
+        return Who(token.audit_label, devtokens.role_for(request), token.audit_label, ip, True,
+                   account=token.user, token=token.id, actor=actor)
     if isinstance(token, PersonalToken):
         return Who(token.user, token.role, token.audit_label, ip, True, account=token.user,
                    token=token.id, actor=actor)

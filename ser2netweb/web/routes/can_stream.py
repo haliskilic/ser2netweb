@@ -140,7 +140,7 @@ def access_holds(state: AppState, c: Caller, check: tuple[str, Any], headers: An
         token = auth.find_api_token(cfg, check[1])
         if token is None or token.expired():
             return False
-        acting = auth.acting_token(cfg, token)
+        acting = auth.acting_token(cfg, token, state)
         return acting is not None and acting.role == c.role
     now = auth.request_user(cfg, check[1], headers, state.revoked_sessions)
     return now is not None and now.role == c.role

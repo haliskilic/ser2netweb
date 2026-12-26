@@ -133,9 +133,11 @@ class Who:
 
     @property
     def content(self) -> bool:
-        """May it see the traffic itself (and search it, and download it)?"""
+        """May it see the traffic itself (and search it, and download it)? (A device token:
+        yes, of the lines it may read, which are the only ones it reaches: devtokens.gate.)"""
+        from .. import auth
         return self.rank >= ROLE_RANK["operator"] or self.scope == "history-read" \
-            or "history-read" in self.scopes
+            or "history-read" in self.scopes or auth.DEVICE_SCOPE in self.scopes
 
     @property
     def admin_session(self) -> bool:
