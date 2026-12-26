@@ -233,11 +233,13 @@ the top bar says how many actions wait.
   request names from that token on that line. An action of two kinds (a reset that also answers
   the boot prompt) is one request that says so.
 - After a **No** the token can't ask on that line for a minute, after the third in a row for 10
-  minutes. No answer within 2 minutes means no too.
+  minutes. The page and the console say until when; **Ask again now** ends it, and so does *Let
+  assistants on again*. Noes to requests that waited together count as one, and one from more than
+  an hour ago doesn't count any more. No answer within 2 minutes means no too.
 - A request can be answered once it has stood in its place for a second; until then its buttons
   are dimmed. So a double click, or a click meant for something else, never allows the next one.
-  What has its answer stays there for a moment with who gave it, when, and whether anything went
-  out. If somebody was faster than you, you see the same, with **Take over** beside it.
+  What has its answer stays there for a moment with who gave it, when, and what became of it: a
+  part of it went out, say, or the line doesn't run after its restart. If somebody was faster than you, you see the same, with **Take over** beside it.
 - An answer is for the device that is connected now: when the line's port, its serial settings,
   where it connects to on the network or the CAN bus's adapter or bit rate change, reservations,
   requests and permissions for it end.
