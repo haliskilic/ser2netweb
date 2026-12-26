@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import os
 import selectors
 import shutil
@@ -623,10 +624,134 @@ def test_answered() -> None:
         # a person changed the token: asked anew
         d.token_changed(rig.id)
         assert await w.code(rig) == "waiting"
+        # one of an hour ago counts no more; the memory of them has a bound
+        d._noes.clear()
+        d.withdraw(rig.id, A, SEND)
+        await no(6)
+        await asyncio.sleep(D.NO_S + 0.1)
+        await no(7)
+        await asyncio.sleep(D.NOES_S + 0.1)
+        await no(8)
+        assert left(await w.refused(rig)) == D.NO_S and d.ask_pauses()[0].noes == 1
+        gone = d._over[next(reversed(d._over))]
         for i in range(D.NOS_KEPT + 10):
-            d._count_no((f"t{i}", A), True)
-        assert len(d._noes) <= D.NOS_KEPT
+            d._count_no(dataclasses.replace(gone, token_id=f"t{i}"), True)
+        assert len(d._noes) == D.NOS_KEPT and (rig.id, A) not in d._noes
+        assert (f"t{D.NOS_KEPT + 9}", A) in d._noes and not d.ask_pauses(), "no such tokens"
+        await asyncio.sleep(D.NOES_S)
+        d._count_no(gone, True)
+        assert list(d._noes) == [(rig.id, A)], "the old ones went"
     run(noes, ask_token(lines=(A, B)), ask_token("other"))
+
+    async def together(w: World) -> None:
+        """Noes to questions that waited together are one; a person sees how long a token may not
+        ask, and lets it ask again: all of them on the line, or one."""
+        d = w.desk
+        rig, other = w.config.device_tokens
+
+        async def three(first):
+            for i in range(3):
+                assert await w.code(rig, action=Action("send", f"send {first + i}")) == "waiting"
+            for a in d.waiting():
+                assert d.answer(a.id, "no", "ali") == ""
+        await three(0)
+        (p,) = d.ask_pauses()
+        assert (p.token_id, p.name, p.line, p.line_name, p.noes) == (
+            rig.id, "rig", A, d.line_name(A), 1), p
+        assert abs(p.again - time.time() - D.NO_S) < 5
+        await asyncio.sleep(D.NO_S + 0.1)
+        assert not d.ask_pauses() and d.ask_again(A, "ali") is False
+        await three(3)
+        assert d.ask_pauses(A)[0].noes == 2 and not d.ask_pauses(B)
+        await asyncio.sleep(D.NO_S + 0.1)
+        # one that is asked while one of these still waits is another question
+        assert await w.code(rig, action=Action("send", "send 6")) == "waiting"
+        assert await w.code(rig, action=Action("send", "send 7")) == "waiting"
+        d.answer(d.waiting()[0].id, "no", "ali")
+        d._noes[(rig.id, A)] = dataclasses.replace(d._noes[(rig.id, A)], n=1, until=0.0)
+        assert await w.code(rig, action=Action("send", "send 8")) == "waiting"
+        for a in d.waiting():
+            d.answer(a.id, "no", "ali")
+        assert d.ask_pauses()[0].noes == 2, d.ask_pauses()
+        # "Ask again now": also for the very same action
+        assert await w.code(other) == "waiting"
+        d.answer(d.waiting()[0].id, "no", "ali")
+        assert [p.name for p in d.ask_pauses()] == ["other", "rig"] or len(d.ask_pauses()) == 2
+        assert d.ask_again(A, "eve", "10.0.0.9", token_id=rig.id) is True
+        assert [p.name for p in d.ask_pauses()] == ["other"]
+        assert await w.code(rig, action=Action("send", "send 8")) == "waiting"
+        assert (await w.refused(other)).code == "denied"
+        assert w.audits[-1] == ("assistant_ask_again", "board-a: rig", "eve"), w.audits[-3:]
+        assert "ask_again" in [a.result for a in d.activity] and \
+            next(a for a in d.activity if a.result == "ask_again").by == "eve"
+        assert d.ask_again(A, "eve") is True and not d._noes
+        assert await w.code(other) == "waiting" and d.ask_again(A, "eve") is False
+        # "Let assistants on again" lifts it too, also where they were not kept off
+        for off in (True, False):
+            d.answer(d.waiting()[0].id, "no", "ali")
+            assert d.ask_pauses()
+            if off:
+                await d.keep_off(A, 1, "ali")
+            assert await d.let_on(A, "ali") is True and not d.ask_pauses(), off
+            assert await d.let_on(A, "ali") is False
+            assert await w.code(other) == "waiting", off
+    run(together, ask_token(), ask_token("other"))
+
+    async def fates(w: World) -> None:
+        """What became of it, from the call that took the yes, and no other."""
+        d, rig = w.desk, w.config.device_tokens[0]
+        status = {"state": "running"}
+        w.desk.state.supervisor.status = lambda _id: dict(status)
+
+        async def allowed(action, answer="once"):
+            call = asyncio.ensure_future(d.permit(rig, A, action, wait_s=50, record=False))
+            await ticks()
+            ask = d.waiting()[-1]
+            assert d.answer(ask.id, answer, "ali") == ""
+            await call
+            return ask
+        part = D.Fate(1344, 4001, "byte")
+        ask = await allowed(SEND, "15min")
+        d.cut(rig, A, SEND)
+        assert ask.fate is None and ask.went is None, "nothing went out yet"
+        d.done(rig, A, SEND, "1344 of 4001 bytes went out", fate=part)
+        d.cut(rig, A, SEND)
+        assert (ask.went, ask.fate, ask.outcome) == (True, part, "1344 of 4001 bytes went out")
+        # the same again, by the 15 minutes: another call, another outcome
+        again = dataclasses.replace(SEND)
+        await d.permit(rig, A, again, record=False)
+        d.done(rig, A, again, "nothing went out", went=False)
+        d.done(rig, A, dataclasses.replace(SEND), "all of it")
+        assert (ask.went, ask.fate, ask.outcome) == (True, part, "1344 of 4001 bytes went out")
+        # in two parts: the first went out, the second was cut off
+        two = Action("control", "reset, then send 1 byte", b" ", also=("send",))
+        ask = await allowed(two)
+        d.done(rig, A, two, "a reset went out", right="control")
+        assert (ask.went, ask.fate) == (True, None)
+        d.cut(rig, A, two)
+        d.done(rig, A, two, "nothing more", went=False, right="send")
+        assert ask.went is True and ask.fate == D.Fate(cut=True)
+        # a restart: whether it runs again shows only later
+        restart = Action("restart", "restart it")
+        for state, soon, later in (
+                ({"state": "running"}, "", ""),
+                ({"state": "error", "last_error": "port taken\n"}, "port taken", "port taken"),
+                ({"state": "device-missing", "link_error": "no such file"}, "", "no such file"),
+                ({"state": "stopped"}, "", "stopped"), ({}, "", "")):
+            d.token_changed(rig.id)
+            status.clear()
+            status.update(state)
+            ask = await allowed(restart)
+            d.done(rig, A, restart, "restarted")
+            assert d.answered(ask.id).down == soon, (state, ask.down)
+            await asyncio.sleep(D.UP_S + D.SWEEP_S + 0.1)   # (nobody looks: the desk does)
+            assert ask.down == later, (state, ask.down)
+            d.questions()
+            await asyncio.sleep(D.UP_LOOK_S)
+            status["state"] = "error"   # (another reason, much later)
+            assert d.answered(ask.id).down == later, (state, ask.down)
+    run(fates, token(rights={"read": "free", **dict.fromkeys(
+        ("send", "control", "restart"), "ask")}))
 
     async def nobody(w: World) -> None:
         """Without an answer: written down as that, whoever notices it first; and the line has
@@ -1016,15 +1141,20 @@ def test_person_is_cheap() -> None:
         took = time.perf_counter() - start
         assert took < 2.0, f"20000 keys took {took:.2f} s"
         assert not d.activity and not w.audits   # (no assistant was there)
-        for i in range(D.ACTED_KEPT * 2):
+        # every line a person acted on in the last minute counts, however many there are ...
+        for i in range(3000):
             d.person_acted(f"m-{i}", "ali", "x")
-        assert len(d._acted) <= D.ACTED_KEPT
-        v = d.line_view(f"m-{D.ACTED_KEPT * 2 - 1}")
-        assert v["taken_over_by"] == "ali" and 59 < v["taken_over_s"] <= 60, v
+        for i in (0, 1500, 2999):
+            v = d.line_view(f"m-{i}")
+            assert v["taken_over_by"] == "ali" and 59 < v["taken_over_s"] <= 60, (i, v)
+        # ... and what was longer ago is forgotten
         await asyncio.sleep(60)
-        v = d.line_view(f"m-{D.ACTED_KEPT * 2 - 1}")
+        v = d.line_view("m-2999")
         assert (v["taken_over_by"], v["taken_over_s"], v["reserved"], v["kept_off"]) == \
             ("", 0.0, None, False), v
+        for i in range(4000):
+            d.person_acted(f"m-later{i}", "ali", "x")
+        assert "m-0" not in d._acted and len(d._acted) == 4000, len(d._acted)
     run(go, token())
     print("a person's key: cheap, bounded, nothing noted where no assistant is  OK")
 

@@ -51,7 +51,7 @@ from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _coer
                        valid_mapping_id)
 from ... import devtokens, live
 from ...changes import secret_field
-from ...desk import Action, Refused
+from ...desk import Action, Fate, Refused
 from ...history.manager import bus_key
 from ...i18n import _
 from .. import proxy
@@ -336,7 +336,7 @@ class SendBatch:
         self._body: Optional[bytes] = None       # (body(): the ended batch's answer)
         self._forget: Optional[asyncio.TimerHandle] = None
         # a device token's: what records what became of it (told()), once it ends
-        self.tell: Optional[Callable[[str, bool], None]] = None
+        self.tell: Optional[Callable[[str, bool, Optional[Fate]], None]] = None
         self._timer = asyncio.get_running_loop().call_later(linger_s, self.finish)
         sink.done.add_done_callback(lambda _f: self.finish())
 
@@ -360,17 +360,18 @@ class SendBatch:
         if self.tell is not None:
             self.tell(*self.told())
 
-    def told(self) -> tuple[str, bool]:
-        """What became of its frames, in words, and whether any went out, or may have (a failed
-        one: it was in the adapter, unless it was dropped from the queue)."""
+    def told(self) -> tuple[str, bool, Optional[Fate]]:
+        """What became of its frames, in words, whether any went out, or may have (a failed one:
+        it was in the adapter, unless it was dropped from the queue), and how many if not all."""
         rows = [row or ("failed", "", 0, 0, 0) for row in self.sink.rows()]
         sent = sum(row[0] == "sent" for row in rows)
         if sent == len(rows):
-            return device.plural(sent, "frame") + " went out", True
+            return device.plural(sent, "frame") + " went out", True, None
         why = next(row[1] or row[0] for row in rows if row[0] != "sent")
         if not any(row[0] in ("sent", "failed") and row[1] != "cancelled" for row in rows):
-            return f"{device.NOTHING} ({why})", False
-        return f"{sent} of {device.plural(len(rows), 'frame')} went out ({why})", True
+            return f"{device.NOTHING} ({why})", False, None
+        return (f"{sent} of {device.plural(len(rows), 'frame')} went out ({why})", True,
+                Fate(sent, len(rows), "frame", unsure=not sent))
 
     def settle(self) -> None:
         """Ends it now when every frame has its result (the loop may not have run the
