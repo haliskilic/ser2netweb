@@ -22,20 +22,23 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
-from .. import __version__, capture, config, importer, live
+from .. import __version__, capture, config, devtokens, importer, live
 from ..config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, MappingConfig,
                       mapping_revision, valid_mapping_id)
+from ..desk import Action
 from . import auth, can_openapi, proxy
 from .starlette_compat import Route
 from .routes import can as can_routes
-from .routes import can_lend, ops
+from .routes import can_lend, device, ops
 from .routes import bootenv as bootenv_routes
 from .routes import console_seq as console_routes
 from .routes import changes as changes_routes
+from .routes import device_tokens as device_token_routes
 from .routes import fleet as fleet_routes
 from .routes import line_calls
 from .routes import replay as replay_routes
 from .routes import archive as archive_routes
+from .routes import assistants as assistants_routes
 from .routes import history as history_routes
 from .routes import history_nodes as history_nodes_routes
 from .routes import rollout as rollout_routes
@@ -673,7 +676,17 @@ def build_api_routes(state: AppState) -> list[Route]:
         action = request.path_params["action"]
         if action not in ("start", "stop", "restart"):
             return JSONResponse({"error": "unknown_action"}, status_code=400)
-        res = await ops.apply_action(state, mid, action, acting_user(request))
+        token = devtokens.of_request(request)
+        if token is not None and action == "restart" \
+                and (m := state.config.get_mapping(mid)) is not None:
+            if not m.enabled:
+                return JSONResponse({"error": "stopped", "detail": "this mapping is stopped: a "
+                                     "person has to start it"}, status_code=409)
+            if no := await device.permit(request, state, f"m-{mid}", Action(
+                    devtokens.RESTART, "restart the mapping (its clients are disconnected)")):
+                return no
+        res = await ops.apply_action(state, mid, action, acting_user(request),
+                                     switched_on=token is not None)
         if not res.found:
             return JSONResponse({"error": "not_found"}, status_code=404)
         if res.error is not None:  # nothing changed
@@ -927,6 +940,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         # scope - which another node's Fleet updates page shows; 1.10.0: "scopes", all of
         # them, where "scope" stays the one a release before 3.6.0 goes by)
         token = getattr(request.state, "api_token", None)
+        device = devtokens.of_request(request)   # (3.14.0: its lines and rights, by name)
         return JSONResponse({"version": __version__, "api": API_VERSION,
                              "features": list(API_FEATURES),
                              "preview": list(API_PREVIEW),
@@ -934,7 +948,10 @@ def build_api_routes(state: AppState) -> list[Route]:
                              "id": state.config.instance_id,
                              "caller": {"role": _token_role(request, state),
                                         "scope": auth.token_scope(token),
-                                        "scopes": list(auth.token_scopes(token))}})
+                                        "scopes": list(auth.token_scopes(token))
+                                        if device is None else [],
+                                        **({"device_token": devtokens.view(state.config, device)}
+                                           if device is not None else {})}})
 
     specs: dict[str, bytes] = {}   # openapi.json's bytes by the base path it was asked under
     making_spec = asyncio.Lock()
@@ -988,6 +1005,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         Route(f"{API_PREFIX}/mappings/{{mid}}/save-default", mapping_save_default,
               methods=["POST"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/revert", mapping_revert, methods=["POST"]),
+        # the desk: what device tokens do, and a person's answers (routes/assistants.py)
+        *assistants_routes.api_routes(state),
         # the serial line's calls: DTR / RTS, ... (routes/line_calls.py)
         *line_calls.api_routes(state),
         Route(f"{API_PREFIX}/mappings/{{mid}}/{{action}}", mapping_action, methods=["POST"]),
@@ -1001,6 +1020,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         *rollout_routes.api_routes(state),
         # the Fleet updates page's REST API, and the enrolment of another node's page
         *fleet_routes.api_routes(state),
+        # device tokens: made and looked after
+        *device_token_routes.api_routes(state),
         # a mapping's traffic history replayed as a virtual device, /replays (routes/replay.py)
         *replay_routes.api_routes(state),
         # the traffic history's archive destinations (routes/archive.py; before the
@@ -1380,10 +1401,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(updates_routes.openapi_schemas())
     schemas.update(rollout_routes.openapi_schemas())
     schemas.update(fleet_routes.openapi_schemas())
+    schemas.update(device_token_routes.openapi_schemas())
     schemas.update(replay_routes.openapi_schemas())
     schemas.update(history_routes.openapi_schemas())
     schemas.update(archive_routes.openapi_schemas())
     schemas.update(console_routes.openapi_schemas())
+    schemas.update(assistants_routes.openapi_schemas())
     schemas.update(line_calls.openapi_schemas())
     schemas.update(changes_routes.openapi_schemas())
     schemas.update(bootenv_routes.openapi_schemas())
@@ -1556,7 +1579,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "caller": {"type": "object", "description": "the calling token (1.9.0): its "
                                                         "role and scope (\"\" for none)",
                        "properties": {"role": {"type": "string"},
-                                      "scope": {"type": "string"}}}}},
+                                      "scope": {"type": "string"},
+                                      "device_token": {
+                                          "type": "object", "additionalProperties": True,
+                                          "description": "only for a device token (3.14.0): "
+                                                         "its name, lines, rights and end "
+                                                         "times"}}}}},
         "Deleted": {"type": "object", "properties": {
             "deleted": {"type": "string"}, "saved": SAVED_FIELD,
             "live_change": {**LIVE_CHANGE_FIELD, "enum": ["removed", None],
@@ -1656,7 +1684,14 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "one, a list or a value replaces it, null resets the field to its default.")},
         "Error": {"type": "object", "required": ["error"], "properties": {
             "error": {"type": "string", "description": "a machine-readable code"},
-            "detail": {"type": "string", "description": "what is wrong (English)"}}},
+            "detail": {"type": "string", "description": "what is wrong (English)"},
+            "holder": {"type": "string", "description": "a device token's call (3.14.0): who "
+                                                        "has the line"},
+            "retry_s": {"type": "number", "description": "... when to try again"},
+            "approval": {"type": "string", "description": "... the id of what a person is "
+                                                          "asked (waiting)"},
+            "left_s": {"type": "number", "description": "... how long they still have to "
+                                                        "answer"}}},
     })
     responses = {
         "BadRequest": _json("Error", "The request is not valid: a body that is not a JSON "
@@ -1675,13 +1710,21 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
         "Forbidden": _json("Error", "The token's role may only read (forbidden); trace files "
                                     "and the CAN timelines are for operator and admin tokens "
                                     "only; a CAN job, capture, replay or timeline is changed "
-                                    "by its owner's or an admin token."),
+                                    "by its owner's or an admin token. A device token "
+                                    "(3.14.0): a line or call that isn't its own (forbidden), "
+                                    "paused, no_right, act_ended, denied (a person said no) or "
+                                    "revoked."),
         "Conflict": _json("Error", "Not possible as things are (conflict): a timed capture "
                                    "of a mapping that is traced already; a trace file that "
                                    "can't be deleted now; a CAN bus that is not running, "
                                    "a lock somebody else holds, an adapter that can't do "
                                    "it (`reason`: the CAN code); a CAN bus's adapter that "
-                                   "is lent to someone else or can't be lent now."),
+                                   "is lent to someone else or can't be lent now. A device "
+                                   "token's action (3.14.0): a person is asked and hasn't "
+                                   "answered yet (waiting: the same call again goes on "
+                                   "waiting), a person took the line over (taken_over), "
+                                   "keeps the assistants off it (kept_off) or somebody else "
+                                   "has it (reserved, in_use)."),
         "NotFound": _json("Error", "No mapping (or CAN bus, or periodic frame) has this id "
                                    "(not_found)."),
         "UnsupportedMediaType": _json("Error", "The body is not application/json "
@@ -1772,6 +1815,13 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                            "Authenticate with `Authorization: Bearer <token>` "
                            "(generate the token in Settings). A token with the viewer role "
                            "may only read; operator and admin tokens may also change. "
+                           "A device token (3.14.0) reaches only its own lines, and there "
+                           "only what its rights allow: the lines' configuration (secrets "
+                           "masked) and status, their traffic history, sending "
+                           "(exchange, CAN frames), DTR / RTS and BREAK, the saved commands "
+                           "and sequences with the jobs it started, restart; and POST /mcp. "
+                           "GET /info says which (`caller.device_token`). Everything else "
+                           "answers 403. "
                            "Messages are in English.",
         },
         "servers": [{"url": base + API_PREFIX}],
@@ -2095,10 +2145,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **updates_routes.openapi_paths(op),
             **rollout_routes.openapi_paths(op),
             **fleet_routes.openapi_paths(op),
+            **device_token_routes.openapi_paths(op),
             **replay_routes.openapi_paths(op),
             **history_routes.openapi_paths(op),
             **archive_routes.openapi_paths(op),
             **console_routes.openapi_paths(op),
+            **assistants_routes.openapi_paths(op),
             **line_calls.openapi_paths(op),
             **changes_routes.openapi_paths(op),
             **bootenv_routes.openapi_paths(op),

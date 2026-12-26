@@ -41,6 +41,7 @@ import contextlib
 import csv
 import io
 import os
+import re
 import secrets
 import time
 from collections import OrderedDict
@@ -332,6 +333,10 @@ def parse_targets_csv(text: str, seq: Sequence, lookup: Callable[[str], Optional
     return out
 
 
+# the note a kept transcript begins with when its beginning was dropped (Jobs._persist)
+_CUT_NOTE = re.compile(r"\[\.\.\. (\d+) characters of the beginning left out\]")
+
+
 class Jobs:
     def __init__(self, state: AppState) -> None:
         self.state = state
@@ -392,6 +397,22 @@ class Jobs:
             entries = await asyncio.to_thread(self.store.transcript, jid) or []
             status["transcript"] = _tail(entries, transcript)
         return status
+
+    async def entries_of(self, jid: str) -> Optional[tuple[int, list[tuple[float, str, str]]]]:
+        """A job's transcript, from memory or disk: (how many characters of its beginning were
+        dropped, its entries). So a character has the same number in every call. None: no job
+        has this id."""
+        job = self._jobs.get(jid)
+        if job is not None:
+            return job.transcript.dropped, list(job.transcript.entries)
+        if self.store is None or not self.store.has(jid):
+            return None
+        kept = await asyncio.to_thread(self.store.transcript, jid) or []
+        entries = [(float(ts), str(kind), str(text)) for ts, kind, text in kept]
+        # (_persist put the number there)
+        if entries and entries[0][1] == "note" and (cut := _CUT_NOTE.fullmatch(entries[0][2])):
+            return int(cut[1]), entries[1:]
+        return 0, entries
 
     async def transcript_text(self, jid: str) -> Optional[str]:
         """A job's transcript as a text file (Transcript.render), or None."""
@@ -716,9 +737,12 @@ class Jobs:
         """Does whoever started a long job still have write permission? (A repeat ends when
         not: an account deleted or no longer an operator, a REST token deleted, expired or
         made read-only, a personal access token deleted, expired or switched off with all
-        of them, open access switched below operator.)"""
+        of them, open access switched below operator; a device token as the desk says: revoked,
+        paused, the time it may act in over.)"""
         from ..config import ROLE_RANK
         cfg = self.state.config
+        if who.token and any(t.id == who.token for t in cfg.device_tokens):
+            return self.state.desk.may_go_on(who.token)
         need = ROLE_RANK["operator"]
         if who.token:   # a personal access token: it acts as its account, at most its role
             mine = next((t for t in cfg.personal_tokens if t.id == who.token), None)

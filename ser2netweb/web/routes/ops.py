@@ -26,8 +26,10 @@ from ...config import (
     mapping_revision, mqtt_clashes, sparkplug_identity, valid_mapping_id,
 )
 from ...history.capture import Later, bus_event, mapping_event
+from ...history.manager import mapping_key
 from ...sequences.model import SequenceError
 from ...i18n import _
+from .common import person_acts
 from .forms import apply_usb_match as apply_usb_match  # where it was before 2.9.0
 from .forms import mapping_from_form
 
@@ -124,6 +126,7 @@ async def save_mapping_from_form(state: AppState, form: Form, user: str = ""
     except ConfigError as e:  # not saved, nothing changed (config.json unwritable too)
         return False, str(e), None
     if existing is None or existing.to_dict() != mapping.to_dict():  # (not a save of the same)
+        await person_acts(state, user, [mapping_key(mapping.id)], "changed the mapping")
         await record_change(state, mapping.id, "changed" if posted_id else "added", user)
     started, why = await state.supervisor.apply_mapping(mapping)
     retrying = not started and bool((state.supervisor.status(mapping.id) or {}).get("retrying"))
@@ -283,15 +286,15 @@ class ActionResult(NamedTuple):
     changed: bool = False               # False: it ran (or was stopped) already
 
 
-async def apply_action(state: AppState, mid: str, action: str,
-                       user: str = "") -> ActionResult:
+async def apply_action(state: AppState, mid: str, action: str, user: str = "", *,
+                       switched_on: bool = False) -> ActionResult:
     """Start/stop/restart a local mapping by id. Shared by the UI action endpoint, the
     cluster remote-control endpoint and the REST API: apply_actions for one mapping."""
-    return (await apply_actions(state, [mid], action, user))[0]
+    return (await apply_actions(state, [mid], action, user, switched_on=switched_on))[0]
 
 
-async def apply_actions(state: AppState, ids: Iterable[str], action: str,
-                        user: str = "") -> list[ActionResult]:
+async def apply_actions(state: AppState, ids: Iterable[str], action: str, user: str = "", *,
+                        switched_on: bool = False) -> list[ActionResult]:
     """Start/stop/restart the mappings with these ids (once each, in this order; the
     dashboard's bulk action) in one change.
 
@@ -303,7 +306,8 @@ async def apply_actions(state: AppState, ids: Iterable[str], action: str,
     made (e.g. the mapping shares a serial port with a running one) leaves that mapping as
     it was and gives `error`; the others go on. The change writes nothing to config.json,
     so none is lost for want of a write (until 3.3, a stop stayed in memory then, with a
-    warning)."""
+    warning). `switched_on`: a restart of mappings that are switched on only (a device token's:
+    it doesn't start what a person stopped); another one gives an `error`."""
     stop = action == "stop"
     ids = list(dict.fromkeys(ids))
     found: dict[str, MappingConfig] = {}
@@ -311,6 +315,8 @@ async def apply_actions(state: AppState, ids: Iterable[str], action: str,
     try:
         async with state.edit_config(backup=False):
             found = {mid: m for mid in ids if (m := state.config.get_mapping(mid)) is not None}
+            if switched_on and any(not m.enabled for m in found.values()):
+                raise ConfigError("the mapping is stopped: a person has to start it")
             flipped = [m for m in found.values() if m.enabled == stop]
             for m in flipped:
                 m.enabled = not stop
@@ -328,6 +334,9 @@ async def apply_actions(state: AppState, ids: Iterable[str], action: str,
         if mid in refused:
             results.append(ActionResult(True, m.name, error=refused[mid]))
             continue
+        await person_acts(state, user, [mapping_key(mid)], {
+            "stop": "stopped the mapping", "restart": "restarted the mapping"}.get(
+                action, "started the mapping"))
         # (in the traffic history before what a stop or restart closes, a start after it)
         if stop:
             if (state.supervisor.status(mid) or {}).get("state", "stopped") != "stopped":

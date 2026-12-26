@@ -131,6 +131,14 @@ ROUTES = {
     ("POST", "/settings/access-tokens"): (ACCOUNT, FORM),
     ("POST", "/settings/access-tokens/revoke"): (ACCOUNT, FORM),
     ("POST", "/settings/access-tokens/enabled"): (ADMIN, FORM),  # every account's: on / off
+    # device tokens (3.14.0): operators and admins make their own
+    ("GET", "/settings/device-tokens/new"): (OPERATOR, NONE),
+    ("POST", "/settings/device-tokens/new"): (OPERATOR, FORM),
+    ("POST", "/settings/device-tokens/options"): (ADMIN, FORM),
+    ("GET", "/settings/device-tokens/{tid}"): (OPERATOR, NONE),
+    ("POST", "/settings/device-tokens/{tid}"): (OPERATOR, FORM),
+    ("POST", "/settings/device-tokens/{tid}/pause"): (OPERATOR, FORM),
+    ("POST", "/settings/device-tokens/{tid}/revoke"): (OPERATOR, FORM),
     ("POST", "/settings/users"): (ADMIN, FORM),
     ("POST", "/settings/users/password"): (ADMIN, FORM),
     ("POST", "/settings/users/role"): (ADMIN, FORM),  # the user name in a form field
@@ -242,6 +250,12 @@ ROUTES = {
     ("GET", "/api/v1/fleet/actions"): (TOKEN_ADMIN_READ, NONE),
     ("POST", "/api/v1/fleet/actions"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/fleet/enroll"): (TOKEN_CREDENTIALS, NONE),
+    # (a personal token of an operator: its own account's, tests/web/test_device_token_admin.py)
+    ("GET", "/api/v1/device-tokens"): (TOKEN_ADMIN_READ, NONE),
+    ("POST", "/api/v1/device-tokens"): (TOKEN_ADMIN, NONE),
+    ("GET", "/api/v1/device-tokens/{tid}"): (TOKEN_ADMIN_READ, NONE),
+    ("PATCH", "/api/v1/device-tokens/{tid}"): (TOKEN_ADMIN, NONE),
+    ("DELETE", "/api/v1/device-tokens/{tid}"): (TOKEN_ADMIN, NONE),
     # ---- routes/replay.py: a mapping's traffic history replayed as a virtual device, and
     #      the replays (an operator token starts and stops one; any token lists them)
     ("POST", "/api/v1/history/{key}/replay"): (TOKEN_WRITE, NONE),
@@ -313,6 +327,16 @@ ROUTES = {
     ("POST", "/api/v1/console/transfers"): (TOKEN_WRITE, NONE),
     ("GET", "/api/v1/console/transfers/{jid}"): (TOKEN_OPERATOR, NONE),
     ("POST", "/api/v1/console/transfers/{jid}/cancel"): (TOKEN_WRITE, NONE),
+    # ---- routes/assistants.py: the desk (a device token: only its own reservation,
+    # test_assistants; any other token's reservation is refused with 400)
+    ("GET", "/api/v1/assistants"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/assistants/pause"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/assistants/resume"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/assistants/approvals/{aid}"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/assistants/reservations/{line}"): (TOKEN_WRITE, NONE),
+    ("DELETE", "/api/v1/assistants/reservations/{line}"): (TOKEN_WRITE, NONE),
+    ("PUT", "/api/v1/assistants/kept-off/{line}"): (TOKEN_WRITE, NONE),
+    ("DELETE", "/api/v1/assistants/kept-off/{line}"): (TOKEN_WRITE, NONE),
     # ---- routes/changes.py: the change history (a CAN bus's restore: an admin token, as its
     # edits; its handler refuses an operator's) ----
     ("GET", "/api/v1/config/versions"): (TOKEN_READ, NONE),
@@ -744,6 +768,16 @@ ROUTES = {
     ("GET", "/api/history/{key}/replays"): (VIEWER, NONE),
     ("POST", "/api/history/{key}/replay"): (OPERATOR, HEADER),
     ("POST", "/api/replays/{jid}/stop"): (OPERATOR, HEADER),
+    # ---- routes/assistants.py: the desk: what device tokens do and ask (the bar over a
+    # console: who has the line; what was sent and the buttons only for operators) ----
+    ("GET", "/assistants"): (OPERATOR, NONE),
+    ("GET", "/api/assistants/panel"): (OPERATOR, NONE),
+    ("GET", "/api/assistants/banner"): (OPERATOR, NONE),
+    ("POST", "/api/assistants/pause"): (OPERATOR, HEADER),
+    ("POST", "/api/assistants/resume"): (OPERATOR, HEADER),
+    ("POST", "/api/assistants/approvals/{aid}"): (OPERATOR, HEADER),
+    ("GET", "/api/assistants/lines/{line}/bar"): (VIEWER, NONE),
+    ("POST", "/api/assistants/lines/{line}/{what}"): (OPERATOR, HEADER),
     # ---- routes/changes.py: the change history (what each role sees: its handler; a CAN
     # bus's restore needs an admin, as its edits) ----
     ("GET", "/changes"): (VIEWER, NONE),
@@ -926,7 +960,8 @@ PARAMS = {"mid": "nosuchmapping", "name": "no-such-file", "username": "no-such-u
           "version": "9.9.9", "nid": "0000000000000000", "key": "m-nosuchmapping",
           "jid": "0000000000000000", "id": "00000000000000ff", "iid": "0000000000000000",
           "sid": "000000000000", "node": "0000000000000000", "tid": "0000000000000000",
-          "batch": "0000000000000000"}
+          "batch": "0000000000000000", "line": "m-nosuchmapping", "aid": "000000000000",
+          "what": "take-over"}
 
 
 def probe_path(method: str, path: str) -> str:

@@ -23,14 +23,16 @@ import contextlib
 import os
 import re
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import TYPE_CHECKING, Any, Optional
 
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
-from ...config import ROLE_RANK, ConfigError, ConfigWriteError, PersonalToken
-from ... import storage
+from ...config import (ROLE_RANK, ConfigError, ConfigWriteError, PersonalToken,
+                       console_encoding)
+from ... import devtokens, storage
+from ...history.manager import mapping_key
 from ...i18n import _
 from ...sequences import library as lib
 from ...sequences.jobs import (REPEAT_FOR_DEFAULT_S, REPEAT_FOR_MAX_S, WAIT_MAX_S, Job,
@@ -39,7 +41,8 @@ from ...sequences.model import (Command, Sequence, SequenceError, compile_sequen
                                 parse_command, parse_item, parse_sequence, resolve_params)
 from ...sequences.regexwork import check_params, check_regexes, probe_sequence
 from ...sequences.xmodem import FILE_MAX_BYTES, PROTOCOLS, FileSource, Source
-from .common import Ctx, acting_user, client_ip, current_user
+from . import device
+from .common import Ctx, acting_user, client_ip, current_user, person_acts, plain_text
 
 if TYPE_CHECKING:
     from starlette.requests import HTTPConnection, Request
@@ -60,12 +63,16 @@ Handler = Callable[["Request", Who], Awaitable[Response]]
 
 def who_of_token(request: Request) -> Who:
     """The Who of a REST token (GuardMiddleware put it on the request; a personal access
-    token acts as its account, with its account's personal library)."""
+    token acts as its account, with its account's personal library; a device token as itself,
+    with its account's library too)."""
     token = getattr(request.state, "api_token", None)
     ip = client_ip(request)
     actor = acting_user(request)   # (the traffic history's name of the job's session)
     if token is None:
         return Who("api-token", "viewer", "api-token", ip, True, actor=actor)
+    if isinstance(token, devtokens.DeviceToken):
+        return Who(token.audit_label, devtokens.role_for(request), token.audit_label, ip, True,
+                   account=token.user, token=token.id, actor=actor)
     if isinstance(token, PersonalToken):
         return Who(token.user, token.role, token.audit_label, ip, True, account=token.user,
                    token=token.id, actor=actor)
@@ -499,6 +506,10 @@ class ConsoleCalls:
             {"mapping": mid, "name": (cfg.get_mapping(mid) or _Nameless()).name, "params": p}
             for mid, p in got]})
 
+    async def _acts(self, who: Who, mids: Iterable[str], how: str) -> None:
+        """A person's job is about to start (or to be stopped): assistants lose the mappings."""
+        await person_acts(self.state, who.actor, (mapping_key(m) for m in mids if m), how, who.ip)
+
     async def run(self, request: Request, who: Who) -> Response:
         body, bad = await _json(request)
         if bad is not None:
@@ -511,32 +522,75 @@ class ConsoleCalls:
         wait = _wait_s(request)
         if isinstance(wait, Response):
             return wait
+        if (token := devtokens.of_request(request)) is not None:
+            bad = await self._may_run(request, who, token, body, what, iid, level, bulk)
+            if bad is not None:
+                return bad
         try:
             if isinstance(what, Command):
                 if bulk:
                     return _error(400, "validation", "a command runs on one mapping" if who.rest
                                   else _("A command runs on one mapping."))
+                await self._acts(who, [str(body.get("mapping") or "")], "ran a saved command")
                 job = jobs.start_command(str(body.get("mapping") or ""), what, who, item=iid,
                                          level=level, repeat_for_s=body.get("repeat_for_s"),
                                          repeat_count=body.get("repeat_count"))
+                device.note_job(request, self.state, f"m-{job.mapping_id}", job.id)
             elif bulk:
-                group = await jobs.start_bulk(what, await self._targets(what, body), who,
-                                              item=iid, level=level)
+                targets = await self._targets(what, body)
+                await self._acts(who, (mid for mid, _params in targets), "ran a sequence")
+                group = await jobs.start_bulk(what, targets, who, item=iid, level=level)
                 if wait:
                     await asyncio.gather(*(jobs.wait(j, wait) for j in group.running_jobs()))
                 status = group.status()
                 return JSONResponse({"bulk": status},
                                     status_code=200 if status["state"] == "done" else 202)
             else:
+                await self._acts(who, [str(body.get("mapping") or "")], "ran a sequence")
                 job = await jobs.start_sequence(str(body.get("mapping") or ""), what,
                                                 body.get("params"), who, item=iid,
                                                 level=level)
+                device.note_job(request, self.state, f"m-{job.mapping_id}", job.id)
         except SequenceError as e:
             return _invalid(e)
         except JobRefused as e:
             return self._refused(who, e)
         ended = await jobs.wait(job, wait) if wait else False
         return JSONResponse({"job": job.status()}, status_code=200 if ended else 202)
+
+    async def _may_run(self, request: Request, who: Who, token: devtokens.DeviceToken,
+                       body: dict[str, Any], what: Command | Sequence, iid: str, level: str,
+                       bulk: bool) -> Optional[Response]:
+        """Before a device token's run: only what a person saved, on one line of its own, once
+        the desk lets it (routes/device.py). None: go on."""
+        if not iid or bulk:
+            return _error(400, "validation", "a device token runs saved commands and sequences "
+                                             "only, on one mapping: give item (a library id) "
+                                             "and mapping")
+        mid = str(body.get("mapping") or "")
+        mapping = self.state.config.get_mapping(mid)
+        if mapping is None or not token.may(f"m-{mid}", devtokens.RUN):
+            return self._no_mapping(who)
+        found = self._visible(who, iid)
+        if found is None or (level == "mapping" and found[1] != mid):
+            return self._no_item(who)   # (another line's own: as one that doesn't exist)
+        seq = what.as_sequence() if isinstance(what, Command) else what
+        repeat = ""
+        try:
+            values = {} if isinstance(what, Command) else resolve_params(seq, body.get("params"))
+            await check_regexes(seq)
+            await check_params(seq, values)
+            shown = [a.shown for a in compile_sequence(
+                seq, values, console_encoding(mapping.options))]
+            if isinstance(what, Command) and what.repeat_s:
+                for_s, count = (body.get(k) for k in ("repeat_for_s", "repeat_count"))
+                repeat = f" every {what.repeat_s:g} s" + (
+                    f" for {plain_text(for_s, 20)} s" if for_s is not None else "") + (
+                    f", at most {plain_text(count, 20)} times" if count is not None else "")
+        except SequenceError as e:
+            return _invalid(e)
+        return await device.permit(request, self.state, f"m-{mid}", device.saved_run(
+            iid, level, what, values, shown, repeat))
 
     # ---------------- jobs
     def _job(self, request: Request) -> Optional[Job]:
@@ -552,6 +606,8 @@ class ConsoleCalls:
         wait = _wait_s(request)
         if isinstance(wait, Response):
             return wait
+        if not await device.own_job(request, self.state, jid):
+            return self._no_job(who)
         job = self._job(request)
         if job is not None and wait:
             await self.state.sequences.wait(job, wait)
@@ -563,6 +619,8 @@ class ConsoleCalls:
 
     async def job_transcript(self, request: Request, who: Who) -> Response:
         jid = request.path_params["jid"]
+        if not await device.own_job(request, self.state, jid):
+            return self._no_job(who)
         text = await self.state.sequences.transcript_text(jid)
         if text is None:
             return self._no_job(who)
@@ -571,6 +629,10 @@ class ConsoleCalls:
                                  f'attachment; filename="job-{jid}.txt"'})
 
     async def job_stop(self, request: Request, who: Who) -> Response:
+        if not await device.own_job(request, self.state, request.path_params["jid"]):
+            return self._no_job(who)
+        if (job := self._job(request)) is not None and job.running:
+            await self._acts(who, [job.mapping_id], "stopped a job")
         status = self.state.sequences.stop(request.path_params["jid"], who)
         if status is None:
             return self._no_job(who)
@@ -615,6 +677,7 @@ class ConsoleCalls:
                           if who.rest else _("Choose XMODEM, XMODEM-1K or YMODEM."))
         if self.state.config.get_mapping(mid) is None:
             return self._no_mapping(who)
+        await self._acts(who, [mid], "sent a file")
         try:   # (before the body is read: a refused transfer doesn't upload 64 MB first)
             self.state.sequences.transfer_problem(mid)
         except JobRefused as e:
@@ -671,6 +734,7 @@ class ConsoleCalls:
         except BaseException:   # (over the size limit: 413; the client went away)
             cleanup()
             raise
+        await self._acts(who, [mid], "sent a file")   # (the upload may have taken long)
         try:
             job = self.state.sequences.start_transfer(mid, protocol, sources, who,
                                                       cleanup=cleanup)

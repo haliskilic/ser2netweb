@@ -49,11 +49,14 @@ from ...can.frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_RAW_
                           Frame, TxRequest, dlc_of, fmt_id, parse_id)
 from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _coerce, _new_id,
                        valid_mapping_id)
-from ... import live
+from ... import devtokens, live
 from ...changes import secret_field
+from ...desk import Action
+from ...history.manager import bus_key
 from ...i18n import _
 from .. import proxy
-from .common import Ctx, acting_user, client_ip, current_user
+from . import device
+from .common import Ctx, acting_user, client_ip, current_user, person_acts
 
 if TYPE_CHECKING:
     from starlette.requests import HTTPConnection, Request
@@ -834,6 +837,11 @@ class CanCalls:
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
+        if action == "restart" and not bus.enabled and devtokens.of_request(request):
+            return _stopped(c)
+        if no := await device.permit(request, self.state, f"c-{bus.id}", Action(
+                devtokens.RESTART, f"{action} the CAN bus")):
+            return no
         was_running = self._hub(bus) is not None
         if action == "restart":
             if bus.enabled and not self.state.can.lend.is_lent(bus.id):   # (it will run)
@@ -1065,6 +1073,18 @@ class CanCalls:
                     "Frame {0}: {1}").format(i + 1, e))
             reqs.append(req)
             refs.append(ref)
+        if self._hub(bus) is None:
+            return _stopped(c)
+        if devtokens.of_request(request) is not None:   # (none waits long in the queue)
+            most = min(max(1, bus.tx.max_age_ms), device.CAN_MAX_AGE_MS) * 1_000_000
+            reqs = [r._replace(max_age_ns=min(r.max_age_ns or most,
+                                              device.CAN_MAX_AGE_MS * 1_000_000)) for r in reqs]
+        if no := await device.permit(request, self.state, f"c-{bus.id}",
+                                     device.can_frames(reqs)):
+            return no
+        bus = self._bus(request)   # (a person may have been waited for)
+        if bus is None:
+            return _not_found(c)
         hub = self._hub(bus)
         if hub is None:
             return _stopped(c)
@@ -1519,12 +1539,31 @@ CALLS: tuple[tuple[str, str, str, str], ...] = (
     ("POST", "/buses/{bid}/lock", "operator", "lock_take"),
     ("DELETE", "/buses/{bid}/lock", "operator", "lock_release"),
 )
+# the calls that act on the bus (the handler's name, also of can_tools and can_record: what a
+# person did, for the desk, which takes the bus from an assistant then)
+ON_THE_BUS = {
+    "update_bus": "changed the bus", "patch_bus": "changed the bus",
+    "delete_bus": "deleted the bus", "start_bus": "started the bus",
+    "stop_bus": "stopped the bus", "restart_bus": "restarted the bus",
+    "bus_revert": "put the bus back to default", "send": "sent frames",
+    "periodic_add": "sent periodic frames", "periodic_remove": "stopped periodic frames",
+    "settings": "changed the bus settings", "flush": "flushed the transmit path",
+    "busrestart": "restarted the adapter after bus-off", "lock_take": "locked the bus",
+    "job_start": "started a job", "job_cancel": "stopped a job", "signal_send": "sent signals",
+    "restbus_start": "started the simulation", "restbus_stop": "stopped the simulation",
+    "restbus_reset": "reset the simulation", "restbus_values": "changed the simulation",
+    "restbus_send": "sent frames of the simulation", "replay_start": "started a replay",
+    "replay_history_start": "started a replay", "replay_resume": "went on with a replay",
+    "replay_step": "stepped a replay", "replay_pause": "paused a replay",
+    "replay_stop": "stopped a replay"}
 STREAM_PATH = f"{API_BASE}/buses/{{bid}}/stream"
 
 
 def _api_endpoint(handler: Handler, role: str) -> Callable[..., Any]:
     async def endpoint(request: Request) -> Response:
         c = caller_of_token(getattr(request.state, "api_token", None), client_ip(request))
+        if devtokens.of_request(request) is not None:
+            c = dataclasses.replace(c, role=devtokens.role_for(request))
         if c.rank < ROLE_RANK[role]:
             return _error(403, "forbidden", f"an {role} token is needed" if role == "admin"
                           else f"an {role} or admin token is needed")
@@ -1539,6 +1578,8 @@ def _ui_endpoint(ctx: Ctx, handler: Handler, role: str) -> Callable[..., Any]:
         c = caller_of_session(request)
         if c is None:  # (the session gate let nothing else in)
             return _error(401, "unauthorized")
+        if (how := ON_THE_BUS.get(handler.__name__)) and (bid := request.path_params.get("bid")):
+            await person_acts(ctx.state, acting_user(request), [bus_key(bid)], how, c.ip)
         return await handler(request, c)
     return endpoint
 

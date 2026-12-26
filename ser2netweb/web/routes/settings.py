@@ -22,7 +22,7 @@ from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
 
 from ... import (
-    clock, console, envvars, i18n, importer, live, optional, reload, storage, syslog_out,
+    clock, console, devtokens, envvars, i18n, importer, live, optional, reload, storage, syslog_out,
     tlsreload,
 )
 from ... import changes as change_history
@@ -60,6 +60,7 @@ from .. import auth, certinfo, ldap_auth, oidc_auth, proxy, selfsigned, tlsuploa
 from ..starlette_compat import Route
 from ...updates.service import InstallRefused
 from . import archive as archive_routes
+from . import device_tokens as device_token_routes
 from . import history as history_routes
 from . import ops
 from . import updates as updates_view
@@ -189,11 +190,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         about (shown there); `submitted`: what a refused form had, shown again in it;
         `install_preview`: the step before an update is installed (updates.confirm)."""
         me = current_user(request)
-        new_personal_token = None
+        new_personal_token = new_device_token = None
         if request.method == "GET" and (done := flash.take(_browser(request), _who(request))):
             ok, error, section = done["ok"], done["error"], done["section"]
             new_api_token = done.get("new_api_token")
             new_personal_token = done.get("new_personal_token")
+            new_device_token = done.get("new_device_token")
             new_cluster_key = done.get("new_cluster_key")
         admin = me is not None and me.role == "admin"
         if admin and state.config.updates.active:
@@ -274,7 +276,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       scope_choices=[(s, scope_text(s)) for s in API_TOKEN_SCOPES],
                       personal_tokens=_personal_rows(me), personal_max=PERSONAL_TOKENS_PER_USER,
                       personal_tokens_enabled=state.config.personal_tokens_enabled is True,
+                      personal_idle_days=state.config.personal_token_idle_days,
+                      idle_days_max=devtokens.IDLE_DAYS_MAX,
                       new_personal_token=new_personal_token,
+                      device_tokens=device_token_routes.settings_rows(state, request),
+                      new_device_token=new_device_token,
+                      # (never the token itself: a project's .mcp.json ends up in a repository)
+                      device_mcp_config=mcp.client_config(
+                          mcp.address(request, state.config.admin_ui)).replace(
+                              "TOKEN", "${SER2NETWEB_TOKEN}") if new_device_token else "",
                       new_api_token=new_api_token, new_cluster_key=new_cluster_key,
                       me=current_user(request), users=state.config.users, roles=ROLES,
                       last_sign_in={u.username: _sign_in_time(u) for u in state.config.users},
@@ -313,7 +323,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       updates=updates_view.view(state) if admin else None,
                       install_preview=install_preview if admin else None,
                       weekdays=WEEKDAYS)
-        if new_api_token or new_cluster_key or new_personal_token:
+        if new_api_token or new_cluster_key or new_personal_token or new_device_token:
             resp.headers["Cache-Control"] = "no-store"   # shown once: kept by no cache either
         return resp
 
@@ -327,6 +337,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         address is one the TR / EN switch can go back to."""
         flash.put(_browser(request), _who(request), section=section, ok=ok, error=error, **once)
         return proxy.redirect(request, f"/settings#{section}")
+    ctx.settings_done = _done
 
     async def _failed(request: Request, section: str, error: str,
                       **submitted: object) -> Response:
@@ -1205,11 +1216,24 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return csrf_failed()
         on = _checkbox(form, "personal_tokens_enabled")
         cfg = state.config
+        # (3.14.0; a form without the field, or an empty one: as it is)
+        raw_days = str(form.get("personal_token_idle_days") or "").strip()
+        try:
+            days = int(raw_days) if raw_days else cfg.personal_token_idle_days
+        except ValueError:
+            days = -1
+        if not 0 <= days <= devtokens.IDLE_DAYS_MAX:
+            return await _failed(request, "access-tokens", _(
+                "Enter 0 (never) or a number of days from 1 to {0}.").format(
+                    devtokens.IDLE_DAYS_MAX))
         try:
             async with state.edit_config():
                 before, cfg.personal_tokens_enabled = cfg.personal_tokens_enabled, on
+                days_before, cfg.personal_token_idle_days = cfg.personal_token_idle_days, days
         except ConfigError as e:  # not saved: as it was
             return await _failed(request, "access-tokens", str(e))
+        if days != days_before:
+            ctx.audit(request, "access_tokens_idle_days", f"{days_before} -> {days}")
         if on != before:
             kept = len(cfg.personal_tokens)
             state.log(f"personal access tokens switched {'on' if on else 'off'} ({kept} "
@@ -2516,15 +2540,20 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # found in config.json (Settings says so); and unless asked, the accounts and
         # credentials
         # (bootenv_migrated comes with the backup: the restore's save audits it)
+        # (nor whether the assistants are paused or kept off a line: a person's say as of now)
         keep = {"secret_key", "instance_id", "load_notes", "ids_created", "tolerated",
-                "unknown_keys", "newer_writer"}
+                "unknown_keys", "newer_writer", "assistants_paused", "assistants_kept_off"}
         if not with_accounts:
             # (and whether the accounts' tokens are on: a backup's must not switch them on)
             keep |= {"users", "api_token_hash", "api_token_role", "api_tokens",
                      "personal_tokens", "personal_tokens_enabled",
                      # (3.5.0: the tokens with a scope, and the Fleet updates page's remote
                      # nodes with the tokens this node keeps for them)
-                     "scoped_api_tokens", "fleet"}
+                     "scoped_api_tokens", "fleet",
+                     # (3.14.0: the device tokens, whether they are on, and after how many days
+                     # without a sign-in an account's rest)
+                     "device_tokens", "device_tokens_enabled", "device_token_idle_days",
+                     "personal_token_idle_days"}
         if not with_history:
             keep.add("history")
         archive_differs = False
@@ -3218,8 +3247,39 @@ def _account_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> 
 
         out.append(f"{_('Access tokens')}: {onoff(old.personal_tokens_enabled)} → "
                    f"{onoff(new.personal_tokens_enabled)}")
+    out += _device_token_changes(old, new)
     if (old.cluster.key, old.cluster.previous_key) != (new.cluster.key, new.cluster.previous_key):
         out.append(_("The cluster key as it was then"))
+    return out
+
+
+def _device_token_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> list[str]:
+    """The device tokens a backup's accounts and credentials bring back: each that is new or not
+    as now, with what it may do on which lines (of the backup), and those that go."""
+    def key(t: devtokens.DeviceToken) -> tuple:
+        return (t.name, t.user, t.source, t.lines, t.rights, t.expires, t.act_until, t.paused)
+    before = {t.sha256: t for t in getattr(old, "device_tokens", [])}
+    after = {t.sha256: t for t in new.device_tokens}
+    out = []
+    for digest, t in after.items():
+        now = before.get(digest)
+        if now is None or key(now) != key(t):
+            out.append(_("Device token as it was then: {0}").format(
+                device_token_routes.text(new, t)))
+    if gone := [t.name for digest, t in before.items() if digest not in after]:
+        out.append(_("Device tokens it removes: {0}").format(", ".join(gone)))
+    for name, what, default in (
+            ("device_tokens_enabled", _("Device tokens"), True),
+            ("device_token_idle_days", _("Device tokens rest after (days without a sign-in)"),
+             devtokens.IDLE_DAYS_DEFAULT),
+            ("personal_token_idle_days", _("Access tokens rest after (days without a sign-in)"),
+             0)):
+        was, then = getattr(old, name, default), getattr(new, name)
+        if was != then:
+            def shown(v: object) -> str:
+                return str(v) if not isinstance(v, bool) else _("enabled") if v \
+                    else _("disabled")
+            out.append(f"{what}: {shown(was)} → {shown(then)}")
     return out
 
 

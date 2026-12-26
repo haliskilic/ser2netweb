@@ -37,7 +37,8 @@ from contextlib import suppress as _suppress
 from logging.handlers import RotatingFileHandler
 from typing import Any, Optional
 
-from . import accounts, changes, clock, clockwatch, envvars, logsetup, storage, tlsreload
+from . import (accounts, changes, clock, clockwatch, devtokens, envvars, logsetup, storage,
+               tlsreload)
 from .can.manager import CanManager
 from .capture import Captures
 from .certwatch import CertWatch
@@ -51,6 +52,7 @@ from .history.archive.manager import ArchiveManager
 from .history.capture import ContentRecorder, MappingLines
 from .history.manager import HistoryManager
 from .i18n import _
+from .desk import Desk
 from .live import LiveChanges, SavedLayer, live_changes, note_dropped
 from .engine.bridge import remove_files
 from .engine.cluster import ClusterDiscovery
@@ -851,6 +853,8 @@ class AppState:
         self.sequences = Jobs(self)
         # a board's bootloader environment, on those jobs (ser2netweb/bootenv/)
         self.bootenv = BootEnv(self)
+        # who works on a line when device tokens (AI assistants) and people share it
+        self.desk = Desk(self)
         self.config_lock = asyncio.Lock()
         self.started_at = time.time()        # when this process started (wall clock)
         self.started_mono = time.monotonic()  # the same for how long it runs (uptime)
@@ -1377,7 +1381,8 @@ class AppState:
             gone = self.signins.expired(self.config.users, days, storage.now())
             if not gone:
                 return []
-            before, tokens = self.config.users, self.config.personal_tokens
+            before = self.config.users
+            tokens, devices = self.config.personal_tokens, self.config.device_tokens
             library = copy.deepcopy(self.config.console_library)
             self.config.users = [u for u in before if not any(u is g for g in gone)]
             self.config.prune_personal_tokens()  # (their access tokens go with them,
@@ -1386,6 +1391,7 @@ class AppState:
                 await self.write_config(validate=False)
             except Exception as e:   # (whatever the save raised: nothing is half removed)
                 self.config.users, self.config.personal_tokens = before, tokens
+                self.config.device_tokens = devices
                 self.config.console_library = library
                 self.log(f"could not save the removal of unused LDAP/OIDC accounts: {e}")
                 return []
@@ -1601,6 +1607,28 @@ class AppState:
     def _mapping_ids(self) -> set[str]:
         return {m.id for m in self.config.mappings} | {m.id for m in self.saved.mappings}
 
+    def line_keys(self) -> set[str]:
+        """The keys of the lines there are, live or saved."""
+        return {*devtokens.line_keys(self.config), *devtokens.line_keys(self.saved)}
+
+    def forget_gone_lines(self, was: set[str], tokens: list[devtokens.DeviceToken]) -> None:
+        """The lines that are gone since `was` (line_keys) leave the device tokens; so do those
+        that weren't there then either, from the tokens the change left alone (`tokens`: all
+        there were)."""
+        gone = was - self.line_keys()
+        kept = {id(t) for t in tokens}
+        self.config.device_tokens = [
+            t for one in self.config.device_tokens for t in devtokens.forget_lines(
+                [one], gone | ({k for k in one.lines if k != devtokens.ALL_LINES} - was
+                               if id(one) in kept else set()))]
+
+    def tell_desk(self, before: list[devtokens.DeviceToken]) -> None:
+        """What a device token that was changed, revoked or stopped by a change of the settings
+        (`before`: the tokens there were) still does on the lines ends now."""
+        for token in before:
+            if devtokens.live(self, token.id) != token:
+                self.desk.token_changed(token.id)
+
     def _layers(self) -> tuple[list[dict], list[dict]]:
         return ([m.to_dict() for m in self.config.mappings],
                 [b.to_dict() for b in self.config.can_buses])
@@ -1630,6 +1658,7 @@ class AppState:
             snapshot = _snapshot(self.config)
             saved_snapshot = _snapshot(self.saved)
             layers = self._layers()
+            lines, tokens = self.line_keys(), list(self.config.device_tokens)
             before = self.disk_config().to_dict()
             edit = ConfigEdit()
 
@@ -1646,6 +1675,9 @@ class AppState:
                 self._prune_library()
                 # (and a gone mapping's default bootloader environment and board)
                 bootenv_section.prune(self.config.bootenv, self._mapping_ids())
+                # (and a gone line in the device tokens: one that comes back under its id is
+                # theirs again only when a person says so)
+                self.forget_gone_lines(lines, tokens)
             except UnicodeEncodeError as e:   # (the block measured or wrote such a text)
                 refusal = self._unstorable()
                 undo()
@@ -1671,6 +1703,7 @@ class AppState:
             edit.live = live
             if not written:
                 self.still_accepted(live_still)
+                self.tell_desk(tokens)
                 return
             save = asyncio.ensure_future(self.asave(backup=backup))
             cancelled = await _to_its_end(save)
@@ -1680,6 +1713,7 @@ class AppState:
                     undo()
                 raise error
             edit.saved, edit.backed_up = True, save.result()
+            self.tell_desk(tokens)
             # (write_config left what config.json still has in tolerated)
             self.still_accepted(live_still, dict(self.config.tolerated))
             if cancelled:
@@ -1702,6 +1736,7 @@ class AppState:
     async def start_engine(self) -> None:
         # a pip update's way back comes before anything runs (UpdateChecker.before_start)
         await self.updates.before_start()
+        self.desk.open()
         # drop the logs and traces of mappings (and the files of CAN buses) that no longer exist
         self.prune_mapping_logs()
         self.prune_orphan_traces()
@@ -1729,6 +1764,7 @@ class AppState:
                                                   name="account-requests")
 
     async def stop_engine(self) -> None:
+        self.desk.close()  # (the calls of assistants that wait for a person get their answer)
         note_dropped(self)  # (the live changes this stop drops: a log line, an audit record)
         changes.halt_background(self)  # (the change history's summaries: stop at once)
         # (the power-on requests of two-step resets go first, beside all that follows:
