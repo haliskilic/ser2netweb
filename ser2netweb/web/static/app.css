@@ -888,7 +888,7 @@ a.menu-item { display: flex; align-items: center; }   /* (an item that goes to a
    stays, what became of it stands there */
 .ai-result { display: grid; }
 .ai-result > * { grid-area: 1 / 1; min-width: 0; }
-.ai-result .ai-answers { visibility: hidden; }
+.ai-result .ai-answers, .ai-over .ai-long { visibility: hidden; }
 .ai-result-text { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .ai-result-text p { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .ai-over h3, .ai-over .sub, .ai-over .ai-also, .ai-over .ai-what { color: var(--muted); }
