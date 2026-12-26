@@ -33,7 +33,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress as _suppress
 from logging.handlers import RotatingFileHandler
 from typing import Any, Optional
@@ -813,6 +813,7 @@ class AppState:
         # issued); the file as it was read or written last, the task that writes it
         self.signins = SignIns()
         self._signins_kept, self._signins_due = "", False
+        self._signins_failed = False
         self._signins_task: Optional[asyncio.Task[None]] = None
         self._signins_stop = asyncio.Event()
         # sessions issued per account (Ctx.set_session), and that count with the account's
@@ -1346,32 +1347,27 @@ class AppState:
         return len(logs) + len(backups)
 
     async def _log_maintenance_loop(self) -> None:
-        await self.load_sign_ins()
+        await self._maintain("reading the sign-ins on record", self.load_sign_ins)
         while True:
-            await self.run_log_maintenance()
-            try:
-                await self.run_retention()
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"retention failed: {e}")
-            try:
-                await self.run_trace_maintenance()
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"trace maintenance failed: {e}")
-            try:
-                await self.can.run_trace_maintenance()
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"CAN trace maintenance failed: {e}")
-            try:
-                await self.expire_external_accounts()
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"removing unused LDAP/OIDC accounts failed: {e}")
-            try:
-                await self.revoke_outlived_tokens()
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"removing device tokens of expired access tokens failed: {e}")
-            # (without the accounts that are gone; until when they are all on record)
-            self.keep_sign_ins(refresh=True)
+            for what, step in (
+                    ("log maintenance", self.run_log_maintenance),
+                    ("retention", self.run_retention),
+                    ("trace maintenance", self.run_trace_maintenance),
+                    ("CAN trace maintenance", self.can.run_trace_maintenance),
+                    ("removing unused LDAP/OIDC accounts", self.expire_external_accounts),
+                    ("removing device tokens of expired access tokens",
+                     self.revoke_outlived_tokens),
+                    # (without the accounts that are gone; until when they are all on record)
+                    ("keeping the sign-ins on record", self._refresh_sign_ins)):
+                await self._maintain(what, step)
             await asyncio.sleep(LOG_MAINTENANCE_INTERVAL)
+
+    async def _maintain(self, what: str, step: Callable[[], Awaitable[Any]]) -> None:
+        """One step of the maintenance: what it raises ends neither the others nor the loop."""
+        try:
+            await step()
+        except Exception as e:
+            self.log(f"{what} failed: {e or type(e).__name__}")
 
     # ---------------- sign-ins: last sign-in, unused LDAP/OIDC accounts ----------------
     async def load_sign_ins(self) -> None:
@@ -1379,15 +1375,18 @@ class AppState:
         self._signins_stop.clear()
         try:
             self.signins.restore(await asyncio.to_thread(signins.read_file, self.signins_path))
-        except (OSError, ValueError) as e:
+        except Exception as e:   # (whatever is wrong with it: as if there were none)
             self.log(f"{signins.FILE} could not be read, the sign-ins come from the audit log "
-                     f"alone: {e}")
+                     f"alone: {e or type(e).__name__}")
         try:
             await asyncio.to_thread(lambda: self.signins.load(self.read_audit()))
-        except Exception as e:  # still usable: sign-ins from now on count
-            self.signins.loaded = True
-            self.log(f"could not read the sign-ins in the audit log: {e}")
+        except Exception as e:  # still usable: the file's, and sign-ins from now on
+            self.signins.load(())
+            self.log(f"could not read the sign-ins in the audit log: {e or type(e).__name__}")
         self.keep_sign_ins()
+
+    async def _refresh_sign_ins(self) -> None:
+        self.keep_sign_ins(refresh=True)
 
     @property
     def signins_path(self) -> str:
@@ -1423,10 +1422,12 @@ class AppState:
             try:
                 await asyncio.to_thread(signins.write_file, self.signins_path,
                                         self.signins.text(users, now))
-            except OSError as e:   # (tried again with the next sign-in, and hourly)
-                self.log(f"{signins.FILE} could not be written: {e}")
+            except Exception as e:   # (tried again with the next sign-in, and hourly)
+                if not self._signins_failed:   # (said once, until it works again)
+                    self.log(f"{signins.FILE} could not be written: {e or type(e).__name__}")
+                self._signins_failed = True
                 return
-            self._signins_kept = text
+            self._signins_kept, self._signins_failed = text, False
             with _suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._signins_stop.wait(), SIGN_INS_EVERY_S)
 
