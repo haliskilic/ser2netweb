@@ -127,7 +127,7 @@ async def stands_a_second(w: Page) -> None:
     # one that has just come: every button waits, and none of them answers
     await lab.open()
     await page.wait_for_selector("#ai-last-title")
-    one, first = await lab.ask(b"version\r")
+    one, first = await lab.ask(b"version\r", also=("control",))
     await page.wait_for_selector(f"#ask-{one.id}-once")
     assert await page.evaluate(state, one.id) == ["true"] * 3
     await page.mouse.click(*await lab.at(f"#ask-{one.id}-once"))
@@ -141,7 +141,7 @@ async def stands_a_second(w: Page) -> None:
     await lab.ready(one)
     assert await page.evaluate("() => document.activeElement.id") == f"ask-{one.id}-15min"
     # a new one is below, and changes nothing about the first
-    two, second = await lab.ask(b"reboot\r\n")
+    two, second = await lab.ask(b"reboot\r\n", also=("control",))
     await page.wait_for_selector(f"#ask-{two.id}-once")
     assert await page.evaluate(state, one.id) == ["false"] * 3, "it stands as it did"
     assert await page.evaluate(state, two.id) == ["true"] * 3
@@ -161,12 +161,14 @@ async def stands_a_second(w: Page) -> None:
     await asyncio.sleep(0.1)
     assert two.state == D.WAITING, "a click meant for the first one"
     await lab.ready(two)
-    # its question changes: it has to be read again
+    # its question changes (and nothing about its place): it has to be read again
+    at = await lab.at(f"#ask-{two.id}-once")
     two.right = "control"
     await page.evaluate("() => htmx.trigger(document.body, 'refreshAssistants')")
     assert await w.until("([id, t]) => document.getElementById(id).textContent.includes(t)",
                          [f"ask-{two.id}-h", "control lines"], 5000)
     assert await page.evaluate(state, two.id) == ["true"] * 3
+    assert await lab.at(f"#ask-{two.id}-once") == at
     await lab.ready(two)
     await page.keyboard.press("Shift+Tab")
     await page.focus(f"#ask-{two.id}-no")
