@@ -141,7 +141,7 @@
 </section>
 {% endif %}
 
-{% if device_tokens.makes or device_tokens.mine or device_tokens.others %}
+{% if device_tokens.makes %}
 <section class="panel panel-narrow" id="device-tokens">
   <div class="panel-head"><h2>{{ _("Device tokens (AI assistants, test rigs)") }}</h2></div>
   {{ feedback('device-tokens') }}
@@ -191,7 +191,7 @@
   </ul>
   {% endmacro %}
   {% if device_tokens.mine %}{{ device_rows(device_tokens.mine, false) }}{% endif %}
-  {% if device_tokens.makes and device_tokens.enabled %}
+  {% if device_tokens.enabled %}
   <p><a class="btn" href="{{ base }}/settings/device-tokens/new">{{ _("New device token…") }}</a></p>
   {% endif %}
   {% if device_tokens.others %}
@@ -1277,7 +1277,7 @@
 <section class="panel panel-narrow" id="ai-assistants">
   <div class="panel-head"><h2>{{ _("AI assistants (MCP)") }}</h2></div>
   {{ feedback('ai-assistants') }}
-  <p class="muted mb-sm">{{ _("Lets an AI assistant that speaks the Model Context Protocol list the lines, see their status, read what the devices sent and search the traffic history. It can’t change anything or send to a device.") }}</p>
+  <p class="muted mb-sm">{{ _("Lets an AI assistant that speaks the Model Context Protocol list the lines, see their status, read what the devices sent and search the traffic history. With a device token it can also send, reset and run saved commands on the lines you choose; with any other token it changes nothing.") }}</p>
   <form method="post" action="{{ base }}/settings/mcp" class="authform">
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <label class="chk"><input type="checkbox" name="mcp"{% if admin.mcp %} checked{% endif %}> {{ _("Let AI assistants connect") }}</label>
@@ -1286,7 +1286,7 @@
   </form>
   {% if admin.mcp %}
   <h3 class="mt-sm">{{ _("Connect an assistant") }}</h3>
-  <p class="muted mb-sm">{{ _('Give it a token of its own: one with the scope “History: read” reads the traffic and can’t change anything through the REST API either; a viewer token sees the lines and their status, without the traffic. Make it under <a href="#api-token">REST API token</a> → More tokens and put it in place of TOKEN:') }}</p>
+  <p class="muted mb-sm">{{ _('Give it a token of its own and put it in place of TOKEN. A <a href="#device-tokens">device token</a> reaches only the lines you choose; making one shows these settings with the token already in them. Those that only read, on every line, are under <a href="#api-token">REST API token</a> → More tokens: one with the scope “History: read” reads the traffic, a viewer token sees the lines and their status, without the traffic.') }}</p>
   <div class="snippet-row mb-sm"><code class="mono token-box" id="mcp-config">{{ mcp_config }}</code><button type="button" class="btn sm" data-copy aria-describedby="mcp-config">{{ _("Copy") }}</button></div>
   {% if mcp_foreign %}<div class="banner warn">{{ _('Assistants are refused at the address this page was opened with: use this computer’s IP address or host name, or enter the address as the public URL under <a href="#reverse-proxy">Reverse proxy</a>.') }}</div>{% endif %}
   {% endif %}
@@ -1524,7 +1524,8 @@
     sections stay where they are); a group none of whose sections is there is left out. #}
 {%- set index_groups = [
   (_("Your account"), [("account", _("Signed out (open access)") if is_anonymous else _("Change your password")),
-                       ("access-tokens", _("Access tokens"))]),
+                       ("access-tokens", _("Access tokens")),
+                       ("device-tokens", _("Device tokens"))]),
   (_("This node"), [("admin-interface", _("Admin interface")), ("access", _("Web UI access")),
                     ("audit-log", _("Audit log")), ("retention", _("Retention")),
                     ("traffic-history", _("Traffic history"))]),

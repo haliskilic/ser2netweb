@@ -368,12 +368,15 @@ def _state_text(state: AppState, t: DeviceToken) -> tuple[str, str]:
 
 
 def settings_rows(state: AppState, request: Request) -> dict[str, Any]:
-    """What the Settings page's section shows: {"mine": rows, "others": rows (an admin's), ...}."""
+    """What the Settings page's section shows: {"mine": rows, "others": rows (an admin's), ...};
+    nothing for a viewer (whose tokens, from a time as an operator, do nothing either)."""
     by = of_session(request)
+    makes = by is not None and ROLE_RANK.get(by.role, 0) >= ROLE_RANK["operator"] and bool(
+        by.user or by.admin)
     texts = right_texts()
     mine: list[dict[str, Any]] = []
     others: list[dict[str, Any]] = []
-    for t in state.config.device_tokens if by is not None else ():
+    for t in state.config.device_tokens if makes else ():
         if by is None or not by.sees(t):
             continue
         names = [devtokens.line_name(state.config, k) or _("(deleted)") for k in t.lines
@@ -391,8 +394,7 @@ def settings_rows(state: AppState, request: Request) -> dict[str, Any]:
     cfg = state.config
     return {"mine": mine, "others": others, "enabled": cfg.device_tokens_enabled is True,
             "idle_days": cfg.device_token_idle_days, "idle_max": devtokens.IDLE_DAYS_MAX,
-            "makes": by is not None and ROLE_RANK.get(by.role, 0) >= ROLE_RANK["operator"]
-            and bool(by.user or by.admin)}
+            "makes": makes}
 
 
 def _line_choices(state: AppState, t: Optional[DeviceToken]) -> list[dict[str, Any]]:

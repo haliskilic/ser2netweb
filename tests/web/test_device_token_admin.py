@@ -317,6 +317,23 @@ def test_rest(srv, raw):
     print("REST: an admin token's and an operator's own, nobody else's; every refusal  OK")
 
 
+def test_role(srv, admin, tid, raw):
+    """The account's role goes down: its tokens do nothing, an access token of its makes none."""
+    admin.post("/settings/users/op/role", {"role": "viewer"})
+    st, got = rest(srv, raw, "GET", "/info")
+    assert st == 401 and rest(srv, RAW["mine"], "GET", "/info")[0] == 200, (st, got)
+    for method, path in (("GET", "/device-tokens"), ("POST", "/device-tokens"),
+                         ("PATCH", "/device-tokens/" + tid), ("DELETE", "/device-tokens/" + tid)):
+        assert rest(srv, RAW["mine"], method, path, {})[0] == 403, method
+    op = Person(srv, "op")
+    assert 'id="device-tokens"' not in op.get("/settings")[1]
+    assert op.get("/settings/device-tokens/" + tid)[0] == 403
+    assert "suspended" in admin.get("/settings")[1]
+    admin.post("/settings/users/op/role", {"role": "operator"})
+    assert rest(srv, raw, "GET", "/info")[0] == 200
+    print("an account that is no operator any more: its tokens wait  OK")
+
+
 def test_restore(srv, admin, op, tid, raw):
     op.post("/settings/device-tokens/" + tid, form(line=[f"m-{M1}"], expires_days=""))
     assert rest(srv, raw, "GET", f"/mappings/{M1}")[0] == 200
@@ -374,7 +391,8 @@ def main():
         test_change(srv, op, tid, raw)
         test_switch(srv, admin, op, raw)
         test_rest(srv, raw)
-        test_restore(srv, admin, op, tid, raw)
+        test_role(srv, admin, tid, raw)
+        test_restore(srv, admin, Person(srv, "op"), tid, raw)
     print("ALL OK")
 
 
