@@ -213,7 +213,7 @@ operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:
   adımlarının bırakacağı durumda bırakır, BREAK kapatılır, porta çoktan verilmiş baytlar da
   sizinkilerden önce gider. Terminalin cihaza kendiliğinden verdiği yanıtlar yazmak sayılmaz.
 - **Devral** hiçbir şey göndermeden aynısını yapar.
-- **Senin başlattığın iş sonuna kadar sürer**: hatta bir konsol işin, bir CAN gönderimi, önyükleyici
+- **Sizin başlattığınız iş sonuna kadar sürer**: hatta bir konsol işiniz, bir CAN gönderimi, önyükleyici
   üzerinden bir yazma ya da benzeri bir iş çalışırken asistanın işlemi, en başta da yeniden
   başlatma, geri çevrilir. Asistana neyin çalıştığı ve kimin başlattığı söylenir. Onay vermek de
   bunu değiştirmez.
@@ -238,10 +238,10 @@ ser2netweb yeniden başlasa bile, biri yeniden izin verene kadar sürer. Her say
 - **Hayır** yanıtından sonra token o hatta bir dakika, üst üste üçüncüsünden sonra 10 dakika
   boyunca yeni istek gönderemez. 2 dakika içinde yanıt gelmezse o da hayır sayılır.
 - Bir istek, yeri bir saniye boyunca değişmeden kalınca yanıtlanabilir; o ana kadar düğmeleri
-  soluk durur. Böylece çift tıklama ya da başka bir şey için yaptığın tıklama sıradaki isteğe izin
+  soluk durur. Böylece çift tıklama ya da başka bir şey için yaptığınız tıklama sıradaki isteğe izin
   vermez. Yanıtlanan istek kısa bir süre yerinde kalır; kimin, ne zaman yanıtladığı ve bir şey
-  gönderilip gönderilmediği üstünde yazar. Biri senden önce davrandıysa aynı bilgiyi, yanında
-  **Devral** ile görürsün.
+  gönderilip gönderilmediği üstünde yazar. Biri sizden önce davrandıysa aynı bilgiyi, yanında
+  **Devral** ile görürsünüz.
 - Yanıt o an bağlı olan cihaz içindir: hattın portu, seri ayarları, ağda bağlandığı adres ya da CAN
   hattının adaptörü veya bit hızı değişince o hattaki ayırmalar, istekler ve izinler biter.
 
