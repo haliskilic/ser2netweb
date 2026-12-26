@@ -229,7 +229,7 @@ rest.
 **What each kind of installation can do.** The Windows service and the Linux binary of
 `ser2netweb-install.sh` install a release and restart by themselves: *Install* and *Roll out*.
 pip / pipx and an exe or binary run by hand install it, then need a restart by hand
-(*Install*; a rollout leaves them out). The `.deb` / `.rpm` / AUR packages, Docker,
+(*Install*; a rollout leaves them out). The `.deb` / `.rpm` packages, Docker,
 winget, Scoop, Chocolatey, Homebrew, the snap, a distribution's package and a source checkout
 don't install anything themselves: the table shows the **command** to run on that node
 (*Installation* → *Command*), and *Install* skips them with it.

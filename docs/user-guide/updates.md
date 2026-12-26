@@ -109,7 +109,7 @@ banner or in Settings → *Updates*, `POST /api/v1/updates/install` with an admi
 | Linux binary with `ser2netweb-install.sh` | root's updater unit, which verifies the release once more from the sources root trusts | by itself; the binary before comes back when the new version does not run as before |
 | Windows exe or Linux binary run by hand | the program file is replaced where it is (the one before stays as `<name>.previous`) | restart ser2netweb yourself |
 | pip / pipx (a virtual environment, or a user's own packages) | `python -m pip install --upgrade <the verified wheel>` with the Python that runs ser2netweb; pip takes dependencies that changed from the index it is configured with | restart ser2netweb yourself; the version before is installed again when the new version does not run as before (it runs from the next restart) |
-| everything else (`.deb` / `.rpm`, AUR, winget, Scoop, Chocolatey, Homebrew, snap, Docker, a distribution's package, a source checkout) | not ser2netweb: its own tool, with the command the banner shows (*Updating by hand* below) | |
+| everything else (`.deb` / `.rpm`, winget, Scoop, Chocolatey, Homebrew, snap, Docker, a distribution's package, a source checkout) | not ser2netweb: its own tool, with the command the banner shows (*Updating by hand* below) | |
 
 Where one of the first four can't do it now (no pip, a Python the system manages or a
 `--target` folder, a program folder the account can't write, the updater's units not
@@ -201,7 +201,6 @@ itself; `ser2netweb --about` names the kind):
 | Linux binary by hand | replace the binary, restart |
 | `.deb` / `.rpm` from the repository | `sudo apt update && sudo apt install --only-upgrade ser2netweb`, `sudo dnf upgrade ser2netweb`, `sudo zypper update ser2netweb` |
 | `.deb` / `.rpm` from its file | `sudo apt install ./ser2netweb_X.Y.Z_amd64.deb`, `sudo dnf install ./ser2netweb-X.Y.Z-1.x86_64.rpm` |
-| AUR | `yay -Syu ser2netweb-bin`, then `sudo systemctl try-restart ser2netweb` |
 | pip / pipx | `pipx upgrade ser2netweb` or `python -m pip install --upgrade ser2netweb`, then a restart |
 | Homebrew | `brew upgrade ser2netweb && brew services restart ser2netweb` |
 | Snap | updates itself; now: `sudo snap refresh ser2netweb` |

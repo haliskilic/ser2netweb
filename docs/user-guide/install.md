@@ -1,6 +1,6 @@
 ---
 title: "Install on Windows, Linux, macOS, Docker"
-description: "Every way to install ser2netweb: standalone binary, winget, Scoop, Chocolatey, .deb/.rpm, APT and DNF repositories, pipx, Homebrew, AUR, Snap, Docker, source."
+description: "Every way to install ser2netweb: standalone binary, winget, Scoop, Chocolatey, .deb/.rpm, APT and DNF repositories, pipx, Homebrew, Snap, Docker, source."
 ---
 
 **🌐 [Türkçe](../tr/kilavuz/install.md) · [English](install.md)**
@@ -21,7 +21,6 @@ Pick a way from the table below, install ser2netweb and start it; the requiremen
 | [Docker](#docker) (GHCR, Docker Hub) | Linux hosts: amd64, arm64, arm/v7 (32-bit Raspberry Pi OS) | Docker |
 | [pipx / pip](#pipx--pip) (PyPI) | any OS and CPU | Python 3.10+, pipx; data in the user's data folder |
 | [Homebrew](#homebrew-macos-linux) (`brew install haliskilic/tap/ser2netweb`) | macOS (Apple silicon, Intel), Linux | Homebrew; data in `$(brew --prefix)/var/ser2netweb` |
-| [AUR](#arch-linux-aur) (`ser2netweb-bin`) | Arch Linux, Manjaro, EndeavourOS (x86_64, aarch64) | an AUR helper or `makepkg`; data in `/var/lib/ser2netweb` |
 | [Snap](#snap) (`snap install ser2netweb`) | Linux with snapd (amd64, arm64): USB serial adapters only | snapd; data in `/var/snap/ser2netweb/common/data` |
 | From source (below) | any OS and CPU: also macOS, 32-bit ARM, Windows on ARM | Python 3.10+ with pip; offline from the bundled wheels |
 
@@ -298,26 +297,6 @@ in the user's data folder (as a pip install does): while that folder has a `conf
 `/dev/cu.usbmodem*` on macOS; on Linux your account needs the ports' group (`dialout`, `uucp`
 on Arch). The tap proposes each new release's formula within a day (its workflow "bump");
 `packaging/homebrew/make_formula.py` makes it.
-
-## Arch Linux (AUR)
-
-The AUR package `ser2netweb-bin` is the release's binary for x86_64 and aarch64, installed
-as the `.deb` installs it:
-```bash
-yay -S ser2netweb-bin                     # or paru, or by hand:
-# git clone https://aur.archlinux.org/ser2netweb-bin.git && cd ser2netweb-bin && makepkg -si
-sudo systemctl enable --now ser2netweb    # installing it doesn't start it
-sudo -u ser2netweb ser2netweb --set-password admin
-```
-It installs `/usr/bin/ser2netweb`, the unit `/usr/lib/systemd/system/ser2netweb.service`
-(`ser2netweb-standalone.service` with that path and `SupplementaryGroups=uucp`, Arch's serial
-group), the account `ser2netweb` and `/var/lib/ser2netweb` (sysusers.d / tmpfiles.d, as the
-`.deb`) and the licence texts in `/usr/share/licenses/ser2netweb-bin`. An upgrade doesn't
-restart a running service (`sudo systemctl try-restart ser2netweb`); removing the package
-keeps the data and the account. It is unrelated to the classic daemon's `ser2net` package:
-both can be installed. Every release updates it (`.github/workflows/aur.yml`, which builds and
-installs it in an Arch container first); `packaging/aur/make_pkgbuild.py` makes the
-`PKGBUILD`.
 
 ## Snap
 

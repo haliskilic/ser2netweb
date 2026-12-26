@@ -42,7 +42,7 @@
       "macos": {"label": "macOS", "note": "macOS (Apple silicon, Intel) and Linux with Homebrew, from the tap haliskilic/tap. The service runs as you, with the web UI on 127.0.0.1:8080.", "doc_title": "Homebrew"},
       "docker": {"label": "Docker", "note": "amd64, arm64 and arm/v7 images on ghcr.io and Docker Hub (haliskilic/ser2netweb). Put in your device's path and the mapping ports first.", "doc_title": "Docker"},
       "python": {"label": "Python (pipx)", "note": "Any OS and CPU with Python 3.10 or newer. For a service, take the packages, the executables or Docker.", "doc_title": "pipx / pip"},
-      "linux": {"label": "Other Linux", "note": "Single-file executables for Linux x86_64 and arm64 (glibc 2.28 or newer), the AUR package for Arch Linux, and the snap.", "doc_title": "Standalone binary"}
+      "linux": {"label": "Other Linux", "note": "Single-file executables for Linux x86_64 and arm64 (glibc 2.28 or newer), and the snap.", "doc_title": "Standalone binary"}
     },
     "blocks": {
       "winget": "winget",
@@ -52,7 +52,6 @@
       "fedora": "Fedora, RHEL, AlmaLinux, Rocky",
       "opensuse": "openSUSE",
       "binary": "Standalone binary as a systemd service: download the binary, ser2netweb-standalone.service, ser2netweb-install.sh and SHA256SUMS into one folder, then",
-      "aur": "Arch Linux (AUR)",
       "snap": "Snap (USB serial adapters only)"
     },
     "guide_prefix": "Guide:",
@@ -194,7 +193,7 @@
       "macos": {"label": "macOS", "note": "Homebrew ile macOS (Apple silicon, Intel) ve Linux, haliskilic/tap tap'inden. Servis sizin hesabınızla çalışır, web arayüzü 127.0.0.1:8080'de.", "doc_title": "Homebrew"},
       "docker": {"label": "Docker", "note": "ghcr.io ve Docker Hub'da (haliskilic/ser2netweb) amd64, arm64 ve arm/v7 imajları. Önce kendi cihazınızın yolunu ve eşleme portlarını yazın.", "doc_title": "Docker"},
       "python": {"label": "Python (pipx)", "note": "Python 3.10 ya da daha yenisi olan her işletim sistemi ve işlemci. Servis için paketleri, çalıştırılabilirleri ya da Docker'ı kullanın.", "doc_title": "pipx / pip"},
-      "linux": {"label": "Diğer Linux", "note": "Linux x86_64 ve arm64 için bağımsız çalıştırılabilir dosyalar (tek dosya; glibc 2.28 ya da daha yenisi), Arch Linux için AUR paketi ve snap.", "doc_title": "Bağımsız çalıştırılabilir dosya (standalone binary)"}
+      "linux": {"label": "Diğer Linux", "note": "Linux x86_64 ve arm64 için bağımsız çalıştırılabilir dosyalar (tek dosya; glibc 2.28 ya da daha yenisi) ve snap.", "doc_title": "Bağımsız çalıştırılabilir dosya (standalone binary)"}
     },
     "blocks": {
       "winget": "winget",
@@ -204,7 +203,6 @@
       "fedora": "Fedora, RHEL, AlmaLinux, Rocky",
       "opensuse": "openSUSE",
       "binary": "systemd servisi olarak bağımsız çalıştırılabilir dosya: programı, ser2netweb-standalone.service, ser2netweb-install.sh ve SHA256SUMS dosyalarını bir klasöre indirin, sonra",
-      "aur": "Arch Linux (AUR)",
       "snap": "Snap (yalnızca USB seri adaptörler)"
     },
     "guide_prefix": "Rehber:",
