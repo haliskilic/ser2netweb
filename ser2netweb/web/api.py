@@ -1730,11 +1730,14 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                    "waiting), a person took the line over (taken_over), "
                                    "keeps the assistants off it (kept_off), somebody else "
                                    "has it (reserved, in_use) or it is connected to "
-                                   "something else now (changed). A call under way that is "
+                                   "something else now (changed), or half a command that was "
+                                   "cut off stands at the device's prompt (unfinished: said "
+                                   "once, `detail` has how to clear it). A call under way that is "
                                    "ended for one of these, or because its token may no "
                                    "longer (403), is answered the same way: `sent` is true "
-                                   "when something went out before, and what the device "
-                                   "said is left out."),
+                                   "when something went out before (`sent_bytes`: how much, "
+                                   "when an exchange was cut off in the middle), and what the "
+                                   "device said is left out."),
         "NotFound": _json("Error", "No mapping (or CAN bus, or periodic frame) has this id "
                                    "(not_found)."),
         "UnsupportedMediaType": _json("Error", "The body is not application/json "

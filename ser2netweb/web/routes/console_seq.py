@@ -42,6 +42,7 @@ from ...sequences.model import (Command, Sequence, SequenceError, compile_sequen
                                 parse_command, parse_item, parse_sequence, resolve_params)
 from ...sequences.regexwork import check_params, check_regexes, probe_sequence
 from ...sequences.xmodem import FILE_MAX_BYTES, PROTOCOLS, FileSource, Source
+from ...unfinished import first_sent
 from . import device
 from .common import Ctx, acting_user, client_ip, current_user, person_acts
 
@@ -585,13 +586,17 @@ class ConsoleCalls:
             values = {} if isinstance(what, Command) else resolve_params(seq, body.get("params"))
             await check_regexes(seq)
             await check_params(seq, values)
-            compile_sequence(seq, values, console_encoding(mapping.options))
+            actions = compile_sequence(seq, values, console_encoding(mapping.options))
         except SequenceError as e:
             return _invalid(e)
         run = device.SavedRun(self.state, mid, iid, what, values, body.get("repeat_for_s"),
                               body.get("repeat_count"))
-        action = run.action()
+        action, first = run.action(), first_sent(actions)
+        if first and (no := device.unfinished(request, self.state, f"m-{mid}", action, first)):
+            return no
         if no := await device.permit(request, self.state, f"m-{mid}", action):
+            return no
+        if first and (no := device.unfinished(request, self.state, f"m-{mid}", action, first)):
             return no
         if run.changed(action):
             return _error(409, "changed", "nothing was started: what is saved was changed "

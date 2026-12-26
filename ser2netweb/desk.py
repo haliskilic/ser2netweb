@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
 from . import asyncwait, devtokens
 from .devtokens import ASK, CONTROL, READ, RESTART, RUN, SEND
+from .unfinished import Unfinished
 
 if TYPE_CHECKING:
     from .devtokens import DeviceToken
@@ -377,6 +378,7 @@ class Desk:
         self._timer: Optional[asyncio.TimerHandle] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._closed = False
+        self.unfinished = Unfinished(state)   # half a command that a cut write left
         self.activity: deque[Activity] = deque(maxlen=ACTIVITY_KEPT)
         from .state import RepeatRecords   # (it imports this module)
         self.records = RepeatRecords(
@@ -451,8 +453,8 @@ class Desk:
         """Why a device token may do nothing at all now (all of them paused, it is gone, or
         devtokens.stopped says why), or None."""
         if self._closed:
-            return Refused("paused", "ser2netweb is stopping: try again in a minute.",
-                           retry_s=60.0)
+            # (no "try again" in the text: a call that had sent something is told this too)
+            return Refused("paused", "ser2netweb is stopping.", retry_s=60.0)
         if self.paused:
             return Refused("paused", "A person paused all assistants. Do not try again: tell "
                                      "the person you work for.")
@@ -512,6 +514,17 @@ class Desk:
         if (busy := self.in_use(line)) is not None:
             raise busy
         return live
+
+    def leftover(self, token: DeviceToken, line: str, action: Action, data: bytes) -> str:
+        """For a call that is about to send `data` to a device's prompt, before permit() and right
+        after it: what half a command there makes it wait for, once (unfinished.look; "": go on).
+        Nothing while permit() would refuse it anyway: that says why then."""
+        try:
+            for right in action.rights:
+                self._may(token, line, right)
+        except Refused:
+            return ""
+        return self.unfinished.look(line, token.audit_label, data)
 
     def _other(self, token_id: str, line: str) -> Optional[tuple[str, float]]:
         """The other device token that has the line (its label, how long at the longest)."""

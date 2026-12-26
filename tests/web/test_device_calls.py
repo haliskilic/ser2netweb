@@ -184,6 +184,7 @@ class Lab:
         for runner in (self.state.supervisor.get_runner(m) for m in (MINE, OTHER)):
             if runner is not None:
                 runner.inputs.clear()
+        self.desk.unfinished._lines.clear()
         self.mine.heard.clear()
 
 
@@ -736,6 +737,62 @@ async def test_cut(lab: Lab) -> None:
           "nothing told of what the device says; the person's first key arrives  OK")
 
 
+async def test_long_exchange(lab: Lab) -> None:
+    """What takes long on the line can be stopped in the middle, and the next call is told what
+    stands at the prompt then."""
+    lab.fresh()
+    lab.mine.echo = False
+    line, runner = f"m-{MINE}", lab.state.supervisor.get_runner(MINE)
+    ser, writes, real = runner.serial_instance, [], runner.serial_write
+    was = ser.baudrate
+
+    async def write(data, *args, **kw):
+        writes.append(len(data))
+        return await real(data, *args, **kw)
+    ask = {"text": "z" * 2000, "until": {"gap_ms": 50}, "timeout_s": 0.3}
+    with mock.patch.object(runner, "serial_write", write):
+        ser.baudrate = 9600
+        call = asyncio.ensure_future(lab.call("free", "POST", M + "/exchange", ask))
+        while len(lab.mine.heard) < 300:
+            assert not call.done(), call.result()
+            await asyncio.sleep(0.01)
+        lab.desk.person_acted(line, "op", "typed")
+        st, got, _h = await asyncio.wait_for(call, 1)
+        await asyncio.sleep(0.4)
+        n = len(lab.mine.heard)
+        assert (st, got["error"], got["sent"], got["sent_bytes"]) == (409, "taken_over", True, n), (
+            got, n)
+        assert 300 < n < 1200 and max(writes) == 192, (n, writes)
+        assert lab.desk.activity[-1].what.endswith(f": {n} of 2001 bytes went out"), \
+            lab.desk.activity[-1]
+        # the next one there: refused once, over each way to send something
+        half = lab.desk.unfinished._lines[line]
+        for path, body in ((M + "/exchange", {"text": "x"}),
+                           ("/api/v1/console/run", {"item": WHO, "mapping": MINE})):
+            lab.fresh()
+            lab.desk.unfinished._lines[line] = half
+            st, got, _h = await lab.call("free", "POST", path, body)
+            assert (st, got["error"]) == (409, "unfinished") and "sent" not in got, (path, st, got)
+            assert f"{n} bytes of a command" in got["detail"] and "ctrl-u" in got["detail"], got
+            assert not lab.mine.heard and line not in lab.desk.unfinished._lines
+        # ... but not one that clears it, nor another kind of token, whose bytes also go in whole
+        for name, text in (("free", "\x15help"), ("ci", "z" * 2000)):
+            lab.fresh()
+            lab.desk.unfinished._lines[line] = half
+            writes.clear()
+            st, got, _h = await lab.call(name, "POST", M + "/exchange", {**ask, "text": text})
+            assert (st, got["error"]) == (504, "no_reply") and writes == [len(text) + 1], (
+                name, st, got, writes)
+        # more than one call sends
+        ser.baudrate = 110
+        st, got, _h = await lab.call("free", "POST", M + "/exchange", ask)
+        assert st == 400 and "send them in parts" in got["detail"], (st, got)
+        assert (await lab.call("ci", "POST", M + "/exchange", ask))[0] == 504
+        ser.baudrate = was
+    lab.fresh()
+    print("a long exchange: stopped in the middle, how much went out, the prompt cleared  OK")
+
+
 async def test_cut_can(lab: Lab) -> None:
     """Frames that wait in the queue never go once the bus is taken, also after the answer."""
     line, hub = f"c-{BUS}", lab.state.can.hub(BUS)
@@ -863,6 +920,7 @@ async def scenario(app: App) -> None:
             await test_saved(lab)
             await test_runs(lab)
             await test_cut(lab)
+            await test_long_exchange(lab)
             await test_cut_can(lab)
             await test_reading_ends(lab)
             await test_jobs_end(lab)

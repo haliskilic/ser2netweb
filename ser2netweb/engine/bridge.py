@@ -1582,6 +1582,7 @@ class MappingRunner:
         # long it has been idle, leaving out its own writes (bootenv: no reset while
         # someone may have a command running)
         self.inputs: dict[str, float] = {}
+        self.lines_moved = 0.0   # (monotonic) when DTR / RTS were last switched from here
         # the bytes_out up to which a setting change or a BREAK has waited for the port to
         # send them (settle)
         self._settled_out = 0
@@ -2390,6 +2391,7 @@ class MappingRunner:
 
         def changed() -> None:
             nonlocal told
+            self.lines_moved = time.monotonic()
             if not told:
                 told = True
                 on_switched()

@@ -216,6 +216,17 @@ def still(request: Request) -> Callable[[], None]:
     return look
 
 
+def unfinished(request: Request, state: AppState, line: str, action: Action, data: bytes
+               ) -> Optional[Response]:
+    """Before permit() and right after it, for a call that is about to send `data` to a serial
+    device: 409 "unfinished", once, when half a command stands at the prompt there
+    (Desk.leftover). None: go on."""
+    token = devtokens.of_request(request)
+    said = state.desk.leftover(token, line, action, data) if token is not None else ""
+    return JSONResponse({"error": "unfinished", "detail": f"Nothing was sent. {said}. The same "
+                         "call once more is sent as it is."}, status_code=409) if said else None
+
+
 def note_job(request: Request, state: AppState, line: str, job_id: str) -> None:
     """A job was started for the call (right after permit())."""
     if (act := _act_of(request)) is not None:
