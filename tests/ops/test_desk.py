@@ -47,6 +47,7 @@ from ser2netweb import desk as D
 from ser2netweb.config import AppConfig, ConfigError, ConfigStore, User
 from ser2netweb.desk import Action, Desk, NotSaved, Refused
 from ser2netweb.devtokens import DeviceToken
+from ser2netweb.signins import SignIns
 from ser2netweb.state import AppState
 
 A, B, BUS = "m-aaaa000001", "m-bbbb000001", "c-cccc000001"
@@ -109,7 +110,8 @@ class World:
             get_runner=lambda mid: SimpleNamespace(inputs=self.inputs) if mid == A[2:] else None)
         self.sequences = SimpleNamespace(get=self.serial.get, stop=self.stop)
         self.can = SimpleNamespace(jobs=SimpleNamespace(get=self.can_jobs.get))
-        self.signins = SimpleNamespace(loaded=True, last=lambda user: None)
+        self.signins = SignIns()
+        self.signins.loaded = True
         self.fail = ""
         self.desk = Desk(self, loop.time)
 
@@ -271,7 +273,7 @@ def test_refusals() -> None:
         assert e.code == "revoked" and "has not signed in for 30 days" in e.text, e
         w.signins.loaded = False
         assert (await w.refused(mine)).retry_s == 5
-        w.signins.last = lambda user: time.time() - 86400
+        w.signins.note(mine.user, mine.source, time.time() - 86400)
         assert await w.code(mine) == "ok"
         w.config.device_tokens_enabled = False
         assert await w.code(mine) == "revoked"
