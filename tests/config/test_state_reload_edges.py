@@ -292,8 +292,10 @@ async def _loops_go_on(d: str) -> None:
                                    for x in logged) >= 2)
         task.cancel()
         st.run_log_maintenance = counted
-        st.run_retention = st.run_trace_maintenance = fails
+        # (a damaged sign-ins' file once ended all of it: every step stands alone)
+        st.load_sign_ins = st.run_retention = st.run_trace_maintenance = fails
         st.can.run_trace_maintenance = st.expire_external_accounts = fails
+        st.revoke_outlived_tokens = st._refresh_sign_ins = fails
         task2 = asyncio.create_task(st._log_maintenance_loop())
         await wait_for(lambda: len(rounds) >= 2)
         task2.cancel()
@@ -304,7 +306,10 @@ async def _loops_go_on(d: str) -> None:
                 pass
     finally:
         accounts.POLL_S, state_mod.LOG_MAINTENANCE_INTERVAL = saved
-    for needle in ("retention failed: step failed", "trace maintenance failed: step failed",
+    for needle in ("reading the sign-ins on record failed: step failed",
+                   "retention failed: step failed", "trace maintenance failed: step failed",
+                   "removing device tokens of expired access tokens failed: step failed",
+                   "keeping the sign-ins on record failed: step failed",
                    "CAN trace maintenance failed: step failed",
                    "removing unused LDAP/OIDC accounts failed: step failed"):
         assert needle in logged, (needle, logged)
@@ -440,13 +445,16 @@ async def _sign_ins_kept(d: str) -> None:
     assert not os.path.exists(path + ".tmp") and not logged, logged
     # what can't be used: said, the audit log counts, and it is written anew
     for text in ("{", "[]", '{"accounts": {"Ayse": "x", "eve": true, "ben": 1e999}, "since": 5}',
+                 '{"accounts": {"Ayse": 1%s, "eve": NaN}, "recorded": {"from": 1%s, "until": 5}}'
+                 % ("0" * 400, "0" * 400), "[" * 200_000, "\x00", '{"recorded": ' * 200_000,
                  " " * (state_mod.signins.FILE_MAX + 1)):
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
         st, logged = make_state(d, users=[admin(), *people])
         await started(st, [("ayse", 1)])
         assert abs(st.signins.last(ayse) - (now - day)) < 2 and st.signins.last(eve) is None
-        assert ("sign-ins.json could not be read" in " ".join(logged)) is ("Ayse" not in text)
+        assert len(logged) == ("Ayse" not in text), logged
+        assert all("sign-ins.json could not be read" in x for x in logged), logged
         await st._stop_sign_ins()
         assert list(file()["accounts"]) == ["Ayse"]
     # no room for it: said, and it goes on
@@ -456,12 +464,44 @@ async def _sign_ins_kept(d: str) -> None:
     os.remove(path)
     os.mkdir(path)
     try:
-        st.signed_in(eve)
-        await st._stop_sign_ins()
-        assert any("sign-ins.json could not be written" in x for x in logged), logged
+        for n in range(5):
+            st.signed_in(eve)
+            await st._stop_sign_ins()
+        assert ["sign-ins.json could not be written" in x for x in logged] == [True], logged
         assert st.signins.last(eve)
+        os.rmdir(path)   # ... said again when it had worked in between
+        await st._stop_sign_ins()
+        assert "eve" in file()["accounts"] and len(logged) == 1, logged
+        os.remove(path)
+        os.mkdir(path)
+        await st._stop_sign_ins()
+        assert len(logged) == 2, logged
     finally:
         os.rmdir(path)
+    # never more than is read again: the oldest ones go
+    with mock.patch.object(state_mod.signins, "FILE_MAX", 6000):
+        names = [f"\u0131\u011f-{n:03d}" for n in range(300)]   # (six bytes each in the file)
+        st, logged = make_state(d, users=[admin(), *(
+            {"username": n, "source": "ldap", "role": "operator"} for n in names)])
+        for n, name in enumerate(names):
+            st.signins.note(name, "ldap", now - 1000 + n)
+        await started(st, log=1)
+        await st._stop_sign_ins()
+        kept = list(file()["accounts"])
+        assert 4500 < os.path.getsize(path) <= 6000, os.path.getsize(path)
+        assert kept == names[-len(kept):] and len(kept) > 100, (len(kept), kept[:2])
+        # (who was left out signed in then at the latest: not gone for longer than that)
+        left = now - 1000 + 299 - len(kept)
+        assert abs(file()["recorded"]["from"] - left) <= 1, (file()["recorded"], left)
+        st, logged = make_state(d, users=[admin(), *(
+            {"username": n, "source": "ldap", "role": "operator"} for n in names)])
+        st.read_audit = lambda: []
+        await st.load_sign_ins()
+        assert not logged and st.signins._last[names[-1]] == int(now - 1000 + 299), logged
+        first = st.config.get_user(names[0])
+        assert st.signins.last(first) is None and st.signins.absent(first, left - 5) is False
+        assert st.signins.absent(first, left + 5) is True
+        await st._stop_sign_ins()
     print("the sign-ins outlive the audit log: account and time, for this account only  OK")
 
 
@@ -517,18 +557,123 @@ async def _sign_ins_gap(d: str) -> None:
         assert st.signins.expired(users, 60, now + 39 * day) == []
         assert [u.username for u in st.signins.expired(users, 60, now + 41 * day)] \
             == ["old", "new", "mia"]
-    # a log that is empty or gone, and a file that doesn't say until when: from now on
-    for records, until in (([], 40), ([], None), (log[:1], None)):
+    # a file that doesn't say until when: from the log's first record, or from now on
+    for records in ([], log[:1]):
+        st, gone, resting = await start(records, None)
+        assert (gone, resting) == ([], []), (records, gone, resting)
+    # an empty log (a quiet server's records grew too old and went) is no gap, nor is less than
+    # a day (killed after the last write, the log flooded since): nobody who is away comes back
+    for records, until in (([], 40), ([], 0), ([(0.01, "mapping_edit", "admin")], 0.05),
+                           ([(3.1, "mapping_edit", "admin")], 4)):
         st, gone, resting = await start(records, until)
-        assert (gone, resting) == ([], []), (records, until, gone, resting)
+        assert (gone, resting) == (["old", "mia"], ["old", "new", "mia"]), (until, gone, resting)
+        assert abs(st.signins.began - (now - 300 * day)) < 2
+    st, gone, resting = await start([(2.9, "mapping_edit", "admin")], 4)
+    assert (gone, resting) == ([], []), (gone, resting)
     # a first record of a clock that wasn't set yet covers nothing
     st, gone, resting = await start([*log[:2], (now / day, "mapping_edit", "admin")])
     assert (gone, resting) == ([], []) and st.signins.began > now - 21 * day, (gone, resting)
+    # one rule for the tokens' rest and the accounts' removal: a kind of sign-in counts from its
+    # first one on record on (a release before didn't write them all down) ...
+    os.remove(path)
+    st, logged = make_state(d, users=[admin(), *people, {
+        "username": "sso", "source": "oidc", "role": "operator"}], external_users_expire_days=30)
+    st.read_audit = lambda: [{"time": stamp(days), "action": action, "user": user,
+                              "detail": "operator, ldap"} for days, action, user in
+                             ((5, "login", "new"), (200, "mapping_edit", "admin"))]
+    await st.load_sign_ins()
+
+    def away(days, at=0.0):
+        with mock.patch.object(time, "time", lambda: now + at * day):
+            rest = [u.username for u in st.config.users if devtokens.owner_rests(st, u, 1.0, days)]
+            gone = [u.username for u in st.signins.expired(st.config.users, days, now + at * day)]
+        assert rest == gone, (days, at, rest, gone)
+        return rest
+    assert away(3) == ["old", "new", "mia"]
+    assert away(30) == [] and away(30, 24) == [] and away(30, 26) == ["old", "new", "mia"]
+    # ... and one that has none from this release's first start on: it writes them all down
+    assert away(30, 29) == ["old", "new", "mia"] and away(30, 31) == ["old", "new", "mia", "sso"]
+    st.signins.note("other", "oidc")   # (somebody else's first one changes nothing)
+    assert away(30, 31) == ["old", "new", "mia", "sso"]
     print("a gap in what is on record: nobody rests or is removed for it  OK")
 
 
 def test_sign_ins_gap():
     run(_sign_ins_gap)
+
+
+async def _sign_ins_clock(d: str) -> None:
+    """The clock once ran five years ahead: what it wrote then counts nowhere."""
+    day, now, real = 86400, time.time(), time.time
+    ahead = now + 5 * 365 * day
+    path = os.path.join(d, "sign-ins.json")
+    people = [{"username": n, "source": "ldap", "role": "operator"} for n in ("lu", "mia")]
+
+    def at(days):
+        return mock.patch.object(time, "time", lambda: real() + days * day)
+
+    def resting(st):
+        return [u.username for u in st.config.users
+                if u.source == "ldap" and devtokens.owner_rests(st, u, 0, 30)]
+
+    async def start(records=(), file=None):
+        if file is not None:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(file, fh)
+        st, logged = make_state(d, users=[admin(), *people])
+        st.read_audit = lambda: [{"time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)),
+                                  "action": "login", "user": user, "detail": "operator, ldap"}
+                                 for t, user in records]
+        await st.load_sign_ins()
+        assert not logged, logged
+        return st
+
+    def file():
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    log = [(now - 40 * day, "lu"), (now - 100 * day, "mia")]
+    # in the audit log, the newest or the oldest record
+    for records in ([(ahead, "lu"), *log], [*log, (ahead, "lu")]):
+        if os.path.exists(path):
+            os.remove(path)
+        st = await start(records)
+        lu = st.config.get_user("lu")
+        assert resting(st) == ["lu", "mia"] and abs(st.signins.last(lu) - log[0][0]) < 2
+        assert abs(st.signins.began - (now - 100 * day)) < 2
+        await st._stop_sign_ins()
+    # in the file: an account's, a kind's, from when and until when it goes
+    kept = file()
+    st = await start(log, {"accounts": {"lu": ahead, "mia": now - 100 * day},
+                           "since": {"ldap": ahead, "local": ahead, "oidc": ahead},
+                           "recorded": {"from": ahead, "until": ahead}})
+    assert resting(st) == ["lu", "mia"], resting(st)
+    await st._stop_sign_ins()
+    assert file()["accounts"] == kept["accounts"], (file(), kept)
+    assert all(t <= time.time() for t in file()["since"].values()), file()
+    # while it runs: the clock is set right after somebody signed in; the next one counts
+    with at(1825):
+        os.remove(path)
+        st = await start()
+        st.signed_in(st.config.get_user("lu"))
+        await st._stop_sign_ins()
+        assert not resting(st)
+    lu = st.config.get_user("lu")
+    assert st.signins.last(lu) is None and not resting(st)   # (nothing is on record yet)
+    st.signed_in(lu)
+    assert abs(st.signins.last(lu) - now) < 60, st.signins.last(lu)
+    with at(31):
+        assert resting(st) == ["lu", "mia"], "the rule never applied again"
+        await st._stop_sign_ins()
+    assert abs(file()["accounts"]["lu"] - now) < 60 and file()["recorded"]["from"] < now + 60
+    # (a device token made then shows no sign-in either)
+    with at(31):
+        assert devtokens.owner_rests(st, lu, now + 1825 * day, 30) is True
+        assert devtokens.owner_rests(st, lu, now + 20 * day, 30) is False
+    print("a clock that ran ahead: its times count nowhere, the next sign-in does  OK")
+
+
+def test_sign_ins_clock():
+    run(_sign_ins_clock)
 
 
 async def _orphan_traces_and_trims(d: str) -> None:

@@ -25,6 +25,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Collection, Iterable, NamedTuple, Optional, Union
 
+from . import signins
 from .config import (API_TOKEN_NAME, ROLE_RANK, ApiToken, FieldNote, PersonalToken, _API_TOKEN_ID,
                      _SHA256_HEX, _epoch, _shown, _unknown_keys, new_api_token_id)
 
@@ -83,7 +84,11 @@ class DeviceToken(ApiToken):
             f"device-token:{self.name}"
 
     def has_line(self, key: str) -> bool:
-        return ALL_LINES in self.lines or key in self.lines
+        # (a set, made once per `lines`: a token can name every line, and is asked for each)
+        kept: Optional[tuple[tuple[str, ...], frozenset[str]]] = self.__dict__.get("_named")
+        if kept is None or kept[0] is not self.lines:
+            kept = self.__dict__["_named"] = (self.lines, frozenset(self.lines))
+        return key in kept[1] or ALL_LINES in kept[1]
 
     def may(self, key: str, right: str) -> str:
         """FREE, ASK or NO: this right on this line. (Not whether it may act now: desk.permit.)
@@ -367,8 +372,9 @@ def owner_rests(state: AppState, user: User, created: float, days: int) -> Optio
     yet."""
     if days <= 0 or user.source not in ("ldap", "oidc"):
         return False
-    since = time.time() - days * 86400
-    if created >= since:
+    now = time.time()
+    since = now - days * 86400
+    if since <= created <= now + signins.GAP:   # (later: from a clock that ran ahead)
         return False
     return state.signins.absent(user, since)
 

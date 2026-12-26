@@ -182,9 +182,11 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   token it was made with),
   `device_tokens_enabled` (`false`: none can be made or used), `device_token_idle_days` (30: those of
   an LDAP or SSO account rest after so many days without a sign-in; `0`: never), `assistants_paused`
-  (`true`: all of them are paused) and `assistants_kept_off` (the lines closed to them, for some hours
-  or until somebody lets them on, by `m-<mapping id>` and `c-<CAN bus id>`). `personal_token_idle_days` (`0`: never) is
-  the same number of days for the accounts' own access tokens. A line that is deleted leaves the device
+  (`true`: all of them are paused) and `assistants_kept_off` (the lines closed to them, each with the
+  time until which, in seconds since 1970; `0`: until somebody lets them on again):
+  `{"m-<mapping id>": 1798300800, "c-<CAN bus id>": 0}`. A line entered there by hand without a usable
+  time stays closed until somebody lets them on, and the log notes it. `personal_token_idle_days` (`0`:
+  never) is the same number of days for the accounts' own access tokens. A line that is deleted leaves the device
   tokens; when it comes back from a backup or the change history, tick it again.
 - `ha-discovery.json` (3.13.0) — what the mappings announced to Home Assistant, by broker and
   mapping, so that what is no longer wanted is taken back there. Deleted, a point removed
@@ -194,8 +196,9 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   at 0.
 - `sign-ins.json` (3.14.0) — when each account last signed in, so that it is still known once
   `audit.log` was rotated. Deleted, it is made again from what `audit.log` has. For a time that
-  neither covers (an older release ran for a while and `audit.log` was rotated) no LDAP or SSO
-  account counts as unused: the days without a sign-in are counted from the first record on.
+  neither covers (an older release ran for more than a day and `audit.log` was rotated) no LDAP
+  or SSO account counts as unused: the days without a sign-in are counted from the first record
+  on. Times later than now, from a clock that ran ahead, are ignored.
 - `hang.log` (and `hang.log.1`) — every thread's stack when the event loop watchdog ended
   ser2netweb (see [Run as a service](service.md)); `service.log` (and `.1`) — the Windows service's own
   log (above, with `all.log`).

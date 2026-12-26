@@ -1711,7 +1711,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                      "(validation), "
                                      "an unknown action "
                                      "(unknown_action) or query value (invalid_parameter), a "
-                                     "body that is nothing importable (invalid_import)."),
+                                     "body that is nothing importable (invalid_import). A "
+                                     "device token's action (3.14.0) that a person has to look "
+                                     "at first and that is too long for that (too_long)."),
         "Unauthorized": _json("Error", "No token, a wrong or expired one (unauthorized), or no API "
                                        "token configured (api_token_not_configured)."),
         "Forbidden": _json("Error", "The token's role may only read (forbidden); trace files "

@@ -280,6 +280,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       idle_days_max=devtokens.IDLE_DAYS_MAX,
                       new_personal_token=new_personal_token,
                       device_tokens=device_token_routes.settings_rows(state, request),
+                      anyone_answers=auth.anyone_answers(state.config), may_close=admin,
                       new_device_token=new_device_token,
                       # (never the token itself: a project's .mcp.json ends up in a repository)
                       device_mcp_config=mcp.client_config(

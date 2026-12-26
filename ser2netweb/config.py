@@ -5902,10 +5902,42 @@ def _api_tokens(raw: Any, unknown: Optional[list[FieldNote]] = None
     return tokens, notes
 
 
-def _line_keys(raw: Any) -> list[str]:
-    """The line keys of a config file's list, once each; what is none is left out."""
-    return list(dict.fromkeys(k for k in (raw if isinstance(raw, list) else ())
-                              if isinstance(k, str) and _devtokens.LINE_KEY.fullmatch(k)))
+KEPT_OFF_UNTIL_MAX = 4_102_444_800   # (2100: a later "until" is no time in seconds)
+
+
+def _kept_off(raw: Any, names: dict[str, str], notes: list[str]) -> dict[str, int]:
+    """assistants_kept_off of a config file: line key -> epoch seconds, 0: until a person lets
+    assistants on again. `names`: the lines there are, by key. Read so that a hand-edited value
+    never lets an assistant on a line it names: without a usable time it is kept off until a
+    person says otherwise, also when it is named by its id or name alone. What names no line is
+    left out. A load note each."""
+    if raw is None:
+        return {}
+    out: dict[str, int] = {}
+    given = raw.items() if isinstance(raw, dict) else [
+        (k, None) for k in (raw if isinstance(raw, list) else [raw])]
+    for key, until in given:
+        text = str(key).strip() if isinstance(key, (str, int)) else ""
+        lines = [text] if _devtokens.LINE_KEY.fullmatch(text) else [
+            k for k, name in names.items() if text and text in (k[2:], name)]
+        if not lines:
+            notes.append(f"assistants_kept_off: {str(key)[:80]!r} names no line (m-<mapping id> "
+                         "or c-<CAN bus id>) and is left out")
+            continue
+        if isinstance(until, (int, float)) and not isinstance(until, bool) \
+                and 0 <= until <= KEPT_OFF_UNTIL_MAX:
+            good = math.ceil(until)
+        else:
+            good = 0
+        if good != until or lines != [key]:
+            notes.append(f"assistants_kept_off: {str(key)[:80]!r}: {str(until)[:40]!r} is read as "
+                         + ", ".join(lines) + (f" until {good} (epoch seconds)" if good else
+                                               ": assistants stay off until a person lets them on "
+                                               "again"))
+        for line in lines:   # (named twice: the longer time)
+            was = out.get(line)
+            out[line] = good if was is None else 0 if 0 in (was, good) else max(was, good)
+    return out
 
 
 def new_pwd_version() -> int:
@@ -5947,10 +5979,11 @@ class AppConfig:
     device_tokens_enabled: bool = field(default=True, metadata=_ONLY_TRUE)
     device_token_idle_days: int = 30
     # the desk (3.14.0; ser2netweb/desk.py): every device token paused by a person, and the
-    # lines (history keys: "m-<mapping id>", "c-<bus id>") kept free of them until a person
-    # lets them on again; both written only when set. Neither comes from a restored backup
+    # lines (history keys: "m-<mapping id>", "c-<bus id>") kept free of them, each until a time
+    # (epoch seconds) or, 0, until a person lets them on again; both written only when set.
+    # Neither comes from a restored backup
     assistants_paused: bool = field(default=False, metadata=_PROTECTIVE)
-    assistants_kept_off: list[str] = field(default_factory=list)
+    assistants_kept_off: dict[str, int] = field(default_factory=dict)
     # port pools (optional; written only when there are any): Settings -> Port pools
     pools: list[PortPool] = field(default_factory=list)
     # lifetime of a web-UI sign-in (cookie + signed token); Settings -> Web UI access
@@ -6090,7 +6123,6 @@ class AppConfig:
             history=history,
             console_library=console_library,
             bootenv=bootenv,
-            assistants_kept_off=_line_keys(d.get("assistants_kept_off")),
             mappings=[MappingConfig.from_dict(m) for m in _objects(d, "mappings")],
             **top,
         )
@@ -6118,6 +6150,8 @@ class AppConfig:
             cfg.unknown_keys += [f"mappings[{i}].{n.path}" for n in m.input_notes
                                  if n.kind == "unknown"]
         cfg._read_can_buses(d)
+        cfg.assistants_kept_off = _kept_off(d.get("assistants_kept_off"),
+                                            _devtokens.line_names(cfg), cfg.load_notes)
         cfg.unknown_keys[:0] = [n.path for n in notes if n.kind == "unknown"]
         _normalize_admin_limits(cfg.admin_ui, cfg.load_notes)
         _normalize_proxy_settings(cfg.admin_ui, cfg.load_notes)
@@ -6372,7 +6406,7 @@ class AppConfig:
                else {}),
             # only when set (a release before 3.14.0 drops both, and the device tokens too)
             **({"assistants_paused": True} if self.assistants_paused else {}),
-            **({"assistants_kept_off": list(self.assistants_kept_off)}
+            **({"assistants_kept_off": dict(self.assistants_kept_off)}
                if self.assistants_kept_off else {}),
             # only when there are any: a release before 3.5.0 drops the key, and the
             # tokens stop working there (never more than their scope)

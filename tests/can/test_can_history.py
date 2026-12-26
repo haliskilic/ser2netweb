@@ -1029,9 +1029,12 @@ def test_remote_requests_keep_their_length():
         s, sink = bus.session("rita")
         t_from = time.time_ns()
         peer.send(0x123 | CAN_RTR_FLAG, b"", length=8)
+        # (recorded before the refused one: a replay leaves out a frame that is earlier than the
+        # first record it reads, and under load the refused one was written first now and then)
+        assert _wait(lambda: any(e.type == R.CAN_RX for e in bus.rec.frames(from_ns=t_from)), 5)
         bus.hub.submit(s, [TxRequest(1, 0x7E0 | CAN_RTR_FLAG, 0, 3, b"", 0, 0)])  # (refused)
         assert sink.wait(lambda k: len(k.of_kind("tx")) == 1, 5)
-        assert _wait(lambda: any(e.type == R.CAN_RX for e in bus.rec.frames(from_ns=t_from)), 5)
+        assert _wait(lambda: any(e.type == R.CAN_TX for e in bus.rec.frames(from_ns=t_from)), 5)
         t_to = time.time_ns()
         events = bus.rec.frames(from_ns=t_from)
         rx = [e for e in events if e.type == R.CAN_RX][0]
