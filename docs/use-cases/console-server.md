@@ -36,9 +36,14 @@ from the browser — with a record of who used them.
    watch.
 3. **Create and save as default.**
 4. **Connect with a telnet client** to the computer's address and the console's port. A
-   BREAK: PuTTY's *Special Command → Break*, or `send brk` in telnet (it lasts 0.25 s).
-5. **Or use the browser:** **Console** on the row opens a terminal (xterm.js). Operators
-   type to the device; **Send BREAK** puts the line in the break condition for 0.25 s. For a
+   BREAK: PuTTY's *Special Command → Break*, or `send brk` in telnet (it lasts 0.25 s
+   unless the mapping's **BREAK length (ms)** says otherwise).
+5. **Or use the browser:** **Console** on the row opens a terminal (xterm.js) with what
+   the device sent last already in it. Operators type to the device. **Send BREAK** puts the
+   line in the break condition for the same time; its **▾** has a long or repeated BREAK and
+   [Linux SysRq](../user-guide/console.md#break-and-sysrq). The **DTR / RTS** menu plays the
+   mapping's [named actions](../user-guide/console.md#dtr-rts-and-reset-patterns), such as a
+   board's reset. For a
    device that sends a single-byte code page, set the mapping's **Console text encoding**
    (in **Trace and console**: ISO-8859-9, Windows-1254, CP857, ISO-8859-1, Windows-1252,
    CP437; UTF-8 by default).
@@ -67,6 +72,8 @@ from the browser — with a record of who used them.
 - **Boards that reset on DTR:** on Linux the kernel raises DTR and RTS when a port is
   opened, so RTS/DTR `off` only shortens that pulse; a board that resets on DTR (an
   Arduino) resets at each open. On Windows a line set to `off` never pulses.
+- **Viewers see the last output too**, with typed text that the device echoed. **Earlier output
+  in the console (KB)** set to `0` in the mapping's form turns it off.
 - The **Commands** panel is for operators and admins, on a console that types to the
   device (not a read-only mapping, not a Modbus gateway).
 - The **bootloader environment** (reading and writing a board's U-Boot environment through

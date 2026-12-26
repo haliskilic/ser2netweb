@@ -33,8 +33,9 @@ aynı ağ geçidi seçilen register'ları sorgular ve bir MQTT broker'ına yayı
 2. **Veri işleme:** **Yanıt süresi (sn)** (varsayılan 1 sn, 0,01–60 sn; istek hatta
    gittiğinde başlar). İsteğe bağlı **Birim yönlendirme**: `255=1, 0=1`, bir master'ın birim
    255 ve birim 0 isteklerini RTU birimi 1'e gönderir. Hatta birden çok slave ya da master
-   varsa [Ağ geçidi ayarları](../MODBUS-MQTT.md#ağ-geçidi-ayarları) bölümüne de bakın,
-   örneğin kapalı bir slave için ara verme.
+   varsa [Ağ geçidi ayarları](../MODBUS-MQTT.md#ağ-geçidi-ayarları) bölümüne de bakın: kapalı
+   bir slave için ara verme, öne geçen istekler, TCP üzerinden RTU konuşan master'lar ve aynı
+   register'ları okuyan master'lara bellekten verilen yanıtlar.
 3. **Master'lar** (**İstemciler ve erişim**): **İzin verilen istemci IP’leri**; **En fazla
    bağlantı** (varsayılan 1: master sayısına ayarlayın, fazlasının bağlantısı hemen
    kesilir); **Salt okunur** okuma olmayan her isteği hatta koymadan `0x01` istisnasıyla

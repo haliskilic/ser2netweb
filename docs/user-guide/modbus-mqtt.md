@@ -1,6 +1,6 @@
 ---
 title: "Modbus RTU↔TCP gateway and MQTT: overview"
-description: "The Modbus gateway (several Modbus/TCP masters on one RTU bus), Modbus points on MQTT and Sparkplug B, and serial lines on MQTT: how ser2netweb behaves."
+description: "The Modbus gateway (several masters on one RTU bus), Modbus points on MQTT, in Home Assistant and on Sparkplug B, serial lines on MQTT: how ser2netweb behaves."
 ---
 
 **🌐 [Türkçe](../tr/kilavuz/modbus-mqtt.md) · [English](modbus-mqtt.md)**
@@ -91,6 +91,17 @@ This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT
   unless **Re-apply a retained /set after every connect** is ticked; a retained Sparkplug
   NCMD/DCMD is always ignored, an empty message (clearing a retained one) is not a
   command, and a command published while ser2netweb is not connected is not delivered later.
+- **Several masters on one line** (3.13.0, each off by default): a
+  [pause for units that don't answer](../MODBUS-MQTT.md#units-that-dont-answer), so that a slave
+  that is switched off doesn't hold up the others;
+  [requests that go first](../MODBUS-MQTT.md#requests-that-go-first);
+  [masters that speak RTU over TCP](../MODBUS-MQTT.md#masters-that-speak-rtu-over-tcp);
+  [answers from memory](../MODBUS-MQTT.md#answers-from-memory) for registers read a moment ago.
+  The **Modbus** tab of the mapping's History has
+  [statistics per unit](../MODBUS-MQTT.md#statistics-per-unit).
+- **Home Assistant** (3.13.0): **Announce to Home Assistant** makes the mapping, its Modbus units
+  and points, or a serial line's last line appear there by MQTT discovery
+  ([step by step](../use-cases/home-assistant.md)).
 - **MQTT commands (edge mode):** writes from `/set` and Sparkplug DCMD are made one at a
   time, in the order they came, and take turns on the bus with the poll and the Modbus/TCP
   masters; the answers on `.../set/result` keep that order. At most 32 wait for the bus: a
