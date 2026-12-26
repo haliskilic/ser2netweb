@@ -202,6 +202,8 @@ Ne kadarının tutulacağını eşleme formunda *Trace ve konsol* altındaki *Ko
 
 ## Hatta bir yapay zekâ asistanı varken
 
+![Bir asistanın çalıştığı hattın konsolu: adı, neden çalıştığı ve son gönderdiği; Devral ve Asistanlara kapat düğmeleri](../../screenshots/tr/19-console-assistant.png)
+
 3.14.0'dan beri konsol (ve CAN hattının sayfası), terminalin üstünde o hatta hangi yapay zekâ
 asistanının ya da test düzeneğinin [cihaz token'ıyla](ai-lab.md) çalıştığını, nedenini ve
 operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:

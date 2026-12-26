@@ -34,6 +34,8 @@ People come first. Type in the console, and the assistant on that line stops.
 5. **Try it** with something harmless: "Which lines can you use, and what may you do there? Read
    the last output of *lab-3*." The page **Assistants** in the web UI shows what it does.
 
+![The form of a new device token: its name, the lines it reaches, and what it may do there: each right no, yes or ask first](../screenshots/15-device-token-form.png)
+
 ## Which rights for which job
 
 | Right | What it allows |
@@ -72,6 +74,8 @@ change every row afterwards:
 
 ## What people see, and how they step in
 
+![The Assistants page: a request to reset Board-07 waits for an answer, with the exact bytes; below it the lines assistants work on and their last actions](../screenshots/17-assistants.png)
+
 **Ask first.** When an assistant wants something that needs a person's yes, the number beside
 **Assistants** in the top bar tells every operator, and that page shows the request: which token, which
 line, and the exact bytes as text and in hexadecimal; for a saved command or sequence, its steps with
@@ -97,6 +101,8 @@ token is changed.
 **On the line.** The mapping's or the CAN bus's row says **AI: name** while an assistant works there.
 The console has a bar with the name, the reason the assistant gave and what it sent last.
 
+![The table of mappings: the row of Board-07 says that the assistant claude-bench asks for something](../screenshots/18-assistant-mark.png)
+
 **Take over.** Type in the console, or do anything else on the line in the web UI. The assistant's
 reservation ends, its running jobs and what it is in the middle of stop at once, what still waits for an
 answer is withdrawn, what you allowed for 15 minutes ends, and assistants are refused there until a
@@ -109,6 +115,8 @@ token reads or does anything, also after a restart of ser2netweb, until somebody
 again. The assistant is told that a person paused it. A single token is paused, changed or revoked
 under *Settings → Device tokens*. Each of these ends what it is doing at that moment, and a paused token
 stays paused when an older backup is restored.
+
+![Settings → Device tokens: each token with its rights, lines, end date and last use, with Change, Pause and Revoke](../screenshots/16-device-tokens.png)
 
 **Between assistants.** An assistant can reserve a line with a reason; the others are refused
 meanwhile. A reservation ends 10 minutes after its last call, at its time limit (at most 24 hours)

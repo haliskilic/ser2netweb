@@ -202,6 +202,8 @@ at most 256, `0` turns it off and the console opens empty as before. Limits:
 
 ## An AI assistant on the line
 
+![A console with an assistant at work: its name, why it works there and what it sent last, with Take over and Keep assistants off](../screenshots/19-console-assistant.png)
+
 Since 3.14.0 a console (and a CAN bus's page) says above the terminal which AI assistant or test
 rig works on the line with a [device token](ai-lab.md), why, and, for operators, what it
 sent last. People come first:

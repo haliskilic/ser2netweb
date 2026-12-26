@@ -33,6 +33,8 @@ evet, hayır ya da "önce bir insana sor" der. Diğer bütün token'lar yalnızc
 5. **Zararsız bir şeyle deneyin:** "Hangi hatları kullanabiliyorsun, orada ne yapabiliyorsun?
    *lab-3*'ün son çıktısını oku." Web arayüzündeki **Asistanlar** sayfası ne yaptığını gösterir.
 
+![Yeni bir cihaz token'ının formu: adı, ulaştığı hatlar ve orada ne yapabileceği: her hak için hayır, evet ya da önce sor](../../screenshots/tr/15-device-token-form.png)
+
 ## Hangi iş için hangi haklar
 
 | Hak | Neye izin verir |
@@ -72,6 +74,8 @@ seçim formu doldurur, sonra her satırı değiştirebilirsiniz:
 
 ## Kim ne görür, nasıl araya girer
 
+![Asistanlar sayfası: Board-07'yi sıfırlama isteği yanıt bekliyor, gönderilecek baytlarla; altında asistanların çalıştığı hatlar ve son işlemleri](../../screenshots/tr/17-assistants.png)
+
 **Önce sor.** Asistan bir insanın onayını gerektiren bir şey istediğinde üst çubuktaki **Asistanlar**
 bağlantısının yanındaki sayı bunu bütün operatörlere bildirir; o sayfa isteği gösterir: hangi token, hangi
 hat, gönderilecek baytların metin ve onaltılık hâli; kayıtlı bir komut ya da dizi için, birinin kişisel
@@ -97,6 +101,8 @@ ayarları, bağlandığı adres ya da CAN adaptörü değişince ve token deği�
 **Hatta.** Bir asistan çalışırken eşlemenin ya da CAN hattının satırında **AI: ad** yazar. Konsolda
 asistanın adını, bildirdiği nedeni ve en son ne gönderdiğini gösteren bir çubuk vardır.
 
+![Eşlemeler tablosu: Board-07'nin satırında claude-bench asistanının bir istekte bulunduğu yazıyor](../../screenshots/tr/18-assistant-mark.png)
+
 **Devralma.** Konsola yazın ya da web arayüzünde o hatta başka bir işlem yapın. Asistanın ayırdığı hat
 boşalır, çalışan işleri ve o an yaptığı işlem hemen durur, yanıt bekleyen istekleri geri çekilir, 15
 dakikalığına verdiğiniz izinler biter ve asistanlar orada son işleminizden bir dakika sonrasına kadar
@@ -109,6 +115,8 @@ biri yeniden izin verene kadar hiçbir cihaz token'ı okuyamaz, bir şey yapamaz
 başlasa da böyle kalır. Asistana, bir insanın onu duraklattığı söylenir. Tek bir token *Ayarlar →
 Cihaz token'ları* altında duraklatılır, değiştirilir ya da iptal edilir. Bunların her biri token'ın o an
 yaptığını bitirir; duraklatılmış bir token, eski bir yedek geri yüklenince de duraklatılmış kalır.
+
+![Ayarlar → Cihaz token'ları: her token hakları, hatları, bitiş tarihi ve son kullanımıyla; Değiştir, Duraklat ve İptal et düğmeleri](../../screenshots/tr/16-device-tokens.png)
 
 **Asistanlar arasında.** Bir asistan bir hattı nedenini yazarak kendine ayırabilir; o sırada diğerleri
 reddedilir. Ayırma, asistanın son çağrısından 10 dakika sonra, süresi dolunca (en çok 24 saat) ya da
