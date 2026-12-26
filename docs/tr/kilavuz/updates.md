@@ -111,7 +111,7 @@ kur…*, admin token'ıyla `POST /api/v1/updates/install` ya da komut satırınd
 | `ser2netweb-install.sh` ile kurulan Linux binary'si | root'un güncelleme unit'i; sürümü root'un güvendiği kaynaklardan bir kez daha doğrular | kendiliğinden; yeni sürüm önceki gibi çalışmazsa önceki binary geri gelir |
 | Elle çalıştırılan Windows exe'si ya da Linux binary'si | program dosyası yerinde değiştirilir (önceki `<ad>.previous` olarak kalır) | ser2netweb'i siz yeniden başlatırsınız |
 | pip / pipx (sanal ortam ya da kullanıcının kendi paketleri) | ser2netweb'i çalıştıran Python ile `python -m pip install --upgrade <doğrulanmış wheel>`; pip değişen bağımlılıkları ayarlı olduğu dizinden alır | ser2netweb'i siz yeniden başlatırsınız; yeni sürüm önceki gibi çalışmazsa önceki sürüm yeniden kurulur (bir sonraki yeniden başlatmadan itibaren o çalışır) |
-| diğer her şey (`.deb` / `.rpm`, AUR, winget, Scoop, Chocolatey, Homebrew, snap, Docker, bir dağıtımın paketi, kaynak kod kopyası) | ser2netweb değil: kendi aracı, şeridin gösterdiği komutla (aşağıda *Elle güncelleme*) | |
+| diğer her şey (`.deb` / `.rpm`, winget, Scoop, Chocolatey, Homebrew, snap, Docker, bir dağıtımın paketi, kaynak kod kopyası) | ser2netweb değil: kendi aracı, şeridin gösterdiği komutla (aşağıda *Elle güncelleme*) | |
 
 İlk dördünden biri bunu o an yapamıyorsa (pip yok, sistemin yönettiği bir Python ya da
 `--target` klasörü, hesabın yazamadığı bir program klasörü, güncelleme unit'leri kurulu
@@ -204,7 +204,6 @@ verir.
 | Elle kurulan Linux binary'si | binary'yi değiştir, yeniden başlat |
 | Depodan `.deb` / `.rpm` | `sudo apt update && sudo apt install --only-upgrade ser2netweb`, `sudo dnf upgrade ser2netweb`, `sudo zypper update ser2netweb` |
 | Dosyasından `.deb` / `.rpm` | `sudo apt install ./ser2netweb_X.Y.Z_amd64.deb`, `sudo dnf install ./ser2netweb-X.Y.Z-1.x86_64.rpm` |
-| AUR | `yay -Syu ser2netweb-bin`, sonra `sudo systemctl try-restart ser2netweb` |
 | pip / pipx | `pipx upgrade ser2netweb` ya da `python -m pip install --upgrade ser2netweb`, sonra yeniden başlatma |
 | Homebrew | `brew upgrade ser2netweb && brew services restart ser2netweb` |
 | Snap | kendini günceller; hemen: `sudo snap refresh ser2netweb` |

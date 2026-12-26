@@ -28,7 +28,7 @@ sürüm yükseltilmiş dosyalarla da başlar.
 | `.deb` / `.rpm`, APT / DNF / zypper depoları | paket yöneticisi; yeni bir paket çalışan servisi yeniden başlatır | [Linux paket depoları](../PACKAGES.md#güncelleme) |
 | winget, Scoop, Chocolatey | paket yöneticisi; Windows servisi için `--install-service` yeniden | [Windows](../WINDOWS.md#servisi-yükseltme) |
 | Docker | `docker compose pull && docker compose up -d`; `/data` birimi olduğu gibi kullanılır | [Docker](../DOCKER.md) |
-| Homebrew, AUR, snap, bir dağıtımın paketi | kendi aracı, güncelleme şeridinin gösterdiği komutla | [Güncellemeler](updates.md) |
+| Homebrew, snap, bir dağıtımın paketi | kendi aracı, güncelleme şeridinin gösterdiği komutla | [Güncellemeler](updates.md) |
 | Kaynak checkout'u | `git pull` (ya da yeni kaynak eskisinin üzerine açılır), ardından yeniden başlatma; ilk başlatma `lib/`'i yeniler | [Kurulum & Çalıştırma](install.md#kaynak-kurulumu-yükseltmek) |
 | LAN cluster | düğüm düğüm, ya da bir düğümden *Düğümleri güncelle…* ile | [Kümeyi güncellemek](updates.md#kümeyi-güncellemek), [Kümeyi yükseltme](cluster.md#kümeyi-yükseltme) |
 

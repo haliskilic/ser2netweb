@@ -156,7 +156,7 @@ error counters, bus-off): good for trying the pages and clients.
 
 | Package | What for | In it already |
 |---|---|---|
-| python-can | adapters without a Linux driver: Kvaser on Windows (CANlib), PCAN, Vector, …; writing Vector BLF files (they are read without it) | the standalone executables (Windows, Linux), the `.deb` / `.rpm` and the APT / DNF repositories, winget, Scoop, Chocolatey, the AUR's `ser2netweb-bin`, the snap, the Docker image |
+| python-can | adapters without a Linux driver: Kvaser on Windows (CANlib), PCAN, Vector, …; writing Vector BLF files (they are read without it) | the standalone executables (Windows, Linux), the `.deb` / `.rpm` and the APT / DNF repositories, winget, Scoop, Chocolatey, the snap, the Docker image |
 | cantools | ARXML, KCD and SYM databases (DBC files need nothing: ser2netweb reads them itself) | the same |
 
 pip / pipx: the extras `ser2netweb[can]`, `ser2netweb[dbc]`, or `ser2netweb[all]`. A source

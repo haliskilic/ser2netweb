@@ -11,7 +11,7 @@ hukuki tavsiye değildir.
 ## Neler, ne kadar süre saklanır
 
 ser2netweb'in yazdığı her şey veri dizinindedir (varsayılan `data/`; Docker: `/data`; systemd:
-kaynak kurulumda `/opt/ser2netweb/data`, binary'de ve `.deb` / `.rpm` / AUR paketinde
+kaynak kurulumda `/opt/ser2netweb/data`, binary'de ve `.deb` / `.rpm` paketinde
 `/var/lib/ser2netweb`, bir örnekte `/var/lib/ser2netweb/<ad>`; Homebrew:
 `$(brew --prefix)/var/ser2netweb`; snap: `/var/snap/ser2netweb/common/data`; Windows servisi:
 `C:\ProgramData\ser2netweb`, adlandırılmış bir servis `C:\ProgramData\ser2netweb\<ad>`; 2.9.x'e

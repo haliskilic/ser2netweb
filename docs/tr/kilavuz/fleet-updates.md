@@ -236,7 +236,7 @@ gerisini listeler.
 **Her kurulum türü ne yapabilir.** Windows servisi ve `ser2netweb-install.sh`'in Linux
 binary'si bir sürümü kendi kendine kurar ve yeniden başlar: *Kur* ve *Dağıt*. pip / pipx ve
 elle çalıştırılan bir exe ya da binary onu kurar, ardından elle yeniden başlatılmalıdır
-(*Kur*; bir dağıtım onları dışarıda bırakır). `.deb` / `.rpm` / AUR paketleri, Docker, winget,
+(*Kur*; bir dağıtım onları dışarıda bırakır). `.deb` / `.rpm` paketleri, Docker, winget,
 Scoop, Chocolatey, Homebrew, snap, bir dağıtımın paketi ve kaynak kod kopyası kendi kendine
 hiçbir şey kurmaz: tablo o düğümde çalıştırılacak **komutu** gösterir (*Kurulum* → *Komut*),
 *Kur* da onları bu komutla atlar.

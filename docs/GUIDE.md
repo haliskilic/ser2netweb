@@ -98,7 +98,7 @@ Now at: [Install & run → Homebrew (macOS, Linux)](user-guide/install.md#homebr
 
 ### Arch Linux (AUR)
 
-Now at: [Install & run → Arch Linux (AUR)](user-guide/install.md#arch-linux-aur)
+There is no AUR package; on Arch Linux: [Install & run → Standalone binary](user-guide/install.md#standalone-binary-nothing-else-to-install)
 
 ### Snap
 

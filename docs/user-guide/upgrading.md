@@ -27,7 +27,7 @@ one still starts on the upgraded files.
 | `.deb` / `.rpm`, the APT / DNF / zypper repositories | the package manager; a newer package restarts a running service | [Linux package repositories](../PACKAGES.md#updating) |
 | winget, Scoop, Chocolatey | the package manager; the Windows service: `--install-service` again | [Windows](../WINDOWS.md#upgrading-the-service) |
 | Docker | `docker compose pull && docker compose up -d`; the `/data` volume is used as it is | [Docker](../DOCKER.md) |
-| Homebrew, AUR, snap, a distribution's package | its own tool, with the command the update banner shows | [Updates](updates.md) |
+| Homebrew, snap, a distribution's package | its own tool, with the command the update banner shows | [Updates](updates.md) |
 | Source checkout | `git pull` (or the new source unpacked over it), then a restart; the first start refreshes `lib/` | [Install & run](install.md#upgrading-a-source-install) |
 | LAN cluster | node by node, or from one node with *Update nodes…* | [Updating the cluster](updates.md#updating-the-cluster), [Upgrading a cluster](cluster.md#upgrading-a-cluster) |
 
