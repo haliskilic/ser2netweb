@@ -101,8 +101,8 @@ derinleştirdiği sayfanın ardından gelir.
 
 - [REST API](rest-api.md): /api/v1'de JSON, token'lar, örnekler
 - [Yapay zekâ asistanları (MCP)](ai-assistants.md): bir asistan cihaz çıktısını okur, geçmişte arar
-- [Laboratuvarda yapay zekâ asistanları](ai-lab.md): bir asistan, cihaz token'ının haklarıyla seçilen
-  hatlarda çalışır; kurulum, onay, devralma
+- [Laboratuvarda yapay zekâ asistanları](ai-lab.md): bir asistan, asistan token'ının haklarıyla
+  seçilen hatlarda çalışır; kurulum, onay, devralma
 - [Modbus ve MQTT: genel bakış](modbus-mqtt.md): ağ geçidi, Modbus noktaları, MQTT, Sparkplug B,
   Home Assistant;
   nokta nokta: [MQTT, Modbus, Sparkplug B: başvuru](../MODBUS-MQTT.md)

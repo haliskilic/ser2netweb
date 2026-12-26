@@ -50,7 +50,7 @@ async def test_two_clients(a):
         given.append(client.headers.get("mcp-session-id"))
     one, two, other = given
     assert re.fullmatch("[0-9a-f]{32}", one) and len(two) == 32 and one != two and other is None, (
-        "a label for device tokens; the others' answer is as ever", given)
+        "a label for assistant tokens; the others' answer is as ever", given)
     client = Client(NEW)
     st, body = await a.rpc("server/discover", client=client)
     assert st == 200 and "mcp-session-id" not in client.headers, client.headers

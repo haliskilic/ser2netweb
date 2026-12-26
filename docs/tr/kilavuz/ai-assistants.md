@@ -1,6 +1,6 @@
 ---
 title: "Yapay zekâ asistanları: MCP uç noktası"
-description: "Bir yapay zekâ asistanı MCP ile cihaz çıktısını okusun, geçmişte arasın; cihaz token'ıyla seçtiğiniz hatlarda çalışsın. Varsayılan olarak kapalıdır."
+description: "Bir yapay zekâ asistanı MCP ile cihaz çıktısını okusun, geçmişte arasın; asistan token'ıyla seçtiğiniz hatlarda çalışsın. Varsayılan olarak kapalıdır."
 ---
 
 **🌐 [Türkçe](ai-assistants.md) · [English](../../user-guide/ai-assistants.md)**
@@ -10,9 +10,9 @@ description: "Bir yapay zekâ asistanı MCP ile cihaz çıktısını okusun, ge�
 Model Context Protocol (MCP) konuşan bir yapay zekâ asistanı (Claude Code, Cursor ya da VS Code'un
 ajan modu gibi) hatlarınıza kendisi bakabilir: hangileri çalışıyor, biri neden çalışmıyor, bir kart
 son açılışında ne yazdı, bir hata iletisi ilk ne zaman çıktı. Sıradan bir token'la yalnızca okur.
-**Cihaz token'ıyla** (3.14.0) ona seçtiğiniz hatlarda çalışabilir de: komut gönderir, kartı sıfırlar,
-kayıtlı bir diziyi çalıştırır. Bunun bir laboratuvarda nasıl kurulacağı, neyi kimin onayladığı ve
-insanların nasıl araya girdiği ayrı bir sayfadadır:
+**Asistan token'ıyla** (3.14.0) ona seçtiğiniz hatlarda çalışabilir de: komut gönderir, kartı
+sıfırlar, kayıtlı bir diziyi çalıştırır. Bunun bir laboratuvarda nasıl kurulacağı, neyi kimin
+onayladığı ve insanların nasıl araya girdiği ayrı bir sayfadadır:
 [Laboratuvarda yapay zekâ asistanları](ai-lab.md). Hiçbir araç ayar değiştirmez.
 
 Uç nokta, web arayüzünün adresindeki `/mcp`'dir; 3.13.0'dan beri vardır. ser2netweb'in bir
@@ -24,7 +24,7 @@ parçasıdır, kurulacak bir şey yoktur. Varsayılan olarak kapalıdır.
    işaretleyip kaydedin (adminler). `config.json`'daki karşılığı `admin_ui` altında
    `"mcp": true`'dur; hemen geçerli olur.
 2. Asistana bir token oluşturun:
-    - **Cihaz token'ı** (*Ayarlar → Cihaz token'ları*) yalnızca işaretlediğiniz hatlara ulaşır.
+    - **Asistan token'ı** (*Ayarlar → Asistan token'ları*) yalnızca işaretlediğiniz hatlara ulaşır.
       **Yalnız baksın** hazır seçimiyle onları okur, daha fazla hakla üzerlerinde çalışır
       ([hangi iş için hangi haklar](ai-lab.md#hangi-iş-için-hangi-haklar)).
     - Bugünkü ve sonradan eklenecek bütün hatları okuyacaksa *Ayarlar → REST API token'ı → Diğer
@@ -32,7 +32,7 @@ parçasıdır, kurulacak bir şey yoktur. Varsayılan olarak kapalıdır.
       şeyi değiştiremez.
 3. *Ayarlar*'ın gösterdiği yapılandırmayı asistanınıza kopyalayın ve `TOKEN` yerine token'ı yazın.
    Token'ı bir [ortam değişkeninde](ai-lab.md#tokenı-ortam-değişkeninde-tutma) tutmak daha iyidir;
-   yeni bir cihaz token'ı için gösterilen yapılandırma öyledir.
+   yeni bir asistan token'ı için gösterilen yapılandırma öyledir.
 
 Claude Code'da, token'ın kendisiyle, tek komut yeter:
 
@@ -82,8 +82,8 @@ hatta gösterecek bir şey yoktur, yeni çıktı da geldikten yaklaşık bir san
 yazılanlar, asistan özellikle istemedikçe verilmez (`include_sent`; Modbus çözümü istekleri ve
 yanıtları her zaman gösterir).
 
-Bu araçlar iş yapar. Yalnızca cihaz token'larında bulunurlar (3.14.0), onlarda da yalnızca haklarının
-izin verdikleri:
+Bu araçlar iş yapar. Yalnızca asistan token'larında bulunurlar (3.14.0), onlarda da yalnızca
+haklarının izin verdikleri:
 
 | Araç | Ne yapar | Hak |
 |---|---|---|
@@ -113,7 +113,7 @@ koptuktan sonra yinelenen bir çağrı ikinci kez göndermez ([ayrıntılar](ai-
   ve görünmez karakterleri çıkarır. Model yine de kanabilir. Okuyan araçlar zarar veremez; iş yapanlar
   token'ın hakları kadarını yapabilir, asistanın kendi araçları, örneğin bir kabuk, daha fazlasını da:
   onları kullanmadan önce size sorsun.
-- **Cihaz token'ına yalnızca işin gerektirdiğini verin:** hatlar, haklar, bitiş tarihi. Gerisi
+- **Asistan token'ına yalnızca işin gerektirdiğini verin:** hatlar, haklar, bitiş tarihi. Gerisi
   [güvene kalanlar](ai-lab.md#güvene-kalanlar) bölümündedir.
 - Asistan başka bir bilgisayardaysa **HTTPS kullanın**: düz HTTP'de token ağdan açık metin olarak
   geçer ([Güvenlik](security.md)).
@@ -160,8 +160,9 @@ yaptıkları da oradadır ([adları](ai-lab.md#kim-ne-görür-nasıl-araya-girer
 HTTP+SSE taşıması yoktur.
 
 2026-07-28 sürümünü konuşan bir istemci bir çağrıyı bağlantısını kapatarak iptal eder, daha eskisi
-`notifications/cancelled` ile. Cihaz token'ıyla `initialize` eskilere bir `Mcp-Session-Id` verir. Bu
-yalnızca aynı token'ı kullanan iki istemciyi ayırt eder; böylece biri diğerinin çağrısını iptal etmez.
+`notifications/cancelled` ile. Asistan token'ıyla `initialize` eskilere bir `Mcp-Session-Id` verir.
+Bu yalnızca aynı token'ı kullanan iki istemciyi ayırt eder; böylece biri diğerinin çağrısını iptal
+etmez.
 
 ---
 

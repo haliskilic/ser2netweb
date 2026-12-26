@@ -263,7 +263,7 @@ def test_diff() -> None:
 
     looks = ("key", "token", "secret", "pass", "hash", "credential")
     not_secret = {"api_token_role", "personal_tokens_enabled", "personal_token_idle_days",
-                  "device_tokens", "device_tokens_enabled", "device_token_idle_days",
+                  "assistant_tokens", "assistant_tokens_enabled", "assistant_token_idle_days",
                   "tls_sha256", "api_tokens", "personal_tokens", "scoped_api_tokens", "tls_key", "client_key",
                   "unknown_keys"}   # (unknown_keys: in memory only)
 

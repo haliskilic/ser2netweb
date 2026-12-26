@@ -96,8 +96,8 @@ deeper into.
 
 - [REST API](rest-api.md): JSON at /api/v1 with tokens, examples
 - [AI assistants (MCP)](ai-assistants.md): an assistant reads device output and searches the history
-- [AI assistants in a lab](ai-lab.md): one works on chosen lines, within a device token's rights; set-up,
-  approval, take over
+- [AI assistants in a lab](ai-lab.md): one works on chosen lines, within an assistant token's
+  rights; set-up, approval, take over
 - [Modbus and MQTT: overview](modbus-mqtt.md): the gateway, Modbus points, MQTT, Sparkplug B,
   Home Assistant;
   point by point: [MQTT, Modbus, Sparkplug B: reference](../MODBUS-MQTT.md)

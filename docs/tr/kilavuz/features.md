@@ -445,10 +445,10 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   `.../save-default`, `.../revert`).
 - **Yapay zekâ asistanları (MCP):** Model Context Protocol konuşan bir asistan `/mcp` adresinde,
   bir REST API token'ıyla hatları listeler, cihazların gönderdiklerini okur ve trafik geçmişinde
-  arar; varsayılan olarak kapalıdır ([ayrıntılar](ai-assistants.md)). **Cihaz token'ıyla** (3.14.0)
-  kendisine seçilen hatlarda çalışır da: komut gönderir, kartı sıfırlar, kayıtlı dizileri çalıştırır,
-  CAN çerçevesi gönderir. Her hak kapalıdır, açıktır ya da önce bir insana sorar; konsola yazan hattı
-  devralır, tek tık bütün asistanları duraklatır ([laboratuvarda](ai-lab.md)).
+  arar; varsayılan olarak kapalıdır ([ayrıntılar](ai-assistants.md)). **Asistan token'ıyla**
+  (3.14.0) kendisine seçilen hatlarda çalışır da: komut gönderir, kartı sıfırlar, kayıtlı dizileri
+  çalıştırır, CAN çerçevesi gönderir. Her hak kapalıdır, açıktır ya da önce bir insana sorar;
+  konsola yazan hattı devralır, tek tık bütün asistanları duraklatır ([laboratuvarda](ai-lab.md)).
 - **LAN cluster (filo yönetimi):** aynı ağdaki düğümler birbirini **otomatik bulur**
   (imzalı UDP broadcast — mDNS yok) ve bir düğüm **tüm düğümlerin eşlemelerini tek
   tabloda** gösterir (panodaki **LAN cluster** paneli: katlanabilir, katlı olup olmadığını

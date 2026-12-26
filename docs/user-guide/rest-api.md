@@ -345,8 +345,8 @@ which a release before 3.5.0 drops: there they stop working. Two more scopes (3.
 **History: read** reaches the traffic history's reading calls only (below),
 `GET /api/v1/info` and, since 3.13.0, the reading tools of the
 [MCP endpoint](ai-assistants.md) (for an AI assistant or a test rig that is to work on some lines
-only, make a [device token](#device-tokens)); **Bootloader: apply** (`bootenv-apply`) reaches only the
-[bootloader environment](bootloader.md)'s calls (`/api/v1/bootenv/...`,
+only, make a [assistant token](#assistant-tokens)); **Bootloader: apply** (`bootenv-apply`) reaches
+only the [bootloader environment](bootloader.md)'s calls (`/api/v1/bootenv/...`,
 `/api/v1/mappings/<id>/bootenv...`) and applies there as an admin does, in every mode. A
 release before 3.6.0 ignores a token with only these (it stops working there; see below).
 
@@ -653,16 +653,16 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
   "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
 ```
 
-## Device tokens
+## Assistant tokens
 
-A device token (3.14.0; API 1.15.0, features `device-tokens`, `assistants` and, for the acting tools at
-`/mcp`, `mcp-act`) is for a test rig, a script or an [AI assistant](ai-lab.md): it reaches the lines it
-names, and there only what its rights allow. `GET /api/v1/info` tells it both, under
-`caller.device_token`.
+An assistant token (3.14.0; API 1.15.0, features `assistant-tokens`, `assistants` and, for the
+acting tools at `/mcp`, `mcp-act`) is for a test rig, a script or an [AI assistant](ai-lab.md): it
+reaches the lines it names, and there only what its rights allow. `GET /api/v1/info` tells it both,
+under `caller.assistant_token`.
 
-**Making them:** in the web UI (*Settings → Device tokens*) or with `/api/v1/device-tokens`, which
-takes an admin token or the personal access token of an operator or admin. `GET` lists them, `POST`
-makes one and answers `201` with the token, once; `GET`, `PATCH` and `DELETE /device-tokens/<id>` look
+**Making them:** in the web UI (*Settings → Assistant tokens*) or with `/api/v1/assistant-tokens`,
+which takes an admin token or the personal access token of an operator or admin. `GET` lists them,
+`POST` makes one and answers `201` with the token, once; `GET`, `PATCH` and `DELETE /assistant-tokens/<id>` look
 at one, change it (also `"paused": true`) and revoke it. The fields:
 
 - `name`: 1 to 64 letters, digits, `.`, `_`, `-`;
@@ -677,9 +677,9 @@ at one, change it (also `"paused": true`) and revoke it. The fields:
 
 One made over the REST API goes with the token it was made with, a personal access token, a named token
 or the main one (`made_with` names it, the main one as `api-token`): when that one is revoked, replaced
-or expires, the device tokens it made are revoked too, and while it doesn't work, they don't either. The
-access token of an LDAP or SSO account that hasn't signed in for `device_token_idle_days` makes none and
-changes no lines, rights or ends: `403` `resting`.
+or expires, the assistant tokens it made are revoked too, and while it doesn't work, they don't
+either. The access token of an LDAP or SSO account that hasn't signed in for
+`assistant_token_idle_days` makes none and changes no lines, rights or ends: `403` `resting`.
 
 A `PATCH` is done whole or not at all, and ends what the token is doing at that moment. The answers about
 one token have an `ETag`. Sent back as `If-Match` with `PATCH` or `DELETE`, it lets the call through only
@@ -690,7 +690,7 @@ while the token's lines, rights and ends are still those; otherwise nothing chan
 # a token for a test rig: one board, its reset and the saved sequences, for a year
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"name":"rig-1","lines":["m-<id>"],"rights":{"read":"free","control":"free","run":"free"},
-       "expires_days":365,"account":false}' http://HOST:8080/api/v1/device-tokens
+       "expires_days":365,"account":false}' http://HOST:8080/api/v1/assistant-tokens
 ```
 
 **What it reaches,** on its own lines and nothing else:
@@ -721,24 +721,25 @@ as one, and one from more than an hour ago doesn't count any more. A call whose 
 to 45 seconds for a person. `waiting` means that nobody has answered yet (`left_s`: how long they still
 can); the same call again goes on waiting, and what was asked is done only once.
 
-**A reservation** keeps other device tokens off a line: `POST /assistants/reservations/<line>` with
-`{"reason": "nightly test", "minutes": 60}` (120 when left out, at most 1440), `DELETE` gives it back.
-It also ends 10 minutes after the token's last call on the line. Without one, each action that was
-carried out holds the line for a minute. Other tokens are not bound by it. Where one of them wrote to a
-serial device, a device token waits until 5 seconds after that.
+**A reservation** keeps other assistant tokens off a line: `POST /assistants/reservations/<line>`
+with `{"reason": "nightly test", "minutes": 60}` (120 when left out, at most 1440), `DELETE` gives
+it back. It also ends 10 minutes after the token's last call on the line. Without one, each action
+that was carried out holds the line for a minute. Other tokens are not bound by it. Where one of
+them wrote to a serial device, an assistant token waits until 5 seconds after that.
 
-**Looking after them** takes an operator or admin token, never a device token: `GET /assistants` answers
-what waits for approval, who has which line, the last actions and, as `asks_paused`, which token may ask
-for nothing on a line after a person's no (`token`, `line`, `line_name`, `until`, and `noes`, how many
-there were in a row); `POST /assistants/approvals/<id>` takes `{"answer": "once"}`, `"15min"` or `"no"`
-and, if you like, the `right` the request had when you read it: when another answer has covered that
-meanwhile and `15min` would allow something else, nothing is allowed and the answer is `409` `changed`.
-A request that has its answer gets `409` `answered` for 10 minutes, with `answer`, `by`, `at`, `went`
-(whether anything went out; `null`: not known yet) and `outcome` (more about it, such as `1344 of 4001
-bytes went out`; empty when nothing more is known), then `404`. `POST /assistants/pause` and
-`/assistants/resume` stop all device tokens and let them go on; `DELETE /assistants/reservations/<line>`
-takes a line over; `PUT /assistants/kept-off/<line>` with `{"hours": 8}` (`0`: until let on again) keeps
-them off it, `DELETE` lets them on and also ends an `asks_paused` there.
+**Looking after them** takes an operator or admin token, never an assistant token: `GET /assistants`
+answers what waits for approval, who has which line, the last actions and, as `asks_paused`, which
+token may ask for nothing on a line after a person's no (`token`, `line`, `line_name`, `until`, and
+`noes`, how many there were in a row); `POST /assistants/approvals/<id>` takes `{"answer": "once"}`,
+`"15min"` or `"no"` and, if you like, the `right` the request had when you read it: when another
+answer has covered that meanwhile and `15min` would allow something else, nothing is allowed and the
+answer is `409` `changed`. A request that has its answer gets `409` `answered` for 10 minutes, with
+`answer`, `by`, `at`, `went` (whether anything went out; `null`: not known yet) and `outcome` (more
+about it, such as `1344 of 4001 bytes went out`; empty when nothing more is known), then `404`.
+`POST /assistants/pause` and `/assistants/resume` stop all assistant tokens and let them go on;
+`DELETE /assistants/reservations/<line>` takes a line over; `PUT /assistants/kept-off/<line>` with
+`{"hours": 8}` (`0`: until let on again) keeps them off it, `DELETE` lets them on and also ends an
+`asks_paused` there.
 
 ---
 

@@ -121,8 +121,8 @@ def test_spec():
                                         or rel == "/mappings/{mid}/bootloader"
                                         # (what assistants do and ask for: operators)
                                         or rel == "/assistants"
-                                        # (device tokens: their account's or an admin's)
-                                        or rel.startswith("/device-tokens")),\
+                                        # (assistant tokens: their account's or an admin's)
+                                        or rel.startswith("/assistant-tokens")),\
                 (method, rel)
             for code, r in o["responses"].items():
                 if code[0] in "45" and code != "413":

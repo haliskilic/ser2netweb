@@ -23,8 +23,8 @@ One module per area; each exposes ``routes(ctx)``:
   history    the traffic history: the History tab's calls (/api/history/...), its pages
   archive    its archive destinations: Settings -> Traffic history -> Archive destinations
   history_nodes  the traffic history of the other nodes through this one, the overview
-  assistants the desk: what device tokens (AI assistants, test rigs) do and ask (and REST)
-  device_tokens  Settings → Device tokens and /api/v1/device-tokens (what their calls
+  assistants the desk: what assistant tokens (AI assistants, test rigs) do and ask (and REST)
+  assistant_tokens  Settings → Assistant tokens and /api/v1/assistant-tokens (what their calls
              pass before they act: device)
   changes    the change history: the configuration's versions, their differences, a restore
 Shared helpers live in common (Ctx), forms (form parsing) and ops (mapping operations).
@@ -37,8 +37,8 @@ from urllib.parse import parse_qs
 from starlette.routing import BaseRoute, Mount
 from starlette.staticfiles import StaticFiles
 
-from . import (archive, assistants, bootenv, can, can_pages, can_record, changes, cluster, console,
-               console_seq, device_tokens, fleet, history, history_nodes, login, mappings, replay,
+from . import (archive, assistant_tokens, assistants, bootenv, can, can_pages, can_record, changes,
+               cluster, console, console_seq, fleet, history, history_nodes, login, mappings, replay,
                settings, system, totp)
 from .common import Ctx
 from .forms import _build_mapping_dict, _preserve_unmanaged_fields
@@ -83,8 +83,8 @@ def build_routes(templates: Jinja2Templates, state: AppState,
         *login.routes(ctx),
         *totp.routes(ctx),
         *settings.routes(ctx),
-        # Settings → Device tokens: its forms (after the settings: ctx.settings_done)
-        *device_tokens.routes(ctx),
+        # Settings → Assistant tokens: its forms (after the settings: ctx.settings_done)
+        *assistant_tokens.routes(ctx),
         # the traffic history's archive destinations (/settings/archive, /api/history/archive:
         # before the history's /api/history/{key})
         *archive.routes(ctx),

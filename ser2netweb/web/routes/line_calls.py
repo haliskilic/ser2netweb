@@ -6,7 +6,7 @@
   POST /lines     switch them, play a pulse, a named line action or a pattern
                   (linesteps.py), and with capture_s answer what the device sent then
 
-Changes need an operator or admin token, or a device token whose line this is (routes/device.py
+Changes need an operator or admin token, or an assistant token whose line this is (routes/device.py
 asks the desk; GuardMiddleware refuses a viewer's); they are
 audited as api_mapping_... and recorded in the line's traffic history in the token's name.
 A call whose client hangs up ends (while_connected). The console's own calls are in
@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
 from starlette.responses import JSONResponse, Response
 
-from ... import asyncwait, devtokens, linesteps
+from ... import asyncwait, aitokens, linesteps
 from ...config import (BREAK_RANGE_MS, MappingConfig, console_encoding, line_action,
                        poll_bytes)
 from ...desk import Action, Fate, Refused
@@ -53,7 +53,7 @@ CAPTURE_MAX_BYTES = 64 * 1024
 CALLS_MAX = 32          # calls waiting on a device at once, all mappings together
 SYSRQ_WAIT_S = 10.0     # for a BREAK and its SysRq key to go out
 GONE_POLL_S = 0.25      # how often a waiting call looks whether its client hung up
-SENDING_MAX_S = 60.0    # what the bytes of a device token's exchange may take on the line
+SENDING_MAX_S = 60.0    # what the bytes of an assistant token's exchange may take on the line
 
 
 class Hung(Exception):
@@ -219,7 +219,7 @@ class LineCalls:
             else linesteps.to_text(steps)
         shown = action or pattern
         if no := await device.permit(request, self.state, line, Action(
-                devtokens.CONTROL, f"switch DTR / RTS: {shown}", detail=pattern)):
+                aitokens.CONTROL, f"switch DTR / RTS: {shown}", detail=pattern)):
             return no
         mapping, runner, bad = self._target(request)   # (a person may have been waited for)
         if bad is not None or mapping is None:
@@ -282,10 +282,10 @@ class LineCalls:
         except ValueError as e:
             return _error(400, "validation", str(e))
         who, jobs, line = who_of_token(request), self.state.sequences, f"m-{mapping.id}"
-        if devtokens.of_request(request) is not None:   # (as it is now: what is asked for)
+        if aitokens.of_request(request) is not None:   # (as it is now: what is asked for)
             ms = ms or mapping.options.break_ms
         if no := await device.permit(request, self.state, line, Action(
-                devtokens.CONTROL, f"send a serial BREAK ({ms or mapping.options.break_ms} ms)"
+                aitokens.CONTROL, f"send a serial BREAK ({ms or mapping.options.break_ms} ms)"
                 + (f" every second for {repeat:g} s" if repeat else
                    f" and the SysRq key “{key}”" if key is not None else ""))):
             return no
@@ -420,13 +420,13 @@ class LineCalls:
         if self.waiting >= CALLS_MAX:
             return _error(429, "limit", f"{CALLS_MAX} calls wait for a device already")
         who, line = who_of_token(request), f"m-{mapping.id}"
-        token = devtokens.of_request(request)
+        token = aitokens.of_request(request)
         byte_s = frame_seconds(runner.serial_instance, mapping.serial)
         if token is not None and byte_s * len(data) > SENDING_MAX_S:
             return _error(400, "validation", f"these bytes take {byte_s * len(data):.0f} s on this "
                                              f"line, and a call sends for {SENDING_MAX_S:g} s at "
                                              "most: send them in parts")
-        action = Action(devtokens.SEND,
+        action = Action(aitokens.SEND,
                         f"send {device.plural(len(data), 'byte')} and read the answer", data)
         if no := device.unfinished(request, self.state, line, action, data):
             return no
@@ -438,7 +438,7 @@ class LineCalls:
         if no := device.unfinished(request, self.state, line, action, data):
             return no
         name = mapping.name
-        # (a device token's can be stopped between two pieces of it)
+        # (an assistant token's can be stopped between two pieces of it)
         out = Pieces(data, byte_s if token is not None else 0.0)
         sent: dict[str, Any] = {}   # {"sent": True} from when the port has the bytes on
 

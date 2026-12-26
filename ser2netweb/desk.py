@@ -1,6 +1,6 @@
 """The desk (3.14.0): who works on a line, when assistants and people share it.
 
-Every action of a device token (devtokens.py) passes Desk.permit(), over MCP and the REST API.
+Every action of an assistant token (aitokens.py) passes Desk.permit(), over MCP and the REST API.
 The desk knows the reservations of lines, asks a person where the token's right says so, and
 lets people win: whoever types in the console or acts in the web UI ends an assistant's
 reservation. All of it is in memory but the pause of all assistants and the lines they are kept
@@ -9,7 +9,7 @@ changes nothing about that.
 
 **permit()** looks, in this order: is the desk paused, may the token do this here, is the line
 kept off, may the token still act, did a person act on the line in the last PERSON_S, does
-another device token have it (a reservation, a job that runs), did a client write to it in
+another assistant token have it (a reservation, a job that runs), did a client write to it in
 the last CLIENT_S, does somebody's job run there (a sequence, a transfer, a replay, ...: until
 it ends, however long it only waits); then, where the right is "ask", a person's approval; then it reserves
 the line (SHORT_S, unless the token has it) and writes the audit record. After every wait it
@@ -59,12 +59,12 @@ from collections.abc import Callable, Coroutine, Iterator
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
-from . import asyncwait, devtokens
-from .devtokens import ASK, CONTROL, READ, RESTART, RUN, SEND
+from . import asyncwait, aitokens
+from .aitokens import ASK, CONTROL, READ, RESTART, RUN, SEND
 from .unfinished import Unfinished
 
 if TYPE_CHECKING:
-    from .devtokens import DeviceToken
+    from .aitokens import AssistantToken
     from .state import AppState
 
 T = TypeVar("T")
@@ -97,7 +97,7 @@ HELD_CALLS = 64           # actions of the last minute a short reservation remem
 ASK_DATA_MAX = 4096      # nobody can look through more bytes than that before saying yes
 TEXT_MAX = 200           # `what` of an action, a reservation's reason
 DETAIL_MAX = 4000
-ACTIVITY_KEPT = 200      # what was done, by device tokens and about them
+ACTIVITY_KEPT = 200      # what was done, by assistant tokens and about them
 NOT_DONE_KEPT = 100      # what was only asked for or refused
 JOBS_KEPT = 1000         # ended jobs whose token is remembered (owns_job)
 ACTED_LOOK = 64          # so many lines with a person's action: those of long ago are forgotten
@@ -114,10 +114,10 @@ ONCE, WHILE, NOT = ANSWERS = ("once", "15min", "no")
 # the rights as the refusals name them
 _DOING = {SEND: "send to", CONTROL: "switch the control lines of", RUN: "run saved commands on",
           RESTART: "restart", READ: "read"}
-# a writer (bridge.MappingRunner.inputs) that is a device token's call or job
+# a writer (bridge.MappingRunner.inputs) that is an assistant token's call or job
 _BY_TOKEN = re.compile(r"(?:assistant |exchange \(|.* \(job [0-9a-f]+, )(?:.* \()?"
-                       r"device-token:[^()]{1,64}\)*", re.S)
-_TOKEN_LABEL = re.compile(r"(?:.* \()?device-token:[^()]{1,64}\)?", re.S)   # (its audit label)
+                       r"assistant-token:[^()]{1,64}\)*", re.S)
+_TOKEN_LABEL = re.compile(r"(?:.* \()?assistant-token:[^()]{1,64}\)?", re.S)   # (its audit label)
 
 
 class Refused(Exception):
@@ -345,7 +345,7 @@ class LastActions:
 
 @dataclass(frozen=True)
 class AtWork:
-    """A line a device token has now: by a reservation, by running jobs, or both."""
+    """A line an assistant token has now: by a reservation, by running jobs, or both."""
     line: str
     line_name: str
     name: str            # the token's
@@ -387,7 +387,7 @@ class _Span:
 class Turn:
     """What permit() (or reading()) let a call do: `rights` on `line`, for `token`. Something may
     take it from the call at any time, for good: `ended` says what, for whoever asks lost()."""
-    token: DeviceToken
+    token: AssistantToken
     line: str
     rights: tuple[str, ...]
     reads: bool
@@ -406,7 +406,7 @@ class _Running:
 
 
 class _Line:
-    """What device tokens have on one line; gone when it holds nothing."""
+    """What assistant tokens have on one line; gone when it holds nothing."""
 
     __slots__ = ("held", "asks", "grants", "jobs", "calls", "spans", "target")
 
@@ -448,7 +448,7 @@ def _changed() -> Refused:
 
 
 def _withdrawn() -> Refused:
-    return Refused("revoked", "A person changed this device token meanwhile. Look again at what "
+    return Refused("revoked", "A person changed this assistant token meanwhile. Look again at what "
                               "you may do, then ask again.", retry_s=1.0)
 
 
@@ -482,8 +482,8 @@ def shown_text(text: str) -> str:
 _JOBS = {"sequence": "The sequence", "command": "The command", "repeat": "The repeating command",
          "transfer": "The file transfer", "program": "The program"}
 
-def source_label(token: DeviceToken) -> str:
-    """The `source` a device token's own writes have (runner.serial_write)."""
+def source_label(token: AssistantToken) -> str:
+    """The `source` an assistant token's own writes have (runner.serial_write)."""
     return f"assistant {token.audit_label}"
 
 
@@ -514,7 +514,7 @@ class Desk:
         from .state import RepeatRecords   # (it imports this module)
         self.records = RepeatRecords(
             lambda *a, **kw: self.state.audit(*a, **kw), AUDIT_MAX, AUDIT_WINDOW_S,
-            AUDIT_REPEAT_S, "assistant_actions", "actions of device tokens")
+            AUDIT_REPEAT_S, "assistant_actions", "actions of assistant tokens")
 
     # ---------------------------------------------------------------- start and stop
     def open(self) -> None:
@@ -533,7 +533,7 @@ class Desk:
         self.records.flush()
 
     # ---------------------------------------------------------------- the gate
-    async def permit(self, token: DeviceToken, line: str, action: Action, *, ip: str = "",
+    async def permit(self, token: AssistantToken, line: str, action: Action, *, ip: str = "",
                      wait_s: float = 0.0, record: bool = True) -> Turn:
         """Returns when the action may go on now (audited, the line reserved for a moment);
         raises Refused. Waits up to `wait_s` for a person where the right is "ask". The caller
@@ -564,7 +564,7 @@ class Desk:
         span = self._at(line).spans.setdefault(live.id, _Span(live.id))
         return Turn(live, line, action.rights, False, target, span)
 
-    def done(self, token: DeviceToken, line: str, action: Action, outcome: str = "", *,
+    def done(self, token: AssistantToken, line: str, action: Action, outcome: str = "", *,
              went: bool = True, right: str = "", ip: str = "", fate: Optional[Fate] = None
              ) -> None:
         """Writes down an action permit() let go, in the audit log and the last actions.
@@ -594,20 +594,20 @@ class Desk:
                     and (a.token_id, a.line, a.digest) == key), None)
         return ask if ask is not None and (ask.took is None or ask.took is action) else None
 
-    def cut(self, token: DeviceToken, line: str, action: Action, fate: Fate = Fate(cut=True)
+    def cut(self, token: AssistantToken, line: str, action: Action, fate: Fate = Fate(cut=True)
             ) -> None:
         """What done() was told went out was ended before its end (or as `fate` says)."""
         ask = self._asked_for(token.id, line, action)
         if ask is not None and ask.went and ask.fate is None:
             ask.fate = fate
 
-    def token(self, token_id: str) -> Optional[DeviceToken]:
+    def token(self, token_id: str) -> Optional[AssistantToken]:
         """The token as config.json has it now."""
-        return next((t for t in self.state.config.device_tokens if t.id == token_id), None)
+        return next((t for t in self.state.config.assistant_tokens if t.id == token_id), None)
 
     def token_problem(self, token_id: str) -> Optional[Refused]:
-        """Why a device token may do nothing at all now (all of them paused, it is gone, or
-        devtokens.stopped says why), or None."""
+        """Why an assistant token may do nothing at all now (all of them paused, it is gone, or
+        aitokens.stopped says why), or None."""
         if self._closed:
             # (no "try again" in the text: a call that had sent something is told this too)
             return Refused("paused", "ser2netweb is stopping.", retry_s=60.0)
@@ -616,17 +616,17 @@ class Desk:
                                      "the person you work for.")
         token = self.token(token_id)
         if token is None:
-            return Refused("revoked", "This device token was revoked.")
-        stop = devtokens.stopped(self.state, token)
+            return Refused("revoked", "This assistant token was revoked.")
+        stop = aitokens.stopped(self.state, token)
         if stop is None:
             return None
         if stop.code == "paused":
-            return Refused("paused", "A person paused this device token. Do not try again: tell "
+            return Refused("paused", "A person paused this assistant token. Do not try again: tell "
                                      "the person you work for.")
         said = stop.text[:1].upper() + stop.text[1:] + "."
         return Refused("revoked", said, retry_s=5.0 if stop.status == 503 else 0.0)
 
-    def _open_to(self, token_id: str, line: str, right: str = "") -> DeviceToken:
+    def _open_to(self, token_id: str, line: str, right: str = "") -> AssistantToken:
         """The token as it is now when it may do `right` ("": anything but reading) on the line
         and nobody keeps it off; raises Refused. A line it doesn't have is refused as one that
         doesn't exist is."""
@@ -635,7 +635,7 @@ class Desk:
             raise problem
         live = self.token(token_id)
         if live is None:   # (token_problem said it already)
-            raise Refused("revoked", "This device token was revoked.")
+            raise Refused("revoked", "This assistant token was revoked.")
         if not live.has_line(line) or not self.line_name(line):
             raise Refused("no_right", "This token has no such line.")
         if not (live.may(line, right) if right else live.acts_on(line)):
@@ -664,14 +664,14 @@ class Desk:
                                       f"{_span(left)}.", holder=label, retry_s=left)
         return live
 
-    def _may(self, token: DeviceToken, line: str, right: str) -> DeviceToken:
+    def _may(self, token: AssistantToken, line: str, right: str) -> AssistantToken:
         """Everything permit() looks at before a person is asked; raises Refused."""
         live = self._open_to(token.id, line, right)
         if (busy := self.in_use(line, right)) is not None:
             raise busy
         return live
 
-    def leftover(self, token: DeviceToken, line: str, action: Action, data: bytes) -> str:
+    def leftover(self, token: AssistantToken, line: str, action: Action, data: bytes) -> str:
         """For a call that is about to send `data` to a device's prompt, before permit() and right
         after it: what half a command there makes it wait for, once (unfinished.look; "": go on).
         Nothing while permit() would refuse it anyway: that says why then."""
@@ -683,7 +683,7 @@ class Desk:
         return self.unfinished.look(line, token.audit_label, data)
 
     def _other(self, token_id: str, line: str) -> Optional[tuple[str, float]]:
-        """The other device token that has the line (its label, how long at the longest)."""
+        """The other assistant token that has the line (its label, how long at the longest)."""
         held = self._held(line)
         if held is not None and held.token_id != token_id:
             left = held.ends - self._now()
@@ -719,9 +719,9 @@ class Desk:
                        retry_s=max(0.1, CLIENT_S - ago))
 
     def _runs_there(self, line: str, right: str) -> Iterator[tuple[str, str]]:
-        """What runs on the line that no device token started, and who did: the jobs of the
-        console and of the bus, what else holds the port, a lent adapter. (Another device token's:
-        _other.) RESTART: also what an action beside it leaves alone, but would end with the line:
+        """What runs on the line that no assistant token started, and who did: the jobs of the
+        console and of the bus, what else holds the port, a lent adapter. (Another assistant
+        token's: _other.) RESTART: also what an action beside it leaves alone, but would end with the line:
         what only listens (a recording), periodic frames and simulations of a bus's page."""
         ident = line[2:]
         if line.startswith("m-"):
@@ -745,7 +745,7 @@ class Desk:
             yield "Frames are sent again and again on this CAN bus", who
 
     def _client_wrote(self, line: str) -> Optional[tuple[str, float]]:
-        """Who but a device token wrote to the device in the last CLIENT_S, and how long ago
+        """Who but an assistant token wrote to the device in the last CLIENT_S, and how long ago
         (a serial line's; bridge.MappingRunner.inputs leaves the poll string out). A person's
         web console is not looked at here: what is typed there is person_acted's, and the
         terminal's own answers to the device (the cursor's position, ...) are nobody's act."""
@@ -777,13 +777,13 @@ class Desk:
                    "not_done", data=action.data)
         self._tidy(line)
 
-    def _needs(self, token: DeviceToken, line: str, action: Action) -> list[str]:
+    def _needs(self, token: AssistantToken, line: str, action: Action) -> list[str]:
         """The kinds of an action a person has to say yes to (and has not, for 15 minutes)."""
         at, now = self._lines.get(line), self._now()
         return [r for r in action.kinds if token.may(line, r) == ASK
                 and (at is None or at.grants.get((token.id, r), 0.0) <= now)]
 
-    def _consent(self, token: DeviceToken, line: str, action: Action,
+    def _consent(self, token: AssistantToken, line: str, action: Action,
                  ip: str) -> Optional[Approval]:
         """None: the action needs no yes, or has one (used up here); else the request to wait
         for. Raises Refused: denied, limit."""
@@ -1036,7 +1036,7 @@ class Desk:
         return _plain(st.get("last_error") or st.get("link_error") or st.get("error") or state)
 
     # ---------------------------------------------------------------- reservations
-    def reserve(self, token: DeviceToken, line: str, reason: str, minutes: float) -> Reservation:
+    def reserve(self, token: AssistantToken, line: str, reason: str, minutes: float) -> Reservation:
         """Reserves the line, or renews and changes the token's own reservation. `minutes`: its
         limit (0: RESERVE_MIN, at most RESERVE_MAX_MIN). Raises Refused."""
         live = self._open_to(token.id, line)
@@ -1063,9 +1063,9 @@ class Desk:
             raise Refused("limit", "The reservation could not be made.")
         return got
 
-    def release(self, token: DeviceToken, line: str) -> bool:
+    def release(self, token: AssistantToken, line: str) -> bool:
         """Ends the token's own reservation (its running jobs and calls go on, and keep other
-        device tokens off the line until they end); False when it has none."""
+        assistant tokens off the line until they end); False when it has none."""
         held = self._held(line)
         if held is None or held.token_id != token.id:
             return False
@@ -1074,7 +1074,7 @@ class Desk:
         self._note(held.name, held.label, line, "", "released")
         return True
 
-    def touch(self, token: DeviceToken, line: str) -> None:
+    def touch(self, token: AssistantToken, line: str) -> None:
         """A call of the token that only reads: a reservation it asked for goes on."""
         held = self._held(line)
         if held is not None and held.token_id == token.id and not held.short:
@@ -1129,7 +1129,7 @@ class Desk:
         self._tidy(line)
         return None
 
-    def _hold(self, token: DeviceToken, line: str) -> None:
+    def _hold(self, token: AssistantToken, line: str) -> None:
         """An acting call: its token's reservation goes on, or it takes a short one."""
         now = self._now()
         held = self._held(line)
@@ -1213,7 +1213,7 @@ class Desk:
         return KeptOff("", until, self._now() + left) if left > 0 else None
 
     async def keep_off(self, line: str, hours: float, who: str, ip: str = "") -> None:
-        """No device token acts on the line for `hours`, or (0) until let_on(), also after a
+        """No assistant token acts on the line for `hours`, or (0) until let_on(), also after a
         restart; its reservation and jobs end. At once, whatever becomes of the save
         (NotSaved)."""
         good = not 0 < hours < float("inf")
@@ -1300,7 +1300,7 @@ class Desk:
         return self._pause_now or bool(self.state.config.assistants_paused)
 
     async def pause(self, who: str, ip: str = "") -> None:
-        """No device token does anything until resume(), also after a restart; their jobs stop
+        """No assistant token does anything until resume(), also after a restart; their jobs stop
         now. Raises NotSaved when the setting could not be saved (paused all the same, until a
         restart)."""
         self._pause_now = True
@@ -1339,14 +1339,14 @@ class Desk:
         self._end_reading()
 
     def may_go_on(self, token_id: str) -> bool:
-        """May what a device token started go on (Jobs.may_still_write)? What is about one line
+        """May what an assistant token started go on (Jobs.may_still_write)? What is about one line
         (a person, a change of the token) stops its jobs itself."""
         token = self.token(token_id)
         return token is not None and not token.act_ended() \
             and self.token_problem(token_id) is None
 
     # ---------------------------------------------------------------- calls under way
-    def reading(self, token: DeviceToken, line: str = "", right: str = READ) -> Turn:
+    def reading(self, token: AssistantToken, line: str = "", right: str = READ) -> Turn:
         """The turn of a call that only reads (or waits for what the token started): it needs
         `right` on the line, "": what it does is about no line. Raises Refused."""
         turn = Turn(token, line, (right,), True, self._target(line), _Span(token.id))
@@ -1480,7 +1480,7 @@ class Desk:
             if what else ""
 
     def _look_at(self, line: str) -> None:
-        """Is the line there, and still connected to what it was when a device token came to it?
+        """Is the line there, and still connected to what it was when an assistant token came to it?
         Else everything they have there ends."""
         at = self._lines.get(line)
         if at is None:
@@ -1499,7 +1499,7 @@ class Desk:
     # ---------------------------------------------------------------- jobs
     def note_job(self, token_id: str, line: str, job_id: str, kind: str,
                  turn: Optional[Turn] = None) -> None:
-        """A job a device token started ("serial": state.sequences, "can": the buses' registry),
+        """A job an assistant token started ("serial": state.sequences, "can": the buses' registry),
         so it can be stopped with the token (token_changed, person_acted, pause). Called right
         after its start; one whose permission (`turn`) ended meanwhile is stopped here."""
         self._at(line).jobs[(kind, job_id)] = token_id
@@ -1512,7 +1512,7 @@ class Desk:
             self._tidy(line)
 
     def owns_job(self, token_id: str, job_id: str, kind: str) -> bool:
-        """Did this device token start the job (one that runs, or one of the last ended)?"""
+        """Did this assistant token start the job (one that runs, or one of the last ended)?"""
         key = (kind, job_id)
         return self._ended.get(key) == token_id or any(
             at.jobs.get(key) == token_id for at in self._lines.values())
@@ -1547,7 +1547,7 @@ class Desk:
     def line_name(self, line: str) -> str:
         """The name of the mapping or CAN bus; "" when there is no such line."""
         cfg = self.state.config
-        return (devtokens.line_name(cfg, line) or line) if devtokens.line_exists(cfg, line) \
+        return (aitokens.line_name(cfg, line) or line) if aitokens.line_exists(cfg, line) \
             else ""
 
     def line_view(self, line: str) -> dict[str, Any]:
@@ -1563,7 +1563,7 @@ class Desk:
                 "waiting": sum(a.line == line for a in self.waiting())}
 
     def at_work(self) -> list[AtWork]:
-        """The lines device tokens have now, the longest first."""
+        """The lines assistant tokens have now, the longest first."""
         out = []
         for line in list(self._lines):
             r = self.reservation(line)
@@ -1579,7 +1579,7 @@ class Desk:
 
     def marks(self, kind: str) -> dict[str, dict[str, Any]]:
         """For the tables of the mappings ("m") and the CAN buses ("c"): {id: {"name": the
-        device token that has the line ("": none), "asks": whether one waits for a person's
+        assistant token that has the line ("": none), "asks": whether one waits for a person's
         answer (`name` is then the one that has waited longest), "off": whether they are kept
         off}}, only of lines with one of these."""
         out: dict[str, dict[str, Any]] = {}
@@ -1598,7 +1598,7 @@ class Desk:
         return out
 
     def last_sent(self, line: str) -> Optional[Activity]:
-        """The newest action of a device token on the line."""
+        """The newest action of an assistant token on the line."""
         return next((a for a in reversed(self.activity)
                      if a.line == line and a.result == "done"), None)
 
@@ -1619,7 +1619,7 @@ class Desk:
             del self._lines[line]
 
     def _end_line(self, line: str, why: str, by: str, *, how: str = "", ip: str = "") -> None:
-        """Everything of every device token on the line ends (`why`: an Activity.result, or
+        """Everything of every assistant token on the line ends (`why`: an Activity.result, or
         "closed"), told to `by`, who did it."""
         at = self._lines.pop(line, None)
         if at is None:
@@ -1653,7 +1653,7 @@ class Desk:
                          + (f", from {', '.join(tokens)}" if tokens else ""), user=by)
 
     def _end_token(self, line: str, token_id: str, by: str) -> None:
-        """Everything of one device token on the line ends."""
+        """Everything of one assistant token on the line ends."""
         at = self._lines.get(line)
         if at is None:
             return
@@ -1674,7 +1674,7 @@ class Desk:
 
     # ---------------------------------------------------------------- the sweep
     def _arm(self) -> None:
-        """While a line has something of a device token, a look at all of it every SWEEP_S."""
+        """While a line has something of an assistant token, a look at all of it every SWEEP_S."""
         with contextlib.suppress(RuntimeError):   # (no event loop: a test's)
             loop = asyncio.get_running_loop()
             if self._timer is None or self._loop is not loop:
@@ -1691,7 +1691,7 @@ class Desk:
             self._arm()
 
     @staticmethod
-    def _rights_at(at: _Line, token: DeviceToken) -> Iterator[str]:
+    def _rights_at(at: _Line, token: AssistantToken) -> Iterator[str]:
         """The rights that what the token has on the line needs."""
         yield from (r for (t, _digest), ask in at.asks.items() if t == token.id
                     and ask.state in (WAITING, APPROVED) for r in ask.action.rights)
@@ -1747,7 +1747,7 @@ class Desk:
                                    self.line_name(line) if line else "", what, result, by,
                                    data[:ASK_DATA_MAX]))
 
-    def _refusal(self, token: DeviceToken, line: str, action: Action, e: Refused) -> None:
+    def _refusal(self, token: AssistantToken, line: str, action: Action, e: Refused) -> None:
         if e.code != "waiting":   # (the request itself is noted)
             self._note(token.name, token.audit_label, line, _plain(action.what),
                        f"refused:{e.code}")

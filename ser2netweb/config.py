@@ -5394,9 +5394,9 @@ def external_name_problem(name: str) -> Optional[str]:
         return ("a name that starts in parentheses is how the CAN buses name who acts "
                 "without an account, such as '(no login) 10.0.0.5'")
     folded = name.casefold()
-    if folded == "api-token" or folded.startswith(("api-token:", "device-token:")):
-        return ("'api-token', 'api-token:NAME' and 'device-token:NAME' are the names of the REST "
-                "API's tokens (in the audit log and as the holder of a CAN lock)")
+    if folded == "api-token" or folded.startswith(("api-token:", "assistant-token:")):
+        return ("'api-token', 'api-token:NAME' and 'assistant-token:NAME' are the names of the "
+                "REST API's tokens (in the audit log and as the holder of a CAN lock)")
     return None
 
 
@@ -5918,7 +5918,7 @@ def _kept_off(raw: Any, names: dict[str, str], notes: list[str]) -> dict[str, in
         (k, None) for k in (raw if isinstance(raw, list) else [raw])]
     for key, until in given:
         text = str(key).strip() if isinstance(key, (str, int)) else ""
-        lines = [text] if _devtokens.LINE_KEY.fullmatch(text) else [
+        lines = [text] if _aitokens.LINE_KEY.fullmatch(text) else [
             k for k, name in names.items() if text and text in (k[2:], name)]
         if not lines:
             notes.append(f"assistants_kept_off: {str(key)[:80]!r} names no line (m-<mapping id> "
@@ -5971,14 +5971,14 @@ class AppConfig:
     # an LDAP / OIDC account's access tokens rest (are refused, but kept) once it has not
     # signed in for this many days (3.14.0; 0: never, the default; written only when set)
     personal_token_idle_days: int = 0
-    # device tokens (3.14.0; ser2netweb/devtokens.py): API tokens limited to lines and rights,
+    # assistant tokens (3.14.0; ser2netweb/aitokens.py): API tokens limited to lines and rights,
     # of an account or made by an admin for none; their own switch, and the days without a
     # sign-in after which those of an LDAP / OIDC account rest. Each written only when it isn't
     # the default: a release before 3.14.0 drops the keys, and the tokens stop working there
-    device_tokens: list[_devtokens.DeviceToken] = field(default_factory=list)
-    device_tokens_enabled: bool = field(default=True, metadata=_ONLY_TRUE)
-    device_token_idle_days: int = 30
-    # the desk (3.14.0; ser2netweb/desk.py): every device token paused by a person, and the
+    assistant_tokens: list[_aitokens.AssistantToken] = field(default_factory=list)
+    assistant_tokens_enabled: bool = field(default=True, metadata=_ONLY_TRUE)
+    assistant_token_idle_days: int = 30
+    # the desk (3.14.0; ser2netweb/desk.py): every assistant token paused by a person, and the
     # lines (history keys: "m-<mapping id>", "c-<bus id>") kept free of them, each until a time
     # (epoch seconds) or, 0, until a person lets them on again; both written only when set.
     # Neither comes from a restored backup
@@ -6064,7 +6064,7 @@ class AppConfig:
                "notifications", "syslog", "updates", "mappings", "can_buses", "load_notes",
                "console_library", "bootenv",
                "ids_created", "tolerated", "unknown_keys", "newer_writer", "bootenv_migrated",
-               "device_tokens", "device_token_idle_days", "personal_token_idle_days",
+               "assistant_tokens", "assistant_token_idle_days", "personal_token_idle_days",
                "assistants_kept_off")
         top = _read_fields(AppConfig, d, notes, skip=own,
                            keep=("password_hash", "pwd_version", "written_by"))
@@ -6085,8 +6085,8 @@ class AppConfig:
         personal_tokens, personal_notes = _personal_tokens(d.get("personal_tokens"), notes)
         scoped_tokens, scoped_notes = _scoped_tokens(d.get("scoped_api_tokens"), api_tokens,
                                                      notes)
-        device_tokens, device_notes = _devtokens.load(
-            d.get("device_tokens"),
+        assistant_tokens, device_notes = _aitokens.load(
+            d.get("assistant_tokens"),
             {t.id for t in (*api_tokens, *personal_tokens, *scoped_tokens)}, notes)
         pools, pool_notes = _pools(d.get("pools"), notes)
         fleet_notes: list[str] = []
@@ -6104,10 +6104,10 @@ class AppConfig:
             api_tokens=api_tokens,
             personal_tokens=personal_tokens,
             scoped_api_tokens=scoped_tokens,
-            device_tokens=device_tokens,
-            device_token_idle_days=_devtokens.idle_days(d.get("device_token_idle_days"),
-                                                        _devtokens.IDLE_DAYS_DEFAULT),
-            personal_token_idle_days=_devtokens.idle_days(d.get("personal_token_idle_days"), 0),
+            assistant_tokens=assistant_tokens,
+            assistant_token_idle_days=_aitokens.idle_days(d.get("assistant_token_idle_days"),
+                                                        _aitokens.IDLE_DAYS_DEFAULT),
+            personal_token_idle_days=_aitokens.idle_days(d.get("personal_token_idle_days"), 0),
             pools=pools,
             session_timeout_s=_session_timeout(d.get("session_timeout_s")),
             external_users_expire_days=_expire_days(d.get("external_users_expire_days")),
@@ -6151,7 +6151,7 @@ class AppConfig:
                                  if n.kind == "unknown"]
         cfg._read_can_buses(d)
         cfg.assistants_kept_off = _kept_off(d.get("assistants_kept_off"),
-                                            _devtokens.line_names(cfg), cfg.load_notes)
+                                            _aitokens.line_names(cfg), cfg.load_notes)
         cfg.unknown_keys[:0] = [n.path for n in notes if n.kind == "unknown"]
         _normalize_admin_limits(cfg.admin_ui, cfg.load_notes)
         _normalize_proxy_settings(cfg.admin_ui, cfg.load_notes)
@@ -6184,10 +6184,10 @@ class AppConfig:
                 f"external_users_expire_days {raw_days!r} is not 0 (never) or "
                 f"{EXPIRE_DAYS_MIN}..{EXPIRE_DAYS_MAX} days: {cfg.external_users_expire_days} "
                 "is used")
-        for key in ("device_token_idle_days", "personal_token_idle_days"):
+        for key in ("assistant_token_idle_days", "personal_token_idle_days"):
             if d.get(key) is not None and d[key] != getattr(cfg, key):
                 cfg.load_notes.append(f"{key} {_shown(d[key])} is not 0 (never) to "
-                                      f"{_devtokens.IDLE_DAYS_MAX} days: {getattr(cfg, key)} is "
+                                      f"{_aitokens.IDLE_DAYS_MAX} days: {getattr(cfg, key)} is "
                                       "used")
         spellings: dict[str, list[str]] = {}
         for u in cfg.users:
@@ -6404,7 +6404,7 @@ class AppConfig:
             # only when they are switched off (on is the default)
             **({"personal_tokens_enabled": False} if self.personal_tokens_enabled is not True
                else {}),
-            # only when set (a release before 3.14.0 drops both, and the device tokens too)
+            # only when set (a release before 3.14.0 drops both, and the assistant tokens too)
             **({"assistants_paused": True} if self.assistants_paused else {}),
             **({"assistants_kept_off": dict(self.assistants_kept_off)}
                if self.assistants_kept_off else {}),
@@ -6414,14 +6414,14 @@ class AppConfig:
                if self.scoped_api_tokens else {}),
             **({"personal_token_idle_days": self.personal_token_idle_days}
                if self.personal_token_idle_days else {}),
-            # device tokens and what goes with them, the same way (a release before 3.14.0
+            # assistant tokens and what goes with them, the same way (a release before 3.14.0
             # drops the keys: none works there, so none reaches more than its lines)
-            **({"device_tokens": [_devtokens.to_raw(t) for t in self.device_tokens]}
-               if self.device_tokens else {}),
-            **({"device_tokens_enabled": False} if self.device_tokens_enabled is not True
+            **({"assistant_tokens": [_aitokens.to_raw(t) for t in self.assistant_tokens]}
+               if self.assistant_tokens else {}),
+            **({"assistant_tokens_enabled": False} if self.assistant_tokens_enabled is not True
                else {}),
-            **({"device_token_idle_days": self.device_token_idle_days}
-               if self.device_token_idle_days != _devtokens.IDLE_DAYS_DEFAULT else {}),
+            **({"assistant_token_idle_days": self.assistant_token_idle_days}
+               if self.assistant_token_idle_days != _aitokens.IDLE_DAYS_DEFAULT else {}),
             # the same for port pools (a release without them drops the key)
             **({"pools": [asdict(p) for p in self.pools]} if self.pools else {}),
             "session_timeout_s": self.session_timeout_s,
@@ -6464,8 +6464,8 @@ class AppConfig:
     def get_user(self, username: str) -> Optional[User]:
         return next((u for u in self.users if u.username == username), None)
 
-    def token_owner(self, token: Union[PersonalToken, _devtokens.DeviceToken]) -> Optional[User]:
-        """The account a personal token acts as, or a device token belongs to: None when it is
+    def token_owner(self, token: Union[PersonalToken, _aitokens.AssistantToken]) -> Optional[User]:
+        """The account a personal token acts as, or an assistant token belongs to: None when it is
         gone, has another sign-in method now, can't sign in (LDAP/OIDC switched off) or was
         refused by its directory or identity provider since (User.no_role). Whether personal tokens are switched on is
         the caller's to check (auth.acting_token)."""
@@ -6475,31 +6475,31 @@ class AppConfig:
             return None
         return user
 
-    def owned_tokens(self) -> list[Union[PersonalToken, _devtokens.DeviceToken]]:
-        """The tokens of accounts: their access tokens and device tokens."""
-        return [*self.personal_tokens, *(t for t in self.device_tokens if t.user)]
+    def owned_tokens(self) -> list[Union[PersonalToken, _aitokens.AssistantToken]]:
+        """The tokens of accounts: their access tokens and assistant tokens."""
+        return [*self.personal_tokens, *(t for t in self.assistant_tokens if t.user)]
 
     def prune_personal_tokens(self, now: Optional[float] = None
-                              ) -> list[Union[PersonalToken, _devtokens.DeviceToken]]:
-        """Drop the personal tokens and the device tokens whose account no longer exists (or has
+                              ) -> list[Union[PersonalToken, _aitokens.AssistantToken]]:
+        """Drop the personal tokens and the assistant tokens whose account no longer exists (or has
         another sign-in method now), so an account made again under the same name never gets
-        them, and the device tokens made with a REST token that is gone (with `now`: or has
+        them, and the assistant tokens made with a REST token that is gone (with `now`: or has
         expired); returns them. state.edit_config() calls it with every change."""
         sources = {u.username: u.source for u in self.users}
         gone = [t for t in self.owned_tokens() if sources.get(t.user) != t.source]
         if gone:
             self.drop_tokens(gone)
-        there = _devtokens.makers(self)
-        with_it = [t for t in self.device_tokens if _devtokens.outlived(t, there, now)]
+        there = _aitokens.makers(self)
+        with_it = [t for t in self.assistant_tokens if _aitokens.outlived(t, there, now)]
         if with_it:
             self.drop_tokens(with_it)
         return [*gone, *with_it]
 
     def drop_tokens(self, gone: Iterable[ApiToken]) -> None:
-        """Take these access tokens and device tokens out."""
+        """Take these access tokens and assistant tokens out."""
         ids = {t.id for t in gone}
         self.personal_tokens = [t for t in self.personal_tokens if t.id not in ids]
-        self.device_tokens = [t for t in self.device_tokens if t.id not in ids]
+        self.assistant_tokens = [t for t in self.assistant_tokens if t.id not in ids]
 
     def named(self, name: str, source: Optional[str] = None) -> list[User]:
         """The accounts (of `source`, if given) whose name is `name` apart from letter
@@ -8448,7 +8448,7 @@ def _drop_backup_account(doc: dict, username: str) -> bool:
         doc.pop("password_hash", None)
         doc.pop("pwd_version", None)
         found = True
-    for key in ("personal_tokens", "device_tokens"):   # (the account's own tokens go with it)
+    for key in ("personal_tokens", "assistant_tokens"):   # (the account's own tokens go with it)
         tokens = doc.get(key)
         if isinstance(tokens, list):
             left = [t for t in tokens if not (isinstance(t, dict) and t.get("user") == username)]
@@ -8563,4 +8563,4 @@ def remove_when_free(path: str) -> None:
 # CanBusConfig (AppConfig.can_buses) is read with this module's helpers, so its module comes
 # last: whichever of the two is imported first, the other finds what it needs
 from .can import config as _can
-from . import devtokens as _devtokens
+from . import aitokens as _aitokens

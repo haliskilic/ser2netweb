@@ -205,7 +205,7 @@ at most 256, `0` turns it off and the console opens empty as before. Limits:
 ![A console with an assistant at work: its name, why it works there and what it sent last, with Take over and Keep assistants off](../screenshots/19-console-assistant.png)
 
 Since 3.14.0 a console (and a CAN bus's page) says above the terminal which AI assistant or test
-rig works on the line with a [device token](ai-lab.md), why, and, for operators, what it
+rig works on the line with a [assistant token](ai-lab.md), why, and, for operators, what it
 sent last. People come first:
 
 - **Type, or act on the line in any other way** (a command, DTR / RTS, BREAK, a restart, a frame
@@ -226,7 +226,7 @@ from the assistant's own computer: [require a login](security.md) where a token 
 call with a REST API token doesn't: on a serial line it is another client, and an assistant only
 waits until 5 seconds after what a client wrote.
 
-The page **Assistants** (operators and admins; its link is there once a device token exists)
+The page **Assistants** (operators and admins; its link is there once an assistant token exists)
 shows all of it at a glance: the actions that wait for a person's answer with every byte of them,
 the lines assistants have or are kept off, their last 200 actions and, apart from those, the last
 100 that were refused, and **Pause all assistants**, which stops them at once and lasts until

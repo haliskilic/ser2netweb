@@ -22,7 +22,7 @@ button), the Bootloader part of the board's mapping form, and Settings → Bootl
 profiles, after a simulated U-Boot board (tests/_uboot_sim.py on a PTY) was read and given a
 profile; --pages console: that board's console with its Commands panel and a sequence
 run; --pages changes: the change history after two accounts saved a change each; --pages lab:
-a device token's form and the list of them, the Assistants page while an assistant (this
+an assistant token's form and the list of them, the Assistants page while an assistant (this
 script, over MCP) waits for a yes, that board's console and its row meanwhile. The default is
 every page. --as-version shows that version in
 the UI (screenshots taken before the release commit bumps ser2netweb/__init__.py). Needs
@@ -768,20 +768,20 @@ def capture_changes(page, base: str, shot) -> None:
 
 
 def setup_lab(page, base: str) -> dict[str, str]:
-    """Three device tokens made in the form, by the admin: {name: the token}."""
+    """Three assistant tokens made in the form, by the admin: {name: the token}."""
     made = {}
     for name, preset, lines in (("claude-bench", 1, ["Board-07"]),
                                 ("night-tests", 2, ["Board-07", "GPS-roof", "Modbus-GW"]),
                                 ("log-reader", 0, [])):
-        page.goto(f"{base}/settings/device-tokens/new")
+        page.goto(f"{base}/settings/assistant-tokens/new")
         lab_form(page, name, preset, lines)
-        page.locator("[data-device-token] button[type=submit]").click()
-        made[name] = page.locator("#device-tokens .token-box").first.inner_text().strip()
+        page.locator("[data-assistant-token] button[type=submit]").click()
+        made[name] = page.locator("#assistant-tokens .token-box").first.inner_text().strip()
     return made
 
 
 def lab_form(page, name: str, preset: int, lines: list[str]) -> None:
-    page.fill("[data-device-token] input[name=name]", name)
+    page.fill("[data-assistant-token] input[name=name]", name)
     for line in lines:
         page.locator("[data-line-choice]", has_text=line).locator("input").check()
     if not lines:
@@ -803,15 +803,15 @@ def mcp_tool(base: str, token: str, name: str, **args) -> str:
 
 
 def capture_lab(page, base: str, shot, tokens: dict[str, str]) -> None:
-    """A device token's form and the list; then an assistant works on Board-07 and asks for its
+    """An assistant token's form and the list; then an assistant works on Board-07 and asks for its
     reset: the Assistants page, the board's console and its row meanwhile. The answer is No (a
     PTY has no reset line)."""
-    page.goto(f"{base}/settings/device-tokens/new")
+    page.goto(f"{base}/settings/assistant-tokens/new")
     lab_form(page, "claude-bench", 1, ["Board-07"])
     page.evaluate("document.activeElement.blur()")
-    shot("15-device-token-form.png", "section.panel")
+    shot("15-assistant-token-form.png", "section.panel")
     page.goto(f"{base}/settings")
-    shot("16-device-tokens.png", "#device-tokens")
+    shot("16-assistant-tokens.png", "#assistant-tokens")
     bench = tokens["claude-bench"]
     print("   ", mcp_tool(base, bench, "reserve_line", line="Board-07", minutes=30,
                           reason="Why the board starts the old system")[:120])
@@ -965,7 +965,7 @@ PAGES = {"main": "the sign-in, dashboard, cluster, console, mapping form, Settin
                     "written first)",
          "console": "a console's Commands panel (the simulated board)",
          "changes": "the change history (versions written by two accounts first)",
-         "lab": "device tokens, the Assistants page, an assistant's marks (the simulated board)"}
+         "lab": "assistant tokens, the Assistants page, an assistant's marks (the simulated board)"}
 
 
 def main() -> int:

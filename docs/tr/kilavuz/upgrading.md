@@ -52,7 +52,7 @@ satır):
 
 | Sürüm | İlk başlatması neyi değiştirir |
 |---|---|
-| 3.14.0 | verilerde hiçbir şey; biri oluşturana kadar cihaz token'ı yoktur, diğer bütün token'lar `/mcp`'de yalnızca okumaya devam eder ([Laboratuvarda yapay zekâ asistanları](ai-lab.md)). `/assistants` artık web arayüzünün bir sayfasıdır: yolu bununla başlayan bir *Genel URL* günlüğe bir not yazılarak dikkate alınmaz; önce başka bir yol seçin |
+| 3.14.0 | verilerde hiçbir şey; biri oluşturana kadar asistan token'ı yoktur, diğer bütün token'lar `/mcp`'de yalnızca okumaya devam eder ([Laboratuvarda yapay zekâ asistanları](ai-lab.md)). `/assistants` artık web arayüzünün bir sayfasıdır: yolu bununla başlayan bir *Genel URL* günlüğe bir not yazılarak dikkate alınmaz; önce başka bir yol seçin |
 | 3.13.0 | verilerde hiçbir şey; konsollar, izleyicilerinki de, cihazın son çıktısıyla açılır (`options.console_replay_kb`: `0` kapatır, [Konsol](console.md)); her tek oturum açma hesabı bir sonraki girişte sağlayıcıdaki kişisine bağlanır ([Tek oturum açma](../SSO.md)) |
 | 3.12.1 | verilerde hiçbir şey; bir not, artık yazıldığı gibi gönderilen çift parantezli kayıtlı konsol komutlarını ve dizilerini adıyla bildirir ([Konsol](console.md)) |
 | 3.12.0 | verilerde hiçbir şey; her çerçeveyi doğrulayan bir adaptördeki her CAN hattı *Tek gönderen için grup gönderimi* 8 ms ile gönderir (`tx.burst_ms`, `config.json` dosyasının bir sonraki kaydında yazılır): `0` önceki zamanlamayı korur ([CAN hattı](../CAN.md)) |
@@ -97,7 +97,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/info
 | 3.9.0 – 3.11.0 | 1.12.0 | `change-history-bootloader`, `import-bootloader`, `config-keep` |
 | 3.12.x | 1.13.0 | `can-send-batch` |
 | 3.13.0 | 1.14.0 | `exchange`, `lines`, `break`, `console-replay`, `history-marks`, `mcp`, `mqtt-ha-discovery`, `local-echo`, `modbus-holdoff`, `modbus-urgent`, `modbus-rtu-clients`, `modbus-cache`, `modbus-stats` |
-| 3.14.0 | 1.15.0 | `device-tokens`, `assistants`, `mcp-act` |
+| 3.14.0 | 1.15.0 | `assistant-tokens`, `assistants`, `mcp-act` |
 
 ### Ölçüldü: 3.10.0'a karşı bir 3.6.1 istemcisi
 
@@ -173,7 +173,7 @@ eklediği ayarlar):
 
 | Geri dönüş | Kaybolan |
 |---|---|
-| 3.14 → 3.13 | cihaz token'ları: 3.13 onları yok sayar, yani orada çalışmazlar, ve `config.json` dosyasını yazınca (belki ilk açılışında) atar; açma ayarları, bütün asistanların duraklatılması ve asistanlara kapatılan hatlar da onlarla gider; LDAP ya da SSO hesaplarının erişim token'larının kaç gün sonra beklemeye geçtiği (`personal_token_idle_days`): orada yeniden çalışırlar |
+| 3.14 → 3.13 | asistan token'ları: 3.13 onları yok sayar, yani orada çalışmazlar, ve `config.json` dosyasını yazınca (belki ilk açılışında) atar; açma ayarları, bütün asistanların duraklatılması ve asistanlara kapatılan hatlar da onlarla gider; LDAP ya da SSO hesaplarının erişim token'larının kaç gün sonra beklemeye geçtiği (`personal_token_idle_days`): orada yeniden çalışırlar |
 | 3.13 → 3.12 | 3.13'ün ayarları: e-posta kayıtlı SMTP sunucusuna döner, tek oturum açma grupların ve varsayılan rolün izin verdiği herkesi alır ve hangi hesabın kime ait olduğunu unutur; DTR / RTS adımı ya da BREAK süresi içeren diziler kitaplıkta kalır ama çalışmaz. Önce *Home Assistant'a tanıt* ayarını kapatın, yoksa varlıkları orada kalır |
 | 3.12 → 3.11 | CAN hatlarının *Tek gönderen için grup gönderimi* ayarı (`tx.burst_ms`): 3.11 yalnız pencereyle gönderir, daha yeni dosya geri yüklenmezse bir sonraki 3.12 başlangıcı yeniden 8 ms yapar; REST gönderimlerinin yalnızca bellekte tutulan kayıtları (`batch`) |
 | 3.11 → 3.10 | hiçbir şey |

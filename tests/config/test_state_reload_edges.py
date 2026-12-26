@@ -36,7 +36,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from ser2netweb import accounts, config as config_mod, devtokens, live, state as state_mod, tlsreload
+from ser2netweb import accounts, config as config_mod, aitokens, live, state as state_mod, tlsreload
 from ser2netweb.config import AppConfig, ConfigStore, LdapSettings
 from ser2netweb.reload import reload_config
 from ser2netweb.state import AppState
@@ -308,7 +308,7 @@ async def _loops_go_on(d: str) -> None:
         accounts.POLL_S, state_mod.LOG_MAINTENANCE_INTERVAL = saved
     for needle in ("reading the sign-ins on record failed: step failed",
                    "retention failed: step failed", "trace maintenance failed: step failed",
-                   "removing device tokens of expired access tokens failed: step failed",
+                   "removing assistant tokens of expired access tokens failed: step failed",
                    "keeping the sign-ins on record failed: step failed",
                    "CAN trace maintenance failed: step failed",
                    "removing unused LDAP/OIDC accounts failed: step failed"):
@@ -536,7 +536,7 @@ async def _sign_ins_gap(d: str) -> None:
         assert not logged, logged
         return st, [u.username for u in st.signins.expired(st.config.users, 60)], [
             u.username for u in st.config.users
-            if devtokens.owner_rests(st, u, now - 200 * day, 30)]
+            if aitokens.owner_rests(st, u, now - 200 * day, 30)]
 
     # the audit log goes back to before the file's end: whoever isn't in there did not sign in
     log = [(1, "mapping_edit", "admin"), (20, "login", "new"), (41, "mapping_edit", "admin")]
@@ -555,7 +555,7 @@ async def _sign_ins_gap(d: str) -> None:
     # ... until they have been on record for so long again
     with mock.patch.object(time, "time", lambda: now + 11 * day):
         users = st.config.users
-        assert [u.username for u in users if devtokens.owner_rests(st, u, 1.0, 30)] \
+        assert [u.username for u in users if aitokens.owner_rests(st, u, 1.0, 30)] \
             == ["old", "new", "mia"]
         assert st.signins.expired(users, 60, now + 39 * day) == []
         assert [u.username for u in st.signins.expired(users, 60, now + 41 * day)] \
@@ -588,7 +588,7 @@ async def _sign_ins_gap(d: str) -> None:
 
     def away(days, at=0.0):
         with mock.patch.object(time, "time", lambda: now + at * day):
-            rest = [u.username for u in st.config.users if devtokens.owner_rests(st, u, 1.0, days)]
+            rest = [u.username for u in st.config.users if aitokens.owner_rests(st, u, 1.0, days)]
             gone = [u.username for u in st.signins.expired(st.config.users, days, now + at * day)]
         assert rest == gone, (days, at, rest, gone)
         return rest
@@ -617,7 +617,7 @@ async def _sign_ins_clock(d: str) -> None:
 
     def resting(st):
         return [u.username for u in st.config.users
-                if u.source == "ldap" and devtokens.owner_rests(st, u, 0, 30)]
+                if u.source == "ldap" and aitokens.owner_rests(st, u, 0, 30)]
 
     async def start(records=(), file=None):
         if file is not None:
@@ -668,10 +668,10 @@ async def _sign_ins_clock(d: str) -> None:
         assert resting(st) == ["lu", "mia"], "the rule never applied again"
         await st._stop_sign_ins()
     assert abs(file()["accounts"]["lu"] - now) < 60 and file()["recorded"]["from"] < now + 60
-    # (a device token made then shows no sign-in either)
+    # (an assistant token made then shows no sign-in either)
     with at(31):
-        assert devtokens.owner_rests(st, lu, now + 1825 * day, 30) is True
-        assert devtokens.owner_rests(st, lu, now + 20 * day, 30) is False
+        assert aitokens.owner_rests(st, lu, now + 1825 * day, 30) is True
+        assert aitokens.owner_rests(st, lu, now + 20 * day, 30) is False
     print("a clock that ran ahead: its times count nowhere, the next sign-in does  OK")
 
 

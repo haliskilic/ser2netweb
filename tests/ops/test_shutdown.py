@@ -365,7 +365,7 @@ def test_stop_answers_waiting_calls():
                       "serial": {"port": "/dev/nothing-here"},
                       "network": {"mode": "server", "bind_ip": "127.0.0.1", "port": free_port()}}],
         "users": [{"username": "op", "password_hash": "x", "role": "operator"}],
-        "device_tokens": [{"id": "ab" * 8, "name": "rig", "sha256": hash_token(token),
+        "assistant_tokens": [{"id": "ab" * 8, "name": "rig", "sha256": hash_token(token),
                            "created": time.time(), "lines": ["m-aa11"],
                            "rights": {"read": "free", "send": "ask"}}]}).start()
     try:

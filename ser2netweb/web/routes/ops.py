@@ -309,7 +309,7 @@ async def apply_actions(state: AppState, ids: Iterable[str], action: str, user: 
     made (e.g. the mapping shares a serial port with a running one) leaves that mapping as
     it was and gives `error`; the others go on. The change writes nothing to config.json,
     so none is lost for want of a write (until 3.3, a stop stayed in memory then, with a
-    warning). `switched_on`: a restart of mappings that are switched on only (a device token's:
+    warning). `switched_on`: a restart of mappings that are switched on only (an assistant token's:
     it doesn't start what a person stopped); another one gives an `error`. `before`: called right
     before a mapping is restarted, once everything it had to wait for is there; what it raises
     ends the call and leaves the mapping as it runs."""

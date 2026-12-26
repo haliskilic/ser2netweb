@@ -90,15 +90,15 @@ PORTABLE = [
     "web/test_rest_patch.py",     # PATCH /api/v1/mappings/{id} (JSON merge patch)
     "web/test_rest_import.py",    # POST /api/v1/import (dry run), /api/v1/metrics
     "web/test_api_tokens.py",     # named REST API tokens (role, expiry, audit name)
-    "web/test_device_tokens.py",  # API tokens limited to lines and rights
+    "web/test_assistant_tokens.py",  # API tokens limited to lines and rights
     "web/test_device_calls.py",   # ... acting on a line: the desk first, runs, jobs
     "web/test_assistants.py",     # the Assistants page, its REST calls; people win on the pages
     "web/test_became.py",         # what the page says became of an allowed action: a part of it, cut off, doesn't run
     "web/test_people_first.py",   # what a person does on every page and route ends an assistant's turn first
-    "web/test_device_token_admin.py",  # ... made, changed, paused and revoked: UI and REST
-    "ops/test_desk.py",           # the gate of device tokens: refusals, approvals, reservations, jobs
+    "web/test_assistant_token_admin.py",  # ... made, changed, paused and revoked: UI and REST
+    "ops/test_desk.py",           # the gate of assistant tokens: refusals, approvals, reservations, jobs
     "web/test_mcp.py",            # POST /mcp: both protocol forms, who gets in, tools, marked output
-    "web/test_mcp_act.py",        # ... the tools that act, for device tokens: boards, CAN, Modbus, approvals
+    "web/test_mcp_act.py",        # ... the tools that act, for assistant tokens: boards, CAN, Modbus, approvals
     "web/test_mcp_act2.py",       # ... their calls that end early: cancelled, hung up, cut in the middle
     "modbus/test_modbus_frame.py",
     "modbus/test_modbus_gateway.py",

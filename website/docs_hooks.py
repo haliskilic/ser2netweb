@@ -212,10 +212,10 @@ GROUPS = (
          "Bir yapay zekâ asistanı hatları listeler, cihaz çıktısını okur, geçmişte arar; bütün "
          "araçlar, sınırlar ve retler"),
         ("user-guide/ai-lab.md", "AI assistants in a lab",
-         "An assistant works on the boards you choose: device tokens, a person's approval, take "
+         "An assistant works on the boards you choose: assistant tokens, a person's approval, take "
          "over, Claude Code, Cursor and VS Code",
          "Laboratuvarda yapay zekâ asistanları",
-         "Bir asistan seçtiğiniz kartlarda çalışır: cihaz token'ı, insan onayı, devralma; Claude "
+         "Bir asistan seçtiğiniz kartlarda çalışır: asistan token'ı, insan onayı, devralma; Claude "
          "Code, Cursor ve VS Code"),
         ("user-guide/modbus-mqtt.md", "Modbus and MQTT: overview",
          "How the Modbus gateway, Modbus points, MQTT, Home Assistant and Sparkplug B behave",

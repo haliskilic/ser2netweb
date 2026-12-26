@@ -205,7 +205,7 @@ Ne kadarının tutulacağını eşleme formunda *Trace ve konsol* altındaki *Ko
 ![Bir asistanın çalıştığı hattın konsolu: adı, neden çalıştığı ve son gönderdiği; Devral ve Asistanlara kapat düğmeleri](../../screenshots/tr/19-console-assistant.png)
 
 3.14.0'dan beri konsol (ve CAN hattının sayfası), terminalin üstünde o hatta hangi yapay zekâ
-asistanının ya da test düzeneğinin [cihaz token'ıyla](ai-lab.md) çalıştığını, nedenini ve
+asistanının ya da test düzeneğinin [asistan token'ıyla](ai-lab.md) çalıştığını, nedenini ve
 operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:
 
 - **Bir şey yazdığınızda ya da hatta başka bir işlem yaptığınızda** (komut, DTR / RTS, BREAK, yeniden
@@ -227,7 +227,7 @@ kendi bilgisayarından açan da: önce soran bir token varsa [girişi zorunlu tu
 API token'ıyla yapılan bir çağrı sayılmaz: seri hatta o da bir istemcidir ve asistan yalnızca bir
 istemcinin yazdığı son bayttan 5 saniye sonrasına kadar bekler.
 
-**Asistanlar** sayfası (operatörler ve yöneticiler için; bağlantısı bir cihaz token'ı olunca
+**Asistanlar** sayfası (operatörler ve yöneticiler için; bağlantısı bir asistan token'ı olunca
 görünür) hepsini bir arada gösterir: bir kişinin yanıtını bekleyen işlemler bütün baytlarıyla,
 asistanların çalıştığı ve asistanlara kapalı hatlar, son 200 işlem, onlardan ayrı olarak geri
 çevrilen son 100 işlem ve **Tüm asistanları duraklat**. Bu düğme hepsini anında durdurur ve

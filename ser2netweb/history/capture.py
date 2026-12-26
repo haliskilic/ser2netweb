@@ -286,7 +286,7 @@ class Actor(str):
     it acts, recorded next to it as `auth` (local, ldap, oidc, anonymous, token, cluster)
     and, for a cluster peer's call, `via` (the node). So an account whose name reads like a
     cluster call ("ali (via hub)") is told apart from one by its auth. `assistant` (3.14.0): the
-    name of the device token that acts, for an AI assistant or a test rig (auth: token, as a
+    name of the assistant token that acts, for an AI assistant or a test rig (auth: token, as a
     reader before 3.14.0 knows it)."""
 
     auth: str
@@ -307,12 +307,12 @@ def actor_fields(user: Any) -> dict[str, str]:
             **({"assistant": user.assistant} if user.assistant else {})}
 
 
-_TOKEN_LABEL = re.compile(r"(?:[^()]+ \()?device-token:([^()]{1,64})\)?")
+_TOKEN_LABEL = re.compile(r"(?:[^()]+ \()?assistant-token:([^()]{1,64})\)?")
 
 
 def token_actor(user: str) -> str:
-    """`user` as an Actor when it is the audit label of a device token
-    (DeviceToken.audit_label: no account's name reads like one), else as it is: for the CAN
+    """`user` as an Actor when it is the audit label of an assistant token
+    (AssistantToken.audit_label: no account's name reads like one), else as it is: for the CAN
     buses, whose sessions are named by text."""
     if not isinstance(user, Actor) and (m := _TOKEN_LABEL.fullmatch(user or "")):
         return Actor(user, "token", assistant=m.group(1))

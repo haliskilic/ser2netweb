@@ -17,7 +17,7 @@ device was quiet that long after its last byte), max (max_bytes came), timeout (
 seconds after the bytes were handed over). Bytes that came in the same read after a delimiter,
 a length or max are counted (`more`), not given.
 
-A device token's bytes are handed over in pieces when they take long on the line, so that it can
+An assistant token's bytes are handed over in pieces when they take long on the line, so that it can
 be stopped in between (`out`: pieces.py); its `timeout` counts from the last of them.
 """
 from __future__ import annotations

@@ -53,7 +53,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from .. import clockwatch
 from ..config import ROLE_RANK, canonical_ip, client_networks, host_port
-from ..devtokens import owner_rests
+from ..aitokens import owner_rests
 from ..engine.netguard import RefusalLog
 from . import helperclient
 from .config import LEND_PORT, CanBusConfig

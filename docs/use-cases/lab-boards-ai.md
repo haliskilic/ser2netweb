@@ -34,7 +34,7 @@ test rig repeats a saved sequence every night. A person can take any board over 
    choices, a kind or a pattern: a value of any text could carry a command of its own.
 4. **Let assistants connect** (an admin): *Settings → AI assistants (MCP)*. Leave *Require login* on
    under *Settings → Web UI access*, or anybody who reaches the page can approve requests.
-5. **Make the tokens** under *Settings → Device tokens → New device token…*:
+5. **Make the tokens** under *Settings → Assistant tokens → New assistant token…*:
 
     | Token | Lines | Rights | Ends |
     |---|---|---|---|
@@ -80,4 +80,5 @@ test rig repeats a saved sequence every night. A person can take any board over 
 - [AI assistants in a lab](../user-guide/ai-lab.md) · [AI assistants (MCP)](../user-guide/ai-assistants.md)
 - [Console commands and sequences](../user-guide/console.md) ·
   [DTR, RTS and reset patterns](../user-guide/console.md#dtr-rts-and-reset-patterns)
-- [REST API: device tokens](../user-guide/rest-api.md#device-tokens) · [Security](../user-guide/security.md)
+- [REST API: assistant tokens](../user-guide/rest-api.md#assistant-tokens) ·
+  [Security](../user-guide/security.md)

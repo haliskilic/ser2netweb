@@ -1,5 +1,5 @@
-"""An AI assistant works on real lines through POST /mcp with a device token
-(ser2netweb/web/mcp_act.py, web/mcp_listen.py, and web/mcp.py for device tokens).
+"""An AI assistant works on real lines through POST /mcp with an assistant token
+(ser2netweb/web/mcp_act.py, web/mcp_listen.py, and web/mcp.py for assistant tokens).
 
 In this process, with simulated boards (tests/_uboot_sim.py: U-Boot and the Linux it boots),
 scripted devices, a Modbus slave and a simulated CAN bus:
@@ -117,7 +117,7 @@ def config(channel: str, **extra) -> dict:
                         "sha256": auth.hash_token(raw_token("operator")), "created": 1.7e9,
                         "expires": 0}],
         "admin_ui": {"mcp": True}, "console_library": copy.deepcopy(SAVED),
-        "device_tokens": [
+        "assistant_tokens": [
             token(1, "rig"), token(2, "second"), token(3, "reader", rights={"read": "free"}),
             token(4, "asks", rights={**dict.fromkeys(RIGHTS, "ask"), "read": "free"}),
             token(5, "blind", rights={"send": "free"}, lines=[B]),
@@ -442,7 +442,7 @@ async def test_foreign_lines(a):
     for word in FOREIGN:
         assert word not in "".join(everything), word
     # (a message of ours that names another line does so without its name)
-    who = mock.Mock(device=next(t for t in a.state.config.device_tokens if t.name == "rig"))
+    who = mock.Mock(device=next(t for t in a.state.config.assistant_tokens if t.name == "rig"))
     text = a.tools.own_text(f"port 5 is used by “Neighbour” (m-{OTHER}), Board waits", who)
     assert text == "port 5 is used by “another line” (m-another line), Board waits", text
     head, _ = await a.ok("list_lines", who="blind")
@@ -1117,7 +1117,7 @@ async def test_person_wins(a):
     await until(lambda: odd.heard.endswith(b"again\r"))
     await a.desk.pause("admin")
     await asyncio.wait_for(asyncio.gather(call, listening), 1)
-    await a.no("list_lines", "paused: a person paused all device tokens", "Nothing was read")
+    await a.no("list_lines", "paused: a person paused all assistant tokens", "Nothing was read")
     await a.desk.resume("admin")
     print("a person who types ends the assistant's turn; kept off, in use, paused  OK")
 
@@ -1128,7 +1128,7 @@ async def test_turn_ends(a):
     of it too; the answer says what went out before, and none of the device's output after."""
     # frames that wait for their gap: a pause, a person, the token revoked
     frames = [{"id": f"{0x300 + i:x}"} for i in range(20)]
-    tokens = a.state.config.device_tokens
+    tokens = a.state.config.assistant_tokens
     [rig] = [t for t in tokens if t.name == "rig"]
     for code in ("paused", "taken_over", "revoked"):
         a.peer.received.clear()
@@ -1139,7 +1139,7 @@ async def test_turn_ends(a):
         elif code == "taken_over":
             a.desk.person_acted(C, "op", "sent a frame")
         else:
-            a.state.config.device_tokens = [t for t in tokens if t is not rig]
+            a.state.config.assistant_tokens = [t for t in tokens if t is not rig]
             a.desk.token_changed(rig.id)
         heard = len(a.peer.received)
         [said] = (await asyncio.wait_for(call, 1))[1]["result"]["content"]
@@ -1153,7 +1153,7 @@ async def test_turn_ends(a):
         assert f"{got[1]} of 20 frames went out (" in note.what, note
         await a.desk.resume("admin")
         a.desk._acted.clear()
-        a.state.config.device_tokens = tokens
+        a.state.config.assistant_tokens = tokens
     # between a BREAK and its SysRq key
     a.board.heard.clear()
     with mock.patch.object(mcp_act, "SYSRQ_PAUSE_S", 0.5):
@@ -1202,11 +1202,11 @@ async def test_turn_ends(a):
     call = asyncio.ensure_future(a.no("send_and_read", "no_right", line=B, wait_for="never",
                                       timeout_s=20))
     await until(lambda: a.tools.acting.calls)
-    a.state.config.device_tokens = [
+    a.state.config.assistant_tokens = [
         dataclasses.replace(t, lines=(O,)) if t is rig else t for t in tokens]
     a.desk.token_changed(rig.id)
     await asyncio.wait_for(call, 1)
-    a.state.config.device_tokens = tokens
+    a.state.config.assistant_tokens = tokens
     # one that was only changed may look again and go on: nothing says to stop
     call = asyncio.ensure_future(a.no("send_and_read", "revoked: the call was ended",
                                       "then ask again", line=O, text="slow", timeout_s=20))
@@ -1349,7 +1349,7 @@ async def test_paused(a):
         return [t["name"] for t in (await a.rpc("tools/list"))[1]["result"]["tools"]]
     tools, (_st, was) = await listed(), await a.rpc("server/discover")
     assert "send_and_read" in tools and "read_output" in tools, tools
-    [token] = [t for t in a.state.config.device_tokens if t.name == "rig"]
+    [token] = [t for t in a.state.config.assistant_tokens if t.name == "rig"]
     asked, a.board.heard[:] = len(a.desk.activity), b""
 
     async def refused(why):
@@ -1372,12 +1372,12 @@ async def test_paused(a):
             "text"] for x in answers), answers
         assert not a.board.heard and len(a.desk.activity) == asked + 1, a.desk.activity
     await a.desk.pause("admin")
-    await refused("a person paused all device tokens")
+    await refused("a person paused all assistant tokens")
     await a.desk.resume("admin")
     asked += 1
     token.paused = True
     a.desk.token_changed(token.id)
-    await refused("a person paused this device token")
+    await refused("a person paused this assistant token")
     token.paused = False
     assert (await a.ok("list_lines"))[0]["total"]
     print("a paused token: refused in words, the tools still listed, nothing read or done  OK")
@@ -1526,9 +1526,9 @@ async def test_reserve_and_restart(a):
     head, _ = await a.ok("reserve_line", line=B, reason="flash\u202e the\x1b[31m board",
                          minutes=20)
     assert head["ends_after_idle_minutes"] == 10, head
-    await a.no("send_and_read", "reserved: nothing was done", "device-token:rig", who="second",
+    await a.no("send_and_read", "reserved: nothing was done", "assistant-token:rig", who="second",
                line=B, text="x")
-    for who, by in (("rig", "this token"), ("second", "device-token:rig")):
+    for who, by in (("rig", "this token"), ("second", "assistant-token:rig")):
         head, _ = await a.ok("list_lines", who=who, name_contains="board")
         held = head["lines"][0]["reserved"]
         assert held["by"] == by and "\x1b" not in held["reason"] and "\u202e" not in \
@@ -1620,7 +1620,7 @@ async def _lab():
     for m, p in zip(cfg["mappings"], ptys):
         m["serial"]["port"] = p.path
     cfg["can_buses"][1]["adapter"]["channel"] = cfg["can_buses"][0]["adapter"]["channel"]
-    cfg["device_tokens"] = [token(1, "rig", lines=[B, C])]
+    cfg["assistant_tokens"] = [token(1, "rig", lines=[B, C])]
     server = await asyncio.to_thread(lambda: Server(cfg).__enter__())
     try:
         import http.client

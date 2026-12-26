@@ -947,7 +947,7 @@ details[open] > summary .fold-caret::before, details[open] > summary .fsec-caret
 .sub-fold > summary { color: var(--text); font-size: var(--fs-ui); padding: 4px 0; }
 .chk-text { display: block; min-width: 0; }
 .chk-text .hint { display: block; margin-top: 2px; }
-/* a device token's form (Settings -> Device tokens): its lines, its rights, the presets */
+/* an assistant token's form (Settings -> Assistant tokens): its lines, its rights, the presets */
 .line-choices { max-height: 16rem; overflow-y: auto; margin: var(--sp-2) 0; padding: 0 4px; }
 .line-choices label.chk { margin: 0 0 8px; }
 .line-choices .chk-text { overflow-wrap: anywhere; }

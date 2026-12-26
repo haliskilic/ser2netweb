@@ -1,8 +1,8 @@
-// The form of a device token (Settings -> Device tokens): the lines' filter box and count, the
-// presets, and "Read", which any other right needs. Without this script the form works as it is.
+// The form of an assistant token (Settings -> Assistant tokens): the lines' filter box and count,
+// the presets, and "Read", which any other right needs. Without this script the form works as it is.
 (function () {
   "use strict";
-  var form = document.querySelector("[data-device-token]");
+  var form = document.querySelector("[data-assistant-token]");
   if (!form) return;
 
   // ---- the lines: a filter over the names and ports, how many are chosen

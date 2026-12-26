@@ -1,10 +1,10 @@
 """Half a command at a device's prompt (3.14.0; desk.unfinished).
 
-A device token's write that is cut off in the middle (a person took the line, its client took the
-call back), or a job that is stopped in a line, leaves its beginning at the prompt, and the device
+An assistant token's write that is cut off in the middle (a person took the line, its client took
+the call back), or a job that is stopped in a line, leaves its beginning at the prompt, and the device
 takes whatever is sent next for the rest of it: "setenv b" and "version" run as "setenv bversion".
-So the next device token's call that sends something there is refused once, told what stands there
-and how to clear it; not one that begins by clearing it (CLEARS). It is forgotten as soon as anybody
+So the next assistant token's call that sends something there is refused once, told what stands
+there and how to clear it; not one that begins by clearing it (CLEARS). It is forgotten as soon as anybody
 writes to the device or switches its lines (a reset), when the mapping gets another port, and
 after KEPT_S.
 

@@ -1,6 +1,6 @@
 ---
-title: "AI assistants in a lab: device tokens"
-description: "Let Claude Code, Cursor or VS Code work on lab boards through MCP: a device token for chosen lines and actions, a person's approval, take over, pause, limits."
+title: "AI assistants in a lab: assistant tokens"
+description: "Let Claude Code, Cursor or VS Code work on lab boards through MCP: an assistant token for chosen lines and actions, a person's approval, take over, pause, limits."
 ---
 
 **🌐 [Türkçe](../tr/kilavuz/ai-lab.md) · [English](ai-lab.md)**
@@ -9,9 +9,10 @@ description: "Let Claude Code, Cursor or VS Code work on lab boards through MCP:
 
 Since 3.14.0 an AI assistant can do more than [read](ai-assistants.md): type a command at a board's
 console and read the answer, reset the board and stop it in its boot prompt, run a sequence you
-saved, send CAN frames, write a Modbus point. It needs a **device token** for that. Such a token
-names the lines it reaches and says, action by action, what it may do there: yes, no, or only after
-a person has agreed. Every other token goes on reading only.
+saved, send CAN frames, write a Modbus point. It needs an **assistant token** for that. It belongs
+to the account that makes it, not to a device: one token reaches as many lines as you tick, and
+says, action by action, what may be done there: yes, no, or only after a person has agreed. Every
+other token goes on reading only.
 
 People come first. Type in the console, and the assistant on that line stops.
 
@@ -25,16 +26,16 @@ People come first. Type in the console, and the assistant on that line stops.
    the names. If a board resets through DTR or RTS, save that as a
    [line action](console.md#dtr-rts-and-reset-patterns); then nobody has to explain the wiring to
    the assistant. Save the [sequences](console.md) that must run exactly as written.
-3. **Make a device token:** *Settings → Device tokens → New device token…* Give it a name, tick the
-   lines, start from a [preset](#which-rights-for-which-job) and leave the 30 days or choose other
-   ones. Operators make tokens for their own account, admins also ones without an account. The
-   token is shown once, beside it the assistant's configuration.
+3. **Make an assistant token:** *Settings → Assistant tokens → New assistant token…* Give it a name,
+   tick the lines, start from a [preset](#which-rights-for-which-job) and leave the 30 days or
+   choose other ones. Operators make tokens for their own account, admins also ones without an
+   account. The token is shown once, beside it the assistant's configuration.
 4. **Give it to the assistant** through an [environment
    variable](#the-token-in-an-environment-variable).
 5. **Try it** with something harmless: "Which lines can you use, and what may you do there? Read
    the last output of *lab-3*." The page **Assistants** in the web UI shows what it does.
 
-![The form of a new device token: its name, the lines it reaches, and what it may do there: each right no, yes or ask first](../screenshots/15-device-token-form.png)
+![The form of a new assistant token: its name, the lines it reaches, and what it may do there: each right no, yes or ask first](../screenshots/15-assistant-token-form.png)
 
 ## Which rights for which job
 
@@ -112,13 +113,13 @@ minute after your last action. **Take over** in the bar does the same without ty
 closes the line to them for 1 hour, for 8 hours or until you let them on again, also when ser2netweb is
 restarted meanwhile.
 
-**Pause.** **Pause all assistants** on the *Assistants* page stops everything at once: no device
+**Pause.** **Pause all assistants** on the *Assistants* page stops everything at once: no assistant
 token reads or does anything, also after a restart of ser2netweb, until somebody lets them act
 again. The assistant is told that a person paused it. A single token is paused, changed or revoked
-under *Settings → Device tokens*. Each of these ends what it is doing at that moment, and a paused token
-stays paused when an older backup is restored.
+under *Settings → Assistant tokens*. Each of these ends what it is doing at that moment, and a
+paused token stays paused when an older backup is restored.
 
-![Settings → Device tokens: each token with its rights, lines, end date and last use, with Change, Pause and Revoke](../screenshots/16-device-tokens.png)
+![Settings → Assistant tokens: each token with its rights, lines, end date and last use, with Change, Pause and Revoke](../screenshots/16-assistant-tokens.png)
 
 **Between assistants.** An assistant can reserve a line with a reason; the others are refused
 meanwhile. A reservation ends 10 minutes after its last call, at its time limit (at most 24 hours)
@@ -131,7 +132,7 @@ somebody else is on the line, or its adapter is lent out, an assistant's actions
 the approved ones. A restart is refused for a recording and for frames somebody sends periodically too.
 
 **Afterwards.** The [traffic history](traffic-history.md) marks what an assistant sent with
-*AI: name*. The audit log names the token, with its account (`alice (device-token:claude-bench)`):
+*AI: name*. The audit log names the token, with its account (`alice (assistant-token:claude-bench)`):
 `assistant_send`, `assistant_control`, `assistant_run`, `assistant_restart`, who approved or refused
 (`assistant_approve`, `assistant_deny`), what nobody answered (`assistant_unanswered`), who let a token
 ask again after a no (`assistant_ask_again`) and who took over (`assistant_takeover`). Of one token it
@@ -188,7 +189,8 @@ setx SER2NETWEB_TOKEN "s2n_..."        # Windows: for programs started from now 
 ```
 
 The three set-ups below follow these programs' own documentation as of December 2026. What *Settings*
-shows beside a new device token is the one for Claude Code and VS Code, with what to change for Cursor.
+shows beside a new assistant token is the one for Claude Code and VS Code, with what to change for
+Cursor.
 
 ### Claude Code
 
@@ -333,12 +335,12 @@ API has them in `error`.
 | `in_use` | another program or script wrote to the line in the last seconds, or somebody's job runs there; the answer names it | end it, or wait until it is over |
 | `changed` | the line is connected to something else now, or with other settings | nothing: the assistant looks at the line again and asks anew |
 | `kept_off` | a person keeps assistants off this line | **Let assistants on again** in the console's bar or under *Assistants* |
-| `no_right` (REST: `forbidden`) | the token may not do this here | change its rights under *Settings → Device tokens*, if you want it |
+| `no_right` (REST: `forbidden`) | the token may not do this here | change its rights under *Settings → Assistant tokens*, if you want it |
 | `act_ended` | the hours in which it may act are over; it still reads | give it more hours there |
-| `revoked`, or HTTP `401` | the token was revoked, was changed just now or has expired, or its account or the token it was made with doesn't work any more | look at the token under *Settings → Device tokens*, or make a new one. After a change the assistant may ask again |
+| `revoked`, or HTTP `401` | the token was revoked, was changed just now or has expired, or its account or the token it was made with doesn't work any more | look at the token under *Settings → Assistant tokens*, or make a new one. After a change the assistant may ask again |
 | `unfinished` | half a command that was cut off stands at the device's prompt; nothing was sent | nothing: the answer tells the assistant [how to clear it](#when-a-call-is-cut-off) |
 | `limit` | too much at once: three requests wait for an answer already, or 32 lines are reserved. Or a person said no on this line shortly before | answer what waits under *Assistants*, or let it release lines. After a no, tell the assistant what to do instead; **Ask again now** lets it ask at once |
-| `paused` | a person paused all assistants or this token | let them act again under *Assistants* or *Settings → Device tokens* |
+| `paused` | a person paused all assistants or this token | let them act again under *Assistants* or *Settings → Assistant tokens* |
 
 *No line has this key or name* means a line the token doesn't have. The answer is the same whether
 such a line exists or not. A call with a wrong or too long argument (more than 4096 bytes, for example)
@@ -370,20 +372,20 @@ is refused in plain words, without such a code and before anybody is asked.
 - Not possible over MCP: transferring files, flashing, the [bootloader
   environment](bootloader.md), changing settings, and the lines of other cluster nodes.
 - A read-only mapping and a serial-to-serial bridge can only be read and restarted.
-- 50 device tokens per account, 500 in all, up to 1000 lines each or all lines.
-- Device tokens of an LDAP or SSO account rest once it hasn't signed in for 30 days (an admin can
+- 50 assistant tokens per account, 500 in all, up to 1000 lines each or all lines.
+- Assistant tokens of an LDAP or SSO account rest once it hasn't signed in for 30 days (an admin can
   change that), and work again when it does.
-- A device token made over the REST API goes with the token it was made with, be that an account's access
-  token, a named token or the main API token: when that one is revoked, replaced or expires, the device
-  token is revoked too.
+- An assistant token made over the REST API goes with the token it was made with, be that an
+  account's access token, a named token or the main API token: when that one is revoked, replaced or
+  expires, the assistant token is revoked too.
 - A line that is deleted leaves the tokens. If it comes back from a backup, tick it again.
 - Reservations, requests and what you allowed are kept in memory: a restart of ser2netweb ends them. A
   pause and *Keep assistants off* go on after it.
-- A release before 3.14.0 ignores device tokens and drops them when it writes `config.json`, maybe at
-  its first start ([Going back](upgrading.md#going-back)).
+- A release before 3.14.0 ignores assistant tokens and drops them when it writes `config.json`,
+  maybe at its first start ([Going back](upgrading.md#going-back)).
 
 A test rig that speaks HTTP instead of MCP uses the same tokens, with the same limits:
-[REST API](rest-api.md#device-tokens).
+[REST API](rest-api.md#assistant-tokens).
 
 ---
 

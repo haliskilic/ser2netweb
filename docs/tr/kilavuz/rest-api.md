@@ -684,17 +684,17 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
   "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
 ```
 
-## Cihaz token'ları
+## Asistan token'ları
 
-Cihaz token'ı (3.14.0; API 1.15.0, özellikler `device-tokens`, `assistants` ve `/mcp`'deki iş yapan
-araçlar için `mcp-act`) bir test düzeneği, bir betik ya da bir [yapay zekâ asistanı](ai-lab.md) içindir: yalnızca adını verdiği hatlara ulaşır, orada
-da yalnızca haklarının izin verdiğini yapar. `GET /api/v1/info` ona ikisini de `caller.device_token`
-altında söyler.
+Asistan token'ı (3.14.0; API 1.15.0, özellikler `assistant-tokens`, `assistants` ve `/mcp`'deki iş
+yapan araçlar için `mcp-act`) bir test düzeneği, bir betik ya da bir [yapay zekâ
+asistanı](ai-lab.md) içindir: yalnızca adını verdiği hatlara ulaşır, orada da yalnızca haklarının
+izin verdiğini yapar. `GET /api/v1/info` ona ikisini de `caller.assistant_token` altında söyler.
 
-**Oluşturma:** web arayüzünde (*Ayarlar → Cihaz token'ları*) ya da `/api/v1/device-tokens` ile; bu yol
-bir admin token'ı ya da bir operatörün veya adminin kişisel erişim token'ını ister. `GET` listeler,
-`POST` oluşturur ve token'ı bir kez gösteren bir `201` döner; `GET`, `PATCH` ve `DELETE
-/device-tokens/<id>` birine bakar, onu değiştirir (`"paused": true` da) ve iptal eder. Alanlar:
+**Oluşturma:** web arayüzünde (*Ayarlar → Asistan token'ları*) ya da `/api/v1/assistant-tokens` ile;
+bu yol bir admin token'ı ya da bir operatörün veya adminin kişisel erişim token'ını ister. `GET`
+listeler, `POST` oluşturur ve token'ı bir kez gösteren bir `201` döner; `GET`, `PATCH` ve `DELETE
+/assistant-tokens/<id>` birine bakar, onu değiştirir (`"paused": true` da) ve iptal eder. Alanlar:
 
 - `name`: 1–64 harf, rakam, `.`, `_`, `-`;
 - `lines`: `m-<eşleme kimliği>` ve `c-<CAN hattı kimliği>` listesi ya da sonradan eklenenler de içinde
@@ -709,9 +709,10 @@ bir admin token'ı ya da bir operatörün veya adminin kişisel erişim token'ı
 
 REST API ile oluşturulan, onu oluşturan token'la birlikte gider: kişisel bir erişim token'ı, adlı bir
 token ya da ana token (`made_with` onun adıdır, ana token için `api-token`). O iptal edilince,
-değiştirilince ya da süresi dolunca oluşturduğu cihaz token'ları da iptal edilir; o çalışmazken onlar da
-çalışmaz. `device_token_idle_days` gündür oturum açmamış bir LDAP ya da SSO hesabının erişim token'ı
-cihaz token'ı oluşturamaz; hatlarını, haklarını ve bitişlerini de değiştiremez: `403` `resting`.
+değiştirilince ya da süresi dolunca oluşturduğu asistan token'ları da iptal edilir; o çalışmazken
+onlar da çalışmaz. `assistant_token_idle_days` gündür oturum açmamış bir LDAP ya da SSO hesabının
+erişim token'ı asistan token'ı oluşturamaz; hatlarını, haklarını ve bitişlerini de değiştiremez:
+`403` `resting`.
 
 Bir `PATCH` ya bütünüyle yapılır ya da hiç yapılmaz; token'ın o an yaptığını da bitirir. Tek bir token
 hakkındaki yanıtlarda `ETag` bulunur. `PATCH` ya da `DELETE` ile `If-Match` olarak geri gönderilirse
@@ -722,7 +723,7 @@ yanıt `412` `precondition_failed` olur. Duraklatma `ETag`'i değiştirmez.
 # bir test düzeneği için token: tek kart, sıfırlaması ve kayıtlı diziler, bir yıllığına
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"name":"rig-1","lines":["m-<kimlik>"],"rights":{"read":"free","control":"free","run":"free"},
-       "expires_days":365,"account":false}' http://HOST:8080/api/v1/device-tokens
+       "expires_days":365,"account":false}' http://HOST:8080/api/v1/assistant-tokens
 ```
 
 **Ulaştıkları;** yalnızca kendi hatlarında, başka hiçbir yerde:
@@ -754,23 +755,23 @@ gelir; bir insan bunu daha erken bitirebilir. Birlikte bekleyen isteklere verile
 bekler. `waiting`, henüz kimsenin yanıt vermediği anlamına gelir (`left_s`: daha ne kadar yanıt
 verilebileceği); aynı çağrı yinelenince beklemeyi sürdürür, istenen de yalnızca bir kez yapılır.
 
-**Ayırma,** diğer cihaz token'larını bir hattan uzak tutar: `{"reason": "gece testi", "minutes": 60}`
+**Ayırma,** diğer asistan token'larını bir hattan uzak tutar: `{"reason": "gece testi", "minutes": 60}`
 ile `POST /assistants/reservations/<hat>` (verilmezse 120, en çok 1440); `DELETE` hattı geri verir.
 Token'ın o hattaki son çağrısından 10 dakika sonra da biter. Ayırma yoksa yapılan her işlem hattı bir
-dakika tutar. Diğer token'ları ayırma bağlamaz. Onlardan biri bir seri cihaza yazdıysa cihaz token'ı
-bundan 5 saniye sonrasına kadar bekler.
+dakika tutar. Diğer token'ları ayırma bağlamaz. Onlardan biri bir seri cihaza yazdıysa asistan
+token'ı bundan 5 saniye sonrasına kadar bekler.
 
-**Onlara göz kulak olmak** operatör ya da admin token'ı ister, hiçbir zaman cihaz token'ı olmaz: `GET
-/assistants` onay bekleyenleri, hangi hattın kimde olduğunu, son işlemleri ve `asks_paused` içinde, bir
-insanın hayır demesinden sonra hangi token'ın hangi hatta bir şey soramayacağını (`token`, `line`,
-`line_name`, `until` ve üst üste kaç hayır dendiğini söyleyen `noes`) verir; `POST
+**Onlara göz kulak olmak** operatör ya da admin token'ı ister, hiçbir zaman asistan token'ı olmaz:
+`GET /assistants` onay bekleyenleri, hangi hattın kimde olduğunu, son işlemleri ve `asks_paused`
+içinde, bir insanın hayır demesinden sonra hangi token'ın hangi hatta bir şey soramayacağını
+(`token`, `line`, `line_name`, `until` ve üst üste kaç hayır dendiğini söyleyen `noes`) verir; `POST
 /assistants/approvals/<id>` `{"answer": "once"}`, `"15min"` ya da `"no"` alır, isterseniz isteği
 okuduğunuzda onda yazan `right`'ı da: bu arada başka bir yanıt onu kapsamışsa ve `15min` artık başka bir
 şeye izin verecekse hiçbir şeye izin verilmez, yanıt `409` `changed` olur. Yanıtlanmış bir istek 10 dakika
 boyunca `409` `answered` verir; içinde `answer`, `by`, `at`, `went` (bir şey gönderilip gönderilmediği;
 `null`: henüz bilinmiyor) ve `outcome` (sonuç üzerine daha fazlası, İngilizce, örneğin `1344 of 4001 bytes
 went out`; bilinen başka bir şey yoksa boş) bulunur. Sonra `404` gelir. `POST /assistants/pause` ve
-`/assistants/resume` bütün cihaz token'larını durdurur ve yeniden çalıştırır; `DELETE
+`/assistants/resume` bütün asistan token'larını durdurur ve yeniden çalıştırır; `DELETE
 /assistants/reservations/<hat>` hattı devralır; `PUT /assistants/kept-off/<hat>` `{"hours": 8}` ile (`0`:
 yeniden açılana kadar) hattı onlara kapatır, `DELETE` açar ve oradaki bir `asks_paused` süresini de
 bitirir.

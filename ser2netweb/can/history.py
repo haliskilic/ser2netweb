@@ -744,7 +744,7 @@ class BusHistory:
         attrs: dict[str, Any] = {"may_tx": s.may_tx, "hub_session": s.id}
         if late:
             attrs.update(late=True, since=int(s.opened * 1e9))
-        attrs.update(actor_fields(token_actor(s.user)))   # (a device token's is marked)
+        attrs.update(actor_fields(token_actor(s.user)))   # (an assistant token's is marked)
         hsid = int(self.line.open_session(s.kind, s.peer, s.user, s.role, ts=ts, mono_ns=mono,
                                           **attrs) or 0)
         if hsid == SID_UNATTRIBUTED:

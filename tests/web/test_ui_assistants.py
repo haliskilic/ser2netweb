@@ -15,7 +15,7 @@ _app_page.py: the app answers in this process; skips without Playwright, as test
     it was used; after a no, "Ask again now" is there;
   * a refresh keeps how far a long text was scrolled, and the focus;
   * nothing on the other pages moves when a request comes: the count has its place in the bar;
-  * the link and the console's bar come without a reload once there is a device token.
+  * the link and the console's bar come without a reload once there is an assistant token.
 
 Run: python3 tests/web/test_ui_assistants.py [part of a check's name]
 """
@@ -52,7 +52,7 @@ class Desk:
 
     async def ask(self, data: bytes, what: str = "", line: str = A, right: str = "send", **more):
         """(the request, the call that waits for it: its result or the refusal's code)"""
-        token = next(t for t in self.w.app.state.config.device_tokens if t.name == "ask")
+        token = next(t for t in self.w.app.state.config.assistant_tokens if t.name == "ask")
         had = {a.id for a in self.desk.waiting()}
 
         async def go() -> str:
@@ -210,7 +210,7 @@ async def page_gets_shorter(w: Page) -> None:
     await page.set_viewport_size({"width": 1300, "height": 850})
     one, first = await lab.ask(b"version\r")
     for i in range(40):
-        lab.desk._note("free", "device-token:free", C, f"send {i}", "done")
+        lab.desk._note("free", "assistant-token:free", C, f"send {i}", "done")
     await lab.open(one)
     await lab.ready(one)
     await page.evaluate("() => window.scrollTo(0, 220)")
@@ -246,7 +246,7 @@ async def one_answer_at_a_time(w: Page) -> None:
     for answer in ("no", "15min", "once"):
         await page.mouse.click(*await lab.at(f"#ask-{one.id}-{answer}"))
     # (also when the panel is drawn anew meanwhile)
-    lab.desk._note("free", "device-token:free", C, "send 1 CAN frame", "done")
+    lab.desk._note("free", "assistant-token:free", C, "send 1 CAN frame", "done")
     await page.evaluate("() => htmx.trigger(document.body, 'refreshAssistants')")
     assert await w.until("() => document.getElementById('assistants').textContent"
                          ".includes('send 1 CAN frame')", None, 5000)
@@ -379,7 +379,7 @@ async def long_text(w: Page) -> None:
     ids = [f"ask-{one.id}-{x}" for x in ("text", "hex", "detail")]
     await page.evaluate("ids => { ids.forEach((id, i) => { document.getElementById(id).scrollTop = "
                         "100 + 50 * i; }); document.getElementById(ids[0]).focus(); }", ids)
-    lab.desk._note("free", "device-token:free", C, "send 1 CAN frame", "done")
+    lab.desk._note("free", "assistant-token:free", C, "send 1 CAN frame", "done")
     assert await w.until("() => document.getElementById('assistants').textContent"
                          ".includes('send 1 CAN frame')", None, 8000)
     got = await page.evaluate("ids => ids.map(id => document.getElementById(id).scrollTop)", ids)
@@ -397,7 +397,7 @@ async def nothing_moves(w: Page) -> None:
     for width in (1300, 390):
         await page.set_viewport_size({"width": width, "height": 900})
         for path, there in (("/", "#m-aa11-name"), ("/can", "#can-buses, main table"),
-                            ("/settings", "#device-tokens")):
+                            ("/settings", "#assistant-tokens")):
             lab.fresh()
             await page.goto(BASE + path)
             await page.wait_for_selector(there)
@@ -420,7 +420,7 @@ async def nothing_moves(w: Page) -> None:
 async def token_made_later(w: Page) -> None:
     lab, page, cfg = Desk(w), w.page, w.app.state.config
     lab.fresh()
-    tokens, cfg.device_tokens = cfg.device_tokens, []
+    tokens, cfg.assistant_tokens = cfg.assistant_tokens, []
     await page.goto(BASE + "/can/cc33")
     await page.wait_for_selector("#ai-bar", state="attached")
     assert not await page.is_visible("#nav-ai") and not await page.is_visible("#ai-bar")
@@ -428,7 +428,7 @@ async def token_made_later(w: Page) -> None:
     await page.evaluate(now)
     await page.wait_for_timeout(300)
     assert not await page.is_visible("#nav-ai") and not await page.is_visible("#ai-bar")
-    cfg.device_tokens = tokens
+    cfg.assistant_tokens = tokens
     await lab.ask(b"x")
     await lab.ask(b"y", line=C)
     await page.evaluate(now)

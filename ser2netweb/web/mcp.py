@@ -1,5 +1,5 @@
-"""The MCP endpoint (POST /mcp): an AI assistant reads the lines through it (3.13.0), and with a
-device token works on those the token names (3.14.0; the acting tools: web/mcp_act.py).
+"""The MCP endpoint (POST /mcp): an AI assistant reads the lines through it (3.13.0), and with an
+assistant token works on those the token names (3.14.0; the acting tools: web/mcp_act.py).
 
 Off by default (admin_ui.mcp, Settings → AI assistants). The Model Context Protocol is
 JSON-RPC 2.0 over HTTP; the little of it a server with tools needs is written by hand
@@ -11,8 +11,8 @@ here, for two generations of clients on the one address:
     there is. A client takes a request back by closing its connection;
   * revisions 2025-03-26 to 2025-11-25: initialize, then notifications/initialized, ping, the
     same tools. A client takes a request back with notifications/cancelled, and a connection
-    that ends is not that. For a device token initialize gives out an Mcp-Session-Id, by which two
-    clients with one token are told apart then (Sender). It is a label only: nothing is kept for
+    that ends is not that. For an assistant token initialize gives out an Mcp-Session-Id, by which
+    two clients with one token are told apart then (Sender). It is a label only: nothing is kept for
     it, any other is as good (one from before a restart), and no session ever ends here. Other
     tokens get none.
 
@@ -27,11 +27,11 @@ admins and the scope History: read (Who.content). Nothing here changes anything,
 token may POST. Each token has a budget of calls (Budget; 429 past it), and reading the history
 takes the places and the CPU budget of routes/history.py (Work).
 
-A device token (devtokens.py; Caller.device) has rights on its own lines instead: each tool names
+An assistant token (aitokens.py; Caller.device) has rights on its own lines instead: each tool names
 the right it needs (Tool.right) and the kind of line it is for (Tool.fits). It is listed when the
 token has the right and such a line, and it takes only the token's lines: any other key or name
 is answered as one that doesn't exist, and no other line's name is in an answer
-(Tools.own_text). The acting tools are there for device tokens alone; for every other token this
+(Tools.own_text). The acting tools are there for assistant tokens alone; for every other token this
 endpoint is what it was, and they are unknown tools.
 
 What a device sent is text from outside that a model is about to read, and it may be written to
@@ -56,7 +56,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute
 
-from .. import __version__, devtokens, explain
+from .. import __version__, aitokens, explain
 from ..config import node_label
 from ..history import export as hx
 from ..history import records as R
@@ -251,14 +251,14 @@ class Budget:
 # ---------------------------------------------------------------------------- the tools
 @dataclass(frozen=True)
 class Caller(history.Who):
-    """Who calls: as the traffic history's calls know them, and the device token, if it is one
+    """Who calls: as the traffic history's calls know them, and the assistant token, if it is one
     (it reads what its rights let it, on its own lines)."""
-    device: Optional[devtokens.DeviceToken] = None
+    device: Optional[aitokens.AssistantToken] = None
 
     @property
     def content(self) -> bool:
         if self.device is not None:
-            return self.device.rights.get(devtokens.READ) == devtokens.FREE
+            return self.device.rights.get(aitokens.READ) == aitokens.FREE
         return super().content
 
     @property
@@ -269,7 +269,7 @@ class Caller(history.Who):
 
 @dataclass(frozen=True)
 class Sender:
-    """Which request of a device token's this is, for a client that takes one back
+    """Which request of an assistant token's this is, for a client that takes one back
     (Acting.cancelled): its JSON-RPC id, which every client counts from the same number, and the
     session its client says it is of ("": none)."""
     rid: Any = None
@@ -287,7 +287,7 @@ def sender_of(request: Request, rid: Any, modern: bool) -> Sender:
 def caller_of(request: Request) -> Caller:
     who, token = history.who_of_token(request), getattr(request.state, "api_token", None)
     return Caller(who.user, who.role, who.label, who.ip, who.rest, who.scope, who.scopes,
-                  token if isinstance(token, devtokens.DeviceToken) else None)
+                  token if isinstance(token, aitokens.AssistantToken) else None)
 
 
 NO_LINE = "no line has this key or name: list_lines gives them"
@@ -325,9 +325,9 @@ class Tool:
     properties: dict[str, dict[str, Any]]
     required: tuple[str, ...]
     run: Callable[["Tools", Request, Caller, dict[str, Any]], Awaitable[list[str]]]
-    # for device tokens: the rights it can be used with (any of them; (): none is needed), and
+    # for assistant tokens: the rights it can be used with (any of them; (): none is needed), and
     # what of a line's rights (Tools.usable) make it a line for this tool
-    rights: tuple[str, ...] = (devtokens.READ,)
+    rights: tuple[str, ...] = (aitokens.READ,)
     kinds: tuple[str, ...] = ()        # the kinds of line it is for (Tools.kind_of; (): any)
     # the hints: it changes something; what it changes may be lost; a second call is no other
     acts: bool = False
@@ -347,13 +347,13 @@ class Tool:
                                 "openWorldHint": self.content}}
 
     def allowed(self, who: Caller) -> bool:
-        """For a token that is no device token (those: Tools.offered)."""
+        """For a token that is no assistant token (those: Tools.offered)."""
         return reaches(who, self.route) and (who.content or not self.content)
 
 
 def reaches(who: Caller, route: str) -> bool:
     """May the token GET this REST route? (Its scopes decide; without any, every role may read
-    those the tools ask about.) What a tool answers comes only from routes it reaches. A device
+    those the tools ask about.) What a tool answers comes only from routes it reaches. An assistant
     token's right to read a line is all of these."""
     return who.device is not None or auth.scopes_allow(who.scopes, "GET", route)
 
@@ -535,12 +535,12 @@ class Tools:
         lines.update((history.bus_key(b.id), b.name) for b in cfg.can_buses)
         if who.device is None:
             return lines
-        return {key: devtokens.line_name(cfg, key)
-                for key in devtokens.lines_of(cfg, who.device)}
+        return {key: aitokens.line_name(cfg, key)
+                for key in aitokens.lines_of(cfg, who.device)}
 
     def _key(self, wanted: str, who: Caller) -> str:
         """The key of the line `wanted` names: its key, else its name when only one has it. For
-        a device token among its own lines, as if there were no others."""
+        an assistant token among its own lines, as if there were no others."""
         lines = self._names(who)
         if (wanted in lines if who.device is not None
                 else history.history_key_kind(wanted) is not None):
@@ -553,7 +553,7 @@ class Tools:
 
     def own_text(self, text: Any, who: Caller) -> Any:
         """A message of this server (a line's last error, why a call failed) for the caller:
-        for a device token without the names and ids of lines that aren't its own."""
+        for an assistant token without the names and ids of lines that aren't its own."""
         if who.device is None or not text:
             return text
         cfg, out = self.state.config, str(text)
@@ -568,7 +568,7 @@ class Tools:
                 out = re.sub(before + re.escape(word) + after, "another line", out)
         return out
 
-    # ---- a device token's lines
+    # ---- an assistant token's lines
     def kind_of(self, key: str) -> str:
         """What a line is for the tools: can, serial (bytes to one device), modbus (a gateway:
         named points), or pair (a serial-to-serial bridge: nothing is sent from here)."""
@@ -580,16 +580,16 @@ class Tools:
             return "pair"
         return "modbus" if m.network.protocol == "modbus" else "serial"
 
-    def usable(self, key: str, token: devtokens.DeviceToken) -> dict[str, str]:
+    def usable(self, key: str, token: aitokens.AssistantToken) -> dict[str, str]:
         """The token's rights on a line that do something there: right -> free or ask."""
         kind, ident = self.kind_of(key), key.partition("-")[2]
         m = self.state.config.get_mapping(ident) if kind != "can" else None
-        rights = {"can": (devtokens.READ, devtokens.SEND, devtokens.RESTART),
-                  "serial": devtokens.RIGHTS,
-                  "modbus": (devtokens.READ, devtokens.SEND, devtokens.RESTART)}.get(
-            kind, (devtokens.READ, devtokens.RESTART))
+        rights = {"can": (aitokens.READ, aitokens.SEND, aitokens.RESTART),
+                  "serial": aitokens.RIGHTS,
+                  "modbus": (aitokens.READ, aitokens.SEND, aitokens.RESTART)}.get(
+            kind, (aitokens.READ, aitokens.RESTART))
         if kind == "serial" and m is not None and m.network.read_only is True:
-            rights = (devtokens.READ, devtokens.RESTART)
+            rights = (aitokens.READ, aitokens.RESTART)
         return {right: how for right in rights if (how := token.may(key, right))}
 
     def offered(self, who: Caller) -> list[Tool]:
@@ -603,7 +603,7 @@ class Tools:
             for kind, may in lines)]
 
     def _may_use(self, who: Caller, tool: Tool, key: str) -> None:
-        """Raises ToolError when a device token may not use the tool on this line of its own."""
+        """Raises ToolError when an assistant token may not use the tool on this line of its own."""
         if who.device is None or not tool.rights:
             return
         if tool.kinds and self.kind_of(key) not in tool.kinds:
@@ -617,8 +617,8 @@ class Tools:
                             f"{' or '.join(tool.rights)} on this line. Don't look for another "
                             "way: tell the person what you need", "no_right")
 
-    def _own_row(self, key: str, token: devtokens.DeviceToken) -> dict[str, Any]:
-        """What list_lines adds for a device token: what it may do, and who works there."""
+    def _own_row(self, key: str, token: aitokens.AssistantToken) -> dict[str, Any]:
+        """What list_lines adds for an assistant token: what it may do, and who works there."""
         out: dict[str, Any] = {"may": self.usable(key, token)}
         now = self.state.desk.line_view(key)
         if (held := now["reserved"]) is not None:
@@ -653,7 +653,7 @@ class Tools:
                 "oldest_record": hx.iso_utc(item["oldest"]) or None,
                 "newest_record": hx.iso_utc(item["newest"]) or None}
             if who.device is not None:
-                if not who.device.may(item["key"], devtokens.READ):
+                if not who.device.may(item["key"], aitokens.READ):
                     row = {k: row[k] for k in ("line", "name", "kind")}
                     out.append({**row, **self._own_row(item["key"], who.device)})
                     continue
@@ -670,9 +670,9 @@ class Tools:
 
     @staticmethod
     def _time_to_act(who: Caller) -> dict[str, Any]:
-        """Until when a device token may do more than read, when that has an end."""
+        """Until when an assistant token may do more than read, when that has an end."""
         token = who.device
-        if token is None or not token.act_until or not set(token.rights) - {devtokens.READ}:
+        if token is None or not token.act_until or not set(token.rights) - {aitokens.READ}:
             return {}
         if token.act_ended():
             return {"note": "This token's time to act is over: it only reads now. A person can "
@@ -765,7 +765,7 @@ class Tools:
             "clock_steps": self.state.clockwatch.steps})]
 
     def _own_status(self, who: Caller) -> list[str]:
-        """server_status for a device token: its own lines alone."""
+        """server_status for an assistant token: its own lines alone."""
         states: dict[str, list[str]] = {"mapping": [], "can": []}
         failing = []
         for key, name in self._names(who).items():
@@ -974,11 +974,11 @@ class Tools:
         self._audited[what] = now
         self.state.audit(who.ip, f"mcp_{tool.name}", on.strip(), user=who.label)
 
-    def _paused(self, token: devtokens.DeviceToken) -> str:
+    def _paused(self, token: aitokens.AssistantToken) -> str:
         """What every call of a paused token is answered with: a refusal the model can read,
         where an HTTP error looks like a broken server."""
-        stop = devtokens.stopped(self.state, token)
-        why = stop.text if stop is not None else "a person paused this device token"
+        stop = aitokens.stopped(self.state, token)
+        why = stop.text if stop is not None else "a person paused this assistant token"
         return (f"paused: {why}. Nothing was read or done. Stop here and tell the person you work "
                 "for; don't call again before they say that you may go on")
 
@@ -986,7 +986,7 @@ class Tools:
                    ) -> dict[str, Any]:
         line, sent, code = "", False, ""
         try:
-            if who.device is not None and who.device.paused:   # (devtokens.at_rest)
+            if who.device is not None and who.device.paused:   # (aitokens.at_rest)
                 raise ToolError(self._paused(who.device), "paused")
             if who.device is not None:
                 if tool not in self.offered(who):
@@ -1198,8 +1198,8 @@ class Endpoint:
                 status_code=429, headers={"Retry-After": str(int(e.wait_s) + 1)})
 
     async def _takes_back(self, request: Request, who: Caller) -> bool:
-        """A device token's budget is used up, but what comes is a notifications/cancelled: it is
-        done all the same, for something may be going out just now."""
+        """An assistant token's budget is used up, but what comes is a notifications/cancelled: it
+        is done all the same, for something may be going out just now."""
         raw = await request.body()
         if len(raw) > CANCEL_MAX:
             return False
@@ -1301,7 +1301,7 @@ class Endpoint:
         without its lines, and a client keeps the list. Its calls are refused (Tools.call)."""
         token = who.device
         if token is not None and token.paused:
-            who = replace(who, device=next((t for t in self.state.config.device_tokens
+            who = replace(who, device=next((t for t in self.state.config.assistant_tokens
                                             if t.id == token.id), token))
         tools, acting = self.tools.offered(who), self.tools.acting
         return [acting.shown(t, who) for t in tools] if listed and acting is not None else tools

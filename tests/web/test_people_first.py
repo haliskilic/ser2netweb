@@ -1,7 +1,7 @@
 """People come first on a line (ser2netweb/desk.py with the routes), what is easily missed:
 
   * a person's job runs, however long it only waits (a sequence's pause, a repeating command, a
-    replay, periodic frames, a job that holds the port): a device token's action and its restart
+    replay, periodic frames, a job that holds the port): an assistant token's action and its restart
     are refused, `in_use` names the job and who started it; also when the job begins while the
     restart waits for its turn;
   * a restart that was let go and waits for its turn doesn't happen any more once a person took
@@ -205,7 +205,7 @@ async def test_waiting_restart(lab: People) -> None:
 async def test_viewer(lab: People) -> None:
     for user, ends in (("look", False), ("eve", True)):
         lab.fresh()
-        lab.desk.reserve(lab.state.config.device_tokens[0], B, "", 0)
+        lab.desk.reserve(lab.state.config.assistant_tokens[0], B, "", 0)
         sock, task = await lab.stream(user)
         sock.put(frame(b"\x01"))
         await until(lambda: sock.events("tx"), what="the frame's result")
@@ -217,13 +217,13 @@ async def test_viewer(lab: People) -> None:
     records = [r["detail"] for r in lab.state.read_audit() if r["action"] == "assistant_takeover"
                and r["detail"].startswith("Bench: ") and "send" in r["detail"]]
     assert records and all("sent" not in r for r in records), records
-    assert records[-1] == "Bench: asked to send frames, from device-token:free", records
+    assert records[-1] == "Bench: asked to send frames, from assistant-token:free", records
     print("a viewer's frames take the bus from nobody; an operator's do  OK")
 
 
 async def test_revert(lab: People) -> None:
     lab.fresh()
-    lab.desk.reserve(lab.state.config.device_tokens[0], A, "", 0)
+    lab.desk.reserve(lab.state.config.assistant_tokens[0], A, "", 0)
     node = wire_id(lab.state.config.instance_id)
     path = "/api/cluster/mapping-revert"
 
@@ -274,7 +274,7 @@ async def test_desk_fails(lab: People) -> None:
         async with lab.state.edit_config():
             lab.state.config.get_mapping(MINE).notes = "saved while it is broken"
         await lab.change("second", paused=True)
-        assert next(t for t in lab.state.config.device_tokens if t.name == "second").paused
+        assert next(t for t in lab.state.config.assistant_tokens if t.name == "second").paused
     said = [x for x in logged if "the desk failed" in x]
     assert said and "RuntimeError: the desk is broken" in said[0], logged[-5:]
     assert len(said) <= 6, ("a line for every key", said)
@@ -332,7 +332,8 @@ def main() -> None:
         "username": "look", "password_hash": "x", "role": "viewer"}],
         "cluster": {"enabled": True, "key": KEY}}
     with App(config) as app:
-        assert len(app.state.config.device_tokens) == len(CONFIG["device_tokens"]), app.state.config.load_notes
+        cfg = app.state.config
+        assert len(cfg.assistant_tokens) == len(CONFIG["assistant_tokens"]), cfg.load_notes
         app.loop.run_until_complete(scenario(app))
     print("PASS: people first, on every way to a line")
 

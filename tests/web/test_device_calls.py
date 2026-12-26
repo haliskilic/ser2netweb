@@ -1,4 +1,4 @@
-"""A device token acts through the REST API (web/routes/device.py): what the desk (desk.py) says
+"""An assistant token acts through the REST API (web/routes/device.py): what the desk (desk.py) says
 goes before anything reaches the device.
 
 Two stand-in boards (TCP servers in place of the serial ports) and a simulated CAN bus; every
@@ -39,7 +39,7 @@ from tests._asgi import App, header
 from tests._device import FakeDevice
 from tests._server import free_port
 
-from ser2netweb import desk, devtokens
+from ser2netweb import desk, aitokens
 from ser2netweb.desk import DETAIL_MAX
 from ser2netweb.engine import serial_io, serial_link
 from ser2netweb.sequences import exchange
@@ -49,9 +49,9 @@ from ser2netweb.web.routes import can, device, history
 
 MINE, OTHER, BUS, BUS2 = "aa11", "bb22", "cc33", "dd44"
 M, C = f"/api/v1/mappings/{MINE}", f"/api/v1/can/buses/{BUS}"
-FREE = {r: "free" for r in devtokens.RIGHTS}
+FREE = {r: "free" for r in aitokens.RIGHTS}
 READ = {"read": "free"}
-ASK = {**{r: "ask" for r in devtokens.ACTING}, "read": "free"}
+ASK = {**{r: "ask" for r in aitokens.ACTING}, "read": "free"}
 OPERATOR = "operator-token-" + "x" * 20
 WHO, VER, TICK, THEIRS, OPS, EVES = (f"{n:016x}" for n in range(0xa0, 0xa6))   # library items
 
@@ -96,7 +96,7 @@ CONFIG = {
                              "text": "secret-word"}],
                      "eve": [{"id": EVES, "name": "Eve's own", "kind": "command",
                               "text": "x"}]}},
-    "device_tokens": [token(1, "free", FREE), token(2, "ask", ASK, user="op", source="local"),
+    "assistant_tokens": [token(1, "free", FREE), token(2, "ask", ASK, user="op", source="local"),
                       token(3, "look", {"read": "free"}), token(4, "run", {**READ, "run": "free"},
                                                                 user="op", source="local"),
                       token(5, "second", FREE),
@@ -152,8 +152,8 @@ class Lab:
         """Edits the token `name` (no changes: revokes it)."""
         async with self.state.edit_config():
             cfg = self.state.config
-            cfg.device_tokens = [devtokens.replaced(t, **changes) if t.name == name else t
-                                 for t in cfg.device_tokens if changes or t.name != name]
+            cfg.assistant_tokens = [aitokens.replaced(t, **changes) if t.name == name else t
+                                 for t in cfg.assistant_tokens if changes or t.name != name]
 
     async def answers(self, text: bytes) -> None:
         for end in self.mine._ends:
@@ -199,7 +199,7 @@ async def test_free(lab: Lab) -> None:
     # the line is its own for a moment: another token has to wait, and is told for whom
     st, got, h = await lab.call("second", "POST", M + "/exchange", ask)
     assert st == 409 and got["error"] == "reserved", (st, got)
-    assert got["holder"] == "device-token:free" and 0 < got["retry_s"] <= 60, got
+    assert got["holder"] == "assistant-token:free" and 0 < got["retry_s"] <= 60, got
     assert int(header(h, "retry-after")) >= got["retry_s"], h
     # (what it does itself is no other client's writing)
     assert (await lab.call("free", "POST", M + "/exchange", ask))[0] == 200
@@ -364,7 +364,7 @@ async def test_ask(lab: Lab) -> None:
     call = post()
     (want,) = await lab.asked(call)
     assert want.action.data == b"rm\r" and want.action.right == "send", want.action
-    assert want.line_name == "Board" and want.label == "op (device-token:ask)", want
+    assert want.line_name == "Board" and want.label == "op (assistant-token:ask)", want
     await asyncio.sleep(0.3)
     assert not lab.mine.heard and not call.done()
     assert lab.desk.answer(want.id, "once", "eve") == ""
@@ -647,8 +647,8 @@ async def test_flood(lab: Lab) -> None:
     state.config.console_library["shared"].append(quick)
 
     def audited():
-        return [r for r in reversed(state.read_audit()) if r["user"].endswith("device-token:run)")
-                or r["user"] == "device-token:run"]
+        return [r for r in reversed(state.read_audit()) if r["user"].endswith("assistant-token:run)")
+                or r["user"] == "assistant-token:run"]
     before, runs = len(audited()), 50
     try:
         for n in range(runs):
@@ -792,11 +792,11 @@ async def test_cut(lab: Lab) -> None:
         for path, body, begun in calls:
             await cut(path, body, begun, code, end, undo)
     # revoked: last, as it doesn't come back by itself
-    tokens = list(lab.state.config.device_tokens)
+    tokens = list(lab.state.config.assistant_tokens)
 
     async def back():
         async with lab.state.edit_config():
-            lab.state.config.device_tokens = list(tokens)
+            lab.state.config.assistant_tokens = list(tokens)
     for path, body, begun in calls:
         await cut(path, body, begun, "revoked", lambda: lab.change("free"), back)
     # the port was changed under it, and while a person was asked about it
@@ -977,10 +977,10 @@ async def test_reading_ends(lab: Lab) -> None:
         await gate.wait()
         return history.JSONResponse({"secret": 1})
     endpoint = history._api_endpoint(lab.state, slow, "viewer")
-    tok = next(t for t in lab.state.config.device_tokens if t.name == "look")
-    request = SimpleNamespace(state=SimpleNamespace(device_reach=devtokens.Reach(
-        f"m-{MINE}", devtokens.READ)))
-    with mock.patch.object(devtokens, "of_request", return_value=tok), \
+    tok = next(t for t in lab.state.config.assistant_tokens if t.name == "look")
+    request = SimpleNamespace(state=SimpleNamespace(device_reach=aitokens.Reach(
+        f"m-{MINE}", aitokens.READ)))
+    with mock.patch.object(aitokens, "of_request", return_value=tok), \
             mock.patch.object(history, "who_of_token",
                               return_value=SimpleNamespace(rank=3, scope="")):
         call = asyncio.ensure_future(endpoint(request))
@@ -1054,9 +1054,10 @@ async def scenario(app: App) -> None:
 
 def main() -> None:
     with App(CONFIG) as app:
-        assert len(app.state.config.device_tokens) == len(CONFIG["device_tokens"]), app.state.config.load_notes
+        cfg = app.state.config
+        assert len(cfg.assistant_tokens) == len(CONFIG["assistant_tokens"]), cfg.load_notes
         app.loop.run_until_complete(scenario(app))
-    print("PASS: the REST calls that act on a line, with a device token")
+    print("PASS: the REST calls that act on a line, with an assistant token")
 
 
 if __name__ == "__main__":
