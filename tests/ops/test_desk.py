@@ -479,7 +479,9 @@ def test_approvals() -> None:
         e = await w.refused(rig)
         assert e.code == "limit" and 119 < e.retry_s <= 120, e
         big = Action("send", "x", b"a" * (D.ASK_DATA_MAX + 1))
-        assert await w.code(w.config.device_tokens[1], action=big) == "limit"
+        assert await w.code(w.config.device_tokens[1], action=big) == "too_long"
+        assert await w.code(w.config.device_tokens[1], action=Action(
+            "send", "x", detail="a" * (D.DETAIL_MAX + 1))) == "too_long"
         for t in w.config.device_tokens[1:]:
             for i in range(D.ASKS_PER_TOKEN):
                 await w.code(t, action=Action("send", "x", b"%d" % i))

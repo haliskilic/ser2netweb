@@ -84,7 +84,11 @@ class DeviceToken(ApiToken):
             f"device-token:{self.name}"
 
     def has_line(self, key: str) -> bool:
-        return ALL_LINES in self.lines or key in self.lines
+        # (a set, made once per `lines`: a token can name every line, and is asked for each)
+        kept: Optional[tuple[tuple[str, ...], frozenset[str]]] = self.__dict__.get("_named")
+        if kept is None or kept[0] is not self.lines:
+            kept = self.__dict__["_named"] = (self.lines, frozenset(self.lines))
+        return key in kept[1] or ALL_LINES in kept[1]
 
     def may(self, key: str, right: str) -> str:
         """FREE, ASK or NO: this right on this line. (Not whether it may act now: desk.permit.)

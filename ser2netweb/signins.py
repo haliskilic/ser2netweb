@@ -213,8 +213,9 @@ class SignIns:
         if not self.loaded:
             return None
         self._set_right()
-        return (self.began if last is not None else
-                max(self.began, self._since.get(user.source, float("inf")))) <= since
+        # (load() gave every kind its time)
+        known = self.began if last is not None else self._since.get(user.source, 0.0)
+        return max(self.began, known) <= since
 
     def expired(self, users: list[User], days: int, now: Optional[float] = None) -> list[User]:
         """The LDAP/OIDC accounts not signed in for `days` (see the module docstring), now by
