@@ -348,17 +348,17 @@ class Desk:
             self.done(live, line, action, ip=ip)
 
     def done(self, token: DeviceToken, line: str, action: Action, outcome: str = "", *,
-             went: bool = True, ip: str = "") -> None:
-        """Writes down an action permit() let go, in the audit log (under each right it needed)
-        and the last actions. `outcome`: what became of it, `went` False: nothing of it was
-        done."""
+             went: bool = True, right: str = "", ip: str = "") -> None:
+        """Writes down an action permit() let go, in the audit log and the last actions.
+        `outcome`: what became of it, `went` False: nothing of it was done; `right`: the one
+        this part of it used ("": each it needed)."""
         what = _plain(action.what) + (f": {_plain(outcome)}" if outcome else "")
         self._note(token.name, token.audit_label, line, what, "done" if went else "not_done",
                    data=action.data)
-        for right in action.rights:
-            self.records.note(ip, token.audit_label, f"assistant_{right}",
+        for used in (right,) if right else action.rights:
+            self.records.note(ip, token.audit_label, f"assistant_{used}",
                               f"{self.line_name(line) or line}: {what}",
-                              key=(token.id, line, action.digest(), right, outcome))
+                              key=(token.id, line, action.digest(), used, outcome))
 
     def _token(self, token_id: str) -> Optional[DeviceToken]:
         """The token as config.json has it now."""

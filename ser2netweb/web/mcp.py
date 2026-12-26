@@ -582,8 +582,9 @@ class Tools:
             if any(who.device.may(key, r) for r in tool.rights):
                 raise ToolError("nothing was done: this line is read-only, or can't do this. "
                                 "line_status says more")
-            raise ToolError(f"this token has no right to {' or '.join(tool.rights)} on this line. "
-                            "Don't look for another way: tell the person what you need")
+            raise ToolError("no_right: nothing was done. This token has no right to "
+                            f"{' or '.join(tool.rights)} on this line. Don't look for another "
+                            "way: tell the person what you need")
 
     def _own_row(self, key: str, token: devtokens.DeviceToken) -> dict[str, Any]:
         """What list_lines adds for a device token: what it may do, and who works there."""
@@ -958,8 +959,8 @@ class Tools:
                 raise ToolError(self._paused(who.device))
             if who.device is not None:
                 if tool not in self.offered(who):
-                    raise ToolError(f"{NOT_ALLOWED} on any of its lines. Don't look for another "
-                                    "way: tell the person what you need")
+                    raise ToolError(f"no_right: {NOT_ALLOWED} on any of its lines. Don't look for "
+                                    "another way: tell the person what you need")
             elif not tool.allowed(who):
                 raise ToolError(NOT_ALLOWED
                                 + (": the traffic itself is for operator and admin tokens and "

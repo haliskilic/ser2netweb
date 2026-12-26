@@ -190,11 +190,13 @@ class Call:
             raise refusal(e) from None
         self.action = action
 
-    def note(self, outcome: str, went: bool = True) -> None:
-        """For the audit log and the Assistants page: what became of the action."""
+    def note(self, outcome: str, went: bool = True, right: str = "") -> None:
+        """For the audit log and the Assistants page: what became of the action, or of the part
+        of it that `right` allowed (the action's own, unless it is another)."""
         if self.action is not None:
             self.noted = True
-            self.desk.done(self.token, self.line, self.action, outcome, went=went, ip=self.who.ip)
+            self.desk.done(self.token, self.line, self.action, outcome, went=went,
+                           right=right or self.action.right, ip=self.who.ip)
 
     def lost(self) -> str:
         """Why the token may not go on with the line now, "" while it may."""
@@ -220,11 +222,11 @@ class Call:
         if not self.started:
             self.started, self.sent_at = True, time.time()
 
-    def out(self, what: str, known: bool = True) -> None:
+    def out(self, what: str, right: str = "", known: bool = True) -> None:
         """`what` went out. `known` False: what became of it shows later (the tool's own note)."""
         self.sent.append(what)
         if known:
-            self.note(f"{what} went out")
+            self.note(f"{what} went out", right=right)
 
     def told(self, why: str) -> str:
         """A failure, with what went out before it."""
@@ -451,9 +453,9 @@ class Acting:
         return label(self.reading.own_text(str(e), call.who), 300).rstrip(".")
 
     async def _write(self, call: Call, port: Attached, data: bytes, line_s: float,
-                     delay_s: float = 0.0) -> None:
+                     delay_s: float = 0.0, right: str = "") -> None:
         """`data` to the device, in one go or a byte every `delay_s`; `line_s`: what one byte
-        takes on the line."""
+        takes on the line; `right`: Call.note."""
         n, hold, limit = 0, port.hold, HOLD_WAIT_S + 1.5 * line_s * len(data)
         before = hold.written if hold is not None else 0
         try:
@@ -472,7 +474,7 @@ class Acting:
         finally:
             n = (hold.written if hold is not None else 0) - before
             if n:
-                call.out(f"{n} byte{'s' if n > 1 else ''}")
+                call.out(f"{n} byte{'s' if n > 1 else ''}", right)
 
     async def _talk(self, args: dict[str, Any], encoding: str, *, sends: bool = False) -> Talk:
         """The arguments the talking tools have in common, checked."""
@@ -573,7 +575,7 @@ class Acting:
                     async with self._port(call, mapping, runner) as port:
                         await call.go()
                         spot = ear.spot()
-                        await self._write(call, port, talk.reply, line_s)
+                        await self._write(call, port, talk.reply, line_s, right=SEND)
                     said = talk.reply.decode(console_encoding(mapping.options), "replace")
                     why = await listen(ear, talk.ends, spot, Echo(said, spot), until, stop)
             else:
@@ -667,14 +669,16 @@ class Acting:
     async def send_and_read(self, call: Call, args: dict[str, Any]) -> Answer:
         sends = any(k in args for k in ("text", "hex", "key"))
         if not sends and "reply" not in args and not call.token.may(call.line, READ):
-            raise ToolError("listening needs the right to read, which this token doesn't have")
+            raise ToolError("no_right: listening needs the right to read, which this token "
+                            "doesn't have on this line")
         mapping, runner = self._serial(call)
         talk = await self._talk(args, console_encoding(mapping.options), sends=True)
         if not talk.data and not talk.reply:
             self.state.desk.touch(call.token, call.line)
             return await self._converse(call, mapping, runner, talk, None)
         if not call.token.may(call.line, SEND):
-            raise ToolError("this token has no right to send on this line")
+            raise ToolError("no_right: nothing was done. This token has no right to send on this "
+                            "line")
 
         async def send(ear: Ear) -> None:
             async with self._port(call, mapping, runner) as port:
@@ -753,8 +757,8 @@ class Acting:
         """What a call does by one right, and by the right to send when it has a reply: one
         action, so that a person is asked once and sees all of it."""
         if talk.reply and not call.token.may(call.line, SEND):
-            raise ToolError("nothing was done: reply needs the right to send, which this token "
-                            "doesn't have on this line")
+            raise ToolError("no_right: nothing was done. reply needs the right to send, which "
+                            "this token doesn't have on this line")
         return Action(right, shown + self._reply_text(talk), talk.reply,
                       "\n".join(x for x in (detail, _detail(talk)) if x),
                       (SEND,) if talk.reply else ())
@@ -1122,7 +1126,7 @@ class Acting:
                 "none: the gateway doesn't poll them; now true reads the device"
             return Answer({**head, "points": rows})
         if not call.token.may(call.line, SEND):
-            raise ToolError("reading the device now puts requests on its bus, which needs the "
+            raise ToolError("no_right: reading the device now puts requests on its bus, which needs the "
                             "right to send; without now you get the last polled values")
         await call.permit(Action(SEND, f"read {len(points)} Modbus points now", b"",
                                  "\n".join(_point_text(p) for p in points)))

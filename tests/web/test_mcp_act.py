@@ -356,7 +356,7 @@ async def test_tools_listed(a):
     st, body = await a.rpc("tools/call", {"name": "send_and_read", "arguments": {
         "line": B, "text": "x"}}, "operator")
     assert body["error"]["message"].startswith("Unknown tool"), body
-    await a.no("send_and_read", "may not use this tool", who="reader", line=B, text="x")
+    await a.no("send_and_read", "no_right: this token may not use this tool", who="reader", line=B, text="x")
     for who, act in (("rig", True), ("reader", False), ("operator", False)):
         _st, body = await a.rpc("server/discover", who=who)
         assert ("reserve_line" in body["result"]["instructions"]) is act, who
@@ -752,6 +752,10 @@ async def test_asked(a):
         head, _ = await a.ok("set_lines", **act, **rig)
         assert a.board.boots == boots + 1 and a.board.state == "prompt", head
         assert not a.desk.waiting(), a.desk.waiting()
+        # ... each part of it is recorded under the right it used, when it was done
+        [[reset], [sent]] = a.audited("assistant_control"), a.audited("assistant_send")[-1:]
+        assert reset.endswith(": DTR / RTS: Reset went out"), reset
+        assert ask.action.what in sent and sent.endswith(": 7 bytes went out"), sent
         # ... (once was once), and so is a no; a BREAK with a reply asks once too
         await a.no("set_lines", "NOT DONE YET", **act, **rig)
         a.desk.answer(a.desk.waiting()[0].id, "no", "admin")
@@ -947,7 +951,7 @@ async def test_saved(a):
     await asyncio.sleep(0.5)
     assert len(a.board.heard) == heard
     # a token without the right to send runs what was saved, and nothing else
-    await a.no("send_and_read", "may not use this tool", who="runner", line=B, text="x")
+    await a.no("send_and_read", "no_right: this token may not use this tool", who="runner", line=B, text="x")
     # a person takes over: the job ends
     a.desk._lines.clear()
     head, _ = await a.ok("run_saved", line=B, item="aaaa000000000003", wait_s=0)
@@ -1013,7 +1017,7 @@ async def test_modbus(a):
     assert "writable" not in level and not a.slave.heard, (level, a.slave.heard)
     head, _ = await a.ok("modbus_read", line=G, now=True)
     assert [p["value"] for p in head["points"]] == [107, 109], head
-    await a.no("modbus_read", "needs the right to send", who="reader", line=G, now=True)
+    await a.no("modbus_read", "no_right", "needs the right to send", who="reader", line=G, now=True)
     a.slave.heard.clear()
     head, _ = await a.ok("modbus_write", line=G, point="speed", value=42)
     assert (head["written"], head["read_back"], head["max"]) == (42, 107, 500), head
@@ -1043,7 +1047,7 @@ async def test_reserve_and_restart(a):
         held = head["lines"][0]["reserved"]
         assert held["by"] == by and "\x1b" not in held["reason"] and "\u202e" not in \
             held["reason"], held
-    await a.no("reserve_line", "may not use this tool", who="reader", line=B, reason="abc")
+    await a.no("reserve_line", "no_right: this token may not use this tool", who="reader", line=B, reason="abc")
     head, _ = await a.ok("release_line", line=B)
     assert head["released"] is True, head
     head, _ = await a.ok("release_line", who="second", line=B)
