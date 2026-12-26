@@ -313,6 +313,16 @@ ROUTES = {
     ("POST", "/api/v1/console/transfers"): (TOKEN_WRITE, NONE),
     ("GET", "/api/v1/console/transfers/{jid}"): (TOKEN_OPERATOR, NONE),
     ("POST", "/api/v1/console/transfers/{jid}/cancel"): (TOKEN_WRITE, NONE),
+    # ---- routes/assistants.py: the desk (a device token: only its own reservation,
+    # test_assistants; any other token's reservation is refused with 400)
+    ("GET", "/api/v1/assistants"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/assistants/pause"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/assistants/resume"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/assistants/approvals/{aid}"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/assistants/reservations/{line}"): (TOKEN_WRITE, NONE),
+    ("DELETE", "/api/v1/assistants/reservations/{line}"): (TOKEN_WRITE, NONE),
+    ("PUT", "/api/v1/assistants/kept-off/{line}"): (TOKEN_WRITE, NONE),
+    ("DELETE", "/api/v1/assistants/kept-off/{line}"): (TOKEN_WRITE, NONE),
     # ---- routes/changes.py: the change history (a CAN bus's restore: an admin token, as its
     # edits; its handler refuses an operator's) ----
     ("GET", "/api/v1/config/versions"): (TOKEN_READ, NONE),
@@ -744,6 +754,16 @@ ROUTES = {
     ("GET", "/api/history/{key}/replays"): (VIEWER, NONE),
     ("POST", "/api/history/{key}/replay"): (OPERATOR, HEADER),
     ("POST", "/api/replays/{jid}/stop"): (OPERATOR, HEADER),
+    # ---- routes/assistants.py: the desk: what device tokens do and ask (the bar over a
+    # console: who has the line; what was sent and the buttons only for operators) ----
+    ("GET", "/assistants"): (OPERATOR, NONE),
+    ("GET", "/api/assistants/panel"): (OPERATOR, NONE),
+    ("GET", "/api/assistants/banner"): (OPERATOR, NONE),
+    ("POST", "/api/assistants/pause"): (OPERATOR, HEADER),
+    ("POST", "/api/assistants/resume"): (OPERATOR, HEADER),
+    ("POST", "/api/assistants/approvals/{aid}"): (OPERATOR, HEADER),
+    ("GET", "/api/assistants/lines/{line}/bar"): (VIEWER, NONE),
+    ("POST", "/api/assistants/lines/{line}/{what}"): (OPERATOR, HEADER),
     # ---- routes/changes.py: the change history (what each role sees: its handler; a CAN
     # bus's restore needs an admin, as its edits) ----
     ("GET", "/changes"): (VIEWER, NONE),
@@ -926,7 +946,8 @@ PARAMS = {"mid": "nosuchmapping", "name": "no-such-file", "username": "no-such-u
           "version": "9.9.9", "nid": "0000000000000000", "key": "m-nosuchmapping",
           "jid": "0000000000000000", "id": "00000000000000ff", "iid": "0000000000000000",
           "sid": "000000000000", "node": "0000000000000000", "tid": "0000000000000000",
-          "batch": "0000000000000000"}
+          "batch": "0000000000000000", "line": "m-nosuchmapping", "aid": "000000000000",
+          "what": "take-over"}
 
 
 def probe_path(method: str, path: str) -> str:

@@ -122,7 +122,7 @@ def bar_wanted(state: AppState, line: str) -> bool:
 
 # ---------------------------------------------------------------- the web UI
 def routes(ctx: Ctx) -> list[BaseRoute]:
-    state, desk = ctx.state, ctx.state.desk
+    state = ctx.state
 
     def said(text: str, kind: str = "ok") -> Response:
         return Response("", headers={**CHANGED, **notice(text, kind)})
@@ -143,25 +143,25 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if deny := ctx.require_role(request, "operator"):
             return deny
         return unchanged_or(request, await ctx.arender(
-            request, "_assistants.html", paused=desk.paused,
+            request, "_assistants.html", paused=state.desk.paused,
             tokens=len(state.config.device_tokens),
-            asks=[_ask_view(a) for a in desk.waiting()],
-            work=[_work_view(w) for w in desk.at_work()],
-            off=[_off_view(desk, line, o) for line, o in desk.kept_off_lines().items()],
-            activity=[_activity_view(a) for a in reversed(desk.activity)]))
+            asks=[_ask_view(a) for a in state.desk.waiting()],
+            work=[_work_view(w) for w in state.desk.at_work()],
+            off=[_off_view(state.desk, line, o) for line, o in state.desk.kept_off_lines().items()],
+            activity=[_activity_view(a) for a in reversed(state.desk.activity)]))
 
     async def banner(request: Request) -> Response:
         """(In every page of an operator while there are device tokens: cheap.)"""
         if deny := ctx.require_role(request, "operator"):
             return deny
-        asks = desk.waiting()
+        asks = state.desk.waiting()
         return unchanged_or(request, ctx.render(
             request, "_assistants_banner.html", n=len(asks),
             names=list(dict.fromkeys(a.name for a in asks))[:3]))
 
     def line_of(request: Request) -> str:
         line = request.path_params["line"]
-        return line if desk.line_name(line) else ""
+        return line if state.desk.line_name(line) else ""
 
     async def bar(request: Request) -> Response:
         """Who has the line (any signed-in user); the last thing sent and the buttons are for
@@ -170,11 +170,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not line:   # (deleted meanwhile: 286 ends the refreshing)
             return Response("", status_code=286)
         operator = has_role(ctx.current_user(request), "operator")
-        view = desk.line_view(line)
-        last = desk.last_sent(line) if operator else None
-        work = next((w for w in desk.at_work() if w.line == line), None)
+        view = state.desk.line_view(line)
+        last = state.desk.last_sent(line) if operator else None
+        work = next((w for w in state.desk.at_work() if w.line == line), None)
         return unchanged_or(request, ctx.render(
-            request, "_assistant_bar.html", line=line, can_edit=operator, paused=desk.paused,
+            request, "_assistant_bar.html", line=line, can_edit=operator, paused=state.desk.paused,
             work=_work_view(work) if work is not None else None, waiting=view["waiting"],
             kept_off=view["kept_off"], taken_over_by=view["taken_over_by"],
             off_until=when(view["kept_off_until"]) if view["kept_off_until"] else "",
@@ -187,7 +187,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if given not in ANSWERS:
             return PlainTextResponse(_("Unknown action"), status_code=400)
         name, ip = who(request)
-        why = desk.answer(request.path_params["aid"], given, name, ip)
+        why = state.desk.answer(request.path_params["aid"], given, name, ip)
         if why:
             return PlainTextResponse(
                 _("Somebody else has answered this request already.") if why == "answered" else
@@ -201,7 +201,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return deny
         text = _("All assistants are paused; what they were running is being stopped.")
         try:
-            await desk.pause(*who(request))
+            await state.desk.pause(*who(request))
         except NotSaved as e:
             return not_saved(text, e)
         return said(text)
@@ -210,7 +210,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if deny := ctx.require_role(request, "operator"):
             return deny
         try:
-            await desk.resume(*who(request))
+            await state.desk.resume(*who(request))
         except NotSaved as e:
             return PlainTextResponse(_("The assistants stay paused: the setting could not be "
                                        "saved ({0}).").format(e.why), status_code=500)
@@ -225,21 +225,21 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not line:
             return PlainTextResponse(_("This line no longer exists."), status_code=404)
         name, ip = who(request)
-        shown = desk.line_name(line)
+        shown = state.desk.line_name(line)
         if what == "take-over":
-            await desk.step_in(line, name, "took over", ip)
+            await state.desk.step_in(line, name, "took over", ip)
             return said(_("“{0}” is yours: assistants wait until a minute after your last "
                           "action.").format(shown))
         try:
             if what == "let-on":
-                await desk.let_on(line, name, ip)
+                await state.desk.let_on(line, name, ip)
                 return said(_("Assistants may use “{0}” again.").format(shown))
             hours = (await read_form(request)).get("hours", "")
             if hours not in {str(h) for h in KEEP_OFF_H}:
                 return PlainTextResponse(_("Unknown action"), status_code=400)
             text = (_("Assistants are kept off “{0}” until you let them on again.") if hours == "0"
                     else _("Assistants are kept off “{0}” for {1} h.")).format(shown, hours)
-            await desk.keep_off(line, int(hours), name, ip)
+            await state.desk.keep_off(line, int(hours), name, ip)
         except NotSaved as e:
             if what == "let-on":
                 return PlainTextResponse(_("Assistants stay off “{0}”: the setting could not be "
@@ -322,8 +322,6 @@ def _number(value: Any, low: float, high: float) -> Optional[float]:
 
 
 def api_routes(state: AppState) -> list[Route]:
-    desk = state.desk
-
     def denied(request: Request) -> Optional[Response]:
         """Everything here but a device token's own reservation needs an operator or admin
         token, and never a device token (whatever its rights)."""
@@ -351,7 +349,7 @@ def api_routes(state: AppState) -> list[Route]:
         if no := denied(request):
             return no
         try:
-            await desk.pause(*who(request))
+            await state.desk.pause(*who(request))
         except NotSaved as e:   # (paused until a restart)
             return not_saved(e, paused=True)
         return JSONResponse({"paused": True})
@@ -360,10 +358,10 @@ def api_routes(state: AppState) -> list[Route]:
         if no := denied(request):
             return no
         try:
-            await desk.resume(*who(request))
+            await state.desk.resume(*who(request))
         except NotSaved as e:
             return not_saved(e, paused=True)
-        return JSONResponse({"paused": desk.paused})
+        return JSONResponse({"paused": state.desk.paused})
 
     async def answer(request: Request) -> Response:
         if no := denied(request):
@@ -374,7 +372,7 @@ def api_routes(state: AppState) -> list[Route]:
         given = body.get("answer")
         if given not in ANSWERS:
             return _error(400, "validation", f"answer: one of {', '.join(ANSWERS)}")
-        why = desk.answer(request.path_params["aid"], given, *who(request))
+        why = state.desk.answer(request.path_params["aid"], given, *who(request))
         if why == "gone":
             return _error(404, "not_found", "no such request (any more)")
         if why:
@@ -395,24 +393,24 @@ def api_routes(state: AppState) -> list[Route]:
             return _error(400, "validation", "reason: text; minutes: a number")
         line = request.path_params["line"]
         try:
-            desk.reserve(token, line, reason, minutes)
+            state.desk.reserve(token, line, reason, minutes)
         except Refused as e:
             return device.refused(e)
-        return JSONResponse(next((_work_json(w) for w in desk.at_work() if w.line == line), {}))
+        return JSONResponse(next((_work_json(w) for w in state.desk.at_work() if w.line == line), {}))
 
     async def end(request: Request) -> Response:
         """A device token gives its own reservation back; an operator takes the line over."""
         line = request.path_params["line"]
         token = devtokens.of_request(request)
         if token is not None:
-            return JSONResponse({"line": line, "released": desk.release(token, line)})
+            return JSONResponse({"line": line, "released": state.desk.release(token, line)})
         if no := denied(request):
             return no
-        if not desk.line_name(line):
+        if not state.desk.line_name(line):
             return no_line()
-        had = any(w.line == line for w in desk.at_work())
+        had = any(w.line == line for w in state.desk.at_work())
         name, ip = who(request)
-        await desk.step_in(line, name, "took over", ip)
+        await state.desk.step_in(line, name, "took over", ip)
         return JSONResponse({"line": line, "released": had})
 
     async def keep_off(request: Request) -> Response:
@@ -426,13 +424,13 @@ def api_routes(state: AppState) -> list[Route]:
         if hours is None:
             return _error(400, "validation",
                           f"hours: 0 (until let on again) to {KEEP_OFF_MAX_H}")
-        if not desk.line_name(line):
+        if not state.desk.line_name(line):
             return no_line()
         try:
-            await desk.keep_off(line, hours, *who(request))
+            await state.desk.keep_off(line, hours, *who(request))
         except NotSaved as e:   # (off until a restart)
             return not_saved(e, line=line, kept_off=True)
-        off = desk.kept_off(line)
+        off = state.desk.kept_off(line)
         return JSONResponse({"line": line, "kept_off": off is not None,
                              "until": _t(off.until) if off is not None else None})
 
@@ -440,10 +438,10 @@ def api_routes(state: AppState) -> list[Route]:
         if no := denied(request):
             return no
         line = request.path_params["line"]
-        if not desk.line_name(line):
+        if not state.desk.line_name(line):
             return no_line()
         try:
-            await desk.let_on(line, *who(request))
+            await state.desk.let_on(line, *who(request))
         except NotSaved as e:
             return not_saved(e, line=line, kept_off=True)
         return JSONResponse({"line": line, "kept_off": False, "until": None})

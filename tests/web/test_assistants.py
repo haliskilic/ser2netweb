@@ -1,0 +1,447 @@
+"""The Assistants page, its live parts and REST calls (web/routes/assistants.py, 3.14.0), and
+that people win over assistants on the web pages:
+
+- the page, the banner and the link only for operators, and the link only with device tokens;
+- a request is shown with every byte and nothing of it is markup; answered once; over REST by an
+  operator token, never by a device token;
+- Take over, Keep assistants off, Pause all; what survives a restart; the bar over a console:
+  a viewer sees who, neither the bytes nor the buttons;
+- the marks on the mapping and CAN rows, and no trace of any of it without device tokens;
+- a device token reserves and releases its own line only;
+- typing in a console, a start or a frame from a page ends what the assistant had; a call with a
+  token or what the terminal answers by itself doesn't;
+- its sessions in the traffic history name it.
+
+The app runs in this process (tests/_asgi.py); the board is a TCP server.
+
+Run:  python tests/web/test_assistants.py
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import re
+import sys
+import time
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from tests._asgi import App, header
+from tests._device import FakeDevice
+from tests._server import free_port
+
+from ser2netweb import desk as D
+from ser2netweb import devtokens
+from ser2netweb.config import AppConfig
+from ser2netweb.engine import serial_io, serial_link
+from ser2netweb.history.capture import Actor, actor_fields, token_actor
+from ser2netweb.web import auth
+from ser2netweb.web.routes import assistants
+from ser2netweb.web.routes.console import terminal_report
+
+A, B, C = "m-aa11", "m-bb22", "c-cc33"
+UI, API = "/api/assistants", "/api/v1/assistants"
+FREE = {r: "free" for r in devtokens.RIGHTS}
+ASK = {**{r: "ask" for r in devtokens.ACTING}, "read": "free"}
+OPERATOR, VIEWER = "operator-token-" + "x" * 20, "viewer-token-" + "x" * 20
+
+
+def raw_token(name: str) -> str:
+    return f"s2n_{name}-" + "y" * 30
+
+
+def token(n: int, name: str, rights, lines=(A, C)) -> dict:
+    return {"id": f"{n:016x}", "name": name, "sha256": auth.hash_token(raw_token(name)),
+            "created": time.time(), "lines": list(lines), "rights": dict(rights)}
+
+
+def mapping(mid: str, name: str, port: str) -> dict:
+    return {"id": mid, "name": name, "enabled": True, "kind": "net", "serial": {"port": port},
+            "network": {"mode": "server", "bind_ip": "127.0.0.1", "port": free_port()}}
+
+
+def config(tokens) -> dict:
+    return {"users": [{"username": n, "password_hash": "x", "role": r} for n, r in
+                      (("ali", "admin"), ("op", "operator"), ("view", "viewer"))],
+            "mappings": [mapping("aa11", "Board <1>", "dev-a"), mapping("bb22", "Other", "dev-b")],
+            "can_buses": [{"id": "cc33", "name": "Bench", "enabled": True,
+                           "adapter": {"backend": "sim", "channel": "bench"}}],
+            "api_tokens": [{"id": f"{n:016x}", "name": name, "sha256": auth.hash_token(raw),
+                            "role": role, "created": time.time()} for n, name, raw, role in
+                           ((0xc1, "ci", OPERATOR, "operator"), (0xc2, "grafana", VIEWER,
+                                                                 "viewer"))],
+            "device_tokens": tokens}
+
+
+class Lab:
+    def __init__(self, app: App) -> None:
+        self.app, self.state, self.desk = app, app.state, app.state.desk
+        self.board = FakeDevice()
+
+    async def open(self, settings):
+        return await self.board.open(settings)
+
+    def cookies(self, user: str) -> str:
+        version = next(u.pwd_version for u in self.state.config.users if u.username == user)
+        session = auth.issue_session(self.state.config.secret_key, 600, user, version)
+        return f"ser2net_session={session}; ser2net_csrf=t0k3n"
+
+    async def web(self, user: str, method: str, path: str, *, headers=None, **fields):
+        """(status, text, headers) of a page's request."""
+        st, h, text = await self.app._call(
+            method, path, fields if method == "POST" else None,
+            {"Cookie": self.cookies(user), "X-CSRF-Token": "t0k3n",
+             "Accept-Language": "en", **(headers or {})}, "10.0.0.9", "127.0.0.1:8080")
+        return st, text, h
+
+    async def rest(self, who: str, method: str, path: str, body=None):
+        raw = {"ci": OPERATOR, "grafana": VIEWER}.get(who) or raw_token(who)
+        st, h, text = await self.app._call(method, path, None, {"Authorization": f"Bearer {raw}"},
+                                           "127.0.0.1", "127.0.0.1:8080", body)
+        return st, json.loads(text) if text.startswith("{") else text, h
+
+    def token(self, name: str) -> devtokens.DeviceToken:
+        return next(t for t in self.state.config.device_tokens if t.name == name)
+
+    def ask(self, name: str, line: str, action: D.Action) -> asyncio.Task:
+        return asyncio.ensure_future(self.desk.permit(self.token(name), line, action,
+                                                      ip="10.0.0.5", wait_s=20))
+
+    async def waiting(self, n: int = 1) -> list:
+        end = time.monotonic() + 5
+        while len(self.desk.waiting()) != n:
+            assert time.monotonic() < end, self.desk.waiting()
+            await asyncio.sleep(0.01)
+        return self.desk.waiting()
+
+    async def code(self, name: str, line: str = A, data: bytes = b"x") -> str:
+        """What the desk says to an action of a token that needs nobody's yes."""
+        try:
+            await self.desk.permit(self.token(name), line, D.Action(devtokens.SEND, "send", data),
+                                   wait_s=0.01)
+        except D.Refused as e:
+            return e.code
+        return "ok"
+
+    def fresh(self) -> None:
+        for line in list(self.desk._lines):
+            self.desk._end_line(line, "test", "test")
+        self.desk._acted.clear()
+        self.desk._off.clear()
+        self.state.config.assistants_kept_off.clear()
+        self.state.config.assistants_paused = False
+
+    def audited(self, action: str) -> list[dict]:
+        return [r for r in self.state.read_audit() if r["action"] == action]
+
+
+# ---------------------------------------------------------------- without the app
+def test_terminal() -> None:
+    for by_itself in (b"\x1b[24;80R", b"\x1b[?1;2c", b"\x1b[>0;276;0c", b"\x1b[0n", b"\x1b[I",
+                      b"\x1b[O", b"\x1b[?2004;1$y", b"\x1b[8;24;80t",
+                      b"\x1b]11;rgb:0000/0000/0000\x1b\\", b"\x1b]10;rgb:ff/ff/ff\x07",
+                      b"\x1bP1$r0m\x1b\\", b"\x1b[24;80R\x1b[?1;2c"):
+        assert terminal_report(by_itself), by_itself
+    for typed in (b"a", b"\r", b"\x03", b"\x1b", b"\x1b[A", b"\x1bOR", b"\x1b[3~", b"\x1b[200~",
+                  b"\x1b[24;80Rls", b"ls\x1b[24;80R", b"\x1b[24;80", b"", b"\x1b[<0;3;4M"):
+        assert not terminal_report(typed), typed
+    a = token_actor("ali (device-token:rig 1)")
+    assert actor_fields(a) == {"auth": "token", "assistant": "rig 1"} and a == \
+        "ali (device-token:rig 1)", actor_fields(a)
+    for other in ("ali", "api-token:ci", "device-token:", "x device-token:rig"):
+        assert not isinstance(token_actor(other), Actor), other
+    assert D.shown_text("a\u202eb\x1b\n\u200bç") == "a\\u202eb\\u001b\n\\u200bç"
+    print("a terminal's own answers are not typing; a session's token by name  OK")
+
+
+# ---------------------------------------------------------------- the page
+async def test_page(lab: Lab) -> None:
+    for path in ("/assistants", f"{UI}/panel", f"{UI}/banner"):
+        assert (await lab.web("view", "GET", path))[0] == 403, path
+        assert (await lab.web("op", "GET", path))[0] == 200, path
+    home = (await lab.web("op", "GET", "/"))[1]
+    assert 'href="/assistants"' in home and 'id="ai-ask"' in home
+    home = (await lab.web("view", "GET", "/"))[1]
+    assert "/assistants" not in home and "ai-ask" not in home
+    for path in (f"{UI}/pause", f"{UI}/resume", f"{UI}/approvals/x", f"{UI}/lines/{A}/take-over"):
+        assert (await lab.web("view", "POST", path))[0] == 403, path
+        st, text, _h = await lab.web("op", "POST", path, headers={"X-CSRF-Token": "other"})
+        assert st == 403 and "CSRF" in text, (path, st)
+    st, text, h = await lab.web("op", "GET", f"{UI}/panel")
+    again = await lab.web("op", "GET", f"{UI}/panel",
+                          headers={"X-Content-Hash": header(h, "x-content-hash") or "?"})
+    assert again[0] == 204, "an unchanged page is not sent again"
+    print("page: operators only, a link where there are device tokens, 204 unchanged  OK")
+
+
+NASTY = b"<b>rm -rf /</b>\r\n\x00\xff\xe2\x80\xae"
+
+
+async def test_approve(lab: Lab) -> None:
+    lab.fresh()
+    act = D.Action(devtokens.SEND, "send 22 <i>bytes</i>\u202e", NASTY, "1. <u>step</u>\u202e")
+    task = lab.ask("shy", A, act)
+    (ask,) = await lab.waiting()
+    _st, page, _h = await lab.web("op", "GET", f"{UI}/panel")
+    for raw in ("<b>rm", "<i>", "<u>", "\u202e", "Board <1>"):
+        assert raw not in page, raw
+    assert "&lt;b&gt;rm -rf /&lt;/b&gt;" in page and NASTY.hex(" ") in page, "every byte is shown"
+    assert "\\u202e" in page and "“shy” wants to send to “Board &lt;1&gt;”" in page
+    assert re.search(r'id="ask-%s-once"' % ask.id, page) and "22 bytes" in page, len(NASTY)
+    banner = (await lab.web("op", "GET", f"{UI}/banner"))[1]
+    assert "1 action of an assistant waits" in banner and "(shy)" in banner, banner
+    assert "1 device-token action" not in (await lab.web("op", "GET", "/"))[1]
+    # nobody but a person: not the token itself, not another one, not a viewer
+    path = f"{API}/approvals/{ask.id}"
+    for who in ("shy", "free", "grafana"):
+        st, got, _h = await lab.rest(who, "POST", path, {"answer": "once"})
+        assert st == 403 and not task.done(), (who, st, got)
+        assert (await lab.rest(who, "GET", API))[0] == 403, who
+    st, _t, _h = await lab.web("op", "POST", f"{UI}/approvals/{ask.id}", answer="maybe")
+    assert st == 400 and not task.done()
+    st, _t, h = await lab.web("op", "POST", f"{UI}/approvals/{ask.id}", answer="once")
+    assert st == 200 and "refreshAssistants" in (header(h, "hx-trigger") or ""), (st, h)
+    await asyncio.wait_for(task, 5)
+    st, _t, _h = await lab.web("ali", "POST", f"{UI}/approvals/{ask.id}", answer="no")
+    assert st == 409
+    (record,) = lab.audited("assistant_approve")
+    assert record["user"] == "op" and "asked by device-token:shy" in record["detail"], record
+    # once is once: the same action asks again; 15 minutes: over REST, and what it covers
+    task = lab.ask("shy", A, act)
+    (ask,) = await lab.waiting()
+    st, got, _h = await lab.rest("ci", "GET", API)
+    assert st == 200 and got["approvals"][0]["data"] == NASTY.hex() and not got["paused"], got
+    assert got["approvals"][0]["id"] == ask.id and got["activity"][0]["result"] == "asked"
+    st, got, _h = await lab.rest("ci", "POST", f"{API}/approvals/{ask.id}", {"answer": 1})
+    assert (st, got["error"]) == (400, "validation"), got
+    st, got, _h = await lab.rest("ci", "POST", f"{API}/approvals/{ask.id}", {"answer": "15min"})
+    assert (st, got) == (200, {"id": ask.id, "answer": "15min"}), (st, got)
+    await asyncio.wait_for(task, 5)
+    assert await lab.code("shy", A, b"another") == "ok"
+    assert await lab.code("shy", C, b"another") == "waiting", "another line asks"
+    assert (await lab.rest("ci", "POST", f"{API}/approvals/nosuch", {"answer": "no"}))[0] == 404
+    # no: refused, and said so
+    (ask,) = await lab.waiting()
+    task = lab.ask("shy", C, ask.action)
+    await asyncio.sleep(0.05)
+    assert (await lab.web("op", "POST", f"{UI}/approvals/{ask.id}", answer="no"))[0] == 200
+    with contextlib.suppress(D.Refused):
+        await asyncio.wait_for(task, 5)
+        raise AssertionError("refused by a person, but it went on")
+    print("requests: every byte shown and escaped; a person's answer only; once, 15 min, no  OK")
+
+
+# ---------------------------------------------------------------- lines, pause, marks
+async def test_lines(lab: Lab) -> None:
+    lab.fresh()
+    st, got, _h = await lab.rest("free", "POST", f"{API}/reservations/{A}",
+                                 {"reason": "<img src=x>\u202e flash", "minutes": 30})
+    assert st == 200 and (got["token"], got["asked_for"]) == ("free", True), (st, got)
+    assert 29 * 60 < got["until"] - time.time() <= 30 * 60, got
+    for who, line, want in (("free", B, (403, 404)), ("shy", A, (409,)), ("ci", A, (400,)),
+                            ("grafana", A, (403,))):
+        st, bad, _h = await lab.rest(who, "POST", f"{API}/reservations/{line}", {})
+        assert st in want, (who, line, st, bad)
+    for body in ({"minutes": "5"}, {"minutes": -1}, {"minutes": True}, {"reason": 5}, []):
+        assert (await lab.rest("free", "POST", f"{API}/reservations/{A}", body))[0] == 400, body
+    st, bad, _h = await lab.rest("shy", "DELETE", f"{API}/reservations/{A}")
+    assert (st, bad.get("released")) == (200, False) and lab.desk.reservation(A), bad
+    assert await lab.code("free") == "ok"
+    # the page, the rows and the bar
+    page = (await lab.web("op", "GET", f"{UI}/panel"))[1]
+    assert "&lt;img" in page and "<img" not in page and f'id="ai-w-{A}-take"' in page
+    rows = (await lab.web("op", "GET", "/api/status"))[1]
+    assert re.search(r'<a class="tag tag-ai" id="[^"]+-ai" href="/assistants"[^>]*>AI: free<', rows)
+    rows = (await lab.web("view", "GET", "/api/status"))[1]
+    assert re.search(r'<span class="tag tag-ai" id="[^"]+-ai"[^>]*>AI: free<', rows)
+    bar = (await lab.web("op", "GET", f"{UI}/lines/{A}/bar"))[1]
+    assert "AI: free" in bar and "&lt;img" in bar and 'id="ai-bar-take"' in bar and \
+        "Last sent by free" in bar and "<code" in bar, bar
+    seen = (await lab.web("view", "GET", f"{UI}/lines/{A}/bar"))[1]
+    assert "AI: free" in seen and "<button" not in seen and "Last sent" not in seen, seen
+    assert (await lab.web("op", "GET", f"{UI}/lines/m-gone/bar"))[0] == 286
+    for path, line, with_bar in (("/api/mappings/aa11/console-view", A, True), ("/can/cc33", C, True),
+                                 ("/api/mappings/bb22/console-view", B, False)):
+        st, text, _h = await lab.web("op", "GET", path)
+        assert st == 200 and (f"{UI}/lines/{line}/bar" in text) == with_bar, (path, st)
+    # take over: theirs ends; then a minute for the person
+    st, _t, h = await lab.web("op", "POST", f"{UI}/lines/{A}/take-over")
+    assert st == 200 and header(h, "x-notice"), h
+    assert lab.desk.reservation(A) is None and await lab.code("free") == "taken_over"
+    assert "op works here" in (await lab.web("view", "GET", f"{UI}/lines/{A}/bar"))[1]
+    st, got, _h = await lab.rest("free", "POST", f"{API}/reservations/{A}", {})
+    assert (st, got["error"]) == (409, "taken_over") and got["retry_s"] > 50, got
+    # kept off: for some hours, for good
+    lab.fresh()
+    for hours, status in (("1", 200), ("8", 200), ("5", 400), ("", 400), ("0", 200)):
+        st, _t, _h = await lab.web("op", "POST", f"{UI}/lines/{A}/keep-off", hours=hours)
+        assert st == status, (hours, st)
+    assert await lab.code("free") == "kept_off"
+    saved = AppConfig.from_dict(json.load(open(lab.state.store.path, encoding="utf-8")))
+    assert saved.assistants_kept_off == [A], saved.assistants_kept_off
+    page = (await lab.web("op", "GET", f"{UI}/panel"))[1]
+    assert f'id="ai-o-{A}-on"' in page and "until someone lets them on again" in page
+    assert "AI kept off" in (await lab.web("view", "GET", "/api/status"))[1]
+    assert 'id="ai-bar-let-on"' in (await lab.web("op", "GET", f"{UI}/lines/{A}/bar"))[1]
+    assert (await lab.web("op", "POST", f"{UI}/lines/{A}/let-on"))[0] == 200
+    assert await lab.code("free") == "ok"
+    st, got, _h = await lab.rest("ci", "PUT", f"{API}/kept-off/{C}", {"hours": 2})
+    assert st == 200 and got["kept_off"] and got["until"] > time.time() + 7000, got
+    assert "AI kept off" in (await lab.web("op", "GET", "/api/can/table"))[1]
+    assert (await lab.rest("free", "DELETE", f"{API}/kept-off/{C}"))[0] == 403
+    assert (await lab.rest("ci", "DELETE", f"{API}/kept-off/{C}"))[1]["kept_off"] is False
+    for method, path in (("PUT", "kept-off/m-gone"), ("DELETE", "reservations/m-gone")):
+        assert (await lab.rest("ci", method, f"{API}/{path}"))[0] == 404, path
+    st, got, _h = await lab.rest("ci", "DELETE", f"{API}/reservations/{A}")
+    assert (st, got["released"]) == (200, True) and await lab.code("free") == "taken_over", got
+    # pause: at once, for all, kept in config.json
+    lab.fresh()
+    assert (await lab.web("op", "POST", f"{UI}/pause"))[0] == 200
+    assert await lab.code("free") == "paused" and await lab.code("shy", C) == "paused"
+    assert json.load(open(lab.state.store.path, encoding="utf-8"))["assistants_paused"] is True
+    page = (await lab.web("op", "GET", f"{UI}/panel"))[1]
+    assert 'id="ai-resume"' in page and 'id="ai-pause"' not in page
+    assert (await lab.rest("free", "POST", f"{API}/resume"))[0] == 403
+    st, got, _h = await lab.rest("ci", "POST", f"{API}/resume")
+    assert (st, got) == (200, {"paused": False}) and await lab.code("free") == "ok", got
+    print("lines: reserve, take over, keep off, pause; bar and marks show it  OK")
+
+
+# ---------------------------------------------------------------- people win
+async def console(lab: Lab, user: str, *typed: bytes) -> None:
+    """A console of the board: what is typed arrives there."""
+    sent: list[dict] = []
+    keys: asyncio.Queue = asyncio.Queue()
+    keys.put_nowait({"type": "websocket.connect"})
+
+    async def send(msg):
+        sent.append(msg)
+    task = asyncio.ensure_future(lab.app.app({
+        "type": "websocket", "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1", "scheme": "ws", "path": "/api/mappings/aa11/console",
+        "raw_path": b"/api/mappings/aa11/console", "query_string": b"", "root_path": "",
+        "headers": [(b"host", b"127.0.0.1:8080"), (b"origin", b"http://127.0.0.1:8080"),
+                    (b"cookie", lab.cookies(user).encode())],
+        "client": ("10.0.0.9", 5), "server": ("127.0.0.1", 8080), "subprotocols": []},
+        keys.get, send))
+    try:
+        for piece in typed:
+            lab.board.heard.clear()
+            keys.put_nowait({"type": "websocket.receive", "bytes": piece})
+            end = time.monotonic() + 5
+            while piece not in lab.board.heard:
+                assert time.monotonic() < end and not task.done(), (piece, sent[:3])
+                await asyncio.sleep(0.01)
+    finally:
+        keys.put_nowait({"type": "websocket.disconnect", "code": 1000})
+        await asyncio.wait_for(task, 10)
+
+
+async def test_people(lab: Lab) -> None:
+    lab.fresh()
+    mine = lab.token("free")
+
+    def reserve(line: str = A) -> None:
+        lab.fresh()
+        lab.desk.reserve(mine, line, "", 0)
+    reserve()
+    await console(lab, "op", b"\x1b[24;80R")
+    assert lab.desk.reservation(A) is not None and await lab.code("free") == "ok", \
+        "a terminal's own answer is nobody's act"
+    await console(lab, "op", b"l")
+    assert lab.desk.reservation(A) is None and await lab.code("free") == "taken_over"
+    # a page's restart, a saved form; the same over REST isn't a person's
+    reserve()
+    assert (await lab.rest("ci", "POST", "/api/v1/mappings/aa11/restart"))[0] < 300
+    assert lab.desk.reservation(A) is not None
+    st, text, _h = await lab.web("op", "POST", "/api/mappings/aa11/restart")
+    assert st == 200 and lab.desk.reservation(A) is None, (st, text[:200])
+    # a frame sent from the CAN bus's page
+    reserve(C)
+    st, got, _h = await lab.rest("ci", "POST", "/api/v1/can/buses/cc33/send",
+                                 {"frames": [{"id": "123", "data": "01"}]})
+    assert st < 300 and lab.desk.reservation(C) is not None, (st, got)
+    st, _h, text = await lab.app._call(
+        "POST", "/api/can/buses/cc33/send", None, {"Cookie": lab.cookies("op"),
+                                                   "X-CSRF-Token": "t0k3n"},
+        "10.0.0.9", "127.0.0.1:8080", {"frames": [{"id": "123", "data": "01"}]})
+    assert st < 300 and lab.desk.reservation(C) is None, (st, text)
+    print("people: a key typed, a restart end what the assistant had; a terminal's answer and "
+          "a REST token don't  OK")
+
+
+async def test_history(lab: Lab) -> None:
+    """The exchange of a device token names it in the traffic history's sessions."""
+    lab.fresh()
+    lab.board.echo = True
+    st, got, _h = await lab.rest("free", "POST", "/api/v1/mappings/aa11/exchange",
+                                 {"text": "ver", "until": {"delimiter": "\\r"}})
+    assert st == 200, (st, got)
+    end = time.monotonic() + 10
+    while True:   # (the writer keeps up in its own time)
+        st, got, _h = await lab.rest("grafana", "GET", f"/api/v1/history/{A}/sessions")
+        mine = [x for x in got.get("sessions", ()) if x.get("assistant")]
+        if mine or time.monotonic() > end:
+            break
+        await asyncio.sleep(0.1)
+    assert mine and (mine[0]["assistant"], mine[0]["auth"], mine[0]["user"]) == (
+        "free", "token", "device-token:free"), (st, got)
+    assert all("assistant" not in x for x in got["sessions"] if x["user"] in ("op", "ali")), got
+    last = lab.desk.last_sent(A)
+    assert last is not None and last.data.startswith(b"ver") and last.name == "free", last
+    print("history: a session names the assistant; the last thing it sent  OK")
+
+
+async def scenario(app: App) -> None:
+    lab = Lab(app)
+    await lab.board.start()
+    await app.state.history.start()
+    with mock.patch.object(serial_io, "open_serial", lab.open), \
+            mock.patch.object(serial_link, "open_serial", lab.open, create=True):
+        for m in app.state.config.mappings:
+            await app.state.supervisor.apply_mapping(m)
+        await app.state.can.apply(list(app.state.config.can_buses))
+        end = time.monotonic() + 10
+        while lab.board.opens < 2:
+            assert time.monotonic() < end, "the boards were not opened"
+            await asyncio.sleep(0.01)
+        try:
+            await test_page(lab)
+            await test_approve(lab)
+            await test_lines(lab)
+            await test_people(lab)
+            await test_history(lab)
+        finally:
+            lab.desk.close()
+            await app.state.supervisor.stop_all()
+            await app.state.can.stop_all()
+            await app.state.history.close()
+            with contextlib.suppress(Exception):
+                lab.board.server.close()
+
+
+async def test_without(app: App) -> None:
+    """No device token: the pages are as they were; the page itself says so."""
+    lab = Lab(app)
+    for path in ("/", "/api/status", "/settings"):
+        text = (await lab.web("ali", "GET", path))[1]
+        assert "/assistants" not in text and "ai-bar" not in text and "tag-ai" not in text, path
+    assert "no device tokens yet" in (await lab.web("ali", "GET", f"{UI}/panel"))[1]
+    assert not assistants.bar_wanted(app.state, A) and app.state.desk.marks("m") == {}
+    print("without device tokens the pages are as they were  OK")
+
+
+def main() -> None:
+    test_terminal()
+    with App(config([])) as app:
+        app.loop.run_until_complete(test_without(app))
+    with App(config([token(1, "free", FREE), token(2, "shy", ASK)])) as app:
+        assert len(app.state.config.device_tokens) == 2, app.state.config.load_notes
+        app.loop.run_until_complete(scenario(app))
+    print("PASS: the Assistants page and its calls")
+
+
+if __name__ == "__main__":
+    main()
