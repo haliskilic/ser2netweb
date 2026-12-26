@@ -68,11 +68,13 @@ class NoTurn(Exception):
 
 async def exchange(runner: MappingRunner, data: bytes, until: Until, timeout: float,
                    max_bytes: int, who: Any, encoding: str,
-                   on_sent: Callable[[], None] = lambda: None) -> Reply:
+                   on_sent: Callable[[], None] = lambda: None,
+                   before: Callable[[], None] = lambda: None) -> Reply:
     """See the module docstring. Raises port.Busy (a job holds the port), port.Gone, LinkError
     ("port": not open, or not sending for `timeout`; "mapping_stopped"), NoTurn and the
     regex worker's errors (regexwork.RegexTimeout ...). `on_sent` is called once the bytes
-    were handed to the port, whatever comes after."""
+    were handed to the port, whatever comes after; `before` just before they are, once the
+    port is this call's: what it raises ends the call with nothing sent."""
     turn = _turns.setdefault(runner, asyncio.Lock())
     mine, until_s = False, time.monotonic() + timeout
 
@@ -94,17 +96,19 @@ async def exchange(runner: MappingRunner, data: bytes, until: Until, timeout: fl
             if runner.on_demand:   # (open on connect: opened for this call)
                 await port.link.wait_open(PORT_OPEN_WAIT_S)
             return await _exchange(port.link, port.inbox, data, until, timeout, max_bytes,
-                                   encoding, on_sent)
+                                   encoding, on_sent, before)
     finally:
         turn.release()
 
 
 async def _exchange(link: Any, inbox: Inbox, data: bytes, until: Until, timeout: float,
-                    max_bytes: int, encoding: str, on_sent: Callable[[], None]) -> Reply:
+                    max_bytes: int, encoding: str, on_sent: Callable[[], None],
+                    before: Callable[[], None]) -> Reply:
     came = inbox.subscribe()
     try:
         inbox.take_raw()   # (what came before is no answer)
         inbox.lost = False
+        before()
         start = time.monotonic()
         try:
             await asyncwait.wait_for(link.write(data), timeout)

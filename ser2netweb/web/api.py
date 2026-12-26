@@ -25,10 +25,11 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from .. import __version__, capture, config, devtokens, importer, live
 from ..config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, MappingConfig,
                       mapping_revision, valid_mapping_id)
+from ..desk import Action
 from . import auth, can_openapi, proxy
 from .starlette_compat import Route
 from .routes import can as can_routes
-from .routes import can_lend, ops
+from .routes import can_lend, device, ops
 from .routes import bootenv as bootenv_routes
 from .routes import console_seq as console_routes
 from .routes import changes as changes_routes
@@ -673,7 +674,17 @@ def build_api_routes(state: AppState) -> list[Route]:
         action = request.path_params["action"]
         if action not in ("start", "stop", "restart"):
             return JSONResponse({"error": "unknown_action"}, status_code=400)
-        res = await ops.apply_action(state, mid, action, acting_user(request))
+        token = devtokens.of_request(request)
+        if token is not None and action == "restart" \
+                and (m := state.config.get_mapping(mid)) is not None:
+            if not m.enabled:
+                return JSONResponse({"error": "stopped", "detail": "this mapping is stopped: a "
+                                     "person has to start it"}, status_code=409)
+            if no := await device.permit(request, state, f"m-{mid}", Action(
+                    devtokens.RESTART, "restart the mapping (its clients are disconnected)")):
+                return no
+        res = await ops.apply_action(state, mid, action, acting_user(request),
+                                     switched_on=token is not None)
         if not res.found:
             return JSONResponse({"error": "not_found"}, status_code=404)
         if res.error is not None:  # nothing changed
