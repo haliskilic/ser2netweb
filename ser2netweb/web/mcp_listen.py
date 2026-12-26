@@ -28,7 +28,6 @@ import asyncio
 import codecs
 import re
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NamedTuple, Optional
 
@@ -43,14 +42,14 @@ OPEN_MAX = 256             # an escape sequence that hasn't ended is waited for 
 ECHO_LOOK = 8192           # the echo is looked for in this much output after the command
 ECHO_MAX = 4096
 ECHO_SURE = 3              # a shorter command is its echo only where the output begins
-ECHO_WAIT_S = 0.3          # no echo this long after the command was sent: none comes ...
+ECHO_WAIT_S = 1.0          # no echo this long after the command was sent: none comes (a busy
+                           # device's prompt of the command before may be there long before) ...
 ECHO_PAUSE_S = 0.5         # ... unless its beginning is there and it goes on within this
 PROMPT_QUIET_S = 0.25      # a prompt is one when nothing follows it for this long
 SETTLE_S, SETTLE_MAX_S = 0.15, 1.0   # after a match: the rest of its line
 REGEX_BACK = 2048          # characters before the new ones a regular expression looks at
 REGEX_EVERY_S = 0.05
 CR_S = 0.1                 # a CR with nothing after it for this long is a line end
-TICK_S = 0.25              # how often listen() looks whether it may go on
 
 
 def _whole(text: str) -> int:
@@ -257,17 +256,16 @@ async def _found(ear: Ear, ends: Ends, pos: int) -> tuple[str, int]:
 
 
 async def listen(ear: Ear, ends: Ends, spot: Spot, echo: Optional[Echo], until: float,
-                 stop: Callable[[], str] = lambda: "", settle: bool = True) -> str:
+                 settle: bool = True) -> str:
     """Wait for the end of the answer that begins at `spot`, until the monotonic time `until`:
-    wait_for, wait_regex, prompt, quiet, timeout, port_lost, stopped, or what `stop` said (it
-    is asked every TICK_S). `settle`: the rest of the line a match is in comes with it. Raises
-    the regex worker's errors."""
+    wait_for, wait_regex, prompt, quiet, timeout, port_lost or stopped. `settle`: the rest of the
+    line a match is in comes with it. Raises the regex worker's errors."""
     looked = spot.pos         # what was looked through for the text or the expression
     regex_at = 0.0
     while True:
         ear.came.clear()
         now = time.monotonic()
-        wake = [until, now + TICK_S]
+        wake = [until]
         if ear.last and now - ear.last >= CR_S:
             ear.line_ended()
         else:
@@ -306,8 +304,6 @@ async def listen(ear: Ear, ends: Ends, spot: Spot, echo: Optional[Echo], until: 
                     wake.append(ear.last + ends.quiet_s)
                 elif not ends.prompt or said.strip():
                     return "quiet"
-        if why_not := stop():
-            return why_not
         now = time.monotonic()
         if now >= until:
             return "timeout"
