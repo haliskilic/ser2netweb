@@ -1,8 +1,8 @@
 """Making and looking after device tokens: Settings → Device tokens and /api/v1/device-tokens
 (web/routes/device_tokens.py), on a real server.
 
-  * the form: an operator's token for chosen lines and rights, shown once with the MCP snippet
-    it goes into; a refused form comes back filled in; names of lines are escaped;
+  * the form: an operator's token for chosen lines and rights, shown once beside the MCP
+    client's configuration, which names an environment variable; a refused form comes back filled in; names of lines are escaped;
   * who may what: one's own; an admin sees all, pauses and revokes another's but doesn't change
     it, and an admin's pause isn't its account's to end; viewers nothing; tokens of no account
     are an admin's to make;
@@ -126,7 +126,8 @@ def test_form(srv, op):
     assert st == 200 and "New device token &#39;bench&#39;" in page, (st, page[:300])
     raw = shown_token(page)
     snippet = re.search(r'id="device-mcp-config">(.*?)</code>', page, re.S).group(1)
-    assert raw in snippet and "/mcp" in snippet and "TOKEN" not in snippet, snippet
+    assert "Bearer ${SER2NETWEB_TOKEN}" in snippet and "/mcp" in snippet, snippet
+    assert page.count(raw) == 1, "the token stands once, not in the settings to copy"
     assert "Board &lt;b&gt;one&lt;/b&gt;" in page and "asks first" in page
     assert raw not in op.get("/settings")[1], "shown twice"
     (t,) = srv.saved_config()["device_tokens"]
