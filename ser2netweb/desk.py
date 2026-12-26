@@ -1127,10 +1127,14 @@ class Desk:
             if what else ""
 
     def _look_at(self, line: str) -> None:
-        """Is the line still connected to what it was when a device token came to it? Else
-        everything they have there ends."""
+        """Is the line there, and still connected to what it was when a device token came to it?
+        Else everything they have there ends."""
         at = self._lines.get(line)
-        if at is not None and self.line_name(line) and self._target(line) != at.target:
+        if at is None:
+            return
+        if not self.line_name(line):
+            self._end_line(line, "ended", "the desk (the line is gone)")
+        elif self._target(line) != at.target:
             self._end_line(line, "changed", "the desk (the line was changed)")
 
     def lines_changed(self) -> None:
