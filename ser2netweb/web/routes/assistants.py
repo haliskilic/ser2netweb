@@ -100,7 +100,24 @@ def _ask_view(a: Approval, saved: bool = False) -> dict[str, Any]:
             devtokens.CONTROL: _("“%(name)s” wants to switch control lines of “%(line)s”"),
             devtokens.RUN: _("“%(name)s” wants to run something saved on “%(line)s”"),
             devtokens.RESTART: _("“%(name)s” wants to restart “%(line)s”")}
-    return {"id": a.id, "line": a.line, "user": a.user, "ip": a.ip,
+    also = {devtokens.SEND: _("This action also sends to the line."),
+            devtokens.CONTROL: _("This action also switches control lines."),
+            devtokens.RUN: _("This action also runs something saved."),
+            devtokens.RESTART: _("This action also restarts the line.")}
+    long = {devtokens.SEND: _("“15 minutes” lets this token send anything to this line without "
+                              "asking again."),
+            devtokens.CONTROL: _("“15 minutes” lets this token switch this line’s control lines "
+                                 "(a reset, a BREAK) without asking again."),
+            devtokens.RUN: _("“15 minutes” lets this token run every saved command and sequence "
+                             "on this line without asking again."),
+            devtokens.RESTART: _("“15 minutes” lets this token restart this line without asking "
+                                 "again.")}
+    more = [r for r in a.action.rights if r != a.right]
+    return {"id": a.id, "line": a.line, "user": a.user, "ip": a.ip, "right": a.right,
+            "also": " ".join([*(also[r] for r in more if r in also),
+                              _("“Allow once” covers all of it.")]) if more else "",
+            "long": long.get(a.right, long[devtokens.SEND])
+            + (" " + _("What the heading doesn’t name is asked again.") if more else ""),
             "item": a.action.item if saved else "", "mapping": a.line.partition("-")[2],
             "head": head.get(a.right, head[devtokens.SEND]) % {
                 "name": a.name, "line": a.line_name},
@@ -224,11 +241,17 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     async def answer(request: Request) -> Response:
         if deny := ctx.require_role(request, "operator"):
             return deny
-        given = (await read_form(request)).get("answer", "")
+        form = await read_form(request)
+        given = form.get("answer", "")
         if given not in ANSWERS:
             return PlainTextResponse(_("Unknown action"), status_code=400)
         name, ip = who(request)
-        why = state.desk.answer(request.path_params["aid"], given, name, ip)
+        why = state.desk.answer(request.path_params["aid"], given, name, ip,
+                                form.get("right", ""))
+        if why == "changed":
+            return PlainTextResponse(
+                _("This request asks for something else now, because another answer covered a "
+                  "part of it: read it again, then answer."), status_code=409, headers=CHANGED)
         if why:
             return PlainTextResponse(
                 _("Somebody else has answered this request already.") if why == "answered" else
@@ -313,7 +336,8 @@ def _t(epoch: float) -> Optional[float]:
 
 def _approval_json(a: Approval) -> dict[str, Any]:
     return {"id": a.id, "token": a.name, "account": a.user, "line": a.line,
-            "line_name": a.line_name, "right": a.right, "what": a.action.what,
+            "line_name": a.line_name, "right": a.right,
+            "rights": list(a.action.rights), "what": a.action.what,
             "detail": a.action.detail, "data": a.action.data.hex(), "ip": a.ip,
             "item": a.action.item, "asked": _t(a.asked), "until": _t(a.until)}
 
@@ -415,7 +439,13 @@ def api_routes(state: AppState) -> list[Route]:
         given = body.get("answer")
         if given not in ANSWERS:
             return _error(400, "validation", f"answer: one of {', '.join(ANSWERS)}")
-        why = state.desk.answer(request.path_params["aid"], given, *who(request))
+        right = body.get("right", "")
+        if not isinstance(right, str):
+            return _error(400, "validation", "right: the `right` the request had")
+        why = state.desk.answer(request.path_params["aid"], given, *who(request), right)
+        if why == "changed":
+            return _error(409, "changed", "15 minutes would be for another right now: read the "
+                                          "request again")
         if why == "gone":
             return _error(404, "not_found", "no such request (any more)")
         if why:
@@ -527,7 +557,10 @@ def openapi_schemas() -> dict[str, Any]:
         "properties": {
             "id": text, "token": text, "account": {**text, "description": "its account, or \"\""},
             "line": text, "line_name": text,
-            "right": {**text, "enum": list(devtokens.ACTING)},
+            "right": {**text, "enum": list(devtokens.ACTING),
+                      "description": "the kind of action, and what `15min` would allow"},
+            "rights": {"type": "array", "items": text, "description":
+                       "every right the action needs; one yes covers all of it"},
             "what": text, "detail": text,
             "data": {**text, "description": "the exact bytes, hex"}, "ip": text,
             "item": {**text, "description": "the console library's id of what it runs, or \"\""},
@@ -580,8 +613,10 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
         "/assistants/approvals/{aid}": {"parameters": [aid], "post": op(
             "Answer what a device token asks", ("200", "AssistantAnswer", "the answer counts"),
             "BadRequest", "NotFound", "Conflict", write=True,
-            body={"required": True, **body(answer={"type": "string", "enum": list(ANSWERS)})},
-            description="`once`: this action, one time. `15min`: everything of this right from "
+            body={"required": True, **body(answer={"type": "string", "enum": list(ANSWERS)}, right={
+                "type": "string", "description": "the request's `right` as you read it: 409 "
+                                                 "changed when 15min would allow another"})},
+            description="`once`: this action, one time. `15min`: everything of its `right` from "
                         "this token on this line for 15 minutes. `no`. An operator or admin "
                         "token; never a device token. 409 answered: somebody was first.")},
         "/assistants/reservations/{line}": {

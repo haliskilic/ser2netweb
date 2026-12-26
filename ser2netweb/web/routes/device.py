@@ -6,6 +6,10 @@ refusal's code, "detail", and what is known of "holder", "retry_s", "approval", 
 Retry-After). Where a person has to say yes it waits up to ASK_WAIT_S; the same call again goes
 on waiting. For any other token, and for the web UI, everything here does nothing.
 
+What became of it: the call's endpoint runs through recorded(), and says went() as soon as
+something went out (note_job() says it too). An answer that is an error without it means that
+nothing did: it is written down so, and the line is let go at once.
+
 What a device token runs is written down for the desk (note_job), and it sees and stops only
 its own (own_job)."""
 from __future__ import annotations
@@ -13,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -32,14 +36,61 @@ if TYPE_CHECKING:
     from starlette.requests import Request
 
     from ...can.frame import TxRequest
+    from ...desk import Desk
     from ...state import AppState
 
 ASK_WAIT_S = 45.0        # for a person's answer, in one call (a proxy cuts off longer ones)
+NOTHING = "nothing went out"
 CAN_MAX_AGE_MS = 10_000  # a device token's frame waits no longer for its turn: whoever takes
 #                          the bus over is not surprised by one much later
 STATUS = {"paused": 403, "no_right": 403, "act_ended": 403, "denied": 403, "revoked": 403,
           "kept_off": 409, "taken_over": 409, "reserved": 409, "in_use": 409, "waiting": 409,
           "limit": 429}
+
+
+@dataclass
+class _Act:
+    """What permit() let a call do."""
+    desk: Desk
+    token: devtokens.DeviceToken
+    line: str
+    action: Action
+    ip: str
+    told: bool = False
+
+    def tell(self, outcome: str = "", went: bool = True) -> None:
+        if not self.told:
+            self.told = True
+            self.desk.done(self.token, self.line, self.action, outcome, went=went, ip=self.ip)
+
+
+def went(request: Request, anything: bool = True) -> None:
+    """What permit() let go went out, or a part of it, or perhaps (`anything` False: nothing
+    did, though the answer is no error)."""
+    act = getattr(request.state, "device_act", None)
+    if isinstance(act, _Act):
+        if anything:
+            act.tell()
+        else:
+            act.tell(NOTHING, went=False)
+
+
+async def recorded(request: Request, call: Awaitable[Response]) -> Response:
+    """`call`'s answer, and what became of its action recorded (module docstring)."""
+    status = 0
+    try:
+        response = await call
+        status = response.status_code
+        return response
+    finally:
+        act = getattr(request.state, "device_act", None)
+        if isinstance(act, _Act):
+            if status == 0:    # (cancelled, or an error of ours)
+                act.tell("not known what became of it")
+            elif status >= 400:
+                act.tell(NOTHING, went=False)
+            else:
+                act.tell()
 
 
 def refused(e: Refused) -> Response:
@@ -68,11 +119,12 @@ async def permit(request: Request, state: AppState, line: str, action: Action
         return None
     try:
         await while_connected(request, state.desk.permit(
-            token, line, action, ip=client_ip(request), wait_s=ASK_WAIT_S))
+            token, line, action, ip=client_ip(request), wait_s=ASK_WAIT_S, record=False))
     except Hung:
         return JSONResponse({"error": "client_closed"}, status_code=499)
     except Refused as e:
         return refused(e)
+    request.state.device_act = _Act(state.desk, token, line, action, client_ip(request))
     return None
 
 
@@ -94,6 +146,7 @@ def note_job(request: Request, state: AppState, line: str, job_id: str) -> None:
     """A job was started for the call (right after permit())."""
     token = devtokens.of_request(request)
     if token is not None:
+        went(request)
         state.desk.note_job(token.id, line, job_id, "serial")
 
 

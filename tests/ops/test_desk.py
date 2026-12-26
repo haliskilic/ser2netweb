@@ -442,6 +442,23 @@ def test_approvals() -> None:
         # only the right that asks is asked for; an answer to another question covers its part
         assert await w.code(resets, action=both) == "waiting"
         assert [a.right for a in d.waiting()] == ["send"]
+    async def stale(w: World) -> None:
+        """The kind a request is for changes when another answer covers a part of it: 15 minutes
+        are only for the kind that was on the screen."""
+        d = w.desk
+        rig = w.config.device_tokens[0]
+        both = Action("control", "reset, then send 1 byte", b" ", also=("send",))
+        assert await w.code(rig, action=both) == "waiting"
+        assert await w.code(rig, action=Action("control", "reset")) == "waiting"
+        one, two = sorted(d.waiting(), key=lambda a: len(a.action.rights))
+        assert d.answer(one.id, "15min", "ali", right="control") == ""
+        assert (two.right, two.state) == ("send", D.WAITING), two
+        assert d.answer(two.id, "15min", "eve", right="control") == "changed"
+        assert two.state == D.WAITING and await w.code(rig) == "waiting", "nothing was allowed"
+        assert d.answer(two.id, "once", "eve", right="control") == ""
+        assert await w.code(rig, action=both) == "ok" and await w.code(rig) == "waiting"
+    run(stale, ask_token())
+
     run(more_rights, ask_token(), token("other", rights={"control": "free", "send": "ask"}),
         token("looks", rights={"control": "ask"}))
 
@@ -590,6 +607,33 @@ def test_reservations() -> None:
         assert d.reservation(A) is None and await w.code(other) == "reserved"   # (it runs)
         w.serial["j1"].running = False
         assert await w.code(other) == "ok"
+        # an action of which nothing went out doesn't keep the line; one before it does
+        act = Action("send", "send 1 byte", b"x")
+        d.release(other, A)
+        await d.permit(rig, A, act, record=False)
+        assert d.still_mine(rig.id, A) and await w.code(other) == "reserved"
+        d.done(rig, A, act, "nothing went out", went=False)
+        assert d.reservation(A) is None and d.activity[-1].result == "not_done"
+        assert await w.code(rig) == "ok"
+        await asyncio.sleep(20)
+        await d.permit(rig, A, act, record=False)
+        d.done(rig, A, act, went=False)
+        await asyncio.sleep(D.SHORT_S - 21)
+        assert await w.code(other) == "reserved", "the first one's minute"
+        await asyncio.sleep(2)
+        assert await w.code(other) == "ok", "not the second one's"
+        d.release(other, A)
+        await d.permit(rig, A, act, record=False)   # (a job, a reservation asked for: they stay)
+        w.serial["j2"] = Job()
+        d.note_job(rig.id, A, "j2", "serial")
+        d.done(rig, A, act, went=False)
+        assert await w.code(other) == "reserved"
+        w.serial["j2"].running = False
+        d.release(rig, A)
+        d.reserve(rig, A, "", 5)
+        await d.permit(rig, A, act, record=False)
+        d.done(rig, A, act, went=False)
+        assert d.reservation(A) is not None and d.release(rig, A)
         # the bounds; one that reads only can't reserve
         d.release(other, A)
         for i in range(D.RESERVED_PER_TOKEN):
