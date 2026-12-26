@@ -978,7 +978,7 @@ class Jobs:
             if desk is not None and job.session is not None and job.session.part:
                 desk.unfinished.left(   # (it ended in the middle of a line)
                     f"m-{job.mapping_id}", "" if job.session.part_secret else job.who.label,
-                    bytes(job.session.part), job.session.part_at)
+                    bytes(job.session.part), job.session.part_at, job.session.part_binary)
             # nothing of the device stays with the job: its session (the inbox, the link and
             # through it the runner) and its run go (a bulk run keeps only its summary)
             job.session, job.run = None, None

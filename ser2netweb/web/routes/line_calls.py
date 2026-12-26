@@ -445,7 +445,7 @@ class LineCalls:
             if token is not None and not out.whole:
                 sent["sent_bytes"] = out.sent
                 self.state.desk.unfinished.left(line, token.audit_label, data[:out.sent],
-                                                out.at)
+                                                out.at, body.get("text") is None)
             device.went(request, "" if out.whole else f"{out.said()} went out")
             self.state.exchange_records.note(who.ip, who.label, "api_exchange", name,
                                              key=(who.label, who.ip, line))

@@ -5,7 +5,8 @@ sequences/pieces.py, unfinished.py), in the lab of test_mcp_act.py:
   * a closed connection: the cancel of revision 2026-07-28, and of no older one;
   * half a command that a cut write, or a stopped job, left at the prompt: the next call there is
     told once, and how to clear it;
-  * a write that takes long on the line: in pieces, stopped between two of them, the port free;
+  * a write that takes long on the line: in pieces, stopped between two of them, the port free,
+    and nothing in it that ser2netweb sends by itself;
   * what a call that ended says of what went out, and what the audit log keeps;
   * frames whose answer was lost, a cancel without a budget; a restart that had to wait.
 
@@ -268,6 +269,31 @@ async def test_half_command(a):
             assert look._stands(O, look._lines[O])
             look._lines[O] = dataclasses.replace(kept, at=kept.at - 601)
         await a.ok("send_and_read", line=O, text="version", timeout_s=0.2)
+    # a frame given as hex is no line at a prompt: ctrl-c is no advice for it, and a frame that
+    # begins with 03 or 0d clears nothing; all of what went out counts, a 0d in it too
+    async def cut_frame(rid):
+        a.tools.acting.acts.clear()
+        odd.heard.clear()
+        call = a.begin("send_and_read", rid, line=O, hex="02 0d 03 41 42 43 44 45 46", char_delay_ms=60)
+        await until(lambda: len(odd.heard) >= 4)
+        await a.cancel(rid)
+        await asyncio.wait_for(call, 1)
+        a.desk._lines.clear()
+        return bytes(odd.heard)
+    for n, after in enumerate(({"hex": "03 06 00 01"}, {"hex": "0d"}, {"text": "version"})):
+        half = await cut_frame(40 + n)
+        said = await a.no("send_and_read", f"cut off after {len(half)} bytes ({half.hex(' ')}). ",
+                          "drops an unfinished frame after its own timeout: wait that long",
+                          line=O, **after)
+        assert "ctrl-" not in said and "prompt" not in said and odd.heard == half, said
+        await a.ok("send_and_read", line=O, timeout_s=0.2, **after)
+    a.state.config.console_library["shared"].append(
+        {"id": "aaaa0000000000fd", "kind": "sequence", "name": "Frame", "char_delay_ms": 100,
+         "steps": [{"type": "send", "hex": "02 0d 03 41 42 43 44 45 46"}]})
+    head, _ = await a.ok("run_saved", line=O, item="aaaa0000000000fd", wait_s=0)
+    await until(lambda: odd.heard.endswith(b"\x02\r\x03A"))
+    await a.ok("stop_job", job=head["job"])
+    await a.no("send_and_read", "The last binary write", "(02 0d 03 41", line=O, text="version")
     # a saved sequence that is stopped in the middle of a line
     odd.echoes = False
     a.state.config.console_library["shared"].append(
@@ -352,6 +378,61 @@ async def test_long_write(a):
         held[0] = 500
         await asyncio.wait_for(call, 2)
     print("a long write: in pieces, stopped between two of them  OK")
+
+
+@lab()
+async def test_own_writes(a):
+    """What ser2netweb sends to the device by itself never lands inside a slow write: the poll
+    string skips its turn, an MQTT message and the close string come after it."""
+    odd, port = a.odd, a.state.config.get_mapping(ODD).network.port
+    odd.echoes = False
+    async with a.state.edit_config():
+        m = a.state.config.get_mapping(ODD)
+        m.serial.baudrate, m.options.closestr = 1200, "<BYE>"
+        m.options.poll_string, m.options.poll_interval_s = "?POLL?\\r", 0.1
+        m.options.poll_with_clients = True
+    opens = odd.opens
+    await a.state.supervisor.restart_mapping(m)
+    await until(lambda: odd.opens > opens and odd.is_open)
+    runner = a.state.supervisor.get_runner(ODD)
+    runner.serial_instance.baudrate = 1200   # (200 bytes: 1.7 s)
+    runner._mqtt, runner._tx_topic = mock.Mock(), "lab/tx"
+    messages = asyncio.ensure_future(runner._mqtt_tx_loop())
+    try:
+        await until(lambda: b"?POLL?\r" in odd.heard)
+        long, slow = b"y" * 200 + b"\r", b"setenv bootcmd run_test\r"
+        for sent, args in ((long, {"text": "y" * 200}),
+                           (slow, {"text": slow[:-1].decode(), "char_delay_ms": 40}),
+                           (long[:-1], {"reply_when": "Hit", "reply": "y" * 200})):
+            _r, w = await asyncio.open_connection("127.0.0.1", port)
+            await until(lambda: len(runner._clients) == 1)
+            odd.heard.clear()
+            call = asyncio.ensure_future(a.ok("send_and_read", line=O, timeout_s=3, wait_for="done",
+                                              **args))
+            if "reply" in args:
+                await asyncio.sleep(0.1)
+                odd.say(b"Hit any key\r\n")
+            # in the middle of it a message comes, and the last client leaves
+            await until(lambda: sent[:3] in odd.heard)
+            runner._on_mqtt_tx("lab/tx", b"<MQTT>")
+            w.close()
+            await until(lambda: not runner._clients)
+            await until(lambda: b"<BYE>" in odd.heard and b"<MQTT>" in odd.heard)
+            heard = bytes(odd.heard)
+            assert sent in heard, (args, heard)
+            start = heard.index(sent)
+            assert min(heard.index(b"<BYE>"), heard.index(b"<MQTT>")) >= start + len(sent), heard
+            await until(lambda: b"?POLL?\r" in odd.heard[start + len(sent):])   # (it goes on)
+            assert heard.count(b"<BYE>") == heard.count(b"<MQTT>") == 1, heard
+            runner._mqtt.publish_raw.assert_called_with("lab/tx/result", b"ok")
+            odd.say(b"done\r\n")
+            await asyncio.wait_for(call, 2)
+            runner.inputs.clear()   # (the message is another client's: it would be in use)
+        assert not runner._undivided and runner._between_writes.is_set() and not runner._deferred
+    finally:
+        messages.cancel()
+        runner._mqtt = None
+    print("the poll string, MQTT and the close string: never inside a slow write  OK")
 
 
 @lab()
