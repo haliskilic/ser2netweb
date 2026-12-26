@@ -13,6 +13,7 @@
   </div>
   <p class="muted mb-sm">{{ _("AI assistants and test rigs that act on the lines with a device token. People come first: type in a line’s console or act on it, and the assistant there stops; it waits until a minute after your last action.") }}{% if not tokens %} {{ _("There are no device tokens yet: they are made in the settings.") }}{% endif %}</p>
   {% if paused %}<div class="banner warn" id="ai-paused">{{ _("All assistants are paused: they neither read nor do anything, also after a restart of ser2netweb, until someone lets them act again.") }}</div>{% endif %}
+  {% if tokens %}{% include "_ask_open.html" %}{% endif %}
 </section>
 
 <section class="panel" aria-labelledby="ai-asks-title">

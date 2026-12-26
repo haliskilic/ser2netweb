@@ -143,7 +143,7 @@
 
 {% if device_tokens.makes %}
 <section class="panel panel-narrow" id="device-tokens">
-  <div class="panel-head"><h2>{{ _("Device tokens (AI assistants, test rigs)") }}</h2></div>
+  <div class="panel-head"><h2>{{ _("Device tokens (AI assistants, test rigs)") }}</h2>{% if assistants_on %}<a class="btn sm" id="dt-assistants" href="{{ base }}/assistants" title="{{ _('What AI assistants and test rigs do on the lines, and what they ask') }}">{{ _("Assistants") }}</a>{% endif %}</div>
   {{ feedback('device-tokens') }}
   <p class="muted mb-sm">{{ _("A device token reaches only the lines you choose, and does there only what you allow: read, send, reset, run saved commands, restart. For each you can also say that a person is asked first. It sees no other line and no setting.") }}</p>
   {% if not device_tokens.enabled %}
@@ -1284,6 +1284,7 @@
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <label class="chk"><input type="checkbox" name="mcp"{% if admin.mcp %} checked{% endif %}> {{ _("Let AI assistants connect") }}</label>
     <p class="muted">{{ _("What an assistant reads goes to the company that runs its model, and recorded traffic can hold passwords. A device’s output can also carry text written to mislead the assistant: keep an eye on what it does with its other tools.") }}</p>
+    {% include "_ask_open.html" %}
     <button class="btn" type="submit">{{ _("Save") }}</button>
   </form>
   {% if admin.mcp %}

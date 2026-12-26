@@ -31,7 +31,8 @@ from ...config import (API_TOKEN_DAYS_MAX, API_TOKEN_NAME, ROLE_RANK, ConfigErro
 from ...devtokens import ALL_LINES, ASK, FREE, READ, RIGHTS, DeviceToken
 from ...i18n import _
 from .. import auth
-from .common import Ctx, client_ip, csrf_failed, current_user, local_time, read_form
+from .common import (Ctx, client_ip, csrf_failed, current_user, has_role, local_time,
+                     read_form)
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -539,7 +540,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             expires=local_time(t.expires) if t is not None else "",
             # (what was sent and refused goes with the token it was sent for)
             revision=shown.get("revision") or devtokens.revision(t) if t is not None else "",
-            me=current_user(request),
+            me=current_user(request), anyone_answers=auth.anyone_answers(state.config),
+            may_close=has_role(current_user(request), "admin"),
             maker=made_with_text(state.config, t) if t is not None else "")
 
     async def form_page(request: Request) -> Response:

@@ -28,6 +28,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import sys
 import time
 from types import SimpleNamespace
@@ -486,7 +487,8 @@ async def test_saved(lab: Lab) -> None:
         lab.fresh()
         post = {"item": long["id"], "mapping": MINE}
         st, got, _h = await lab.call("ask", "POST", "/api/v1/console/run", post)
-        assert st == 429 and "too long" in got["detail"] and not lab.desk.waiting(), got
+        assert (st, got["error"]) == (400, "too_long") and not lab.desk.waiting(), got
+        assert "too long" in got["detail"] and "retry_s" not in got, got
         # how often and how long a command repeats, as it will
         tick = next(i for i in shared if i["id"] == TICK)
         assert run(tick).action().what.endswith(" every 1 s for 3600 s")
@@ -530,6 +532,23 @@ async def test_saved(lab: Lab) -> None:
         assert st == 200 and "send &#34;whoami {arg}&#34; CR" in page, page
         assert "arg = &#34;-a&#34; unless given" in page, page
         assert (await lab.page("eve", "/assistants/saved/nosuch"))[0] == 404
+        # a long one: its beginning, as the approval shows it, whatever it is called
+        long.update(name="Lo\u202eng", description="for\u2066 all", params=[], steps=[
+            {"type": "send", "text": f"{n}\u202e " + "x" * 90} for n in range(500)])
+        st, page = await lab.page("eve", f"/assistants/saved/{long['id']}")
+        assert st == 200 and "1. send &#34;0\\u202e xxx" in page, page[:3000]
+        assert "\n… and " in page and " more steps</div>" in page and "500. send" not in page
+        assert "Lo\\u202eng" in page and "for\\u2066 all" in page, page[:3000]
+        assert "\u202e" not in page and "\u2066" not in page
+        size = len(page)
+        long["steps"] = [{"type": "send", "text": "\u202e" * 4000}] * 400   # (megabytes, marked)
+        st, page = await lab.page("eve", f"/assistants/saved/{long['id']}")
+        assert st == 200 and len(page) < size + 5000, len(page)
+        # ... and one whose parameters alone are too long
+        long.update(steps=[{"type": "delay", "seconds": 1}], params=[
+            {"name": f"p{n}", "default": "\u202e" * 256} for n in range(32)])
+        st, page = await lab.page("eve", f"/assistants/saved/{long['id']}")
+        assert st == 200 and len(page) < size + 5000 and "\u202e" not in page, len(page)
     finally:
         if long in shared:
             shared.remove(long)
@@ -582,6 +601,48 @@ async def test_runs(lab: Lab) -> None:
     assert (await lab.call("free", "POST", theirs))[0] == 404
     assert (await lab.call("ci", "POST", theirs))[0] == 200
     print("runs: saved items on its own line, its own jobs only  OK")
+
+
+async def test_flood(lab: Lab) -> None:
+    """A token that runs something again and again doesn't fill the audit log: 60 records in a
+    minute, then one with how often. The runs go on."""
+    lab.fresh()
+    state, records = lab.state, lab.state.token_records
+    records.flush()
+    quick = {"id": "e1" * 8, "name": "One", "eol": "none", "params": [{"name": "a"}],
+             "steps": [{"type": "delay", "seconds": 0.001}]}
+    state.config.console_library["shared"].append(quick)
+
+    def audited():
+        return [r for r in reversed(state.read_audit()) if r["user"].endswith("device-token:run)")
+                or r["user"] == "device-token:run"]
+    before, runs = len(audited()), 50
+    try:
+        for n in range(runs):
+            st, got, _h = await lab.call("run", "POST", "/api/v1/console/run", {
+                "item": quick["id"], "mapping": MINE, "params": {"a": f"{n} " + "y" * 200}})
+            assert st == 202, (n, st, got)
+            job = state.sequences.get(got["job"]["id"])
+            while job.running:
+                await asyncio.sleep(0.001)
+        for _n in range(10):   # (refused: not its line)
+            assert (await lab.call("run", "POST", f"/api/v1/mappings/{OTHER}/exchange",
+                                   {"text": "x"}))[0] in (403, 404)
+        mine = audited()[before:]
+        assert len(mine) == 60, len(mine)
+        state.audit("10.0.0.1", "mapping_update", "x", user="ali")   # (a person's: as ever)
+        assert state.read_audit()[0]["user"] == "ali"
+        records.flush()
+        last = audited()[-1]
+        assert last["action"] == "assistant_actions" and len(audited()) == before + 61, last
+        name = state.config.get_mapping(MINE).name
+        assert f"not recorded one by one: {name}: " in last["detail"], last
+        # nothing is lost: each run has its start, its end and what the desk notes
+        counted = sum(int(n) for n in re.findall(r"(\d+) api_console_run_end", last["detail"]))
+        assert counted + sum(r["action"] == "api_console_run_end" for r in mine) == runs, last
+    finally:
+        state.config.console_library["shared"].remove(quick)
+    print("a flood of runs: 60 audit records in the minute, the rest in one  OK")
 
 
 async def test_jobs_end(lab: Lab) -> None:
@@ -862,6 +923,7 @@ async def scenario(app: App) -> None:
             await test_ask(lab)
             await test_saved(lab)
             await test_runs(lab)
+            await test_flood(lab)
             await test_cut(lab)
             await test_cut_can(lab)
             await test_reading_ends(lab)

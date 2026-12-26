@@ -177,6 +177,30 @@ async def test_page(lab: Lab) -> None:
     print("page: operators only, a link where there are device tokens, 204 unchanged  OK")
 
 
+async def test_open(lab: Lab) -> None:
+    """Where nobody has to sign in, whoever reaches the pages can answer: they say so."""
+    ui, form = lab.state.config.admin_ui, "/settings/device-tokens/new"
+    pages = [("op", f"{UI}/panel"), ("ali", f"{UI}/panel"), ("op", form), ("ali", form),
+             ("ali", "/settings")]
+    for login, role, said in ((True, "admin", False), (False, "viewer", False),
+                              (False, "operator", True), (False, "admin", True)):
+        ui.require_login, ui.anonymous_role = login, role
+        for user, path in pages:
+            st, text, _h = await lab.web(user, "GET", path)
+            assert st == 200 and text.count('id="ask-open"') == said, (login, role, user, path)
+            if said:
+                note = text.split('id="ask-open"')[1].split("</div>")[0]
+                assert "anybody who reaches the web UI can say yes" in note, note
+                assert ('href="/settings#access"' in note) == (user == "ali"), (user, path)
+        st, _h, _t = await lab.app._call("GET", f"{UI}/panel", None, {}, "10.0.0.5",
+                                         "127.0.0.1:8080")
+        assert (st == 200) == said, "as true as it is said"
+    ui.require_login, ui.anonymous_role = True, "viewer"
+    text = (await lab.web("op", "GET", "/settings"))[1]
+    assert 'id="dt-assistants" href="/assistants"' in text and "ask-open" not in text
+    print("a web UI without a login: the pages say who can answer  OK")
+
+
 NASTY = b"<b>rm -rf /</b>\r\n\x00\xff\xe2\x80\xae"
 
 
@@ -324,7 +348,7 @@ async def test_lines(lab: Lab) -> None:
         assert st == status, (hours, st)
     assert await lab.code("free") == "kept_off"
     saved = AppConfig.from_dict(json.load(open(lab.state.store.path, encoding="utf-8")))
-    assert saved.assistants_kept_off == [A], saved.assistants_kept_off
+    assert saved.assistants_kept_off == {A: 0}, saved.assistants_kept_off
     page = (await lab.web("op", "GET", f"{UI}/panel"))[1]
     assert f'id="ai-o-{A}-on"' in page and "until someone lets them on again" in page
     assert "AI kept off" in (await lab.web("view", "GET", "/api/status"))[1]
@@ -454,6 +478,7 @@ async def scenario(app: App) -> None:
             await asyncio.sleep(0.01)
         try:
             await test_page(lab)
+            await test_open(lab)
             await test_approve(lab)
             await test_more_rights(lab)
             await test_lines(lab)

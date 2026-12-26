@@ -3,8 +3,9 @@
 Every action of a device token (devtokens.py) passes Desk.permit(), over MCP and the REST API.
 The desk knows the reservations of lines, asks a person where the token's right says so, and
 lets people win: whoever types in the console or acts in the web UI ends an assistant's
-reservation. All of it is in memory but the pause of all assistants and the lines kept off for
-good, which are settings (assistants_paused, assistants_kept_off).
+reservation. All of it is in memory but the pause of all assistants and the lines they are kept
+off, which are settings (assistants_paused, assistants_kept_off): a person said so, and a restart
+changes nothing about that.
 
 **permit()** looks, in this order: is the desk paused, may the token do this here, is the line
 kept off, may the token still act, did a person act on the line in the last PERSON_S, does
@@ -45,6 +46,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import math
 import re
 import secrets
 import time
@@ -102,7 +104,8 @@ _BY_TOKEN = re.compile(r"(?:assistant |exchange \(|.* \(job [0-9a-f]+, )(?:.* \(
 class Refused(Exception):
     """An action that may not go on. `code`: paused, kept_off, no_right, act_ended, taken_over,
     reserved, in_use, waiting (a person has not answered yet: the same call again joins), denied,
-    revoked, changed (the line is connected to something else now), limit. `text`: English, for the caller to act on; `holder`: who has the line;
+    revoked, changed (the line is connected to something else now), limit, too_long (nobody could
+    look through it). `text`: English, for the caller to act on; `holder`: who has the line;
     `retry_s`: when to try again (0: not by waiting); `left_s` (waiting): how long a person
     still has to answer."""
 
@@ -306,10 +309,10 @@ class _Acted:
         self.at, self.who, self.how = at, who, how
 
 
-@dataclass(frozen=True)
+@dataclass(eq=False)
 class KeptOff:
-    by: str
-    until: float         # epoch seconds, 0: until it is switched on again
+    by: str              # who said so ("": before ser2netweb was started)
+    until: int           # epoch seconds, 0: until it is switched on again
     ends: float          # (the desk's clock)
 
 
@@ -367,7 +370,7 @@ class Desk:
         self._now = clock
         self._lines: dict[str, _Line] = {}
         self._acted: dict[str, _Acted] = {}
-        self._off: dict[str, KeptOff] = {}      # (for a while; for good: config.json)
+        self._off: dict[str, KeptOff] = {}      # said since the start (config.json has them too)
         self._pause_now = False                 # paused, whether it could be saved or not
         self._pauses = 0
         self._ended: OrderedDict[tuple[str, str], str] = OrderedDict()   # jobs: their token
@@ -611,11 +614,11 @@ class Desk:
                         approval=ask.id, retry_s=left if ask.state == EXPIRED else 0.0)
                 del at.asks[key]
         if len(action.data) > ASK_DATA_MAX:
-            raise Refused("limit", f"A person has to look at this first: at most {ASK_DATA_MAX} "
-                                   "bytes at once. Send it in parts.")
+            raise Refused("too_long", f"A person has to look at this first: at most {ASK_DATA_MAX} "
+                                      "bytes at once. Send it in parts.")
         if len(action.detail) > DETAIL_MAX:
-            raise Refused("limit", "A person has to look at this first, and it is too long for "
-                                   f"that: at most {DETAIL_MAX} characters.")
+            raise Refused("too_long", "A person has to look at this first, and it is too long for "
+                                      f"that: at most {DETAIL_MAX} characters.")
         waiting = [a for a in self.approvals() if a.state == WAITING]
         if len(waiting) >= ASKS_MAX or \
                 sum(a.token_id == token.id for a in waiting) >= ASKS_PER_TOKEN:
@@ -887,48 +890,76 @@ class Desk:
             await asyncio.wait(set(tasks), timeout=timeout)
 
     def kept_off(self, line: str) -> Optional[KeptOff]:
-        """Whether a person keeps assistants off the line."""
-        off = self._off.get(line)
-        if off is not None and self._now() >= off.ends:
-            del self._off[line]
-            off = None
-        if off is None and line in self.state.config.assistants_kept_off:
-            return KeptOff("", 0.0, float("inf"))
-        return off
+        """Whether a person keeps assistants off the line. What was said since the start goes by
+        the desk's clock, whatever happens to the computer's; what was said before by that one."""
+        off, until = self._off.get(line), self.state.config.assistants_kept_off.get(line)
+        if off is not None and self._now() < off.ends:
+            return off
+        if until is None or off is not None and until == off.until:
+            return None
+        left = until - time.time() if until else float("inf")
+        return KeptOff("", until, self._now() + left) if left > 0 else None
 
     async def keep_off(self, line: str, hours: float, who: str, ip: str = "") -> None:
-        """No device token acts on the line for `hours`, or (0) until let_on(); its reservation
-        and jobs end. At once, whatever becomes of the save (NotSaved)."""
+        """No device token acts on the line for `hours`, or (0) until let_on(), also after a
+        restart; its reservation and jobs end. At once, whatever becomes of the save
+        (NotSaved)."""
         good = not 0 < hours < float("inf")
         seconds = float("inf") if good else min(hours, 24 * 366) * 3600
-        self._off[line] = KeptOff(who, 0.0 if good else time.time() + seconds,
+        self._off[line] = KeptOff(who, 0 if good else math.ceil(time.time() + seconds),
                                   self._now() + seconds)
         self._end_line(line, "kept_off", who, ip=ip)
         self._note("", "", line, "" if good else f"{hours:g} h", "kept_off", by=who)
         self.state.audit(ip, "assistant_keep_off", f"{self.line_name(line) or line}: "
                          + ("until switched on" if good else f"{hours:g} h"), user=who)
-        await self._save_kept_off(line, good)
+        await self._save_kept_off()
 
     async def let_on(self, line: str, who: str, ip: str = "") -> bool:
         """Ends keep_off(); False when nobody keeps them off."""
         if self.kept_off(line) is None:
             return False
-        await self._save_kept_off(line, False)   # (not saved: they stay off)
+        was = self._off.get(line)
+        await self._save_kept_off(line)   # (not saved: they stay off)
+        if self._off.get(line) not in (None, was):   # (kept off again meanwhile)
+            return True
         self._off.pop(line, None)
         self._note("", "", line, "", "let_on", by=who)
         self.state.audit(ip, "assistant_let_on", self.line_name(line) or line, user=who)
         return True
 
-    async def _save_kept_off(self, line: str, on: bool) -> None:
-        cfg = self.state.config
-        if (line in cfg.assistants_kept_off) == on:
-            return
+    async def _save_kept_off(self, let_on: str = "") -> None:
+        """config.json has what is kept off now, but for the line `let_on`; not what is over, nor
+        a line that is gone."""
+        cfg, was = self.state.config, self._off.get(let_on)
 
         async def save() -> None:
             async with self.state.edit_config():
-                kept = [k for k in cfg.assistants_kept_off if k != line and self.line_name(k)]
-                cfg.assistants_kept_off = [*kept, line] if on else kept
+                there, kept = set(self.state.line_keys()), {}
+                for line in [*cfg.assistants_kept_off, *self._off]:
+                    off = self.kept_off(line)
+                    if off is not None and line in there \
+                            and not (line == let_on and self._off.get(line) is was):
+                        kept[line] = off.until
+                cfg.assistants_kept_off = kept
+                now = self._now()
+                self._off = {k: off for k, off in self._off.items() if k in there
+                             and now < off.ends}
         await self._saved(save())
+
+    def clock_stepped(self) -> None:
+        """The computer's clock was set (clockwatch.py): the times until which assistants are kept
+        off are others on it now, for the next start too."""
+        now, timed = self._now(), [off for off in self._off.values() if off.until]
+        for off in timed:
+            off.until = math.ceil(time.time() + max(0.0, off.ends - now))
+
+        async def save() -> None:
+            with contextlib.suppress(NotSaved):   # (in the log)
+                await self._save_kept_off()
+        if timed:
+            task = asyncio.ensure_future(save())
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
 
     async def _saved(self, save: Coroutine[Any, Any, None]) -> None:
         """Run a save to its end, also when the request that asked for it is gone."""

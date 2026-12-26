@@ -196,8 +196,9 @@ klasörünü verin:
   hesabı ve hangi REST API token'ıyla oluşturulduğu), `device_tokens_enabled` (`false`: hiçbiri oluşturulamaz ve kullanılamaz),
   `device_token_idle_days` (30: LDAP ya da SSO hesabınınkiler, o kadar gün oturum açılmazsa beklemeye
   geçer; `0`: hiçbir zaman), `assistants_paused` (`true`: hepsi duraklatılmış) ve `assistants_kept_off`
-  (birkaç saatliğine ya da biri yeniden açana kadar onlara kapalı hatlar; `m-<eşleme kimliği>`,
-  `c-<CAN hattı kimliği>`).
+  (onlara kapalı hatlar, her biri 1970'ten beri saniye olarak bitiş zamanıyla; `0`: biri yeniden açana
+  kadar): `{"m-<eşleme kimliği>": 1798300800, "c-<CAN hattı kimliği>": 0}`. Buraya elle, kullanılabilir
+  bir zaman verilmeden yazılan hat, biri yeniden açana kadar kapalı kalır; günlüğe bir not düşer.
   `personal_token_idle_days` (`0`: hiçbir zaman) hesapların kendi erişim token'ları için aynı gün
   sayısıdır. Silinen bir hat cihaz token'larından çıkar; bir yedekten ya da değişiklik geçmişinden geri
   gelince onu yeniden işaretleyin.
@@ -209,8 +210,9 @@ klasörünü verin:
   açılış 0'dan başlar.
 - `sign-ins.json` (3.14.0) — her hesabın son girişi; `audit.log` döndürüldükten sonra da
   bilinsin diye. Silinirse `audit.log`'dakilerden yeniden oluşur. İkisinin de kapsamadığı bir
-  süre için (bir ara eski bir sürüm çalıştı ve `audit.log` döndürüldü) hiçbir LDAP ya da SSO
-  hesabı kullanılmıyor sayılmaz: girişsiz günler ilk kayıttan itibaren sayılır.
+  süre için (eski bir sürüm bir günden uzun çalıştı ve `audit.log` döndürüldü) hiçbir LDAP ya da
+  SSO hesabı kullanılmıyor sayılmaz: girişsiz günler ilk kayıttan itibaren sayılır. Saat bir ara
+  ileri gittiyse o sırada yazılan, şimdiden sonraki zamanlar dikkate alınmaz.
 - `hang.log` (ve `hang.log.1`) — event loop watchdog'u ser2netweb'i sonlandırdığında bütün
   thread'lerin stack'i (bkz. [Servis olarak çalıştırma](service.md)); `service.log` (ve `.1`) — Windows
   servisinin kendi log'u (yukarıda, `all.log` ile).
