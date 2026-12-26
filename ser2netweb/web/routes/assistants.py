@@ -131,7 +131,7 @@ def _ask_view(desk: Desk, a: Approval, saved: bool = False, me: str = "") -> dic
                              "on this line without asking again."),
             devtokens.RESTART: _("“15 minutes” lets this token restart this line without asking "
                                  "again.")}
-    more = [r for r in a.action.rights if r != a.right]
+    more = [r for r in a.action.kinds if r != a.right]
     return {"id": a.id, "line": a.line, "user": a.user, "ip": a.ip, "right": a.right,
             "also": " ".join([*(also[r] for r in more if r in also),
                               _("“Allow once” covers all of it.")]) if more else "",
@@ -431,7 +431,7 @@ def _t(epoch: float) -> Optional[float]:
 def _approval_json(desk: Desk, a: Approval) -> dict[str, Any]:
     return {"id": a.id, "token": a.name, "account": a.user, "line": a.line,
             "line_name": desk.name_of(a), "right": a.right,
-            "rights": list(a.action.rights), "what": a.action.what,
+            "rights": list(a.action.kinds), "what": a.action.what,
             "detail": a.action.detail, "data": a.action.data.hex(), "ip": a.ip,
             "item": a.action.item, "asked": _t(a.asked), "until": _t(a.until)}
 

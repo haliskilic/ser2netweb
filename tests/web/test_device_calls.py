@@ -99,7 +99,8 @@ CONFIG = {
     "device_tokens": [token(1, "free", FREE), token(2, "ask", ASK, user="op", source="local"),
                       token(3, "look", {"read": "free"}), token(4, "run", {**READ, "run": "free"},
                                                                 user="op", source="local"),
-                      token(5, "second", FREE)]}
+                      token(5, "second", FREE),
+                      token(6, "work", {**FREE, "control": "ask", "restart": "ask"})]}
 
 
 class Lab:
@@ -516,6 +517,30 @@ async def test_saved(lab: Lab) -> None:
             back()
             assert st == 409 and got["error"] == "changed", (st, got)
             assert not lab.mine.heard, got
+        # it resets the device: a token that asks before a reset is asked about too, one that has
+        # the right, or has only "run", is not
+        for steps in ([{"type": "line", "action": "reset"}], [{"type": "send", "key": "break"}]):
+            long["steps"] = [{"type": "send", "text": "one"}, *steps]
+            for who in ("free", "run"):
+                lab.fresh()
+                st, got, _h = await lab.call(who, "POST", "/api/v1/console/run", post)
+                assert st in (200, 202) and not lab.desk.waiting(), (who, st, got)
+                await lab.state.sequences.wait(lab.state.sequences.get(got["job"]["id"]), 10)
+            lab.fresh()
+            lab.mine.heard.clear()
+            call = asyncio.ensure_future(lab.call("work", "POST", "/api/v1/console/run", post))
+            (want,) = await lab.asked(call)
+            st, page = await lab.page("eve", "/api/assistants/panel")
+            assert "wants to switch control lines of" in page and "also runs something saved" in page
+            assert (want.right, want.action.kinds) == ("control", ("run", "control")), want
+            assert not lab.mine.heard
+            lab.desk.answer(want.id, "no", "eve")
+            assert (await call)[0] == 403 and not lab.mine.heard, call.result()
+        long["steps"] = [{"type": "send", "text": "one"}]
+        lab.fresh()
+        st, got, _h = await lab.call("work", "POST", "/api/v1/console/run", post)
+        assert st in (200, 202) and not lab.desk.waiting(), (st, got)
+        await lab.state.sequences.wait(lab.state.sequences.get(got["job"]["id"]), 10)
         # who is asked finds all of it on a page, where it is theirs to see
         lab.fresh()
         call = asyncio.ensure_future(lab.call("ask", "POST", "/api/v1/console/run",
@@ -1027,7 +1052,7 @@ async def scenario(app: App) -> None:
 
 def main() -> None:
     with App(CONFIG) as app:
-        assert len(app.state.config.device_tokens) == 5, app.state.config.load_notes
+        assert len(app.state.config.device_tokens) == 6, app.state.config.load_notes
         app.loop.run_until_complete(scenario(app))
     print("PASS: the REST calls that act on a line, with a device token")
 

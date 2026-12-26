@@ -36,7 +36,7 @@ from ...config import console_encoding, line_action
 from ...desk import DETAIL_MAX, Action, Fate, Refused, shown_text
 from ...sequences import library, shown
 from ...sequences.jobs import REPEAT_FOR_DEFAULT_S
-from ...sequences.model import Command, Sequence, SequenceError, parse_item
+from ...sequences.model import BREAK_KEY, Command, Sequence, SequenceError, parse_item
 from .common import client_ip, plain_text
 
 if TYPE_CHECKING:
@@ -300,7 +300,15 @@ class SavedRun:
         kind = "command" if isinstance(self.what, Command) else "sequence"
         return Action(devtokens.RUN, f"run the saved {kind} “{self.what.name}”" + self._repeat(),
                       detail=beginning(head, steps, DETAIL_MAX), item=self.item,
-                      version=hashlib.sha256(json.dumps(all_of_it).encode()).hexdigest())
+                      version=hashlib.sha256(json.dumps(all_of_it).encode()).hexdigest(),
+                      asks=(devtokens.CONTROL,) * self._resets())
+
+    def _resets(self) -> bool:
+        """Does it switch DTR / RTS or send a BREAK? A token that asks before a reset asks before
+        a saved one too."""
+        if isinstance(self.what, Command):
+            return self.what.key == BREAK_KEY
+        return any(s.type == "line" or s.key == BREAK_KEY for s in self.what.steps)
 
     def _repeat(self) -> str:
         if not isinstance(self.what, Command) or not self.what.repeat_s:

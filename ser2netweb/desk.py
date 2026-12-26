@@ -154,7 +154,9 @@ class Action:
     of it is part of digest()). `also`: further rights it needs (a reset that answers the boot
     prompt also sends): `what` says all of it, and one yes is one to all of it. A run of
     something saved: `item`, its id in the library, and `version`, which stands for all of it
-    where `detail` has only a part: a yes is for the item as it was then."""
+    where `detail` has only a part: a yes is for the item as it was then. `asks`: what it also
+    does without needing that right (a saved sequence that resets the device needs only "run"):
+    where the token asks first for that, this is asked too."""
     right: str
     what: str
     data: bytes = b""
@@ -162,10 +164,16 @@ class Action:
     also: tuple[str, ...] = ()
     item: str = ""
     version: str = ""
+    asks: tuple[str, ...] = ()
 
     @property
     def rights(self) -> tuple[str, ...]:
         return (self.right, *self.also)
+
+    @property
+    def kinds(self) -> tuple[str, ...]:
+        """All it does, whether it needs that right or not."""
+        return tuple(dict.fromkeys((*self.rights, *self.asks)))
 
     def digest(self) -> str:
         h = hashlib.sha256()
@@ -768,9 +776,9 @@ class Desk:
         self._tidy(line)
 
     def _needs(self, token: DeviceToken, line: str, action: Action) -> list[str]:
-        """The rights of an action a person has to say yes to (and has not, for 15 minutes)."""
+        """The kinds of an action a person has to say yes to (and has not, for 15 minutes)."""
         at, now = self._lines.get(line), self._now()
-        return [r for r in action.rights if token.may(line, r) == ASK
+        return [r for r in action.kinds if token.may(line, r) == ASK
                 and (at is None or at.grants.get((token.id, r), 0.0) <= now)]
 
     def _consent(self, token: DeviceToken, line: str, action: Action,
@@ -1224,7 +1232,6 @@ class Desk:
         await self._save_kept_off(line)   # (not saved: they stay off)
         if self._off.get(line) not in (None, was):   # (kept off again meanwhile)
             return True
-        self._off.pop(line, None)
         self._forget_noes(line)
         self._note("", "", line, "", "let_on", by=who)
         self.state.audit(ip, "assistant_let_on", self.line_name(line) or line, user=who)
@@ -1247,6 +1254,10 @@ class Desk:
                 now = self._now()
                 self._off = {k: off for k, off in self._off.items() if k in there
                              and now < off.ends}
+            # (before anything else runs: the next save, which may wait for this one, would
+            # find the line here and write it back)
+            if let_on and self._off.get(let_on) is was:
+                self._off.pop(let_on, None)
         await self._saved(save())
 
     def clock_stepped(self) -> None:

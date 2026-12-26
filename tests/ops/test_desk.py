@@ -132,6 +132,7 @@ class World:
         self.signins.restore({"since": {"ldap": 1}, "recorded": {"from": 1, "until": time.time()}})
         self.signins.load([])   # (on record since 1970)
         self.fail = ""
+        self.lock = asyncio.Lock()   # (one change of the configuration at a time, as config_lock)
         self.saved_lines: set[str] = set()   # (in config.json, deleted live)
         self.desk = Desk(self, loop.time)
 
@@ -147,12 +148,13 @@ class World:
 
     @contextlib.asynccontextmanager
     async def edit_config(self):
-        was = self.config.assistants_paused, dict(self.config.assistants_kept_off)
-        yield
-        await asyncio.sleep(0.01)
-        if self.fail:
-            self.config.assistants_paused, self.config.assistants_kept_off = was
-            raise ConfigError(self.fail)
+        async with self.lock:
+            was = self.config.assistants_paused, dict(self.config.assistants_kept_off)
+            yield
+            await asyncio.sleep(0.01)
+            if self.fail:
+                self.config.assistants_paused, self.config.assistants_kept_off = was
+                raise ConfigError(self.fail)
 
     def line_keys(self):
         return set(D.devtokens.line_keys(self.config)) | self.saved_lines
@@ -1236,6 +1238,63 @@ def test_kept_off_and_the_clock() -> None:
     run(go, token())
 
 
+def test_let_on_together() -> None:
+    """Changes of several lines whose saves wait for each other: each one counts."""
+    async def go(w: World) -> None:
+        d, rig = w.desk, w.config.device_tokens[0]
+        for line in (A, B, BUS):
+            await d.keep_off(line, 0, "ali")
+        assert await asyncio.gather(*(d.let_on(line, "ali") for line in (A, B, BUS))) == [True] * 3
+        assert w.config.assistants_kept_off == {} and not d._off, w.config.assistants_kept_off
+        assert await w.code(rig) == "ok"
+        # one is let on while another is kept off, and while the clock is set
+        await d.keep_off(A, 0, "ali")
+        await d.keep_off(B, 1, "ali")
+        await asyncio.gather(d.let_on(A, "ali"), d.keep_off(BUS, 0, "eve"))
+        assert set(w.config.assistants_kept_off) == {B, BUS} and d.kept_off(A) is None
+        on = asyncio.ensure_future(d.let_on(B, "ali"))
+        await asyncio.sleep(0)
+        d.clock_stepped()
+        await on
+        await asyncio.gather(*d._tasks)
+        assert set(w.config.assistants_kept_off) == {BUS} and d.kept_off(B) is None
+        # the request is gone before its save has ended: the line is open all the same
+        on = asyncio.ensure_future(d.let_on(BUS, "eve"))
+        await asyncio.sleep(0.005)
+        on.cancel()
+        await asyncio.gather(*d._tasks)
+        assert w.config.assistants_kept_off == {} and d.kept_off(BUS) is None
+        # not saved: it stays off
+        await d.keep_off(A, 0, "ali")
+        w.fail = "disk full"
+        with contextlib.suppress(D.NotSaved):
+            await d.let_on(A, "ali")
+        assert d.kept_off(A) is not None and await w.code(rig) == "kept_off"
+    run(go, token())
+
+
+def test_asks_what_it_also_does() -> None:
+    """A saved run that resets the device needs no right to reset; where the token asks before a
+    reset, it asks too."""
+    reset = D.Action("run", "run the saved sequence", asks=("control",))
+
+    async def go(w: World) -> None:
+        d, (asks, free, none) = w.desk, w.config.device_tokens
+        assert await w.code(free, action=reset) == "ok"
+        assert await w.code(none, line=B, action=reset) == "ok"
+        assert await w.code(asks, line=BUS, action=D.Action("run", "run another")) == "ok"
+        assert await w.code(asks, line=BUS, action=reset) == "waiting"
+        (ask,) = d.waiting()
+        assert ask.right == "control" and ask.action.kinds == ("run", "control"), ask
+        assert d.answer(ask.id, D.WHILE, "ali", right="control") == ""
+        assert await w.code(asks, line=BUS, action=reset) == "ok"
+        assert await w.code(asks, line=BUS, action=reset) == "ok", "for 15 minutes"
+    rights, lines = {"read": "free", "run": "free"}, (A, B, BUS)
+    run(go, token("asks", lines=lines, rights={**rights, "control": "ask"}),
+        token("free", lines=lines, rights={**rights, "control": "free"}),
+        token("none", lines=lines, rights=rights))
+
+
 def test_settings() -> None:
     async def go(w: World) -> None:
         d, rig = w.desk, w.config.device_tokens[0]
@@ -1687,6 +1746,8 @@ def main() -> None:
     test_limit_in_an_action()
     test_line_changed()
     test_sweep()
+    test_let_on_together()
+    test_asks_what_it_also_does()
     test_settings()
     test_shown()
     print("\nPASS: the desk")
