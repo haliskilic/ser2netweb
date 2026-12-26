@@ -17,6 +17,7 @@ Run: python3 tests/serial/test_console_replay.py
 import asyncio
 import os
 import sys
+import time
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
@@ -200,9 +201,10 @@ def test_who_gets_what():
                     mock.patch.object(console, "CLOSE_WAIT_S", 0.1), \
                     mock.patch.object(console, "FEED_MAX_BYTES", 1000):
                 s, task = _open(h, stuck=True)
-                for _ in range(100):
+                end = time.monotonic() + 10
+                while not task.done() and time.monotonic() < end:   # (Windows: 0.01 s may be none)
                     port.say(b"x" * 500)
-                    await asyncio.sleep(0.01)
+                    await asyncio.sleep(0.02)
                 await asyncio.wait_for(task, 5)
                 assert s.closed[0] == console.CLOSE_SLOW, s.closed
         async with running(_mapping(console_replay_kb=0), port, []) as runner:

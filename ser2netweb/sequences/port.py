@@ -290,8 +290,9 @@ async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
     if runner.stopping:
         raise Gone("the mapping stopped or restarted")
     if exclusive:
-        try:
-            await asyncwait.wait_for(runner.deferred_done(), wait_s)
+        try:   # (no time left: an idle port is still taken)
+            await asyncwait.wait_for(runner.deferred_done(),
+                                     None if wait_s is None else max(wait_s, 0.01))
         except asyncio.TimeoutError:
             raise Busy("the end of the last job") from None
         if runner.stopping:

@@ -315,7 +315,7 @@ def parse_time(text: Any) -> Optional[int]:
             off = datetime.timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
             dt = datetime.datetime(year, mon, day, hh, mm, ss,
                                    tzinfo=datetime.timezone(sign * off))
-    except (ValueError, OverflowError) as e:
+    except (ValueError, OverflowError, OSError) as e:   # (OSError: Windows, local time before 1970)
         raise ValueError(f"not a time: {t!r} ({e})") from None
     delta = dt - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
     ns = (delta.days * 86400 + delta.seconds) * 1_000_000_000 + int(frac)

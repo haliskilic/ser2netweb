@@ -7330,6 +7330,15 @@ def _stat_key(st: os.stat_result) -> tuple[int, int]:
     return st.st_mtime_ns, st.st_size
 
 
+def _only_adds(old: Any, new: Any) -> bool:
+    """Whether `new` is `old` with nothing but more keys in its objects."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return all(k in new and _only_adds(v, new[k]) for k, v in old.items())
+    if isinstance(old, list) and isinstance(new, list):
+        return len(old) == len(new) and all(map(_only_adds, old, new))
+    return bool(old == new)
+
+
 class ConfigStore:
     """config.json with atomic writes, plus automatic backups.
 
@@ -7495,7 +7504,8 @@ class ConfigStore:
     def matches(self, config: AppConfig) -> bool:
         """True when config.json already holds exactly this configuration, so saving it
         would change nothing (start-up then leaves the file alone). Which release wrote it
-        doesn't count: an upgrade alone doesn't rewrite it."""
+        doesn't count, nor does a setting of this version it doesn't have yet that is at
+        its default: an upgrade alone doesn't rewrite it."""
         try:
             on_disk = json.loads(self.read_current()[0])
         except (OSError, ValueError):
@@ -7504,7 +7514,16 @@ class ConfigStore:
         if isinstance(on_disk, dict):
             on_disk.pop("written_by", None)
         mine.pop("written_by", None)
-        return on_disk == mine
+        if on_disk == mine:
+            return True
+        if not _only_adds(on_disk, mine):
+            return False
+        try:   # (what is added is what loading the file gives: the defaults)
+            loaded = json.loads(json.dumps(AppConfig.from_dict(on_disk).to_dict()))
+        except (ConfigError, TypeError, ValueError):
+            return False
+        loaded.pop("written_by", None)
+        return bool(loaded == mine)
 
     def save(self, config: AppConfig, *, validate: bool = True, backup: bool = True,
              author: Optional[dict[str, Any]] = None) -> bool:

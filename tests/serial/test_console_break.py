@@ -54,9 +54,11 @@ PW = "break-pass-1"
 
 
 def _drain(fd, stop):
+    """Read what is sent until `stop`: ended before `fd` is closed, or it would read from the
+    next test's terminal, which gets the same number."""
     while not stop.is_set():
         try:
-            if not os.read(fd, 4096):
+            if select.select([fd], [], [], 0.1)[0] and not os.read(fd, 4096):
                 return
         except OSError:
             return
@@ -83,8 +85,9 @@ def test_console_break():
         return
     ptys = [os.openpty() for _ in range(2)]
     stop = threading.Event()
-    for master, _slave in ptys:
-        threading.Thread(target=_drain, args=(master, stop), daemon=True).start()
+    readers = [threading.Thread(target=_drain, args=(master, stop), daemon=True) for master, _ in ptys]
+    for t in readers:
+        t.start()
     users = [{"username": name, "password_hash": hash_password(PW), "role": role,
               "pwd_version": 1}
              for name, role in (("admin", "admin"), ("op", "operator"), ("view", "viewer"))]
@@ -137,6 +140,8 @@ def test_console_break():
                 records
     finally:
         stop.set()
+        for t in readers:
+            t.join()
         for master, slave in ptys:
             for fd in (master, slave):
                 try:
@@ -222,7 +227,8 @@ def test_repeat_and_sysrq():
                     heard.extend(os.read(master, 4096))
             except OSError:
                 return
-    threading.Thread(target=listen, daemon=True).start()
+    listener = threading.Thread(target=listen, daemon=True)
+    listener.start()
     token = {"op-" + "t" * 30: "operator", "view-" + "t" * 30: "viewer"}
     conf = {"users": [{"username": n, "password_hash": hash_password(PW), "role": "operator",
                        "pwd_version": 1} for n in ("op", "ann")],
@@ -307,6 +313,7 @@ def test_repeat_and_sysrq():
             assert not [d for d in details if not d.startswith("Con <1>")], "recorded, but nothing was sent"
     finally:
         stop.set()
+        listener.join()
         os.close(slave)
         os.close(master)
     print("BREAK menu and REST: long, repeated until stopped, SysRq, refusals, audit  OK")

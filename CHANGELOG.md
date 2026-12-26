@@ -69,6 +69,10 @@ Assistant. New settings are off, or keep the behaviour of 3.12, except for the t
   off, restoring a backup and reloading the configuration no longer count such an admin either.
 - **Open on connect:** a very short use of the port gets the whole linger time; the port could
   close at once before.
+- **Updates:** with the web UI's address or port set in the environment (containers, the install
+  script), an update alone no longer rewrites `config.json` to add new settings at their defaults.
+- **Windows:** a time without an offset that Windows can't convert, such as one in the year 1, is
+  refused as not a time; the REST API's traffic history answered with an internal error.
 
 ### Security
 - **Single sign-on:** an account now belongs to one person at the identity provider (the ID
