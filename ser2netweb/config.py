@@ -371,6 +371,7 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "service.log",
                        "cert-notices.json",  # (ser2netweb/certwatch.py)
                        "ha-discovery.json",  # (ser2netweb/engine/ha_discovery.py)
+                       "sign-ins.json",      # (ser2netweb/signins.py)
                        "update-state.json",  # (ser2netweb/updates/service.py)
                        "updates",            # (ser2netweb/updates/install/)
                        "history",            # (ser2netweb/history/)
@@ -380,7 +381,8 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "lost+found", ".DS_Store", "Thumbs.db", "desktop.ini"})
 _OWN_NAME = re.compile(r"(?:all|audit)\.log(?:\.\d+|\.tmp)?|(?:hang|service)\.log\.1|"
                        r"\.cfg\..+\.tmp|setup-code\.txt\.tmp|sparkplug-bdseq\.json\.tmp|"
-                       r"cert-notices\.json\.tmp|ha-discovery\.json\.tmp|update-state\.json\.tmp")
+                       r"cert-notices\.json\.tmp|ha-discovery\.json\.tmp|update-state\.json\.tmp|"
+                       r"sign-ins\.json\.tmp")
 
 
 def foreign_entries(directory: str, config_name: str = "config.json") -> Optional[list[str]]:
@@ -6429,9 +6431,9 @@ class AppConfig:
         return next((u for u in self.users if u.username == username), None)
 
     def token_owner(self, token: Union[PersonalToken, _devtokens.DeviceToken]) -> Optional[User]:
-        """The account a personal token acts as, or a device token belongs to: None when it is gone, has another sign-in
-        method now, can't sign in (LDAP/OIDC switched off) or was refused by its directory or
-        identity provider since (User.no_role). Whether personal tokens are switched on is
+        """The account a personal token acts as, or a device token belongs to: None when it is
+        gone, has another sign-in method now, can't sign in (LDAP/OIDC switched off) or was
+        refused by its directory or identity provider since (User.no_role). Whether personal tokens are switched on is
         the caller's to check (auth.acting_token)."""
         user = self.get_user(token.user)
         if user is None or user.source != token.source or not self.source_enabled(user) \

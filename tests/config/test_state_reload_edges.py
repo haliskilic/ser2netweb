@@ -10,7 +10,7 @@ Checked here:
     file's load notes go to the log;
   * the command line's requests: unreadable, unknown, not saved (the change is undone);
   * the maintenance and request loops log a failing step and go on;
-  * the sign-ins can't be read; the first-run code can't be written (POSIX);
+  * the sign-ins can't be read; the file they are kept in; the first-run code can't be written (POSIX);
   * config.json deleted while running: said once;
   * the trace and log folders missing or holding what can't be removed; a per-mapping log
     trim that fails is logged;
@@ -363,6 +363,95 @@ def test_files():
     run(_files)
 
 
+async def _sign_ins_kept(d: str) -> None:
+    people = [{"username": n, "source": "ldap", "role": "operator"} for n in ("Ayse", "ben")] \
+        + [{"username": "eve", "source": "oidc", "role": "operator"}]
+    day, now = 86400, time.time()
+
+    def started(st, records=()):
+        st.read_audit = lambda: [{"time": time.strftime(
+            "%Y-%m-%d %H:%M:%S", time.localtime(now - days * day)), "action": "login",
+            "detail": "operator, ldap", "user": who} for who, days in records]
+        return st.load_sign_ins()
+    # an upgrade: the audit log fills the file once
+    st, logged = make_state(d, users=[admin(), *people])
+    path = os.path.join(d, "sign-ins.json")
+    ayse, ben, eve = (st.config.get_user(n) for n in ("Ayse", "ben", "eve"))
+    st.signed_in(eve)   # (before they are read: not written yet, and not lost)
+    assert not os.path.exists(path) and st._signins_task is None
+    await started(st, [("ayse", 12), ("gone", 3), ("ben", 200)])
+    await st._stop_sign_ins()
+    with open(path, encoding="utf-8") as fh:
+        kept = json.load(fh)
+    assert sorted(kept) == ["accounts", "since"] and list(kept["accounts"]) == [
+        "Ayse", "ben", "eve"], kept   # (an account and a time, of the accounts there are)
+    assert abs(kept["since"]["ldap"] - (now - 200 * day)) < 2, kept
+    if POSIX:
+        assert os.stat(path).st_mode & 0o777 == 0o600
+    # a start whose audit log has been rotated since: the file knows
+    st, logged = make_state(d, users=[admin(), *people])
+    await started(st)
+    for user, days in ((ayse, 12), (ben, 200), (eve, 0)):
+        assert abs(st.signins.last(user) - (now - days * day)) < 5, user
+    assert [u.username for u in st.signins.expired(st.config.users, 90)] == ["ben"]
+    await st._stop_sign_ins()
+    # what is newer counts: a sign-in while an older release ran is in the audit log
+    st, logged = make_state(d, users=[admin(), *people])
+    await started(st, [("ben", 2)])
+    assert abs(st.signins.last(ben) - (now - 2 * day)) < 2
+    # written at most every few seconds; the last ones with the stop
+    writes, write = [], state_mod.signins.write_file
+    state_mod.signins.write_file = lambda p, text: (writes.append(text), write(p, text))
+    try:
+        while st._signins_task.done() is False and st._signins_kept == "":
+            await asyncio.sleep(0.01)
+        writes.clear()
+        for n in range(50):
+            st.signins.note("eve", "oidc", now + 10 + n)
+            st.keep_sign_ins()
+            await asyncio.sleep(0)
+        assert len(writes) <= 1, len(writes)
+        st.config.users.remove(st.config.get_user("ben"))   # (it goes with its account)
+        await st._stop_sign_ins()
+        assert len(writes) <= 2 and st._signins_task.done(), len(writes)
+    finally:
+        state_mod.signins.write_file = write
+    with open(path, encoding="utf-8") as fh:
+        kept = json.load(fh)
+    assert kept["accounts"]["eve"] == int(now + 59) and "ben" not in kept["accounts"], kept
+    assert not os.path.exists(path + ".tmp") and not logged, logged
+    # what can't be used: said, the audit log counts, and it is written anew
+    for text in ("{", "[]", '{"accounts": {"Ayse": "x", "eve": true, "ben": 1e999}, "since": 5}',
+                 " " * (state_mod.signins.FILE_MAX + 1)):
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        st, logged = make_state(d, users=[admin(), *people])
+        await started(st, [("ayse", 1)])
+        assert abs(st.signins.last(ayse) - (now - day)) < 2 and st.signins.last(eve) is None
+        assert ("sign-ins.json could not be read" in " ".join(logged)) is ("Ayse" not in text)
+        await st._stop_sign_ins()
+        with open(path, encoding="utf-8") as fh:
+            assert list(json.load(fh)["accounts"]) == ["Ayse"]
+    # no room for it: said, and it goes on
+    st, logged = make_state(d, users=[admin(), *people])
+    await started(st)
+    await st._stop_sign_ins()
+    os.remove(path)
+    os.mkdir(path)
+    try:
+        st.signed_in(eve)
+        await st._stop_sign_ins()
+        assert any("sign-ins.json could not be written" in x for x in logged), logged
+        assert st.signins.last(eve)
+    finally:
+        os.rmdir(path)
+    print("the sign-ins outlive the audit log: account and time, for this account only  OK")
+
+
+def test_sign_ins_kept():
+    run(_sign_ins_kept)
+
+
 async def _orphan_traces_and_trims(d: str) -> None:
     st, logged = make_state(d)
     os.makedirs(st.traces_dir, exist_ok=True)
@@ -588,6 +677,7 @@ def main():
     test_account_requests()
     test_loops_go_on()
     test_files()
+    test_sign_ins_kept()
     test_orphan_traces_and_trims()
     test_admin_tls_off_on_network()
     test_live_edges()

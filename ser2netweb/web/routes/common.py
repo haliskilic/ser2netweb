@@ -401,7 +401,7 @@ class Ctx:
     def set_session(self, response: Response, request: Request, user: User) -> None:
         cfg = self.state.config
         ttl = cfg.session_timeout_s  # Settings -> Web UI access -> session lifetime
-        self.state.signins.note(user.username, user.source)   # its last sign-in
+        self.state.signed_in(user)   # (its last sign-in)
         issued = self.state.sessions_issued
         issued[user.username] = issued.get(user.username, 0) + 1
         auth.set_cookie(response, request, cfg, auth.SESSION_COOKIE,
