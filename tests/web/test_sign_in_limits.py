@@ -417,14 +417,14 @@ def test_view_records():
 
 
 def test_token_records():
-    """What device tokens do: at most so many records of each in a minute, the rest in one."""
+    """What assistant tokens do: at most so many records of each in a minute, the rest in one."""
     got = []
 
     def write(ip, action, detail="", user=""):
         got.append((ip, action, detail, user))
 
     names = {"m-1": "CON", "CON": "CON", "CON: b (x)": "CON: b (x)", "c-1": "CAN 1", "CAN 1": "CAN 1"}
-    rig, eve = "device-token:rig", "eve (device-token:rig)"
+    rig, eve = "assistant-token:rig", "eve (assistant-token:rig)"
     rec = TokenRecords(write, lambda: names, limit=3, window_s=0.4)
     assert [rec.add("10.0.0.1", "api_console_run", f"CON: “{n}” (job 1)", rig)
             for n in range(5)] == [True] * 3 + [False] * 2
@@ -465,7 +465,7 @@ def test_token_records():
     # tokens without end (their names change): bounded
     rec.MAX_TOKENS = 20
     for n in range(100):
-        rec.add("10.0.0.1", "assistant_send", "x", f"device-token:{n}")
+        rec.add("10.0.0.1", "assistant_send", "x", f"assistant-token:{n}")
     assert len(rec._minutes) <= 20 and len(got) >= 81, (len(rec._minutes), len(got))
 
     # nothing else happens: the record comes when the minute is over, also what a thread added
@@ -493,7 +493,7 @@ def test_token_records():
             state.audit("10.0.0.1", "assistant_send", f"x: {n}", user=rig)
             if n < 100:
                 state.audit("10.0.0.1", "mapping_update", f"x: {n}", user="ali")
-        state.audit("", "assistant_actions", "7 more actions of device tokens ...", user=rig)
+        state.audit("", "assistant_actions", "7 more actions of assistant tokens ...", user=rig)
         rows = _audit_rows(state)
         assert len(rows) == st.TOKEN_RECORDS + 101 and rows[-1][3].startswith("7 more"), len(rows)
         asyncio.run(state.stop_engine())
@@ -505,8 +505,8 @@ def test_token_records():
     finally:
         _close_loggers()
         shutil.rmtree(d, ignore_errors=True)
-    print("device tokens: 60 records a minute of each one by one, the rest in one with the count "
-          "per line and action; written when the minute is over and at the stop; bounded  OK")
+    print("assistant tokens: 60 records a minute of each one by one, the rest in one with the "
+          "count per line and action; written when the minute is over and at the stop; bounded  OK")
 
 
 def test_line_limiter():

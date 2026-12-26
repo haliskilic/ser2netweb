@@ -656,8 +656,8 @@ def _page_context(request: Request) -> dict:
     return {"base": proxy.base(request),
             "node_name": node_name(ui) if ui is not None else "",
             # (3.14.0: the link to the Assistants page and the line about their requests, only
-            # where somebody made a device token)
-            "assistants_on": state is not None and bool(state.config.device_tokens),
+            # where somebody made an assistant token)
+            "assistants_on": state is not None and bool(state.config.assistant_tokens),
             "login_notice": ui.login_notice if ui is not None else "",
             "login_notice_url": ui.login_notice_url if ui is not None else ""}
 

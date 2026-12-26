@@ -1,5 +1,5 @@
 {#- (3.14.0) Where a console and a CAN bus's page show which assistant has the line, with Take
-    over / Keep assistants off (routes/assistants.py bar). While no device token can act there:
+    over / Keep assistants off (routes/assistants.py bar). While no assistant token can act there:
     only a question now and then, so that it is there without a reload once one can. Wants `line`,
     `assistants`. -#}
 {% if assistants %}<div class="ai-bar" id="ai-bar" hx-get="{{ base }}/api/assistants/lines/{{ line }}/bar" hx-trigger="load, every 2s, refreshAssistants from:body" hx-swap="innerHTML"></div>

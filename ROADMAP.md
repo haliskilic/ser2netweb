@@ -473,7 +473,7 @@
   the provider.
 
 ### v3.14.0 — AI assistants at work in a lab ([#300](https://github.com/haliskilic/ser2netweb/issues/300), [#301](https://github.com/haliskilic/ser2netweb/issues/301), [#302](https://github.com/haliskilic/ser2netweb/issues/302), [#303](https://github.com/haliskilic/ser2netweb/issues/303))
-- **Device tokens:** chosen lines, and for each action no, yes or ask first; an end date; the
+- **Assistant tokens:** chosen lines, and for each action no, yes or ask first; an end date; the
   same limits over MCP and REST.
 - **People first:** reservations, an Assistants page with approvals and *Pause all*, *Take over*
   and *Keep assistants off* in the console.

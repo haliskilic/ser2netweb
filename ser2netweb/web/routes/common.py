@@ -22,7 +22,7 @@ from starlette.datastructures import ImmutableMultiDict
 from starlette.responses import HTMLResponse, PlainTextResponse, Response
 
 from ...config import ROLE_RANK
-from ...devtokens import LATE, DeviceToken
+from ...aitokens import LATE, AssistantToken
 from ...explain import explain
 from ...history.capture import Actor
 from ...i18n import _
@@ -264,7 +264,7 @@ def acting_user(request: HTTPConnection) -> Actor:
     token = getattr(request.state, "api_token", None)
     if token is not None:
         return Actor(token.audit_label, "token", assistant=token.name
-                     if isinstance(token, DeviceToken) else "")
+                     if isinstance(token, AssistantToken) else "")
     if proxy.route_path(request).startswith("/api/v1/"):   # (also under a public URL's path)
         return Actor("api-token", "token")
     user = current_user(request)

@@ -741,12 +741,12 @@ class Jobs:
         """Does whoever started a long job still have write permission? (A repeat ends when
         not: an account deleted or no longer an operator, a REST token deleted, expired or
         made read-only, a personal access token deleted, expired, resting or switched off with
-        all of them, open access switched below operator; a device token as the desk says: revoked,
-        paused, the time it may act in over.)"""
+        all of them, open access switched below operator; an assistant token as the desk says:
+        revoked, paused, the time it may act in over.)"""
         from ..config import ROLE_RANK
-        from ..devtokens import owner_rests
+        from ..aitokens import owner_rests
         cfg = self.state.config
-        if who.token and any(t.id == who.token for t in cfg.device_tokens):
+        if who.token and any(t.id == who.token for t in cfg.assistant_tokens):
             return self.state.desk.may_go_on(who.token)
         need = ROLE_RANK["operator"]
         if who.token:   # a personal access token: it acts as its account, at most its role

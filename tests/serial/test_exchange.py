@@ -296,8 +296,8 @@ def test_after_it_was_sent():
 
 
 def test_in_pieces():
-    """A device token's bytes (exchange(out=Pieces)): never more than a moment of the line's time
-    in the port, no gap between them, a look before each; the others' go in whole."""
+    """An assistant token's bytes (exchange(out=Pieces)): never more than a moment of the line's
+    time in the port, no gap between them, a look before each; the others' go in whole."""
     async def run():
         port, logs = SlowPort(), []
         async with running(_mapping(), port, logs) as runner:

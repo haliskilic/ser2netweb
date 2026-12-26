@@ -12,16 +12,17 @@ the lines and the actions you choose, a person who can be asked first, and peopl
 first on a line. No assistant can act until you make such a token.
 
 ### Added
-- **Device tokens** (*Settings → Device tokens*) for AI assistants and test rigs reach only the
-  lines you choose. Reading is allowed or not; sending, reset lines and BREAK, saved commands and
-  restart are each *No*, *Yes* or *Ask first*; where a reset asks first, a saved sequence that
-  resets the device asks too. They have an end date and, if wanted, a time after
-  which they only read. Operators make them for their own work; admins see, pause and revoke all
-  of them and can switch them off. The same limits hold over MCP and the REST API.
-- **AI assistants can work on devices (MCP):** with a device token an assistant can send a command
-  and read the answer, switch DTR / RTS, send a BREAK, run saved commands and sequences, send CAN
-  frames, read and write Modbus points, reserve a line and restart it. One call can reset a board
-  and stop its boot countdown. A call repeated within two minutes after a lost connection is
+- **Assistant tokens** (*Settings → Assistant tokens*) for AI assistants and test rigs belong to the
+  account that makes them and reach only the lines you choose: one token for as many as you tick.
+  Reading is allowed or not; sending, reset lines and BREAK, saved commands and restart are each
+  *No*, *Yes* or *Ask first*; where a reset asks first, a saved sequence that resets the device asks
+  too. They have an end date and, if wanted, a time after which they only read. Operators make them
+  for their own work; admins see, pause and revoke all of them and can switch them off. The same
+  limits hold over MCP and the REST API.
+- **AI assistants can work on devices (MCP):** with an assistant token an assistant can send a
+  command and read the answer, switch DTR / RTS, send a BREAK, run saved commands and sequences,
+  send CAN frames, read and write Modbus points, reserve a line and restart it. One call can reset a
+  board and stop its boot countdown. A call repeated within two minutes after a lost connection is
   told what the first one did; it sends nothing a second time.
 - **Assistants page:** who works on which line, what waits for a person's yes (with exactly what
   would be sent, also the steps of a saved sequence), what became of it, the last actions, and
@@ -33,14 +34,15 @@ first on a line. No assistant can act until you make such a token.
   a token can't ask again on that line for a while, unless a person lets it (*Ask again now*).
 - **Reservations:** an assistant or a script reserves a line, so that two of them don't work on
   the same board; a reservation ends by itself when it is not used.
-- **LDAP / SSO accounts:** a device token rests when its account has not signed in for 30 days
+- **LDAP / SSO accounts:** an assistant token rests when its account has not signed in for 30 days
   (adjustable). The same can be set for access tokens, off by default.
-- **REST API 1.15.0:** `/device-tokens` (with `ETag` and `If-Match`) and `/assistants` with its
-  approvals, reservations and lines kept off; features `device-tokens`, `assistants` and
+- **REST API 1.15.0:** `/assistant-tokens` (with `ETag` and `If-Match`) and `/assistants` with its
+  approvals, reservations and lines kept off; features `assistant-tokens`, `assistants` and
   `mcp-act`. Refusals name their reason.
-- **Audit log:** what a device token does, a person's yes and no, and what nobody answered; above 60
-  records a minute the rest of that minute is summed. What ser2netweb itself refuses to a token is
-  among the last actions on the *Assistants* page and, for MCP, in `all.log` with its reason.
+- **Audit log:** what an assistant token does, a person's yes and no, and what nobody answered;
+  above 60 records a minute the rest of that minute is summed. What ser2netweb itself refuses to a
+  token is among the last actions on the *Assistants* page and, for MCP, in `all.log` with its
+  reason.
 - **Guide:** *AI assistants in a lab* and a use case for shared lab boards, in English and
   Turkish.
 
@@ -49,8 +51,8 @@ first on a line. No assistant can act until you make such a token.
   with a note.
 - **Last sign-ins** of LDAP / SSO accounts are kept in `sign-ins.json` in the data folder. Whether
   an account counts as unused no longer depends on how far back the audit log reaches.
-- **Restore preview:** it lists device tokens with their lines and rights.
-- **Going back to 3.13** drops the device tokens, *Pause all assistants* and the lines kept off;
+- **Restore preview:** it lists assistant tokens with their lines and rights.
+- **Going back to 3.13** drops the assistant tokens, *Pause all assistants* and the lines kept off;
   3.13 refuses such tokens. Access tokens that rest work again there.
 
 ### Fixed

@@ -292,9 +292,9 @@ def mask_address(text: str) -> str:
 
 def account_names(config) -> set[str]:
     """The names of the accounts the configuration knows: its users, and the owners of its
-    access tokens and device tokens."""
+    access tokens and assistant tokens."""
     names = {u.username for u in getattr(config, "users", ())}
-    for tokens in ("personal_tokens", "device_tokens"):
+    for tokens in ("personal_tokens", "assistant_tokens"):
         names |= {t.user for t in getattr(config, tokens, ())}
     return {n for n in names if n}
 

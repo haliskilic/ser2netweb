@@ -1,6 +1,6 @@
 ---
-title: "Laboratuvarda yapay zekâ asistanları: cihaz token'ları"
-description: "Claude Code, Cursor ya da VS Code MCP ile laboratuvar kartlarında çalışsın: seçilen hatlar ve işlemler için cihaz token'ı, insan onayı, devralma, duraklatma."
+title: "Laboratuvarda yapay zekâ asistanları: asistan token'ları"
+description: "Claude Code, Cursor ya da VS Code MCP ile laboratuvar kartlarında çalışsın: seçilen hatlar ve işlemler için asistan token'ı, insan onayı, devralma, duraklatma."
 ---
 
 **🌐 [Türkçe](ai-lab.md) · [English](../../user-guide/ai-lab.md)**
@@ -9,9 +9,10 @@ description: "Claude Code, Cursor ya da VS Code MCP ile laboratuvar kartlarında
 
 3.14.0'dan beri bir yapay zekâ asistanı [okumaktan](ai-assistants.md) fazlasını yapabilir: bir kartın
 konsoluna komut yazıp yanıtını okur, kartı sıfırlayıp açılış isteminde durdurur, kaydettiğiniz bir
-diziyi çalıştırır, CAN çerçevesi gönderir, bir Modbus noktasına yazar. Bunun için **cihaz token'ı**
-gerekir. Böyle bir token hangi hatlara ulaşacağını tek tek söyler, orada yapabileceği her iş için de
-evet, hayır ya da "önce bir insana sor" der. Diğer bütün token'lar yalnızca okumaya devam eder.
+diziyi çalıştırır, CAN çerçevesi gönderir, bir Modbus noktasına yazar. Bunun için **asistan
+token'ı** gerekir. Token bir cihaza değil, onu oluşturan hesaba aittir: tek token işaretlediğiniz
+hatların hepsine ulaşır, orada yapılabilecek her iş için de evet, hayır ya da "önce bir insana sor"
+der. Diğer bütün token'lar yalnızca okumaya devam eder.
 
 Öncelik insandadır. Siz konsola yazınca o hattaki asistan durur.
 
@@ -25,15 +26,15 @@ evet, hayır ya da "önce bir insana sor" der. Diğer bütün token'lar yalnızc
    görür. Kart DTR ya da RTS ile sıfırlanıyorsa bunu bir
    [hat eylemi](console.md#dtr-rts-ve-sıfırlama-desenleri) olarak kaydedin: böylece kimsenin asistana
    bağlantıyı anlatması gerekmez. Harfi harfine aynı çalışması gereken [dizileri](console.md) de kaydedin.
-3. **Cihaz token'ı oluşturun:** *Ayarlar → Cihaz token'ları → Yeni cihaz token'ı…* Bir ad yazın, hatları
-   işaretleyin, bir [hazır seçimle](#hangi-iş-için-hangi-haklar) başlayın; 30 günlük süreyi olduğu gibi
-   bırakın ya da değiştirin. Operatörler kendi hesapları için, adminler hesapsız da token oluşturur.
-   Token bir kez gösterilir, yanında asistanın yapılandırması da.
+3. **Asistan token'ı oluşturun:** *Ayarlar → Asistan token'ları → Yeni asistan token'ı…* Bir ad
+   yazın, hatları işaretleyin, bir [hazır seçimle](#hangi-iş-için-hangi-haklar) başlayın; 30 günlük
+   süreyi olduğu gibi bırakın ya da değiştirin. Operatörler kendi hesapları için, adminler hesapsız
+   da token oluşturur. Token bir kez gösterilir, yanında asistanın yapılandırması da.
 4. **Token'ı asistana** bir [ortam değişkeniyle](#tokenı-ortam-değişkeninde-tutma) **verin.**
 5. **Zararsız bir şeyle deneyin:** "Hangi hatları kullanabiliyorsun, orada ne yapabiliyorsun?
    *lab-3*'ün son çıktısını oku." Web arayüzündeki **Asistanlar** sayfası ne yaptığını gösterir.
 
-![Yeni bir cihaz token'ının formu: adı, ulaştığı hatlar ve orada ne yapabileceği: her hak için hayır, evet ya da önce sor](../../screenshots/tr/15-device-token-form.png)
+![Yeni bir asistan token'ının formu: adı, ulaştığı hatlar ve orada ne yapabileceği: her hak için hayır, evet ya da önce sor](../../screenshots/tr/15-assistant-token-form.png)
 
 ## Hangi iş için hangi haklar
 
@@ -114,12 +115,13 @@ saatliğine, 8 saatliğine ya da siz yeniden açana kadar kapatır; ser2netweb b
 kapalı kalır.
 
 **Duraklatma.** *Asistanlar* sayfasındaki **Tüm asistanları duraklat** her şeyi bir anda durdurur:
-biri yeniden izin verene kadar hiçbir cihaz token'ı okuyamaz, bir şey yapamaz; ser2netweb yeniden
+biri yeniden izin verene kadar hiçbir asistan token'ı okuyamaz, bir şey yapamaz; ser2netweb yeniden
 başlasa da böyle kalır. Asistana, bir insanın onu duraklattığı söylenir. Tek bir token *Ayarlar →
-Cihaz token'ları* altında duraklatılır, değiştirilir ya da iptal edilir. Bunların her biri token'ın o an
-yaptığını bitirir; duraklatılmış bir token, eski bir yedek geri yüklenince de duraklatılmış kalır.
+Asistan token'ları* altında duraklatılır, değiştirilir ya da iptal edilir. Bunların her biri
+token'ın o an yaptığını bitirir; duraklatılmış bir token, eski bir yedek geri yüklenince de
+duraklatılmış kalır.
 
-![Ayarlar → Cihaz token'ları: her token hakları, hatları, bitiş tarihi ve son kullanımıyla; Değiştir, Duraklat ve İptal et düğmeleri](../../screenshots/tr/16-device-tokens.png)
+![Ayarlar → Asistan token'ları: her token hakları, hatları, bitiş tarihi ve son kullanımıyla; Değiştir, Duraklat ve İptal et düğmeleri](../../screenshots/tr/16-assistant-tokens.png)
 
 **Asistanlar arasında.** Bir asistan bir hattı nedenini yazarak kendine ayırabilir; o sırada diğerleri
 reddedilir. Ayırma, asistanın son çağrısından 10 dakika sonra, süresi dolunca (en çok 24 saat) ya da
@@ -132,7 +134,7 @@ olanlar da, orada reddedilir. Yeniden başlatma, bir kayıt ve birinin düzenli 
 çerçeveler sürerken de reddedilir.
 
 **Sonradan.** [Trafik geçmişi](traffic-history.md) asistanın gönderdiklerini *AI: ad* ile işaretler.
-Denetim kaydı token'ı hesabıyla birlikte yazar (`ayse (device-token:claude-bench)`):
+Denetim kaydı token'ı hesabıyla birlikte yazar (`ayse (assistant-token:claude-bench)`):
 `assistant_send`, `assistant_control`, `assistant_run`, `assistant_restart`, kimin izin verdiği ya da
 reddettiği (`assistant_approve`, `assistant_deny`), kimsenin yanıtlamadığı istekler
 (`assistant_unanswered`), bir hayırdan sonra token'ın yeniden sormasına kimin izin verdiği
@@ -191,8 +193,8 @@ setx SER2NETWEB_TOKEN "s2n_..."        # Windows: bundan sonra açılan programl
 ```
 
 Aşağıdaki üç kurulum, bu programların Aralık 2026'daki kendi belgelerine göredir. *Ayarlar*'ın yeni bir
-cihaz token'ının yanında gösterdiği, Claude Code ve VS Code içindir; Cursor için neyin değişeceği de
-orada yazar.
+asistan token'ının yanında gösterdiği, Claude Code ve VS Code içindir; Cursor için neyin değişeceği
+de orada yazar.
 
 ### Claude Code
 
@@ -335,12 +337,12 @@ sözcüklerden biriyle başlar; REST API'de bunlar `error` alanındadır.
 | `in_use` | başka bir program ya da betik son saniyelerde hatta yazdı ya da orada birinin işi çalışıyor; yanıtta adı yazar | onu bitirin ya da bitmesini bekleyin |
 | `changed` | hat artık başka bir şeye ya da başka ayarlarla bağlı | bir şey yapmanız gerekmez: asistan hatta yeniden bakar ve yeniden sorar |
 | `kept_off` | bir insan bu hattı asistanlara kapattı | konsoldaki çubukta ya da *Asistanlar* sayfasında **Asistanlara yeniden aç** |
-| `no_right` (REST: `forbidden`) | token'ın burada buna hakkı yok | istiyorsanız haklarını *Ayarlar → Cihaz token'ları* altında değiştirin |
+| `no_right` (REST: `forbidden`) | token'ın burada buna hakkı yok | istiyorsanız haklarını *Ayarlar → Asistan token'ları* altında değiştirin |
 | `act_ended` | işlem yapabileceği süre doldu; okumayı sürdürür | orada yeni bir süre verin |
-| `revoked` ya da HTTP `401` | token iptal edildi, az önce değiştirildi ya da süresi doldu; ya da hesabı veya onu oluşturan token artık çalışmıyor | *Ayarlar → Cihaz token'ları* altında token'a bakın ya da yenisini oluşturun. Bir değişiklikten sonra asistan yeniden sorabilir |
+| `revoked` ya da HTTP `401` | token iptal edildi, az önce değiştirildi ya da süresi doldu; ya da hesabı veya onu oluşturan token artık çalışmıyor | *Ayarlar → Asistan token'ları* altında token'a bakın ya da yenisini oluşturun. Bir değişiklikten sonra asistan yeniden sorabilir |
 | `unfinished` | cihazın isteminde yarıda kesilmiş bir komut duruyor; hiçbir şey gönderilmedi | bir şey yapmanız gerekmez: yanıt asistana [onu nasıl temizleyeceğini](#bir-çağrı-yarıda-kalınca) söyler |
 | `limit` | bir seferde çok fazla: üç istek zaten yanıt bekliyor ya da 32 hat ayrılmış. Ya da bir insan az önce bu hatta hayır dedi | *Asistanlar* sayfasında bekleyenleri yanıtlayın ya da asistan hat bıraksın. Hayır dendiyse asistana bunun yerine ne yapacağını söyleyin; **Şimdi sorabilsin** hemen sormasına izin verir |
-| `paused` | bir insan bütün asistanları ya da bu token'ı duraklattı | *Asistanlar* sayfasında ya da *Ayarlar → Cihaz token'ları* altında yeniden izin verin |
+| `paused` | bir insan bütün asistanları ya da bu token'ı duraklattı | *Asistanlar* sayfasında ya da *Ayarlar → Asistan token'ları* altında yeniden izin verin |
 
 *No line has this key or name*, token'da olmayan bir hat demektir. Böyle bir hat olsa da olmasa da
 yanıt aynıdır. Yanlış ya da fazla uzun bir değerle yapılan çağrı (örneğin 4096 bayttan çok), kimseye
@@ -372,20 +374,20 @@ sorulmadan, böyle bir kod olmadan, düz bir cümleyle reddedilir.
 - MCP ile yapılamayanlar: dosya aktarma, flash'a yazma, [önyükleyici ortamı](bootloader.md), ayar
   değiştirme ve diğer cluster düğümlerinin hatları.
 - Salt okunur bir eşleme ve seri↔seri köprü yalnızca okunabilir ve yeniden başlatılabilir.
-- Hesap başına 50, toplam 500 cihaz token'ı; her birinde en çok 1000 hat ya da bütün hatlar.
-- LDAP ya da SSO hesabının cihaz token'ları, hesap 30 gün oturum açmazsa beklemeye geçer (bir admin bu
-  süreyi değiştirebilir), oturum açınca yeniden çalışır.
-- REST API üzerinden oluşturulan cihaz token'ı, onu oluşturan token'la birlikte gider; bu bir hesabın
-  erişim token'ı, adlı bir token ya da ana API token'ı olabilir. O iptal edilince, değiştirilince ya da
-  süresi dolunca cihaz token'ı da iptal edilir.
+- Hesap başına 50, toplam 500 asistan token'ı; her birinde en çok 1000 hat ya da bütün hatlar.
+- LDAP ya da SSO hesabının asistan token'ları, hesap 30 gün oturum açmazsa beklemeye geçer (bir
+  admin bu süreyi değiştirebilir), oturum açınca yeniden çalışır.
+- REST API üzerinden oluşturulan asistan token'ı, onu oluşturan token'la birlikte gider; bu bir
+  hesabın erişim token'ı, adlı bir token ya da ana API token'ı olabilir. O iptal edilince,
+  değiştirilince ya da süresi dolunca asistan token'ı da iptal edilir.
 - Silinen bir hat token'lardan çıkar. Bir yedekten geri gelirse onu yeniden işaretleyin.
 - Ayrılan hatlar, istekler ve verdiğiniz izinler yalnızca bellekte tutulur: ser2netweb yeniden
   başlayınca biterler. Duraklatma ve *Asistanlara kapat* sonra da sürer.
-- 3.14.0 öncesi bir sürüm cihaz token'larını yok sayar ve `config.json`'u yazınca (belki ilk açılışında) atar
-  ([Geri dönme](upgrading.md#geri-dönme)).
+- 3.14.0 öncesi bir sürüm asistan token'larını yok sayar ve `config.json`'u yazınca (belki ilk
+  açılışında) atar ([Geri dönme](upgrading.md#geri-dönme)).
 
 MCP yerine HTTP konuşan bir test düzeneği aynı token'ları aynı sınırlarla kullanır:
-[REST API](rest-api.md#cihaz-tokenları).
+[REST API](rest-api.md#asistan-tokenları).
 
 ---
 

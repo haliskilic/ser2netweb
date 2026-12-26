@@ -1,4 +1,4 @@
-"""Device tokens (ser2netweb/devtokens.py): API tokens limited to lines and rights.
+"""Assistant tokens (ser2netweb/aitokens.py): API tokens limited to lines and rights.
 
   * config: no new key while there are none; an entry is read to at most what it says (an
     unknown right or line is dropped, an unreadable end has passed, reading is never "ask"),
@@ -6,7 +6,7 @@
     leaves with its own;
   * a line deleted for good leaves the tokens (`gone`) and doesn't come back to them with a line
     of the same id; one only deleted live keeps its place;
-  * route_right: of all the routes the app registers a device token reaches the ones listed here
+  * route_right: of all the routes the app registers an assistant token reaches the ones listed here
     and no other (a new route is out of reach until somebody says otherwise);
   * the gate over HTTP: its own lines, its rights, HEAD as GET, and one answer for everything
     else: another line, an unknown one, a deleted one, a list, an encoded slash, a trailing one,
@@ -17,7 +17,7 @@
     operator, unable to sign in, or (LDAP / OIDC) not signed in for N days, with nothing written
     to config.json at a sign-in; the same days for ordinary access tokens, off by default.
 
-Run: python3 tests/web/test_device_tokens.py
+Run: python3 tests/web/test_assistant_tokens.py
 """
 import dataclasses
 import json
@@ -31,19 +31,19 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from tests._asgi import App
 from tests._server import free_port
 
-from ser2netweb import devtokens, storage
+from ser2netweb import aitokens, storage
 from ser2netweb.config import ApiToken, AppConfig, ConfigError, _drop_backup_account
-from ser2netweb.devtokens import DeviceToken, Reach, route_right
+from ser2netweb.aitokens import AssistantToken, Reach, route_right
 from ser2netweb.web.auth import hash_token
-from ser2netweb.web.routes import device_tokens
+from ser2netweb.web.routes import assistant_tokens
 
 MINE, OTHER, BUS, BUS2 = "aa11", "bb22", "cc33", "dd44"
-FULL = {r: "free" for r in devtokens.RIGHTS}
+FULL = {r: "free" for r in aitokens.RIGHTS}
 SECRET_NAMES = ("Neighbour", "Foreign bus", "/dev/ser2net-other", OTHER, BUS2)
 
 
 def raw_token(n: int) -> str:
-    return f"s2n_device-token-number-{n}"
+    return f"s2n_assistant-token-number-{n}"
 
 
 def entry(n: int, **extra) -> dict:
@@ -72,7 +72,7 @@ def config(tokens, **extra) -> dict:
             "mappings": [mapping(MINE, "Board", "/dev/ser2net-mine"),
                          mapping(OTHER, "Neighbour", "/dev/ser2net-other")],
             "can_buses": [bus(BUS, "Bench"), bus(BUS2, "Foreign bus")],
-            "admin_ui": {"mcp": True}, "device_tokens": tokens, **extra}
+            "admin_ui": {"mcp": True}, "assistant_tokens": tokens, **extra}
 
 
 def forget(state) -> None:
@@ -89,16 +89,16 @@ def bearer(n: int, **more) -> dict:
 def test_config():
     plain = AppConfig.from_dict({}).to_dict()
     assert not [k for k in plain if "device" in k or "idle" in k], plain.keys()
-    cfg = AppConfig.from_dict({"device_tokens": [entry(1)], "device_token_idle_days": 7,
-                               "device_tokens_enabled": False, "personal_token_idle_days": 90})
+    cfg = AppConfig.from_dict({"assistant_tokens": [entry(1)], "assistant_token_idle_days": 7,
+                               "assistant_tokens_enabled": False, "personal_token_idle_days": 90})
     assert not cfg.load_notes, cfg.load_notes
     out = json.loads(json.dumps(cfg.to_dict()))
-    assert out["device_tokens"] == [entry(1, created=cfg.device_tokens[0].created)], out
-    assert (out["device_tokens_enabled"], out["device_token_idle_days"],
+    assert out["assistant_tokens"] == [entry(1, created=cfg.assistant_tokens[0].created)], out
+    assert (out["assistant_tokens_enabled"], out["assistant_token_idle_days"],
             out["personal_token_idle_days"]) == (False, 7, 90)
-    assert AppConfig.from_dict(out).device_tokens == cfg.device_tokens
-    t = cfg.device_tokens[0]
-    assert t.role == "viewer" and t.audit_label == "device-token:rig1", t
+    assert AppConfig.from_dict(out).assistant_tokens == cfg.assistant_tokens
+    t = cfg.assistant_tokens[0]
+    assert t.role == "viewer" and t.audit_label == "assistant-token:rig1", t
 
     odd = [entry(1, rights={"read": "ask", "send": "yes", "run": "ask", "admin": "free",
                             "control": True}, lines=["m-a", "m-a", "x-1", "m-../etc", 5],
@@ -108,9 +108,9 @@ def test_config():
            entry(6, user="gone"), entry(7, expires=True, act_until=float("nan")),
            entry(8, rights={"send": "free", "run": "ask"}),
            entry(9, rights={"read": "no", "control": "free"})]
-    cfg = AppConfig.from_dict({"device_tokens": odd})
+    cfg = AppConfig.from_dict({"assistant_tokens": odd})
     cfg.validate()
-    got = {t.name: t for t in cfg.device_tokens}
+    got = {t.name: t for t in cfg.assistant_tokens}
     assert list(got) == ["rig1", "rig5", "same-id", "rig7", "rig8", "rig9"], list(got)
     # (whatever a token does needs the right to read: without it, it has none)
     assert got["rig8"].rights == {} == got["rig9"].rights, got["rig8"]
@@ -128,22 +128,22 @@ def test_config():
         assert part in notes, (part, notes)
     for raw, days in ((-4, 30), ("x", 30), (True, 30), (1e9, 3650), (0, 0), (None, 30),
                       (0.5, 1), (29.2, 30), (float("nan"), 30)):   # (never "never" by rounding)
-        assert AppConfig.from_dict({"device_token_idle_days": raw}).device_token_idle_days \
+        assert AppConfig.from_dict({"assistant_token_idle_days": raw}).assistant_token_idle_days \
             == days, raw
-    assert AppConfig.from_dict({"device_tokens_enabled": "yes"}).device_tokens_enabled is False
+    assert AppConfig.from_dict({"assistant_tokens_enabled": "yes"}).assistant_tokens_enabled is False
     doc = {"users": [{"username": "op"}, {"username": "x"}],
-           "device_tokens": [{"user": "op"}, {"user": ""}]}
-    assert _drop_backup_account(doc, "op") and doc["device_tokens"] == [{"user": ""}], doc
+           "assistant_tokens": [{"user": "op"}, {"user": ""}]}
+    assert _drop_backup_account(doc, "op") and doc["assistant_tokens"] == [{"user": ""}], doc
     print("config: no key without them; read to at most what is said; stable round trip  OK")
 
 
 def test_may():
-    t = DeviceToken(id="1", name="a", lines=("m-a",), rights={"read": "ask", "send": "ask",
+    t = AssistantToken(id="1", name="a", lines=("m-a",), rights={"read": "ask", "send": "ask",
                                                               "run": "free", "fly": "free"})
     assert [t.may("m-a", r) for r in ("read", "send", "run", "control", "fly")] \
         == ["free", "ask", "free", "", ""]
     less = dataclasses.replace(t, rights={"send": "free", "run": "ask"})
-    assert not [r for r in devtokens.RIGHTS if less.may("m-a", r)], "acts without reading"
+    assert not [r for r in aitokens.RIGHTS if less.may("m-a", r)], "acts without reading"
     assert t.may("m-b", "read") == "" and not t.acts_on("m-b") and t.acts_on("m-a")
     everywhere = dataclasses.replace(t, lines=("*",), rights={"read": "free"})
     assert everywhere.may("c-x", "read") == "free" and not everywhere.acts_on("c-x")
@@ -249,9 +249,9 @@ def test_gate(app):
         assert get(path, method="HEAD")[0] == 200, path
     info = json.loads(get("/api/v1/info")[1])["caller"]
     assert info["role"] == "viewer" and info["scopes"] == [], info
-    assert [(x["line"], x["name"]) for x in info["device_token"]["lines"]] \
+    assert [(x["line"], x["name"]) for x in info["assistant_token"]["lines"]] \
         == [(f"m-{MINE}", "Board"), (f"c-{BUS}", "Bench")], info
-    assert info["device_token"]["lines"][0]["may"] == FULL, info
+    assert info["assistant_token"]["lines"][0]["may"] == FULL, info
 
     # everything else has one answer, whatever there is
     refused = get(f"/api/v1/mappings/{OTHER}")
@@ -312,7 +312,7 @@ def test_gate(app):
 
 def test_paused_mcp(app):
     """A paused token gets as far as POST /mcp, without a line; nowhere else."""
-    from ser2netweb import devtokens
+    from ser2netweb import aitokens
     from ser2netweb.web import auth
     state, seen = app.state, []
     check = auth.check_api_token
@@ -321,36 +321,36 @@ def test_paused_mcp(app):
         seen.append(check(*args, **kw))
         return seen[-1]
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
-    before, auth.check_api_token = list(state.config.device_tokens), looking
+    before, auth.check_api_token = list(state.config.assistant_tokens), looking
     try:
         for why in ("it", "all"):
             if why == "it":
-                state.config.device_tokens = [devtokens.with_pause(t, devtokens.OWNER, True)
+                state.config.assistant_tokens = [aitokens.with_pause(t, aitokens.OWNER, True)
                                               for t in before]
             else:
-                state.config.device_tokens, state.config.assistants_paused = list(before), True
+                state.config.assistant_tokens, state.config.assistants_paused = list(before), True
             for n in (1, 4):   # (4: every line)
                 for path in ("/mcp", "/mcp/"):   # (the server takes both for the same)
                     st, _h, body = app.call("POST", path, json_body=call, headers=bearer(n))
                     refusal, token = seen[-1]
                     assert st == 200 and refusal is None, (why, n, st, body[:200])
-                    assert token.paused and token.lines == () and not devtokens.lines_of(
+                    assert token.paused and token.lines == () and not aitokens.lines_of(
                         state.config, token), (why, n, token)
-                assert devtokens.live(state, token.id) is None
+                assert aitokens.live(state, token.id) is None
                 for method, path in (("GET", "/api/v1/info"), ("GET", f"/api/v1/mappings/{MINE}"),
                                      ("GET", "/mcp"),
                                      ("POST", f"/api/v1/mappings/{MINE}/exchange")):
                     st, _h, body = app.call(method, path, headers=bearer(n),
                                             json_body=call if method == "POST" else None)
                     assert st in (403, 405) and "Board" not in body, (why, method, path, st)
-            want = "this device token" if why == "it" else "all device tokens"
+            want = "this assistant token" if why == "it" else "all assistant tokens"
             assert want in app.call("GET", "/api/v1/info", headers=bearer(1))[2]
         # one that is refused for another reason stays refused
-        state.config.device_tokens = [devtokens.replaced(t, expires=1.0) for t in before]
+        state.config.assistant_tokens = [aitokens.replaced(t, expires=1.0) for t in before]
         assert app.call("POST", "/mcp", json_body=call, headers=bearer(1))[0] == 401
     finally:
         auth.check_api_token = check
-        state.config.device_tokens, state.config.assistants_paused = before, False
+        state.config.assistant_tokens, state.config.assistants_paused = before, False
     print("a paused token: MCP may tell it so, with no line; everything else 403  OK")
 
 
@@ -383,18 +383,18 @@ def test_works(app):
     state.signins.loaded = True
     assert ask(1) == (200, "") == ask(6)
     assert ask(5) == (401, "API token expired")
-    assert ask(7) == (403, "a person paused this device token")
+    assert ask(7) == (403, "a person paused this assistant token")
     assert state.api_token_used.get(f"{1:016x}") and f"{5:016x}" not in state.api_token_used
-    cfg.device_tokens_enabled = False
+    cfg.assistant_tokens_enabled = False
     assert ask(1)[0] == 401 and "switched off" in ask(1)[1]
-    cfg.device_tokens_enabled, cfg.personal_tokens_enabled = True, False   # (their own switch)
+    cfg.assistant_tokens_enabled, cfg.personal_tokens_enabled = True, False   # (their own switch)
     assert ask(1)[0] == ask(6)[0] == 200
     cfg.personal_tokens_enabled = True
 
     op = cfg.get_user("op")
     op.role = "viewer"
     assert ask(6) == (401, "the token's account is no longer an operator")
-    assert devtokens.live(state, f"{6:016x}") is None
+    assert aitokens.live(state, f"{6:016x}") is None
     op.role = "admin"
     assert ask(6)[0] == 200 and json.loads(app.call("GET", "/api/v1/info", headers=bearer(6))[2]
                                            )["caller"]["role"] == "viewer"
@@ -409,14 +409,14 @@ def test_works(app):
     state.signins.note("eve", "oidc", time.time() - 29 * 86400)
     assert ask(8) == (200, "")
     assert json.dumps(cfg.to_dict()) == before
-    cfg.device_token_idle_days = 10
+    cfg.assistant_token_idle_days = 10
     assert ask(8)[0] == 401
     state.signins.note("eve", "oidc")
     assert ask(8)[0] == 200
     forget(state)
-    cfg.device_token_idle_days = 0
+    cfg.assistant_token_idle_days = 0
     assert ask(8)[0] == 200
-    cfg.device_token_idle_days = 30
+    cfg.assistant_token_idle_days = 30
     state.signins.loaded = False
     assert ask(8)[0] == 503, ask(8)    # (the audit log isn't read yet)
     state.signins.loaded = True
@@ -437,7 +437,7 @@ def test_works(app):
 def test_made_with(app):
     """One made with an access token (9: eve's) goes with it, and rests with it."""
     state, cfg = app.state, app.state.config
-    before = list(cfg.device_tokens)
+    before = list(cfg.assistant_tokens)
     maker = next(t for t in cfg.personal_tokens if t.id == f"{9:016x}")
 
     def ask(n):
@@ -449,12 +449,12 @@ def test_made_with(app):
                   entry(22, made_by=["?"]), entry(23)],
                  personal_tokens=cfg.to_dict()["personal_tokens"])
     loaded = AppConfig.from_dict(raw)
-    assert [t.name for t in loaded.device_tokens] == ["rig20", "rig23"], loaded.device_tokens
+    assert [t.name for t in loaded.assistant_tokens] == ["rig20", "rig23"], loaded.assistant_tokens
     assert any("rig21" in n and "rig22" in n for n in loaded.load_notes), loaded.load_notes
-    assert loaded.to_dict()["device_tokens"][0]["made_by"] == f"{9:016x}"
-    assert "made_by" not in loaded.to_dict()["device_tokens"][1]
+    assert loaded.to_dict()["assistant_tokens"][0]["made_by"] == f"{9:016x}"
+    assert "made_by" not in loaded.to_dict()["assistant_tokens"][1]
 
-    cfg.device_tokens = [*before, *loaded.device_tokens]
+    cfg.assistant_tokens = [*before, *loaded.assistant_tokens]
     try:
         assert ask(20) == (200, "") == ask(23)
         cfg.personal_tokens_enabled = False
@@ -470,14 +470,14 @@ def test_made_with(app):
         maker.expires = time.time() - 1
         assert ask(20)[0] == 401 and "expired" in ask(20)[1], ask(20)
         app.loop.run_until_complete(state.revoke_outlived_tokens())
-        left = [t.name for t in cfg.device_tokens]
+        left = [t.name for t in cfg.assistant_tokens]
         assert "rig20" not in left and "rig23" in left, left
         with open(state.audit_path, encoding="utf-8") as f:
-            said = [x for x in f if "device_token_revoke" in x]
+            said = [x for x in f if "assistant_token_revoke" in x]
         assert len(said) == 1 and "rig20: " in said[0] \
             and "eve (token:rig9), which has expired" in said[0], said
     finally:
-        maker.expires, cfg.device_tokens = 0.0, before
+        maker.expires, cfg.assistant_tokens = 0.0, before
         cfg.personal_tokens_enabled, cfg.personal_token_idle_days = True, 0
     print("made with an access token: ends, rests and goes with it  OK")
 
@@ -485,12 +485,12 @@ def test_made_with(app):
 def test_made_with_api_token(app):
     """One made with a named API token, or the main one, goes with that one too."""
     state, cfg = app.state, app.state.config
-    before = list(cfg.device_tokens)
+    before = list(cfg.assistant_tokens)
     main, named = raw_token(40), raw_token(41)
     new = {"lines": "*", "rights": {"read": "free"}, "account": False}
 
     def make(raw, name, **more):
-        st, _h, body = app.call("POST", "/api/v1/device-tokens", json_body={
+        st, _h, body = app.call("POST", "/api/v1/assistant-tokens", json_body={
             **new, "name": name, **more}, headers={"Authorization": f"Bearer {raw}"})
         return st, json.loads(body)
 
@@ -510,7 +510,7 @@ def test_made_with_api_token(app):
 
     def said():
         with open(state.audit_path, encoding="utf-8") as f:
-            return [x for x in f if "device_token_revoke" in x]
+            return [x for x in f if "assistant_token_revoke" in x]
 
     def main_is(raw, role="admin"):
         cfg.api_token_hash, cfg.api_token_role = hash_token(raw) if raw else "", role
@@ -525,12 +525,12 @@ def test_made_with_api_token(app):
         assert b["expires"] == cfg.api_tokens[-1].expires, "no longer than its maker"
         assert [works(t)[0] for t in (a, b, c)] == [200, 200, 200]
         raw = cfg.to_dict()
-        assert cfg.api_token_hash[:12] not in json.dumps(raw["device_tokens"])
+        assert cfg.api_token_hash[:12] not in json.dumps(raw["assistant_tokens"])
         # config.json as it is: they stay; without the tokens they were made with: gone, a note
-        assert len(AppConfig.from_dict(raw).device_tokens) == len(before) + 3
+        assert len(AppConfig.from_dict(raw).assistant_tokens) == len(before) + 3
         for less in ({"api_token_hash": hash_token("another")}, {"api_tokens": []}):
             loaded = AppConfig.from_dict({**raw, **less})
-            left = {t.name for t in loaded.device_tokens} & {"a", "b", "c"}
+            left = {t.name for t in loaded.assistant_tokens} & {"a", "b", "c"}
             assert left == ({"b", "c"} if "api_token_hash" in less else {"a"}), left
             assert any("made with a REST token that no longer exists" in n
                        for n in loaded.load_notes), loaded.load_notes
@@ -553,43 +553,43 @@ def test_made_with_api_token(app):
         lines = run(lambda: cfg.api_tokens.pop())
         assert len(lines) == 2 and all(
             "made with the API token api-token:lab, which was revoked" in x for x in lines), lines
-        assert [t.name for t in cfg.device_tokens] == [t.name for t in before]
+        assert [t.name for t in cfg.assistant_tokens] == [t.name for t in before]
         # it was there when the call was checked, not any more when the token is made
-        gone = device_tokens.Manager("", "", "admin", "api-token:lab", "1", 0.0, "ab" * 8)
+        gone = assistant_tokens.Manager("", "", "admin", "api-token:lab", "1", 0.0, "ab" * 8)
         try:
-            app.loop.run_until_complete(device_tokens.make(
+            app.loop.run_until_complete(assistant_tokens.make(
                 state, gone, name="late", lines="*", rights={"read": "free"}, for_account=False))
             raise AssertionError("made with a token that is gone")
         except ConfigError as e:
             assert "revoked meanwhile" in str(e), e
     finally:
-        cfg.device_tokens, cfg.api_token_hash, cfg.api_tokens = before, "", []
+        cfg.assistant_tokens, cfg.api_token_hash, cfg.api_tokens = before, "", []
         cfg.api_token_role = "admin"
     print("made with an API token: goes with it, replaced, revoked or expired  OK")
 
 
 def test_resting_maker(app):
-    """While its account rests, an access token (9: eve's) neither makes a device token nor
+    """While its account rests, an access token (9: eve's) neither makes an assistant token nor
     changes one: it would go on that way without anybody signing in. Pausing goes on."""
     state, cfg = app.state, app.state.config
-    before = list(cfg.device_tokens)
+    before = list(cfg.assistant_tokens)
     maker = next(t for t in cfg.personal_tokens if t.id == f"{9:016x}")
     new = {"name": "fresh", "lines": "*", "rights": {"read": "free"}}
 
     def ask(method, path="", body=None):
-        st, h, text = app.call(method, "/api/v1/device-tokens" + path, json_body=body,
+        st, h, text = app.call(method, "/api/v1/assistant-tokens" + path, json_body=body,
                                headers=bearer(9))
         return st, json.loads(text), dict(h)
     forget(state)
     try:
-        cfg.device_tokens = [*before, dataclasses.replace(
+        cfg.assistant_tokens = [*before, dataclasses.replace(
             before[0], id=f"{30:016x}", name="hers", user="eve", source="oidc", paused=False)]
         path = f"/{30:016x}"
         for method, where, body in (("POST", "", new), ("PATCH", path, {"expires_days": 0}),
                                     ("PATCH", path, {"paused": True, "act_hours": 5})):
             st, got, _h = ask(method, where, body)
             assert (st, got["error"]) == (403, "resting") and "30 days" in got["detail"], got
-        assert cfg.device_tokens[-1].name == "hers" and not cfg.device_tokens[-1].paused
+        assert cfg.assistant_tokens[-1].name == "hers" and not cfg.assistant_tokens[-1].paused
         assert ask("PATCH", path, {"paused": True})[0] == 200
         assert ask("PATCH", path, {"paused": False})[0] == 200
         state.signins.loaded = False
@@ -611,9 +611,9 @@ def test_resting_maker(app):
         assert works() == 200
         assert ask("DELETE", path)[0] == 200
     finally:
-        maker.created, cfg.device_tokens = time.time() - 100 * 86400, before
+        maker.created, cfg.assistant_tokens = time.time() - 100 * 86400, before
         forget(state)
-    print("an access token of a resting account makes and changes no device token  OK")
+    print("an access token of a resting account makes and changes no assistant token  OK")
 
 
 def test_starting(app):
@@ -637,33 +637,33 @@ def test_clock(app):
     """The end times are made with the clock they are checked with (storage.now(), for what is
     removed by its age, goes on from the start's when the clock is set)."""
     cfg = app.state.config
-    before = list(cfg.device_tokens)
+    before = list(cfg.assistant_tokens)
     app.state.signins.note("eve", "oidc")
     try:
         with mock.patch.object(storage, "now", lambda: time.time() - 40 * 86400):
-            st, _h, body = app.call("POST", "/api/v1/device-tokens", headers=bearer(9), json_body={
+            st, _h, body = app.call("POST", "/api/v1/assistant-tokens", headers=bearer(9), json_body={
                 "name": "clock", "lines": "*", "rights": {"read": "free"}, "expires_days": 1,
                 "act_hours": 1})
             assert st == 201, body
-            t = cfg.device_tokens[-1]
+            t = cfg.assistant_tokens[-1]
             assert abs(t.created - time.time()) < 60 and abs(t.expires - time.time() - 86400) < 60
             assert abs(t.act_until - time.time() - 3600) < 60 and not t.expired(), t
             eve = cfg.get_user("eve")
             forget(app.state)
-            assert devtokens.owner_rests(app.state, eve, time.time() - 31 * 86400, 30) is True
+            assert aitokens.owner_rests(app.state, eve, time.time() - 31 * 86400, 30) is True
     finally:
-        cfg.device_tokens = before
+        cfg.assistant_tokens = before
     print("end times count from the clock they are compared with  OK")
 
 
 def test_names_once(app):
     """However many lines and tokens: every name is looked up once per answer."""
     cfg = app.state.config
-    with mock.patch.object(devtokens, "line_name", side_effect=AssertionError("one by one")), \
-            mock.patch.object(devtokens, "line_names", wraps=devtokens.line_names) as names:
-        assert app.call("GET", "/api/v1/device-tokens", headers=bearer(9))[0] == 200
+    with mock.patch.object(aitokens, "line_name", side_effect=AssertionError("one by one")), \
+            mock.patch.object(aitokens, "line_names", wraps=aitokens.line_names) as names:
+        assert app.call("GET", "/api/v1/assistant-tokens", headers=bearer(9))[0] == 200
         assert names.call_count == 1
-        got = devtokens.view(cfg, next(t for t in cfg.device_tokens if t.lines == ("*",)))
+        got = aitokens.view(cfg, next(t for t in cfg.assistant_tokens if t.lines == ("*",)))
         assert [e["name"] for e in got["lines"]] == ["Board", "Neighbour", "Bench", "Foreign bus"]
         assert names.call_count == 2
     print("names: one look-up per answer  OK")
@@ -681,7 +681,7 @@ def test_gone_line(app):
         app.loop.run_until_complete(edit(change))
 
     def token():
-        return next(t for t in state.config.device_tokens if t.name == "rig1")
+        return next(t for t in state.config.assistant_tokens if t.name == "rig1")
 
     board = state.config.get_mapping(MINE)
     run(lambda cfg: cfg.mappings.remove(board))
@@ -697,7 +697,7 @@ def test_gone_line(app):
     assert token().lines == (f"c-{BUS}",) and token().gone == (f"m-{MINE}",), token()
     run(lambda cfg: cfg.mappings.append(board))
     assert app.call("GET", f"/api/v1/mappings/{MINE}", headers=bearer(1))[0] == 403
-    assert state.config.to_dict()["device_tokens"][0]["gone"] == [f"m-{MINE}"]
+    assert state.config.to_dict()["assistant_tokens"][0]["gone"] == [f"m-{MINE}"]
     try:   # (a refused change leaves the tokens as they were)
         run(lambda cfg: (cfg.can_buses.clear(), state.saved.can_buses.clear(),
                          (_ for _ in ()).throw(ConfigError("no"))))
@@ -705,7 +705,7 @@ def test_gone_line(app):
         pass
     assert token().lines == (f"c-{BUS}",), token()
     run(lambda cfg: cfg.users.remove(cfg.get_user("op")))
-    assert not [t for t in state.config.device_tokens if t.user == "op"]
+    assert not [t for t in state.config.assistant_tokens if t.user == "op"]
     print("a line deleted for good leaves the tokens and doesn't come back to them  OK")
 
 
@@ -718,7 +718,7 @@ def main():
     mine = {**entry(9), "role": "operator", "user": "eve", "source": "oidc"}
     with App(config(tokens, personal_tokens=[{k: v for k, v in mine.items() if k not in (
             "lines", "rights", "act_until")}])) as app:
-        assert len(app.state.config.device_tokens) == 8, app.state.config.load_notes
+        assert len(app.state.config.assistant_tokens) == 8, app.state.config.load_notes
         app.state.saved = type(app.state.saved)(list(app.state.config.mappings),
                                                 list(app.state.config.can_buses))
         test_routes(app)
@@ -733,7 +733,7 @@ def main():
         test_clock(app)
         test_names_once(app)
         test_gone_line(app)
-    print("PASS: device tokens, their checks and settings")
+    print("PASS: assistant tokens, their checks and settings")
 
 
 if __name__ == "__main__":

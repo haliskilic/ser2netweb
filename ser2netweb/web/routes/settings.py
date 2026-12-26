@@ -22,7 +22,7 @@ from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
 
 from ... import (
-    clock, console, devtokens, envvars, i18n, importer, live, optional, reload, storage, syslog_out,
+    clock, console, aitokens, envvars, i18n, importer, live, optional, reload, storage, syslog_out,
     tlsreload,
 )
 from ... import changes as change_history
@@ -60,7 +60,7 @@ from .. import auth, certinfo, ldap_auth, oidc_auth, proxy, selfsigned, tlsuploa
 from ..starlette_compat import Route
 from ...updates.service import InstallRefused
 from . import archive as archive_routes
-from . import device_tokens as device_token_routes
+from . import assistant_tokens as assistant_token_routes
 from . import history as history_routes
 from . import ops
 from . import updates as updates_view
@@ -189,12 +189,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         about (shown there); `submitted`: what a refused form had, shown again in it;
         `install_preview`: the step before an update is installed (updates.confirm)."""
         me = current_user(request)
-        new_personal_token = new_device_token = None
+        new_personal_token = new_assistant_token = None
         if request.method == "GET" and (done := flash.take(_browser(request), _who(request))):
             ok, error, section = done["ok"], done["error"], done["section"]
             new_api_token = done.get("new_api_token")
             new_personal_token = done.get("new_personal_token")
-            new_device_token = done.get("new_device_token")
+            new_assistant_token = done.get("new_assistant_token")
             new_cluster_key = done.get("new_cluster_key")
         admin = me is not None and me.role == "admin"
         if admin and state.config.updates.active:
@@ -277,15 +277,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       personal_tokens=_personal_rows(me), personal_max=PERSONAL_TOKENS_PER_USER,
                       personal_tokens_enabled=state.config.personal_tokens_enabled is True,
                       personal_idle_days=state.config.personal_token_idle_days,
-                      idle_days_max=devtokens.IDLE_DAYS_MAX,
+                      idle_days_max=aitokens.IDLE_DAYS_MAX,
                       new_personal_token=new_personal_token,
-                      device_tokens=device_token_routes.settings_rows(state, request),
+                      assistant_tokens=assistant_token_routes.settings_rows(state, request),
                       anyone_answers=auth.anyone_answers(state.config), may_close=admin,
-                      new_device_token=new_device_token,
+                      new_assistant_token=new_assistant_token,
                       # (never the token itself: a project's .mcp.json ends up in a repository)
                       device_mcp_config=mcp.client_config(
                           mcp.address(request, state.config.admin_ui)).replace(
-                              "TOKEN", "${SER2NETWEB_TOKEN}") if new_device_token else "",
+                              "TOKEN", "${SER2NETWEB_TOKEN}") if new_assistant_token else "",
                       new_api_token=new_api_token, new_cluster_key=new_cluster_key,
                       me=current_user(request), users=state.config.users, roles=ROLES,
                       last_sign_in={u.username: _sign_in_time(u) for u in state.config.users},
@@ -324,7 +324,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       updates=updates_view.view(state) if admin else None,
                       install_preview=install_preview if admin else None,
                       weekdays=WEEKDAYS)
-        if new_api_token or new_cluster_key or new_personal_token or new_device_token:
+        if new_api_token or new_cluster_key or new_personal_token or new_assistant_token:
             resp.headers["Cache-Control"] = "no-store"   # shown once: kept by no cache either
         return resp
 
@@ -909,9 +909,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return resp
 
     def _made_with(token: ApiToken) -> int:
-        """How many device tokens go with this REST token (devtokens.maker_id)."""
-        maker = devtokens.maker_id(token)
-        return sum(d.made_by == maker for d in state.config.device_tokens)
+        """How many assistant tokens go with this REST token (aitokens.maker_id)."""
+        maker = aitokens.maker_id(token)
+        return sum(d.made_by == maker for d in state.config.assistant_tokens)
 
     def _main_made() -> int:
         """_made_with() of the main REST API token."""
@@ -919,10 +919,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return _made_with(ApiToken(sha256=digest)) if digest else 0
 
     def _went_too(n: int) -> str:
-        """How many device tokens were revoked with the REST token they were made with, to go
+        """How many assistant tokens were revoked with the REST token they were made with, to go
         after the message that this one was."""
-        return " " + ngettext("{0} device token made with it was revoked too.",
-                              "{0} device tokens made with it were revoked too.",
+        return " " + ngettext("{0} assistant token made with it was revoked too.",
+                              "{0} assistant tokens made with it were revoked too.",
                               n).format(n) if n else ""
 
     # ---------------- REST API token ----------------
@@ -952,8 +952,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return _done(request, "api-token", new_api_token=token,
                      ok=_("New API token generated (role: {0}). Copy it now — it "
                           "is not shown again.").format(role) + (" " + ngettext(
-                              "{0} device token made with the one before was revoked.",
-                              "{0} device tokens made with the one before were revoked.",
+                              "{0} assistant token made with the one before was revoked.",
+                              "{0} assistant tokens made with the one before were revoked.",
                               with_it).format(with_it) if with_it else ""))
 
     async def settings_api_token_role(request: Request) -> Response:
@@ -1163,7 +1163,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                        if u.username == t.user),
                    "created": day(t.created) or "—", "expires": day(t.expires),
                    "expired": t.expired(), "last_used": _used(t.id),
-                   # (3.14.0: device tokens made with it go with it)
+                   # (3.14.0: assistant tokens made with it go with it)
                    "made": _made_with(t)}
             if t.user == me.username and t.source == me.source:
                 mine.append(row)
@@ -1248,10 +1248,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             days = int(raw_days) if raw_days else cfg.personal_token_idle_days
         except ValueError:
             days = -1
-        if not 0 <= days <= devtokens.IDLE_DAYS_MAX:
+        if not 0 <= days <= aitokens.IDLE_DAYS_MAX:
             return await _failed(request, "access-tokens", _(
                 "Enter 0 (never) or a number of days from 1 to {0}.").format(
-                    devtokens.IDLE_DAYS_MAX))
+                    aitokens.IDLE_DAYS_MAX))
         try:
             async with state.edit_config():
                 before, cfg.personal_tokens_enabled = cfg.personal_tokens_enabled, on
@@ -2577,9 +2577,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                      # (3.5.0: the tokens with a scope, and the Fleet updates page's remote
                      # nodes with the tokens this node keeps for them)
                      "scoped_api_tokens", "fleet",
-                     # (3.14.0: the device tokens, whether they are on, and after how many days
+                     # (3.14.0: the assistant tokens, whether they are on, and after how many days
                      # without a sign-in an account's rest)
-                     "device_tokens", "device_tokens_enabled", "device_token_idle_days",
+                     "assistant_tokens", "assistant_tokens_enabled", "assistant_token_idle_days",
                      "personal_token_idle_days"}
         if not with_history:
             keep.add("history")
@@ -2627,8 +2627,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 if with_accounts:
                     cur.secret_key = secrets.token_hex(32)
                     # (somebody paused it since: that is a say as of now, too)
-                    cur.device_tokens = devtokens.keep_pauses(cur.device_tokens,
-                                                              previous["device_tokens"])
+                    cur.assistant_tokens = aitokens.keep_pauses(cur.assistant_tokens,
+                                                              previous["assistant_tokens"])
                 else:  # both cluster keys are credentials: the key and the one still accepted
                     was = previous["cluster"]
                     cur.cluster = dataclasses.replace(cur.cluster, key=was.key,
@@ -3277,35 +3277,35 @@ def _account_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> 
 
         out.append(f"{_('Access tokens')}: {onoff(old.personal_tokens_enabled)} → "
                    f"{onoff(new.personal_tokens_enabled)}")
-    out += _device_token_changes(old, new)
+    out += _assistant_token_changes(old, new)
     if (old.cluster.key, old.cluster.previous_key) != (new.cluster.key, new.cluster.previous_key):
         out.append(_("The cluster key as it was then"))
     return out
 
 
-def _device_token_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> list[str]:
-    """The device tokens a backup's accounts and credentials bring back: each that is new or not
+def _assistant_token_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> list[str]:
+    """The assistant tokens a backup's accounts and credentials bring back: each that is new or not
     as now, with what it may do on which lines (of the backup), and those that go."""
-    def key(t: devtokens.DeviceToken) -> tuple:
+    def key(t: aitokens.AssistantToken) -> tuple:
         return (t.name, t.user, t.source, t.lines, t.rights, t.expires, t.act_until, t.paused,
                 t.made_by)
-    before = {t.sha256: t for t in getattr(old, "device_tokens", [])}
-    after = {t.sha256: t for t in devtokens.keep_pauses(new.device_tokens, before.values())}
+    before = {t.sha256: t for t in getattr(old, "assistant_tokens", [])}
+    after = {t.sha256: t for t in aitokens.keep_pauses(new.assistant_tokens, before.values())}
     out = []
     for digest, t in after.items():
         now = before.get(digest)
         if now is None or key(now) != key(t):
-            out.append(_("Device token as it was then: {0}").format(
-                device_token_routes.text(new, t)))
+            out.append(_("Assistant token as it was then: {0}").format(
+                assistant_token_routes.text(new, t)))
     if gone := [t.name for digest, t in before.items() if digest not in after]:
-        out.append(_("Device tokens it removes: {0}").format(", ".join(gone)))
-    if stay := [t.name for t in new.device_tokens if not t.paused and after[t.sha256].paused]:
-        out.append(_("Device tokens that stay paused, though they weren’t then: {0}").format(
+        out.append(_("Assistant tokens it removes: {0}").format(", ".join(gone)))
+    if stay := [t.name for t in new.assistant_tokens if not t.paused and after[t.sha256].paused]:
+        out.append(_("Assistant tokens that stay paused, though they weren’t then: {0}").format(
             ", ".join(stay)))
     for name, what, default in (
-            ("device_tokens_enabled", _("Device tokens"), True),
-            ("device_token_idle_days", _("Device tokens rest after (days without a sign-in)"),
-             devtokens.IDLE_DAYS_DEFAULT),
+            ("assistant_tokens_enabled", _("Assistant tokens"), True),
+            ("assistant_token_idle_days", _("Assistant tokens rest after (days without a sign-in)"),
+             aitokens.IDLE_DAYS_DEFAULT),
             ("personal_token_idle_days", _("Access tokens rest after (days without a sign-in)"),
              0)):
         was, then = getattr(old, name, default), getattr(new, name)

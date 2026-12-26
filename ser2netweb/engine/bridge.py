@@ -77,7 +77,7 @@ mapping's own close and open strings wait for the hold to end (unless_held: in t
 they came, once the job's last bytes have left the port); a port pool hands no client to
 a held mapping; everyone keeps receiving the device's output.
 
-A device token's write that takes long on the line goes out in pieces without holding the port
+An assistant token's write that takes long on the line goes out in pieces without holding the port
 (sequences/pieces.py; undivided): a client's bytes and an MQTT write still come in between, and
 stop it, but nothing that ser2netweb sends by itself does: the poll string skips its turn, and
 what waits for a hold (unless_held) waits for the write to end.
@@ -1840,7 +1840,7 @@ class MappingRunner:
         if fn not in self._deferred:
             self._deferred[fn] = what
             self._log((f"{self._hold.label} holds the serial port" if self._hold is not None else
-                       "a device token's write is under way") + f": {what} once it ends")
+                       "an assistant token's write is under way") + f": {what} once it ends")
 
     def other_writers(self) -> list[dict]:
         """Who else may write to the device now (what a hold would discard): connected

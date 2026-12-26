@@ -1,5 +1,5 @@
 """The desk (desk.py, 3.14.0) for people: the page /assistants, what the other pages show of the
-device tokens at work, and the REST calls /api/v1/assistants.
+assistant tokens at work, and the REST calls /api/v1/assistants.
 
   /assistants                      the page (operators): what waits for an answer, the lines
                                    assistants have, those they are kept off, the last actions
@@ -15,8 +15,8 @@ What comes from a token or an assistant (names, reasons, what it wants to do, th
 trusted: the templates escape it, and whoever approves sees every byte and every character that
 would otherwise not be seen (desk.shown_bytes, desk.shown_text).
 
-Only people answer requests: a session here, an operator or admin token over REST; a device token
-never, neither its own nor another's (devtokens.route_right lets it reach only the reservation
+Only people answer requests: a session here, an operator or admin token over REST; an assistant
+token never, neither its own nor another's (aitokens.route_right lets it reach only the reservation
 of a line, and answer() here refuses it again)."""
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import BaseRoute, Route
 
-from ... import devtokens
+from ... import aitokens
 from ...config import ROLE_RANK
 from ...desk import (ANSWERS, EXPIRED, NOT, ONCE, WAITING, WHILE, Activity, Approval, AskPause,
                      AtWork, KeptOff, NotSaved, Refused, shown_bytes, shown_text)
@@ -115,31 +115,31 @@ def _saved_text(item: dict[str, Any], options: Optional[MappingOptions]) -> str:
 
 def _ask_view(desk: Desk, a: Approval, saved: bool = False, me: str = "") -> dict[str, Any]:
     """`saved`: what it is about is in the library, and who looks (`me`) may see it there."""
-    head = {devtokens.SEND: _("“%(name)s” wants to send to “%(line)s”"),
-            devtokens.CONTROL: _("“%(name)s” wants to switch control lines of “%(line)s”"),
-            devtokens.RUN: _("“%(name)s” wants to run something saved on “%(line)s”"),
-            devtokens.RESTART: _("“%(name)s” wants to restart “%(line)s”")}
-    also = {devtokens.SEND: _("This action also sends to the line."),
-            devtokens.CONTROL: _("This action also switches control lines."),
-            devtokens.RUN: _("This action also runs something saved."),
-            devtokens.RESTART: _("This action also restarts the line.")}
-    long = {devtokens.SEND: _("“15 minutes” lets this token send anything to this line without "
+    head = {aitokens.SEND: _("“%(name)s” wants to send to “%(line)s”"),
+            aitokens.CONTROL: _("“%(name)s” wants to switch control lines of “%(line)s”"),
+            aitokens.RUN: _("“%(name)s” wants to run something saved on “%(line)s”"),
+            aitokens.RESTART: _("“%(name)s” wants to restart “%(line)s”")}
+    also = {aitokens.SEND: _("This action also sends to the line."),
+            aitokens.CONTROL: _("This action also switches control lines."),
+            aitokens.RUN: _("This action also runs something saved."),
+            aitokens.RESTART: _("This action also restarts the line.")}
+    long = {aitokens.SEND: _("“15 minutes” lets this token send anything to this line without "
                               "asking again."),
-            devtokens.CONTROL: _("“15 minutes” lets this token switch this line’s control lines "
+            aitokens.CONTROL: _("“15 minutes” lets this token switch this line’s control lines "
                                  "(a reset, a BREAK) without asking again."),
-            devtokens.RUN: _("“15 minutes” lets this token run every saved command and sequence "
+            aitokens.RUN: _("“15 minutes” lets this token run every saved command and sequence "
                              "on this line without asking again."),
-            devtokens.RESTART: _("“15 minutes” lets this token restart this line without asking "
+            aitokens.RESTART: _("“15 minutes” lets this token restart this line without asking "
                                  "again.")}
     more, token = [r for r in a.action.kinds if r != a.right], desk.token(a.token_id)
-    asks = token is not None and any(token.may(a.line, r) == devtokens.ASK for r in more)
+    asks = token is not None and any(token.may(a.line, r) == aitokens.ASK for r in more)
     return {"id": a.id, "line": a.line, "user": a.user, "ip": a.ip, "right": a.right,
             "also": " ".join([*(also[r] for r in more if r in also),
                               _("“Allow once” covers all of it.")]) if more else "",
-            "long": long.get(a.right, long[devtokens.SEND])
+            "long": long.get(a.right, long[aitokens.SEND])
             + (" " + _("What the heading doesn’t name is asked again.") if asks else ""),
             "item": a.action.item if saved else "", "mapping": a.line.partition("-")[2],
-            "head": head.get(a.right, head[devtokens.SEND]) % {
+            "head": head.get(a.right, head[aitokens.SEND]) % {
                 "name": a.name, "line": desk.name_of(a)},
             "what": shown_text(a.action.what), "detail": shown_text(a.action.detail),
             "text": shown_bytes(a.action.data), "hex": a.action.data.hex(" "),
@@ -188,10 +188,10 @@ def _became(a: Approval) -> str:
         return _("It went out, but was cut off before its end.")
     if fate is not None:
         return _("It is not known whether anything went out.")
-    if a.action.right == devtokens.RESTART:
+    if a.action.right == aitokens.RESTART:
         return _("It was restarted, but does not run: {0}").format(shown_text(a.down)) if a.down \
             else _("The restart was done.")
-    return _("It was started.") if a.action.right == devtokens.RUN else _("It went out.")
+    return _("It was started.") if a.action.right == aitokens.RUN else _("It went out.")
 
 
 def _outcome(a: Approval) -> str:
@@ -231,8 +231,8 @@ def _activity_view(a: Activity) -> dict[str, Any]:
 
 
 def bar_wanted(state: AppState, line: str) -> bool:
-    """Does the line's page need the bar: can a device token act there, or are they kept off?"""
-    return any(t.acts_on(line) for t in state.config.device_tokens) \
+    """Does the line's page need the bar: can an assistant token act there, or are they kept off?"""
+    return any(t.acts_on(line) for t in state.config.assistant_tokens) \
         or state.desk.kept_off(line) is not None
 
 
@@ -283,7 +283,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return unchanged_or(request, await ctx.arender(
             request, "_assistants.html", paused=state.desk.paused,
             waiting=len(state.desk.waiting()),
-            tokens=len(state.config.device_tokens),
+            tokens=len(state.config.assistant_tokens),
             anyone_answers=auth.anyone_answers(state.config),
             may_close=has_role(ctx.current_user(request), "admin"),
             asks=[_ask_view(state.desk, a, _saved(state, request, a.action.item) is not None, me)
@@ -294,12 +294,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             activity=[_activity_view(a) for a in reversed(state.desk.activity)]))
 
     async def banner(request: Request) -> Response:
-        """(In every page of an operator: cheap.) ?off=1: a page from before there were device
+        """(In every page of an operator: cheap.) ?off=1: a page from before there were assistant
         tokens asks whether there are now: then for the link."""
         if deny := ctx.require_role(request, "operator"):
             return deny
         if "off" in request.query_params:
-            return ctx.render(request, "_nav_assistants.html") if state.config.device_tokens \
+            return ctx.render(request, "_nav_assistants.html") if state.config.assistant_tokens \
                 else Response(status_code=204)
         return unchanged_or(request, ctx.render(
             request, "_assistants_banner.html", n=len(state.desk.waiting())))
@@ -489,12 +489,12 @@ def _number(value: Any, low: float, high: float) -> Optional[float]:
 
 def api_routes(state: AppState) -> list[Route]:
     def denied(request: Request) -> Optional[Response]:
-        """Everything here but a device token's own reservation needs an operator or admin
-        token, and never a device token (whatever its rights)."""
+        """Everything here but an assistant token's own reservation needs an operator or admin
+        token, and never an assistant token (whatever its rights)."""
         token = getattr(request.state, "api_token", None)
         role = token.role if token is not None else state.config.api_token_role
-        if devtokens.of_request(request) is not None:
-            return _error(403, "forbidden", "a device token can't do this: only a person can")
+        if aitokens.of_request(request) is not None:
+            return _error(403, "forbidden", "an assistant token can't do this: only a person can")
         if ROLE_RANK.get(role, 0) < ROLE_RANK["operator"]:
             return _error(403, "forbidden", "an operator or admin token is needed")
         return None
@@ -555,11 +555,11 @@ def api_routes(state: AppState) -> list[Route]:
         return JSONResponse({"id": request.path_params["aid"], "answer": given})
 
     async def reserve(request: Request) -> Response:
-        """A device token reserves a line of its own (another token has nothing to reserve)."""
-        token = devtokens.of_request(request)
+        """An assistant token reserves a line of its own (another token has nothing to reserve)."""
+        token = aitokens.of_request(request)
         if token is None:
             return denied(request) or _error(
-                400, "validation", "only a device token reserves a line; DELETE takes it over")
+                400, "validation", "only an assistant token reserves a line; DELETE takes it over")
         body, bad = await _body(request)
         if bad is not None:
             return bad
@@ -575,9 +575,9 @@ def api_routes(state: AppState) -> list[Route]:
                                   if w.line == line), {}))
 
     async def end(request: Request) -> Response:
-        """A device token gives its own reservation back; an operator takes the line over."""
+        """An assistant token gives its own reservation back; an operator takes the line over."""
         line = request.path_params["line"]
-        token = devtokens.of_request(request)
+        token = aitokens.of_request(request)
         if token is not None:
             return JSONResponse({"line": line, "released": state.desk.release(token, line)})
         if no := denied(request):
@@ -643,11 +643,11 @@ def openapi_schemas() -> dict[str, Any]:
     epoch = {"type": "number", "nullable": True, "description": "epoch seconds"}
     reservation = {
         "type": "object",
-        "description": "A line a device token has (feature `assistants`): reserved (`asked_for`), "
-                       "for a minute after an action, or by jobs that run.",
+        "description": "A line an assistant token has (feature `assistants`): reserved "
+                       "(`asked_for`), for a minute after an action, or by jobs that run.",
         "properties": {
             "line": {**text, "description": "m-<mapping id> or c-<CAN bus id>"},
-            "line_name": text, "token": {**text, "description": "the device token's name"},
+            "line_name": text, "token": {**text, "description": "the assistant token's name"},
             "by": {**text, "description": "as the audit log names it"},
             "jobs": {"type": "integer", "description": "its jobs that run there"},
             "reason": text, "asked_for": {"type": "boolean"}, "since": epoch, "until": epoch,
@@ -655,11 +655,11 @@ def openapi_schemas() -> dict[str, Any]:
                        "description": "it ends this long after its last call"}}}
     approval = {
         "type": "object",
-        "description": "What a device token wants to do and may only after a person said yes.",
+        "description": "What an assistant token wants to do and may only after a person said yes.",
         "properties": {
             "id": text, "token": text, "account": {**text, "description": "its account, or \"\""},
             "line": text, "line_name": text,
-            "right": {**text, "enum": list(devtokens.ACTING),
+            "right": {**text, "enum": list(aitokens.ACTING),
                       "description": "the kind of action, and what `15min` would allow"},
             "rights": {"type": "array", "items": text, "description":
                        "every right the action needs; one yes covers all of it"},
@@ -671,7 +671,7 @@ def openapi_schemas() -> dict[str, Any]:
     return {
         "AssistantReservation": reservation, "AssistantApproval": approval,
         "Assistants": {"type": "object", "properties": {
-            "paused": {"type": "boolean", "description": "a person paused every device token"},
+            "paused": {"type": "boolean", "description": "a person paused every assistant token"},
             "approvals": {"type": "array", "items": {"$ref": ref + "AssistantApproval"}},
             "reservations": {"type": "array", "items": {"$ref": ref + "AssistantReservation"}},
             "kept_off": {"type": "array", "items": {"type": "object", "properties": {
@@ -709,31 +709,31 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                                             "properties": props}}}}
     return {
         "/assistants": {"get": op(
-            "What the device tokens (AI assistants, test rigs) do now",
+            "What the assistant tokens (AI assistants, test rigs) do now",
             ("200", "Assistants", "requests, reservations, lines they are kept off, last "
                                   "actions"), operator=True,
-            description="An operator or admin token; never a device token.")},
+            description="An operator or admin token; never an assistant token.")},
         "/assistants/pause": {"post": op(
-            "Pause every device token", ("200", "AssistantsPaused", "paused"), write=True,
+            "Pause every assistant token", ("200", "AssistantsPaused", "paused"), write=True,
             description="At once, and also after a restart: none of them does anything, and the "
                         "jobs they started stop. 500 save_failed: paused until a restart.")},
         "/assistants/resume": {"post": op(
             "End the pause", ("200", "AssistantsPaused", "not paused any more"), write=True)},
         "/assistants/approvals/{aid}": {"parameters": [aid], "post": op(
-            "Answer what a device token asks", ("200", "AssistantAnswer", "the answer counts"),
+            "Answer what an assistant token asks", ("200", "AssistantAnswer", "the answer counts"),
             "BadRequest", "NotFound", "Conflict", write=True,
             body={"required": True, **body(answer={"type": "string", "enum": list(ANSWERS)}, right={
                 "type": "string", "description": "the request's `right` as you read it: 409 "
                                                  "changed when 15min would allow another"})},
             description="`once`: this action, one time. `15min`: everything of its `right` from "
                         "this token on this line for 15 minutes. `no`. An operator or admin "
-                        "token; never a device token. 409 answered: somebody was first, `by`, `at` "
-                        "(epoch) and `answer` say who and how, `went` whether anything went out "
+                        "token; never an assistant token. 409 answered: somebody was first, `by`, "
+                        "`at` (epoch) and `answer` say who and how, `went` whether anything went out "
                         "(null: not known yet), `outcome` more about it (\"\": nothing more is "
                         "known).")},
         "/assistants/reservations/{line}": {
             "parameters": [line],
-            "post": op("Reserve a line of the device token that calls",
+            "post": op("Reserve a line of the assistant token that calls",
                        ("200", "AssistantReservation", "the reservation"), "BadRequest",
                        "Conflict", write=True,
                        body=body(reason={"type": "string", "description": "shown to people"},
@@ -744,19 +744,19 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                    "line. 409: reserved, taken_over, kept_off (with `retry_s`)."),
             "delete": op("Give a reservation back, or take a line over",
                          ("200", "AssistantReleased", "released"), "NotFound", write=True,
-                         description="A device token ends its own reservation. An operator or "
-                                     "admin token takes the line over: whatever a device token "
+                         description="An assistant token ends its own reservation. An operator or "
+                                     "admin token takes the line over: whatever an assistant token "
                                      "has there ends, and none acts on it for a minute.")},
         "/assistants/kept-off/{line}": {
             "parameters": [line],
-            "put": op("Keep device tokens off a line",
+            "put": op("Keep assistant tokens off a line",
                       ("200", "AssistantsKeptOff", "kept off"), "BadRequest", "NotFound",
                       write=True, body=body(hours={
                           "type": "number", "description": "0 (the default): until let on again. "
                                                            "A restart changes nothing"}),
                       description="Whatever one has there ends. 500 save_failed: kept off until "
                                   "`until`, or a restart of ser2netweb."),
-            "delete": op("Let device tokens on a line again",
+            "delete": op("Let assistant tokens on a line again",
                          ("200", "AssistantsKeptOff", "not kept off any more"), "NotFound",
                          write=True, description="Also ends the time in which a token may not ask "
                                                  "there after a person's no (`asks_paused`).")},

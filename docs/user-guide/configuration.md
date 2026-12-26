@@ -29,12 +29,12 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   list shows which release wrote each one. Download or restore one under Settings →
   *Configuration backups*. A restore first shows what changes
   for sign-in and access, then brings back the mappings and settings; the user accounts
-  and passwords, the REST API tokens (the accounts' own and the device tokens too, and whether
+  and passwords, the REST API tokens (the accounts' own and the assistant tokens too, and whether
   they are switched on) and the cluster key stay as they are unless you tick the box to restore them
-  too (that also signs everyone else out). The preview lists each device token that would come back or
-  change, with its lines and rights, and those that would go (3.14.0). Whether assistants are paused or
-  kept off a line stays as it is now, also with the box ticked, and a device token that is paused now
-  stays paused. *Only its mappings*
+  too (that also signs everyone else out). The preview lists each assistant token that would come
+  back or change, with its lines and rights, and those that would go (3.14.0). Whether assistants
+  are paused or kept off a line stays as it is now, also with the box ticked, and an assistant token
+  that is paused now stays paused. *Only its mappings*
   (and its CAN buses, and its mappings' bootloaders without their secret fields) goes
   through the import preview. A restore is applied like a reload of
   `config.json` (see below): mappings it leaves as they are keep running with their clients, its admin
@@ -177,17 +177,18 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
 - `config.json`'s `console_library` (3.6.0) holds the console's saved commands and
   sequences: `shared`, `mappings` (by mapping id) and `users` (by account), each a list of
   items as the REST API shows them ([Console commands and sequences](console.md)).
-- `config.json`'s keys for [device tokens](ai-lab.md) (3.14.0), each written only when it isn't at its
-  default: `device_tokens` (of each its name, SHA-256, lines, rights, ends, account and which REST API
-  token it was made with),
-  `device_tokens_enabled` (`false`: none can be made or used), `device_token_idle_days` (30: those of
-  an LDAP or SSO account rest after so many days without a sign-in; `0`: never), `assistants_paused`
-  (`true`: all of them are paused) and `assistants_kept_off` (the lines closed to them, each with the
-  time until which, in seconds since 1970; `0`: until somebody lets them on again):
-  `{"m-<mapping id>": 1798300800, "c-<CAN bus id>": 0}`. A line entered there by hand without a usable
-  time stays closed until somebody lets them on, and the log notes it. `personal_token_idle_days` (`0`:
-  never) is the same number of days for the accounts' own access tokens. A line that is deleted leaves the device
-  tokens; when it comes back from a backup or the change history, tick it again.
+- `config.json`'s keys for [assistant tokens](ai-lab.md) (3.14.0), each written only when it isn't
+  at its default: `assistant_tokens` (of each its name, SHA-256, lines, rights, ends, account and
+  which REST API token it was made with),
+  `assistant_tokens_enabled` (`false`: none can be made or used), `assistant_token_idle_days` (30:
+  those of an LDAP or SSO account rest after so many days without a sign-in; `0`: never),
+  `assistants_paused` (`true`: all of them are paused) and `assistants_kept_off` (the lines closed
+  to them, each with the time until which, in seconds since 1970; `0`: until somebody lets them on
+  again): `{"m-<mapping id>": 1798300800, "c-<CAN bus id>": 0}`. A line entered there by hand
+  without a usable time stays closed until somebody lets them on, and the log notes it.
+  `personal_token_idle_days` (`0`: never) is the same number of days for the accounts' own access
+  tokens. A line that is deleted leaves the assistant tokens; when it comes back from a backup or
+  the change history, tick it again.
 - `ha-discovery.json` (3.13.0) — what the mappings announced to Home Assistant, by broker and
   mapping, so that what is no longer wanted is taken back there. Deleted, a point removed
   meanwhile stays in Home Assistant.
@@ -217,10 +218,10 @@ sign-in key of each account that uses it, the credentials of the traffic history
 destinations (`history.archive`), the boards' autoboot stop strings, Linux passwords and reset
 webhooks (`bootenv.boards.<id>.credentials`), and the REST API tokens of the remote nodes of
 *Fleet updates* (`fleet.nodes[].token`: this node sends them). Local passwords are kept as
-scrypt hashes and this node's own REST API tokens, device tokens too, only as hashes. `backups/` holds earlier copies
-of the same file (a downloaded backup leaves out the session key), and the mappings export
-holds the MQTT passwords and the MQTT and TLS key passwords. On this machine only the account ser2netweb runs as can
-read them; treat every copy — a copied data folder or Docker
+scrypt hashes and this node's own REST API tokens, assistant tokens too, only as hashes. `backups/`
+holds earlier copies of the same file (a downloaded backup leaves out the session key), and the
+mappings export holds the MQTT passwords and the MQTT and TLS key passwords. On this machine only
+the account ser2netweb runs as can read them; treat every copy — a copied data folder or Docker
 volume, a disk or VM image, a downloaded backup, an export — like a password vault.
 [SECURITY.md](../../SECURITY.md) (*Stored secrets*) lists what to change after such a copy leaked.
 
@@ -321,12 +322,12 @@ on 3.9 the marks of the versions still there apply again. From 3.13 to 3.12 or o
 mapping's earlier console output, BREAK length and line actions (`options.console_replay_kb`,
 `break_ms`, `line_actions`) are left out at the first save (the console opens empty, a BREAK lasts
 0.25 s); a saved sequence with a DTR / RTS step or a BREAK of its own length stays in the library
-but can't be run there. From 3.14 to 3.13 or older: the device tokens and the settings around them
-(`device_tokens` and the keys beside it, above) are reported as unknown and left out at the first save,
-so those tokens stop working there; the backup keeps them. With this release's systemd units, a release before 2.9.0 ends on
-`systemctl reload` (it took SIGHUP as stop) and systemd leaves it stopped: put the older
-release's unit back, and remove the `notify.conf` drop-in, which such a release never
-answers.
+but can't be run there. From 3.14 to 3.13 or older: the assistant tokens and the settings around
+them (`assistant_tokens` and the keys beside it, above) are reported as unknown and left out at the
+first save, so those tokens stop working there; the backup keeps them. With this release's systemd
+units, a release before 2.9.0 ends on `systemctl reload` (it took SIGHUP as stop) and systemd leaves
+it stopped: put the older release's unit back, and remove the `notify.conf` drop-in, which such a
+release never answers.
 
 **Copying an installation** (a disk or VM image, a copied data folder or Docker volume):
 `config.json` holds the node's identity — its cluster id (`instance_id`) and the key that

@@ -49,7 +49,7 @@ from ...can.frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_RAW_
                           Frame, TxRequest, dlc_of, fmt_id, parse_id)
 from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _coerce, _new_id,
                        valid_mapping_id)
-from ... import devtokens, live
+from ... import aitokens, live
 from ...changes import secret_field
 from ...desk import Action, Fate, Refused
 from ...history.manager import bus_key
@@ -335,7 +335,7 @@ class SendBatch:
         self._session: Optional[Session] = session
         self._body: Optional[bytes] = None       # (body(): the ended batch's answer)
         self._forget: Optional[asyncio.TimerHandle] = None
-        # a device token's: what records what became of it (told()), once it ends
+        # an assistant token's: what records what became of it (told()), once it ends
         self.tell: Optional[Callable[[str, bool, Optional[Fate]], None]] = None
         self._timer = asyncio.get_running_loop().call_later(linger_s, self.finish)
         sink.done.add_done_callback(lambda _f: self.finish())
@@ -864,10 +864,10 @@ class CanCalls:
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
-        if action == "restart" and not bus.enabled and devtokens.of_request(request):
+        if action == "restart" and not bus.enabled and aitokens.of_request(request):
             return _stopped(c)
         if no := await device.permit(request, self.state, f"c-{bus.id}", Action(
-                devtokens.RESTART, f"{action} the CAN bus")):
+                aitokens.RESTART, f"{action} the CAN bus")):
             return no
         was_running = self._hub(bus) is not None
         if action == "restart":
@@ -1110,7 +1110,7 @@ class CanCalls:
             refs.append(ref)
         if self._hub(bus) is None:
             return _stopped(c)
-        if devtokens.of_request(request) is not None:   # (none waits long in the queue)
+        if aitokens.of_request(request) is not None:   # (none waits long in the queue)
             most = min(max(1, bus.tx.max_age_ms), device.CAN_MAX_AGE_MS) * 1_000_000
             reqs = [r._replace(max_age_ns=min(r.max_age_ns or most,
                                               device.CAN_MAX_AGE_MS * 1_000_000)) for r in reqs]
@@ -1128,7 +1128,7 @@ class CanCalls:
         kept = batches_of(self.state).add(batch)
         why: Optional[Refused] = None
         if not batch.sink.complete:
-            # (whoever takes the bus from a device token: what it still has queued never goes)
+            # (whoever takes the bus from an assistant token: what it still has queued never goes)
             device.lasting(request, batch.sink.done, batch.cancel)
             if wait > 0:
                 try:
@@ -1611,8 +1611,8 @@ STREAM_PATH = f"{API_BASE}/buses/{{bid}}/stream"
 def _api_endpoint(handler: Handler, role: str) -> Callable[..., Any]:
     async def endpoint(request: Request) -> Response:
         c = caller_of_token(getattr(request.state, "api_token", None), client_ip(request))
-        if devtokens.of_request(request) is not None:
-            c = dataclasses.replace(c, role=devtokens.role_for(request))
+        if aitokens.of_request(request) is not None:
+            c = dataclasses.replace(c, role=aitokens.role_for(request))
         if c.rank < ROLE_RANK[role]:
             return _error(403, "forbidden", f"an {role} token is needed" if role == "admin"
                           else f"an {role} or admin token is needed")

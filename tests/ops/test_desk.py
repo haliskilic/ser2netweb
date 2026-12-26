@@ -1,10 +1,10 @@
-"""The desk (ser2netweb/desk.py): the gate every action of a device token passes.
+"""The desk (ser2netweb/desk.py): the gate every action of an assistant token passes.
 
 On a clock of its own (Time: an event loop whose time jumps to the next timer), so every
 limit is waited for whole:
   * each refusal, in the order the docstring says: paused, no such line / no right, kept off,
     the time to act over, a person at the line, another token's reservation or job, a client that
-    wrote (not the poll string, not a device token); a token without the line can't tell it
+    wrote (not the poll string, not an assistant token); a token without the line can't tell it
     from one that doesn't exist;
   * an action that needs several rights: one question, one yes; 15 minutes for the kind shown;
     what became of an action, recorded by who did it;
@@ -47,7 +47,7 @@ from tests import _server  # noqa: F401  (puts the repo root and lib/ on sys.pat
 from ser2netweb import desk as D
 from ser2netweb.config import AppConfig, ConfigError, ConfigStore, User
 from ser2netweb.desk import Action, Desk, NotSaved, Refused
-from ser2netweb.devtokens import DeviceToken
+from ser2netweb.aitokens import AssistantToken
 from ser2netweb.engine.writerhold import WriterHold
 from ser2netweb.signins import SignIns
 from ser2netweb.state import AppState
@@ -78,15 +78,15 @@ class Time(asyncio.SelectorEventLoop):
         return self.t
 
 
-def token(name="rig", tid="", lines=(A,), rights=None, **more) -> DeviceToken:
-    return DeviceToken(id=tid or f"id-{name}", name=name, sha256="0" * 64, lines=tuple(lines),
+def token(name="rig", tid="", lines=(A,), rights=None, **more) -> AssistantToken:
+    return AssistantToken(id=tid or f"id-{name}", name=name, sha256="0" * 64, lines=tuple(lines),
                        rights=rights or {"read": "free", "send": "free", "run": "free"}, **more)
 
 
 class Job:
     """A console job (`who`: who started it) or, `can`, one of a bus."""
 
-    def __init__(self, label="device-token:rig", line=A, kind="sequence", title="flash",
+    def __init__(self, label="assistant-token:rig", line=A, kind="sequence", title="flash",
                  can=False, transmits=True) -> None:
         self.running, self.finished, self.why = True, False, ""
         self.task, self.id = None, "t1"
@@ -102,13 +102,13 @@ class Job:
 class World:
     """A stand-in for AppState: what the desk uses of it, on the loop's clock."""
 
-    def __init__(self, loop: Time, *tokens: DeviceToken) -> None:
+    def __init__(self, loop: Time, *tokens: AssistantToken) -> None:
         cfg = AppConfig.from_dict({
             "mappings": [{"id": A[2:], "name": "board-a"}, {"id": B[2:], "name": "board-b"}],
             "can_buses": [{"id": BUS[2:], "name": "car", "adapter": {"backend": "virtual"}}],
             "users": [{"username": "ali", "password_hash": "x", "role": "operator"},
                       {"username": "root", "password_hash": "x", "role": "admin"}]})
-        cfg.device_tokens = list(tokens)
+        cfg.assistant_tokens = list(tokens)
         self.loop, self.config = loop, cfg
         self.audits: list[tuple] = []
         self.inputs: dict[str, float] = {}
@@ -157,7 +157,7 @@ class World:
                 raise ConfigError(self.fail)
 
     def line_keys(self):
-        return set(D.devtokens.line_keys(self.config)) | self.saved_lines
+        return set(D.aitokens.line_keys(self.config)) | self.saved_lines
 
     async def refused(self, tok, line=A, action=SEND, **kw) -> Refused:
         try:
@@ -202,7 +202,7 @@ def test_refusals() -> None:
     async def go(w: World) -> None:
         d = w.desk
         assert await w.code(rig) == "ok"
-        assert w.audits[-1] == ("assistant_send", "board-a: send 7 bytes", "device-token:rig")
+        assert w.audits[-1] == ("assistant_send", "board-a: send 7 bytes", "assistant-token:rig")
         # no right; a foreign line, an unknown one and no line at all sound the same
         assert (await w.refused(ro)).code == "no_right"
         assert (await w.refused(rig, action=Action("restart", "restart"))).code == "no_right"
@@ -211,29 +211,29 @@ def test_refusals() -> None:
         assert texts == {("no_right", "This token has no such line.")}, texts
         # another token's short reservation, until SHORT_S after its last action
         e = await w.refused(other)
-        assert (e.code, e.holder) == ("reserved", "device-token:rig") and 59 < e.retry_s <= 60, e
+        assert (e.code, e.holder) == ("reserved", "assistant-token:rig") and 59 < e.retry_s <= 60, e
         await asyncio.sleep(D.SHORT_S - 1)
         assert await w.code(other) == "reserved"
         await asyncio.sleep(1.1)
         assert await w.code(other) == "ok" and await w.code(rig) == "reserved"
         assert d.release(rig, A) is False and d.release(other, A) is True
-        # a client wrote; the poll string never gets into inputs; device tokens' own don't count
+        # a client wrote; the poll string never gets into inputs; assistant tokens' own don't count
         w.inputs["client 10.0.0.5:51234"] = w.loop.time()
         e = await w.refused(rig)
         assert (e.code, e.holder) == ("in_use", "client 10.0.0.5:51234"), e
         assert 0 < e.retry_s <= D.CLIENT_S
         for i, mine in enumerate((
-                "assistant device-token:rig", "assistant ali (device-token:rig)",
-                "exchange (ali (device-token:rig))", "exchange (device-token:rig)",
-                "sequence “boot (x)” (job 12ab34cd12ab34cd, ali (device-token:rig))")):
+                "assistant assistant-token:rig", "assistant ali (assistant-token:rig)",
+                "exchange (ali (assistant-token:rig))", "exchange (assistant-token:rig)",
+                "sequence “boot (x)” (job 12ab34cd12ab34cd, ali (assistant-token:rig))")):
             w.inputs.clear()
             w.inputs[mine] = w.loop.time()
             assert await w.code(rig) == "ok", mine
-        for theirs in ("exchange (api-token:ci)", "MQTT device-token:rig",
+        for theirs in ("exchange (api-token:ci)", "MQTT assistant-token:rig",
                        "command “x” (job 12ab, ali)", "command “web console ” (job 12ab, ali)"):
             w.inputs.clear()
             w.inputs[theirs] = w.loop.time()
-            w.inputs["assistant device-token:rig"] = w.loop.time()   # (written after it)
+            w.inputs["assistant assistant-token:rig"] = w.loop.time()   # (written after it)
             assert await w.code(rig) == "in_use", theirs
         await asyncio.sleep(D.CLIENT_S)
         assert await w.code(rig) == "ok"
@@ -251,19 +251,19 @@ def test_refusals() -> None:
         await asyncio.sleep(0.6)
         assert await w.code(rig) == "ok"
         # the time to act over: before the person, after "kept off"
-        w.config.device_tokens[0].act_until = time.time() - 1
+        w.config.assistant_tokens[0].act_until = time.time() - 1
         d.person_acted(A, "ali", "x")
         assert await w.code(rig) == "act_ended"
         await d.keep_off(A, 1, "ali")
         e = await w.refused(rig)
         assert e.code == "kept_off" and 3590 < e.retry_s <= 3600, (e, e.retry_s)
         # the token's state, before anything about the line
-        w.config.device_tokens[0].paused = True
+        w.config.assistant_tokens[0].paused = True
         assert await w.code(rig) == "paused" and await w.code(rig, "m-nosuch") == "paused"
-        w.config.device_tokens[0].paused = False
-        w.config.device_tokens[0].expires = time.time() - 1
+        w.config.assistant_tokens[0].paused = False
+        w.config.assistant_tokens[0].expires = time.time() - 1
         assert await w.code(rig) == "revoked"
-        del w.config.device_tokens[0]
+        del w.config.assistant_tokens[0]
         assert await w.code(rig) == "revoked"
         await d.pause("root")
         assert await w.code(rig) == "paused" and await w.code(other) == "paused"
@@ -277,7 +277,7 @@ def test_refusals() -> None:
     run(go, rig, other, ro)
 
     async def owner(w: World) -> None:
-        mine = w.config.device_tokens[0]
+        mine = w.config.assistant_tokens[0]
         assert await w.code(mine) == "ok"
         ali = w.config.get_user("ali")
         ali.role = "viewer"
@@ -293,22 +293,22 @@ def test_refusals() -> None:
     async def away(w: World) -> None:
         """An LDAP account that has not signed in for long; right after a start: not known yet."""
         w.config.get_user("ali").source, w.config.ldap.enabled = "ldap", True
-        mine = w.config.device_tokens[0]
+        mine = w.config.assistant_tokens[0]
         e = await w.refused(mine)
         assert e.code == "revoked" and "has not signed in for 30 days" in e.text, e
         w.signins.loaded = False
         assert (await w.refused(mine)).retry_s == 5
         w.signins.note(mine.user, mine.source, time.time() - 86400)
         assert await w.code(mine) == "ok"
-        w.config.device_tokens_enabled = False
+        w.config.assistant_tokens_enabled = False
         assert await w.code(mine) == "revoked"
     run(away, token("mine", user="ali", source="ldap"))
     print("refusals: each one, in order; a line the token doesn't have can't be told from none; "
-          "clients, the poll string, device tokens' own writes; the token's account  OK")
+          "clients, the poll string, assistant tokens' own writes; the token's account  OK")
 
 
 # ---------------------------------------------------------------------------- approvals
-def ask_token(name="rig", **more) -> DeviceToken:
+def ask_token(name="rig", **more) -> AssistantToken:
     return token(name, rights={"read": "free", "send": "ask", "run": "ask",
                                 "control": "ask"}, **more)
 
@@ -316,7 +316,7 @@ def ask_token(name="rig", **more) -> DeviceToken:
 def test_approvals() -> None:
     async def go(w: World) -> None:
         d = w.desk
-        rig = w.config.device_tokens[0]
+        rig = w.config.assistant_tokens[0]
         # not waiting at all, then joined; the time left is told
         e = await w.refused(rig)
         assert e.code == "waiting" and e.approval and 119 < e.left_s <= 120, (e, e.left_s)
@@ -333,7 +333,7 @@ def test_approvals() -> None:
         assert d.answer(ask.id, "once", "ali", "10.0.0.1") == ""
         await call
         assert [a[0] for a in w.audits] == ["assistant_approve", "assistant_send"], w.audits
-        assert w.audits[0][1:] == ("board-a: send 7 bytes, asked by device-token:rig", "ali")
+        assert w.audits[0][1:] == ("board-a: send 7 bytes, asked by assistant-token:rig", "ali")
         assert d.answer(ask.id, "once", "ali") == "answered"
         # once was once: the same action asks anew
         e = await w.refused(rig)
@@ -370,7 +370,7 @@ def test_approvals() -> None:
 
     async def joined(w: World) -> None:
         """Three identical calls at once: one request, one action, by the newest call."""
-        d, rig = w.desk, w.config.device_tokens[0]
+        d, rig = w.desk, w.config.assistant_tokens[0]
         calls = []
         for _ in range(3):
             calls.append(asyncio.ensure_future(w.code(rig, wait_s=50)))
@@ -419,7 +419,7 @@ def test_approvals() -> None:
     async def quarter(w: World) -> None:
         """15 minutes: this token, this line, this right; what waits for the same goes on."""
         d = w.desk
-        rig, other = w.config.device_tokens
+        rig, other = w.config.assistant_tokens
         two = Action("send", "send 1 byte", b"\n")
         calls = [asyncio.ensure_future(w.code(rig, action=x, wait_s=50)) for x in (SEND, two)]
         reset = asyncio.ensure_future(w.code(rig, action=Action("control", "reset"), wait_s=50))
@@ -451,7 +451,7 @@ def test_approvals() -> None:
         """An action that needs more than one right: one question, and a yes is one to all of it;
         15 minutes are only the kind it was shown as."""
         d = w.desk
-        rig, resets, looks = w.config.device_tokens
+        rig, resets, looks = w.config.assistant_tokens
         both = Action("control", "reset, then send 1 byte", b" ", also=("send",))
         assert both.digest() != Action("control", "reset, then send 1 byte", b" ").digest()
         assert (await w.refused(looks, action=both)).code == "no_right"
@@ -480,7 +480,7 @@ def test_approvals() -> None:
         """The kind a request is for changes when another answer covers a part of it: 15 minutes
         are only for the kind that was on the screen."""
         d = w.desk
-        rig = w.config.device_tokens[0]
+        rig = w.config.assistant_tokens[0]
         both = Action("control", "reset, then send 1 byte", b" ", also=("send",))
         assert await w.code(rig, action=both) == "waiting"
         assert await w.code(rig, action=Action("control", "reset")) == "waiting"
@@ -499,16 +499,16 @@ def test_approvals() -> None:
 
     async def bounds(w: World) -> None:
         d = w.desk
-        rig = w.config.device_tokens[0]
+        rig = w.config.assistant_tokens[0]
         for i in range(D.ASKS_PER_TOKEN):
             assert await w.code(rig, action=Action("send", "x", b"%d" % i)) == "waiting"
         e = await w.refused(rig)
         assert e.code == "limit" and 119 < e.retry_s <= 120, e
         big = Action("send", "x", b"a" * (D.ASK_DATA_MAX + 1))
-        assert await w.code(w.config.device_tokens[1], action=big) == "too_long"
-        assert await w.code(w.config.device_tokens[1], action=Action(
+        assert await w.code(w.config.assistant_tokens[1], action=big) == "too_long"
+        assert await w.code(w.config.assistant_tokens[1], action=Action(
             "send", "x", detail="a" * (D.DETAIL_MAX + 1))) == "too_long"
-        for t in w.config.device_tokens[1:]:
+        for t in w.config.assistant_tokens[1:]:
             for i in range(D.ASKS_PER_TOKEN):
                 await w.code(t, action=Action("send", "x", b"%d" % i))
         assert len(d.waiting()) == D.ASKS_MAX, len(d.waiting())
@@ -526,7 +526,7 @@ def test_answered() -> None:
     """What is remembered of a question that waits no more: who answered it and what became of it;
     where it stood on the page; a person's no is one to asking too."""
     async def go(w: World) -> None:
-        d, rig = w.desk, w.config.device_tokens[0]
+        d, rig = w.desk, w.config.assistant_tokens[0]
         two = Action("send", "send 1 byte", b"x")
 
         async def asks(action=SEND):
@@ -597,7 +597,7 @@ def test_answered() -> None:
 
     async def noes(w: World) -> None:
         d = w.desk
-        rig, other = w.config.device_tokens
+        rig, other = w.config.assistant_tokens
 
         async def no(i, answer="no"):
             assert await w.code(rig, action=Action("send", f"send {i}")) == "waiting", i
@@ -649,7 +649,7 @@ def test_answered() -> None:
         """Noes to questions that waited together are one; a person sees how long a token may not
         ask, and lets it ask again: all of them on the line, or one."""
         d = w.desk
-        rig, other = w.config.device_tokens
+        rig, other = w.config.assistant_tokens
 
         async def three(first):
             for i in range(3):
@@ -701,7 +701,7 @@ def test_answered() -> None:
 
     async def fates(w: World) -> None:
         """What became of it, from the call that took the yes, and no other."""
-        d, rig = w.desk, w.config.device_tokens[0]
+        d, rig = w.desk, w.config.assistant_tokens[0]
         status = {"state": "running"}
         w.desk.state.supervisor.status = lambda _id: dict(status)
 
@@ -758,7 +758,7 @@ def test_answered() -> None:
     async def nobody(w: World) -> None:
         """Without an answer: written down as that, whoever notices it first; and the line has
         the name it has now."""
-        d, rig = w.desk, w.config.device_tokens[0]
+        d, rig = w.desk, w.config.assistant_tokens[0]
         for wait in (True, False):
             d.activity.clear()
             w.audits.clear()
@@ -786,7 +786,7 @@ def test_answered() -> None:
 
     async def last(w: World) -> None:
         """Refusals push nothing out that was done."""
-        d, rig, ro = w.desk, *w.config.device_tokens
+        d, rig, ro = w.desk, *w.config.assistant_tokens
         for i in range(3):
             await w.code(rig, action=Action("send", f"send {i}"))
         for i in range(D.ACTIVITY_KEPT * 2):
@@ -804,7 +804,7 @@ def test_answered() -> None:
 def test_somebodys_job() -> None:
     """A person's job runs on the line, however long it only waits: nothing goes in between."""
     async def go(w: World) -> None:
-        d, rig = w.desk, w.config.device_tokens[0]
+        d, rig = w.desk, w.config.assistant_tokens[0]
         restart = Action("restart", "restart the mapping")
 
         async def busy(line, *said, action=SEND, free=False):
@@ -818,7 +818,7 @@ def test_somebodys_job() -> None:
                 looked = d.in_use(line, act.right)
                 assert looked is not None and looked.text == e.text
         for label, name in (("ali", "ali"), ("api-token:ci", "api-token:ci"),
-                            ("(no login)", "a person"), ("Eve (device-token:x)", "Eve")):
+                            ("(no login)", "a person"), ("Eve (assistant-token:x)", "Eve")):
             w.serial["j"] = job = Job(label)
             job.who.rest = label.startswith("api")
             await busy(A, "The sequence “flash” runs on this line", f"(started by {name}")
@@ -826,14 +826,14 @@ def test_somebodys_job() -> None:
         for kind in ("repeat", "command", "transfer", "program", "new"):
             w.serial["j"] = job = Job("ali", kind=kind, title="fw\u202e.bin")
             await busy(A, "“fw.bin”")
-        # a device token's own (another one's is `reserved`)
-        w.serial["j"] = Job("ali (device-token:rig)")
+        # an assistant token's own (another one's is `reserved`)
+        w.serial["j"] = Job("ali (assistant-token:rig)")
         w.serial["j"].who.rest = True
         assert await w.code(rig) == "ok"
         w.serial.clear()
         w.hold = WriterHold("exchange (api-token:ci)")
         await busy(A, "Another client has the port now", "api-token:ci")
-        w.hold = WriterHold("exchange (ali (device-token:rig))")
+        w.hold = WriterHold("exchange (ali (assistant-token:rig))")
         assert await w.code(rig) == "ok"
         w.hold = None
         # a CAN bus: what sends; what only listens would end with a restart
@@ -863,19 +863,19 @@ def test_ends_while_waiting() -> None:
         "pause": (lambda w: w.desk.pause("root"), "paused"),
         "takeover": (lambda w: w.desk.person_acted(A, "ali", "typed"), "taken_over"),
         "keep off": (lambda w: w.desk.keep_off(A, 0, "ali"), "kept_off"),
-        "revoke": (lambda w: (w.config.device_tokens.clear(),
+        "revoke": (lambda w: (w.config.assistant_tokens.clear(),
                               w.desk.token_changed("id-rig"))[1], "revoked"),
-        "token paused": (lambda w: (setattr(w.config.device_tokens[0], "paused", True),
+        "token paused": (lambda w: (setattr(w.config.assistant_tokens[0], "paused", True),
                                     w.desk.token_changed("id-rig"))[1], "paused"),
         "edit": (lambda w: w.desk.token_changed("id-rig"), "revoked"),
-        "right gone": (lambda w: (setattr(w.config.device_tokens[0], "rights", {}),
+        "right gone": (lambda w: (setattr(w.config.assistant_tokens[0], "rights", {}),
                                   w.desk.token_changed("id-rig"))[1], "no_right"),
         "close": (lambda w: w.desk.close(), "paused"),
     }
     for name, (end, code) in ends.items():
         for order in ("alone", "yes first", "yes after"):
             async def go(w: World, end=end, code=code, order=order, name=name) -> None:
-                call = asyncio.ensure_future(w.code(w.config.device_tokens[0], wait_s=50))
+                call = asyncio.ensure_future(w.code(w.config.assistant_tokens[0], wait_s=50))
                 await ticks()
                 [ask] = w.desk.waiting()
                 # (yes first: both before the waiting call runs again; a task made before the
@@ -901,7 +901,7 @@ def test_ends_while_waiting() -> None:
 
     async def again(w: World) -> None:
         """After the yes: what nobody told the desk is seen too; the yes stays good."""
-        d, (rig, other) = w.desk, w.config.device_tokens
+        d, (rig, other) = w.desk, w.config.assistant_tokens
         call = asyncio.ensure_future(w.code(rig, wait_s=50))
         await ticks()
         w.inputs["client 1.2.3.4:5"] = w.loop.time()
@@ -917,7 +917,7 @@ def test_ends_while_waiting() -> None:
         assert await call == "reserved"
         call = asyncio.ensure_future(w.code(rig, B, wait_s=50))
         await ticks()
-        w.config.device_tokens.remove(rig)   # (config.json read again: nobody told the desk)
+        w.config.assistant_tokens.remove(rig)   # (config.json read again: nobody told the desk)
         d.answer(d.waiting()[0].id, "once", "ali")
         assert await call == "revoked"
     run(again, ask_token(lines=(A, B)), token("other"))
@@ -925,7 +925,7 @@ def test_ends_while_waiting() -> None:
     async def taken_back(w: World) -> None:
         """The client takes the call back: nobody can answer any more, a yes that was not used
         is gone, a no stays; another action's request is not touched."""
-        d, [rig] = w.desk, w.config.device_tokens
+        d, [rig] = w.desk, w.config.assistant_tokens
         other = Action("send", "send 1 byte", b"x")
         call = asyncio.ensure_future(w.code(rig, wait_s=50))
         second = asyncio.ensure_future(w.code(rig, action=other, wait_s=50))
@@ -959,17 +959,17 @@ def test_ends_while_waiting() -> None:
 # ---------------------------------------------------------------------------- reservations, jobs
 def test_reservations() -> None:
     async def go(w: World) -> None:
-        d, (rig, other) = w.desk, w.config.device_tokens
+        d, (rig, other) = w.desk, w.config.assistant_tokens
         r = d.reserve(rig, A, "flash‮ and\n test" + "x" * 300, 0)
         assert r.reason.startswith("flash and test") and len(r.reason) <= 200, r.reason
-        assert (r.label, r.name, r.line, r.short) == ("device-token:rig", "rig", A, False)
+        assert (r.label, r.name, r.line, r.short) == ("assistant-token:rig", "rig", A, False)
         assert abs(r.until - r.since - 7200) < 1 and r.idle_s == 600
         assert d.line_view(A)["reserved"] == r
         try:
             d.reserve(other, A, "", 5)
             raise AssertionError("two reservations")
         except Refused as e:
-            assert (e.code, e.holder) == ("reserved", "device-token:rig") and e.retry_s == 600
+            assert (e.code, e.holder) == ("reserved", "assistant-token:rig") and e.retry_s == 600
         # renewed by every call, also a reading one; then idle
         for _ in range(3):
             await asyncio.sleep(400)
@@ -1002,7 +1002,7 @@ def test_reservations() -> None:
         d.note_job(rig.id, A, "j1", "serial")
         await asyncio.sleep(300)
         assert (await w.refused(other)).code == "reserved" and d.reservation(A)
-        assert d.release(rig, A) and (await w.refused(other)).holder == "device-token:rig"
+        assert d.release(rig, A) and (await w.refused(other)).holder == "assistant-token:rig"
         d.reserve(rig, A, "", 20)
         await asyncio.sleep(1190)
         assert d.reservation(A) is not None
@@ -1043,7 +1043,7 @@ def test_reservations() -> None:
             w.config.mappings.append(AppConfig.from_dict(
                 {"mappings": [{"id": f"x{i}", "name": f"x{i}"}]}).mappings[0])
             d.reserve(rig, f"m-x{i}", "", 5)
-        for tok, line, code in ((rig, A, "limit"), (w.config.device_tokens[1], B, "no_right")):
+        for tok, line, code in ((rig, A, "limit"), (w.config.assistant_tokens[1], B, "no_right")):
             try:
                 d.reserve(tok, line, "", 5)
                 raise AssertionError(line)
@@ -1055,7 +1055,7 @@ def test_reservations() -> None:
 
 def test_jobs() -> None:
     async def go(w: World) -> None:
-        d, (rig, other) = w.desk, w.config.device_tokens
+        d, (rig, other) = w.desk, w.config.assistant_tokens
 
         async def start(jid, line=A, tok=rig, kind="serial"):
             assert await w.code(tok, line, Action("run", "run x")) == "ok"
@@ -1071,7 +1071,7 @@ def test_jobs() -> None:
         d.person_acted(A, "ali", "typed in the console", "10.0.0.1")
         assert w.stopped == [("s1", "ali")] and not can.finished, w.stopped
         assert w.audits[-1] == ("assistant_takeover", "board-a: typed in the console, from "
-                                "device-token:rig", "ali")
+                                "assistant-token:rig", "ali")
         n = len(w.audits)
         for _ in range(50):
             d.person_acted(A, "ali", "typed in the console")
@@ -1112,7 +1112,7 @@ def test_jobs() -> None:
 
     async def port(w: World) -> None:
         """A stopped job lets go of the port before a person's action goes on, or not at all."""
-        d, rig = w.desk, w.config.device_tokens[0]
+        d, rig = w.desk, w.config.assistant_tokens[0]
         for ends_in, waited in ((0.3, 0.3), (60, D.STOP_WAIT_S)):
             await w.code(rig, A, Action("run", "x"))
             job = w.serial["j"] = Job()
@@ -1163,7 +1163,7 @@ def test_person_is_cheap() -> None:
 
 def test_sweep() -> None:
     async def go(w: World) -> None:
-        d, rig = w.desk, w.config.device_tokens[0]
+        d, rig = w.desk, w.config.assistant_tokens[0]
         ali = w.config.get_user("ali")
 
         def gone_account():
@@ -1205,7 +1205,7 @@ def test_sweep() -> None:
 # ---------------------------------------------------------------------------- the settings
 def test_kept_off_and_the_clock() -> None:
     async def go(w: World) -> None:
-        d, rig = w.desk, w.config.device_tokens[0]
+        d, rig = w.desk, w.config.assistant_tokens[0]
         real = time.time
         await d.keep_off(A, 1, "ali")
         until = d.kept_off(A).until
@@ -1241,7 +1241,7 @@ def test_kept_off_and_the_clock() -> None:
 def test_let_on_together() -> None:
     """Changes of several lines whose saves wait for each other: each one counts."""
     async def go(w: World) -> None:
-        d, rig = w.desk, w.config.device_tokens[0]
+        d, rig = w.desk, w.config.assistant_tokens[0]
         for line in (A, B, BUS):
             await d.keep_off(line, 0, "ali")
         assert await asyncio.gather(*(d.let_on(line, "ali") for line in (A, B, BUS))) == [True] * 3
@@ -1281,7 +1281,7 @@ def test_asks_what_it_also_does() -> None:
     reset = D.Action("run", "run the saved sequence", asks=("control",))
 
     async def go(w: World) -> None:
-        d, (asks, free, none) = w.desk, w.config.device_tokens
+        d, (asks, free, none) = w.desk, w.config.assistant_tokens
         assert await w.code(free, action=reset) == "ok"
         assert await w.code(none, line=B, action=reset) == "ok"
         assert await w.code(asks, line=BUS, action=D.Action("run", "run another")) == "ok"
@@ -1299,7 +1299,7 @@ def test_asks_what_it_also_does() -> None:
 
 def test_settings() -> None:
     async def go(w: World) -> None:
-        d, rig = w.desk, w.config.device_tokens[0]
+        d, rig = w.desk, w.config.assistant_tokens[0]
         w.fail = "disk full"
         try:
             await d.pause("root")
@@ -1542,19 +1542,19 @@ def test_calls() -> None:
                              ({"lines": (B,)}, "no_right"), ({"paused": True}, "paused"),
                              ({"act_until": 1.0}, "act_ended"), ({"expires": 1.0}, "revoked")):
             turn, call = await start()
-            w.config.device_tokens[0] = new = D.devtokens.replaced(rig, **change)
+            w.config.assistant_tokens[0] = new = D.aitokens.replaced(rig, **change)
             d.token_changed(rig.id)
             assert (await ended(call, port)).code == code, code
             if code == "revoked" and "rights" in change:   # (what is left to it)
                 await d.permit(new, A, Action("control", "reset"))
                 assert d.still_mine(rig.id, A) and d.lost(turn).code == "revoked"
                 d.release(new, A)
-            w.config.device_tokens[0] = rig
+            w.config.assistant_tokens[0] = rig
         # ... also when nobody told the desk, or its time runs out
         for change, code in (({"rights": {"read": "free"}}, "no_right"),
                              ({"expires": time.time() + 3}, "revoked")):
             turn, call = await start()
-            w.config.device_tokens[0] = D.devtokens.replaced(rig, **change)
+            w.config.assistant_tokens[0] = D.aitokens.replaced(rig, **change)
             real, began = time.time, w.loop.time()
             with mock.patch.object(time, "time", lambda: real() + w.loop.time() - began):
                 try:
@@ -1562,7 +1562,7 @@ def test_calls() -> None:
                     raise AssertionError(code)
                 except Refused as e:
                     assert e.code == code and w.loop.time() - began < 4, (e.code, e)
-            w.config.device_tokens[0] = rig
+            w.config.assistant_tokens[0] = rig
         # a stop of ser2netweb
         turn, call = await start()
         d.close()
@@ -1606,16 +1606,16 @@ def test_reading() -> None:
         for change, code in (({"rights": {"send": "free"}}, "no_right"),
                              ({"lines": (B,)}, "no_right"), ({"paused": True}, "paused")):
             call, no_line = await start(), await start("")
-            w.config.device_tokens[0] = D.devtokens.replaced(rig, **change)
+            w.config.assistant_tokens[0] = D.aitokens.replaced(rig, **change)
             d.token_changed(rig.id)
             assert (await ended(call)).code == code
             if code == "paused":
                 assert (await ended(no_line)).code == code
             else:
                 assert await no_line == "answer"
-            w.config.device_tokens[0] = rig
+            w.config.assistant_tokens[0] = rig
         call = await start()
-        w.config.device_tokens.clear()
+        w.config.assistant_tokens.clear()
         d.token_changed(rig.id)
         assert (await ended(call)).code == "revoked"
         for line, right in ((B, "read"), (A, "run"), ("", "read")):
@@ -1624,7 +1624,7 @@ def test_reading() -> None:
                 raise AssertionError(line)
             except Refused as e:
                 assert e.code == ("revoked"), e
-        w.config.device_tokens.append(rig)
+        w.config.assistant_tokens.append(rig)
         for line, right in ((B, "read"), (A, "run")):
             try:
                 d.reading(rig, line, right)

@@ -13,7 +13,7 @@ from ...config import (
     ROLE_RANK, AccountNameError, ConfigError, User, external_name, external_name_problem, fold,
     new_pwd_version,
 )
-from ...devtokens import DeviceToken
+from ...aitokens import AssistantToken
 from ...engine import netguard, netinfo
 from ...i18n import _
 from .. import auth, ldap_auth, oidc_auth, proxy
@@ -321,7 +321,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             state.api_token_used.pop(t.id, None)
             state.log(f"access token {t.name!r} of {t.user!r} dropped: the account was noted at "
                       f"another identity provider or client, so it may have been another person's")
-            ctx.audit(request, "device_token_revoke" if isinstance(t, DeviceToken)
+            ctx.audit(request, "assistant_token_revoke" if isinstance(t, AssistantToken)
                       else "access_token_revoke", t.audit_label, user=username)
         if state.config.lost_admins(before):
             state.log(f"WARNING: {source.upper()} gives {user.username!r} the role {role}, so "

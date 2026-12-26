@@ -598,7 +598,7 @@
     return {"to": "▶", "from": "◀", "A>B": "A→B", "B>A": "B→A"}[e.dir] || "";
   };
   // How a user acted, next to its name: its auth (local account, LDAP, SSO, no sign-in, API
-  // token, cluster node; a device token's is "AI: <its name>") and, for a cluster peer's call,
+  // token, cluster node; an assistant token's is "AI: <its name>") and, for a cluster peer's call,
   // via (the node). So an account named
   // like a cluster call ("ali (via hub)") or like a token is told apart from one.
   History.prototype.actor = function (o) {

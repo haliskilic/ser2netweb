@@ -1,6 +1,6 @@
-"""A device token's calls of the REST API that act on a line, and the desk (desk.py, 3.14.0).
+"""An assistant token's calls of the REST API that act on a line, and the desk (desk.py, 3.14.0).
 
-permit(): the call (devtokens.route_right let it as far as the route) asks the desk whether this
+permit(): the call (aitokens.route_right let it as far as the route) asks the desk whether this
 very action may go on now; the answer is None, or the response that says why not ({"error": the
 refusal's code, "detail", and what is known of "holder", "retry_s", "approval", "left_s"}, with
 Retry-After). Where a person has to say yes it waits up to ASK_WAIT_S; the same call again goes
@@ -16,7 +16,7 @@ something went out (note_job() says it too). An answer that is an error without 
 nothing did: it is written down so, and the line is let go at once. A call that answers before
 that is known (CAN frames in the bus's queue) leaves the telling to later().
 
-What a device token runs is written down for the desk (note_job), and it sees and stops only
+What an assistant token runs is written down for the desk (note_job), and it sees and stops only
 its own (own_job)."""
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
 from starlette.responses import JSONResponse, Response
 
-from ... import devtokens
+from ... import aitokens
 from ...can.frame import CAN_EFF_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_RAW_DLC_SHIFT
 from ...config import console_encoding, line_action
 from ...desk import DETAIL_MAX, Action, Fate, Refused, shown_text
@@ -50,7 +50,7 @@ T = TypeVar("T")
 
 ASK_WAIT_S = 45.0        # for a person's answer, in one call (a proxy cuts off longer ones)
 NOTHING = "nothing went out"
-CAN_MAX_AGE_MS = 10_000  # a device token's frame waits no longer for its turn: whoever takes
+CAN_MAX_AGE_MS = 10_000  # an assistant token's frame waits no longer for its turn: whoever takes
 #                          the bus over is not surprised by one much later
 STATUS = {"paused": 403, "no_right": 403, "act_ended": 403, "denied": 403, "revoked": 403,
           "kept_off": 409, "taken_over": 409, "reserved": 409, "in_use": 409, "waiting": 409,
@@ -61,7 +61,7 @@ STATUS = {"paused": 403, "no_right": 403, "act_ended": 403, "denied": 403, "revo
 class _Act:
     """What permit() let a call do."""
     desk: Desk
-    token: devtokens.DeviceToken
+    token: aitokens.AssistantToken
     line: str
     action: Action
     ip: str
@@ -94,7 +94,7 @@ def cut(request: Request) -> None:
 def later(request: Request) -> Optional[Callable[[str, bool, Optional[Fate]], None]]:
     """What records the outcome of what permit() let go, for whoever knows it after the answer
     (its words, whether anything went out, or may have, and Desk.done's `fate`): it must be
-    called. None for a call that isn't a device token's."""
+    called. None for a call that isn't an assistant token's."""
     act = getattr(request.state, "device_act", None)
     if not isinstance(act, _Act):
         return None
@@ -143,7 +143,7 @@ async def reading(request: Request, state: AppState, work: Coroutine[Any, Any, T
                   line: str = "") -> T:
     """`work` of a call that only reads, for as long as its token may (Desk.reading). `line`: the
     one it is about, where the path names none. Raises Refused."""
-    token = devtokens.of_request(request)
+    token = aitokens.of_request(request)
     if token is None:
         return await work
     reach = getattr(request.state, "device_reach", None)
@@ -159,7 +159,7 @@ async def reading(request: Request, state: AppState, work: Coroutine[Any, Any, T
 def over(request: Request, state: AppState) -> Callable[[], Optional[Refused]]:
     """For an answer that is sent piece by piece: what says why the token may read no more of it
     (None: it may)."""
-    token, reach = devtokens.of_request(request), getattr(request.state, "device_reach", None)
+    token, reach = aitokens.of_request(request), getattr(request.state, "device_reach", None)
     if token is None or reach is None:
         return lambda: None
     turn = state.desk.reading(token, *reach)
@@ -200,7 +200,7 @@ async def permit(request: Request, state: AppState, line: str, action: Action
     """See the module docstring. (The request's body has been read: a caller that hangs up
     while it waits is noticed.)"""
     from .line_calls import Hung, while_connected   # (it imports this module)
-    token = devtokens.of_request(request)
+    token = aitokens.of_request(request)
     if token is None:
         return None
     try:
@@ -231,7 +231,7 @@ def unfinished(request: Request, state: AppState, line: str, action: Action, dat
     """Before permit() and right after it, for a call that is about to send `data` to a serial
     device: 409 "unfinished", once, when half a command stands at the prompt there
     (Desk.leftover). None: go on."""
-    token = devtokens.of_request(request)
+    token = aitokens.of_request(request)
     said = state.desk.leftover(token, line, action, data) if token is not None else ""
     return JSONResponse({"error": "unfinished", "detail": f"Nothing was sent. {said}. The same "
                          "call once more is sent as it is."}, status_code=409) if said else None
@@ -245,9 +245,9 @@ def note_job(request: Request, state: AppState, line: str, job_id: str) -> None:
 
 
 async def own_job(request: Request, state: AppState, job_id: str) -> bool:
-    """May the call see and stop this console job? A device token: the ones it started, on a
+    """May the call see and stop this console job? An assistant token: the ones it started, on a
     line that is still its own."""
-    token = devtokens.of_request(request)
+    token = aitokens.of_request(request)
     if token is None:
         return True
     if not state.desk.owns_job(token.id, job_id, "serial"):
@@ -263,8 +263,8 @@ def plural(n: int, what: str) -> str:
 
 @dataclass(frozen=True)
 class SavedRun:
-    """A device token's run of an item of the console's library on one mapping, over REST and MCP:
-    `what` (as the library had it), its checked `values` and, of a command that repeats, for how
+    """An assistant token's run of an item of the console's library on one mapping, over REST and
+    MCP: `what` (as the library had it), its checked `values` and, of a command that repeats, for how
     long and how often at most.
 
     action() is what the desk asks a person about: what it is called, whose it is, its values and
@@ -298,10 +298,10 @@ class SavedRun:
             all_of_it += [console_encoding(options), options.break_ms,
                           [[name, a.steps if a is not None else ""] for name, a in named.items()]]
         kind = "command" if isinstance(self.what, Command) else "sequence"
-        return Action(devtokens.RUN, f"run the saved {kind} “{self.what.name}”" + self._repeat(),
+        return Action(aitokens.RUN, f"run the saved {kind} “{self.what.name}”" + self._repeat(),
                       detail=beginning(head, steps, DETAIL_MAX), item=self.item,
                       version=hashlib.sha256(json.dumps(all_of_it).encode()).hexdigest(),
-                      asks=(devtokens.CONTROL,) * self._resets())
+                      asks=(aitokens.CONTROL,) * self._resets())
 
     def _resets(self) -> bool:
         """Does it switch DTR / RTS or send a BREAK? A token that asks before a reset asks before
@@ -356,6 +356,6 @@ def frame_text(r: TxRequest) -> str:
 
 def can_frames(reqs: list[TxRequest]) -> Action:
     first = ", ".join(frame_text(r) for r in reqs[:3]) + (", …" if len(reqs) > 3 else "")
-    return Action(devtokens.SEND, f"send {plural(len(reqs), 'CAN frame')}: {first}",
+    return Action(aitokens.SEND, f"send {plural(len(reqs), 'CAN frame')}: {first}",
                   detail="\n".join(frame_text(r) + (f" (after {r.gap_ns // 1000} us)"
                                                     if r.gap_ns else "") for r in reqs))

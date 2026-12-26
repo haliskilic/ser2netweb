@@ -136,8 +136,8 @@ class Who:
 
     @property
     def content(self) -> bool:
-        """May it see the traffic itself (and search it, and download it)? (A device token:
-        yes, of the lines it may read, which are the only ones it reaches: devtokens.gate.)"""
+        """May it see the traffic itself (and search it, and download it)? (An assistant token:
+        yes, of the lines it may read, which are the only ones it reaches: aitokens.gate.)"""
         from .. import auth
         return self.rank >= ROLE_RANK["operator"] or self.scope == "history-read" \
             or "history-read" in self.scopes or auth.DEVICE_SCOPE in self.scopes
@@ -623,7 +623,7 @@ class _Download(StreamingResponse):
     """A download made piece by piece in the history's download threads. However it ends
     (done, failed, the client gone, even before its first piece), the making is told to
     stop and its place is given back (on_end). `over` is asked before each piece: a Refused
-    (a device token's download, whose token was paused or revoked meanwhile) breaks it off."""
+    (an assistant token's download, whose token was paused or revoked meanwhile) breaks it off."""
 
     def __init__(self, pull: _Pull, work: Work, on_end: Callable[[], None],
                  over: Callable[[], Optional[Refused]] = lambda: None, **kw: Any) -> None:

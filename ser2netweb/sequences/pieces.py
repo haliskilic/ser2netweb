@@ -1,5 +1,5 @@
-"""What a device token's call writes to a serial port (3.14.0): handed over so that it can still be
-stopped.
+"""What an assistant token's call writes to a serial port (3.14.0): handed over so that it can
+still be stopped.
 
 A port takes thousands of bytes at once, and then sends them for as long as its speed makes it
 take: 4000 bytes at 1200 baud are 33 s in which nobody could stop them. So a write that takes

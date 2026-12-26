@@ -31,7 +31,7 @@ from starlette.responses import JSONResponse, Response
 
 from ...config import (ROLE_RANK, ConfigError, ConfigWriteError, PersonalToken,
                        console_encoding)
-from ... import devtokens, storage
+from ... import aitokens, storage
 from ...desk import Refused
 from ...history.manager import mapping_key
 from ...i18n import _
@@ -65,15 +65,15 @@ Handler = Callable[["Request", Who], Awaitable[Response]]
 
 def who_of_token(request: Request) -> Who:
     """The Who of a REST token (GuardMiddleware put it on the request; a personal access
-    token acts as its account, with its account's personal library; a device token as itself,
+    token acts as its account, with its account's personal library; an assistant token as itself,
     with its account's library too)."""
     token = getattr(request.state, "api_token", None)
     ip = client_ip(request)
     actor = acting_user(request)   # (the traffic history's name of the job's session)
     if token is None:
         return Who("api-token", "viewer", "api-token", ip, True, actor=actor)
-    if isinstance(token, devtokens.DeviceToken):
-        return Who(token.audit_label, devtokens.role_for(request), token.audit_label, ip, True,
+    if isinstance(token, aitokens.AssistantToken):
+        return Who(token.audit_label, aitokens.role_for(request), token.audit_label, ip, True,
                    account=token.user, token=token.id, actor=actor)
     if isinstance(token, PersonalToken):
         return Who(token.user, token.role, token.audit_label, ip, True, account=token.user,
@@ -525,7 +525,7 @@ class ConsoleCalls:
         wait = _wait_s(request)
         if isinstance(wait, Response):
             return wait
-        if (token := devtokens.of_request(request)) is not None:
+        if (token := aitokens.of_request(request)) is not None:
             bad = await self._may_run(request, who, token, body, what, iid, level, bulk)
             if bad is not None:
                 return bad
@@ -565,18 +565,18 @@ class ConsoleCalls:
             return device.ended(request, e, job=job.id)
         return JSONResponse({"job": job.status()}, status_code=200 if ended else 202)
 
-    async def _may_run(self, request: Request, who: Who, token: devtokens.DeviceToken,
+    async def _may_run(self, request: Request, who: Who, token: aitokens.AssistantToken,
                        body: dict[str, Any], what: Command | Sequence, iid: str, level: str,
                        bulk: bool) -> Optional[Response]:
-        """Before a device token's run: only what a person saved, on one line of its own, once
+        """Before an assistant token's run: only what a person saved, on one line of its own, once
         the desk lets it (routes/device.py). None: go on."""
         if not iid or bulk:
-            return _error(400, "validation", "a device token runs saved commands and sequences "
+            return _error(400, "validation", "an assistant token runs saved commands and sequences "
                                              "only, on one mapping: give item (a library id) "
                                              "and mapping")
         mid = str(body.get("mapping") or "")
         mapping = self.state.config.get_mapping(mid)
-        if mapping is None or not token.may(f"m-{mid}", devtokens.RUN):
+        if mapping is None or not token.may(f"m-{mid}", aitokens.RUN):
             return self._no_mapping(who)
         found = self._visible(who, iid)
         if found is None or (level == "mapping" and found[1] != mid):
@@ -1046,7 +1046,7 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                    "comes when the job ended (200) or after N seconds (202, "
                                    "still running). 409 unsupported (`reason`: kind, modbus, "
                                    "read_only, stopped) or busy (another job holds the port: "
-                                   "`job` is its id), and for a device token changed (the item "
+                                   "`job` is its id), and for an assistant token changed (the item "
                                    "was edited while a person was asked about it: nothing was "
                                    "started); 400 validation, or invalid with `rows` "
                                    "for a bulk run; "

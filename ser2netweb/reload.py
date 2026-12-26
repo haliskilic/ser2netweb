@@ -428,7 +428,7 @@ async def _reload(state, author: dict[str, Any], user: str = "",
                 return False, Said(said.log.format(prepared.error), said.page.format(error))
         for note in new.load_notes:  # what reading it changed, as at start-up
             state.log(note)
-        before, tokens, lines = capture(cur), list(cur.device_tokens), state.line_keys()
+        before, tokens, lines = capture(cur), list(cur.assistant_tokens), state.line_keys()
         _copy_into(cur, new)
         dropped = live.rebase(state, new.mappings, new.can_buses, check=False,  # (checked)
                               events=events, actor=user, via="reload")

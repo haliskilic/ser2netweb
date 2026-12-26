@@ -1,6 +1,6 @@
 {#- (3.14.0) The top bar's link to the Assistants page and how many requests wait there
     (routes/assistants.py banner), for operators. The number has its place whether one waits
-    or not (a 0 that can't be seen): nothing on the page moves when a request comes. Without device tokens there is
+    or not (a 0 that can't be seen): nothing on the page moves when a request comes. Without assistant tokens there is
     nothing to see, only a question now and then, so that the link is there without a reload once
     one is made. Wants `assistants_on`. -#}
 {% if assistants_on %}<span class="nav-ai" id="nav-ai"><a id="nav-assistants" href="{{ base }}/assistants" title="{{ _('What AI assistants and test rigs do on the lines, and what they ask') }}">{{ _("Assistants") }}<span class="nav-count" id="ai-count" aria-hidden="true">0</span></a><span class="ai-said" id="ai-ask" role="status" hx-get="{{ base }}/api/assistants/banner" hx-trigger="load, every 3s, refreshAssistants from:body" hx-swap="innerHTML"></span></span>

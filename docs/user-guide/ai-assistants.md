@@ -1,6 +1,6 @@
 ---
 title: "AI assistants: the MCP endpoint"
-description: "Let an AI assistant read device output and search the traffic history through MCP and, with a device token, work on the lines you choose. Off by default."
+description: "Let an AI assistant read device output and search the traffic history through MCP and, with an assistant token, work on the lines you choose. Off by default."
 ---
 
 **🌐 [Türkçe](../tr/kilavuz/ai-assistants.md) · [English](ai-assistants.md)**
@@ -10,9 +10,10 @@ description: "Let an AI assistant read device output and search the traffic hist
 An AI assistant that speaks the Model Context Protocol (MCP), such as Claude Code, Cursor or
 VS Code's agent mode, can look at your lines itself: which ones run, why one doesn't, what a board
 printed at its last boot, when an error message first came up. With an ordinary token it only reads.
-With a **device token** (3.14.0) it can also work on the lines you choose for it: send a command,
-reset a board, run a saved sequence. How to set that up for a lab, who approves what and how people
-step in is on its own page, [AI assistants in a lab](ai-lab.md). No tool changes a setting.
+With an **assistant token** (3.14.0) it can also work on the lines you choose for it: send a
+command, reset a board, run a saved sequence. How to set that up for a lab, who approves what and
+how people step in is on its own page, [AI assistants in a lab](ai-lab.md). No tool changes a
+setting.
 
 The endpoint is `/mcp` on the web UI's address, since 3.13.0. It is part of ser2netweb, so
 there is nothing to install. It is off by default.
@@ -22,15 +23,15 @@ there is nothing to install. It is off by default.
 1. *Settings → AI assistants (MCP)*: tick **Let AI assistants connect** and save (admins). In
    `config.json` this is `"mcp": true` under `admin_ui`; it applies at once.
 2. Make a token for the assistant:
-    - A **device token** (*Settings → Device tokens*) reaches only the lines you tick. With the
-      preset **Only look** it reads them, with more rights it works on them
+    - An **assistant token** (*Settings → Assistant tokens*) reaches only the lines you tick. With
+      the preset **Only look** it reads them, with more rights it works on them
       ([which rights for which job](ai-lab.md#which-rights-for-which-job)).
     - To read all lines, now and later, a token with the scope **History: read** under *Settings →
       REST API token → More tokens* also fits: it can change nothing, not through the REST API either.
 3. Copy the configuration *Settings* shows into your assistant and put the token in place of
    `TOKEN`. Better still, keep the token in an
    [environment variable](ai-lab.md#the-token-in-an-environment-variable), as the configuration shown
-   for a new device token does.
+   for a new assistant token does.
 
 Claude Code takes it in one command, with the token itself:
 
@@ -72,15 +73,15 @@ These tools read:
 These are the rules of the [REST API](rest-api.md): the same tokens, roles and limits. A token with several scopes gets what
 its REST calls would give it: *Fleet: monitor* with *History: read* shows states and errors too, but
 no settings of a mapping and nothing of a CAN bus's status. An
-account's own token (*Settings → Access tokens*) works too, with the account's role. A device token
-with the right *Read* has all five, for its own lines only.
+account's own token (*Settings → Access tokens*) works too, with the account's role. An assistant
+token with the right *Read* has all five, for its own lines only.
 
 `read_output` and `search_history` read the [traffic history](traffic-history.md), so a line
 whose history is switched off has nothing to show, and new output is there about a second after it
 came. What was typed to a device is left out unless the assistant asks for it (`include_sent`;
 Modbus decoding always shows requests and replies).
 
-These tools act. Only a device token has them (3.14.0), and only those its rights allow:
+These tools act. Only an assistant token has them (3.14.0), and only those its rights allow:
 
 | Tool | What it does | Right |
 |---|---|---|
@@ -110,8 +111,8 @@ repeated after a lost connection doesn't send twice ([more](ai-lab.md#when-a-cal
   sequences and invisible characters. A model may still fall for it. The reading tools can't do any
   damage; the acting ones can do what the token's rights allow, and the assistant's own tools, a shell
   for example, may do more: let it ask before it uses them.
-- **Give a device token only what the job needs:** the lines, the rights, an end date. The rest is in
-  [what stays a matter of trust](ai-lab.md#what-stays-a-matter-of-trust).
+- **Give an assistant token only what the job needs:** the lines, the rights, an end date. The rest
+  is in [what stays a matter of trust](ai-lab.md#what-stays-a-matter-of-trust).
 - **Use HTTPS** when the assistant runs on another computer: over plain HTTP the token crosses
   the network in clear ([Security](security.md)).
 
@@ -157,8 +158,8 @@ there too ([the names](ai-lab.md#what-people-see-and-how-they-step-in)).
 transport of 2024 isn't there.
 
 A client of the revision 2026-07-28 cancels a call by closing its connection, an older one with
-`notifications/cancelled`. With a device token, `initialize` gives these an `Mcp-Session-Id`. It only
-tells two clients with the same token apart, so that one doesn't cancel the other's call.
+`notifications/cancelled`. With an assistant token, `initialize` gives these an `Mcp-Session-Id`. It
+only tells two clients with the same token apart, so that one doesn't cancel the other's call.
 
 ---
 

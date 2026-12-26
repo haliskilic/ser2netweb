@@ -1,5 +1,5 @@
-"""The acting tools of the MCP endpoint (3.14.0): an AI assistant works on the lines its device
-token names (devtokens.py), over POST /mcp (web/mcp.py, which knows who calls and lists the
+"""The acting tools of the MCP endpoint (3.14.0): an AI assistant works on the lines its assistant
+token names (aitokens.py), over POST /mcp (web/mcp.py, which knows who calls and lists the
 tools).
 
 Every action goes through these, in this order (Call):
@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING, Any, Optional, TypeVar
 from .. import asyncwait, linesteps
 from ..config import BREAK_RANGE_MS, MappingConfig, console_encoding, line_action
 from ..desk import Action, Fate, Refused, shown_bytes, source_label
-from ..devtokens import CONTROL, READ, RESTART, RUN, SEND, DeviceToken
+from ..aitokens import CONTROL, READ, RESTART, RUN, SEND, AssistantToken
 from ..engine.bridge import LineRefused, MappingRunner
 from ..history import export as hx
 from ..history.capture import Session, line_of
@@ -224,7 +224,7 @@ class Call:
     acting: Acting
     request: Request          # (the one that waits for it now: Acting.run)
     who: Caller
-    token: DeviceToken
+    token: AssistantToken
     line: str
     sender: Sender = Sender()   # ... and which one that is (Acting.cancelled)
     began: float = field(default_factory=time.monotonic)
@@ -450,7 +450,7 @@ class Acting:
             tool, description=tool.description.partition(" With now ")[0],
             properties={k: v for k, v in tool.properties.items() if k != "now"})
 
-    def about(self, key: str, token: DeviceToken) -> dict[str, Any]:
+    def about(self, key: str, token: AssistantToken) -> dict[str, Any]:
         """What list_lines and line_status say of a line besides `may`, for who may act there."""
         kind, mid = self.reading.kind_of(key), key.partition("-")[2]
         mapping = self.state.config.get_mapping(mid)
@@ -1824,15 +1824,15 @@ def _ms(ts: Any) -> Optional[str]:
     return hx.iso_utc(int(ts) * 1_000_000) or None if ts else None
 
 
-def _device(who: Caller) -> DeviceToken:
-    if who.device is None:   # (Tools.call lists and runs these for device tokens alone)
-        raise ToolError("this tool is for device tokens")
+def _device(who: Caller) -> AssistantToken:
+    if who.device is None:   # (Tools.call lists and runs these for assistant tokens alone)
+        raise ToolError("this tool is for assistant tokens")
     return who.device
 
 
 def _acting(tools: Tools) -> Acting:
     if tools.acting is None:
-        raise ToolError("this tool is for device tokens")
+        raise ToolError("this tool is for assistant tokens")
     return tools.acting
 
 

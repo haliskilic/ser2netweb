@@ -40,7 +40,7 @@ from contextlib import suppress as _suppress
 from logging.handlers import RotatingFileHandler
 from typing import Any, Optional
 
-from . import (accounts, changes, clock, clockwatch, devtokens, envvars, logsetup, signins,
+from . import (accounts, changes, clock, clockwatch, aitokens, envvars, logsetup, signins,
                storage, tlsreload)
 from .can.manager import CanManager
 from .capture import Captures
@@ -122,7 +122,7 @@ VIEW_RECORDS = 50
 # FAILED_LOGIN_RECORDS in FAILED_LOGIN_WINDOW_S (its all.log line: REFUSED_LOG_S).
 EXCHANGE_REPEAT_S = 600  # POST .../exchange: one record per token and mapping in this long
 API_AUTH_REPEAT_S = 60
-# What a device token does is recorded where it happens, by the desk, the console's jobs, the
+# What an assistant token does is recorded where it happens, by the desk, the console's jobs, the
 # routes ...: of each token at most TOKEN_RECORDS in TOKEN_RECORDS_S seconds one by one, the
 # rest of them as one record with how often it did what on which line (TokenRecords). One that
 # runs a saved sequence again and again would push everybody's records out of audit.log.
@@ -500,7 +500,7 @@ class ViewRecords(RepeatRecords):
 
 @dataclasses.dataclass
 class _TokenMinute:
-    """What one device token did since `start` (time.monotonic())."""
+    """What one assistant token did since `start` (time.monotonic())."""
     start: float
     written: int = 0     # recorded one by one
     since: str = ""      # when the first of those only counted came (wall clock)
@@ -511,7 +511,7 @@ class _TokenMinute:
 
 
 class TokenRecords:
-    """The audit records of what device tokens do (AppState.audit, which all of them pass): of
+    """The audit records of what assistant tokens do (AppState.audit, which all of them pass): of
     each token up to `limit` one by one in `window_s` seconds, then only counted until that
     time is over, when one ACTIONS_SUMMED record says how often it did what on which line.
     Refusals count as anything else. `write`: AppState.write_audit; `names`: the lines' names, by
@@ -997,7 +997,7 @@ class AppState:
         self.sequences = Jobs(self)
         # a board's bootloader environment, on those jobs (ser2netweb/bootenv/)
         self.bootenv = BootEnv(self)
-        # who works on a line when device tokens (AI assistants) and people share it
+        # who works on a line when assistant tokens (AI assistants) and people share it
         self.desk = Desk(self)
         self.config_lock = asyncio.Lock()
         self.started_at = time.time()        # when this process started (wall clock)
@@ -1133,16 +1133,16 @@ class AppState:
         return os.path.join(self.data_dir, "audit.log")
 
     def audit(self, actor_ip: str, action: str, detail: str = "", user: str = "") -> None:
-        """An audit record; a device token's (`user`: its audit_label) past TOKEN_RECORDS a
+        """An audit record; an assistant token's (`user`: its audit_label) past TOKEN_RECORDS a
         minute is only counted (TokenRecords; what sums such records up already is written)."""
-        if "device-token:" in user and action != ACTIONS_SUMMED:
+        if "assistant-token:" in user and action != ACTIONS_SUMMED:
             self.token_records.add(actor_ip, action, detail, user)
         else:
             self.write_audit(actor_ip, action, detail, user)
 
     def _line_names(self) -> dict[str, str]:
         """The names of the lines as audit records begin with them, by name and by key."""
-        names = devtokens.line_names(self.config)
+        names = aitokens.line_names(self.config)
         return {**names, **{name: name for name in names.values()}}
 
     def write_audit(self, actor_ip: str, action: str, detail: str = "", user: str = "") -> None:
@@ -1505,7 +1505,7 @@ class AppState:
                     ("trace maintenance", self.run_trace_maintenance),
                     ("CAN trace maintenance", self.can.run_trace_maintenance),
                     ("removing unused LDAP/OIDC accounts", self.expire_external_accounts),
-                    ("removing device tokens of expired access tokens",
+                    ("removing assistant tokens of expired access tokens",
                      self.revoke_outlived_tokens),
                     # (without the accounts that are gone; until when they are all on record)
                     ("keeping the sign-ins on record", self._refresh_sign_ins)):
@@ -1593,8 +1593,8 @@ class AppState:
             if not gone:
                 return []
             before = self.config.users
-            tokens, devices = self.config.personal_tokens, self.config.device_tokens
-            makers, at = devtokens.makers(self.config), storage.now()
+            tokens, devices = self.config.personal_tokens, self.config.assistant_tokens
+            makers, at = aitokens.makers(self.config), storage.now()
             library = copy.deepcopy(self.config.console_library)
             self.config.users = [u for u in before if not any(u is g for g in gone)]
             pruned = self.config.prune_personal_tokens(at)  # (their access tokens go with them,
@@ -1603,7 +1603,7 @@ class AppState:
                 await self.write_config(validate=False)
             except Exception as e:   # (whatever the save raised: nothing is half removed)
                 self.config.users, self.config.personal_tokens = before, tokens
-                self.config.device_tokens = devices
+                self.config.assistant_tokens = devices
                 self.config.console_library = library
                 self.log(f"could not save the removal of unused LDAP/OIDC accounts: {e}")
                 return []
@@ -1621,19 +1621,19 @@ class AppState:
         return gone
 
     async def revoke_outlived_tokens(self) -> None:
-        """Device tokens made with a REST token that has expired since: they were refused from
-        that moment (devtokens.stopped); now they go."""
-        now, there = storage.now(), devtokens.makers(self.config)
-        if any(devtokens.outlived(t, there, now) for t in self.config.device_tokens):
+        """Assistant tokens made with a REST token that has expired since: they were refused from
+        that moment (aitokens.stopped); now they go."""
+        now, there = storage.now(), aitokens.makers(self.config)
+        if any(aitokens.outlived(t, there, now) for t in self.config.assistant_tokens):
             async with self.edit_config():
                 pass   # (it drops them)
 
     def _tell_outlived(self, pruned: Sequence[object], makers: dict[str, ApiToken],
                        now: float) -> None:
-        """Logs and audits the device tokens among `pruned` that went with the REST token they
+        """Logs and audits the assistant tokens among `pruned` that went with the REST token they
         were made with (`makers`: those there were). Those of a deleted account went with it."""
         for t in pruned:
-            if not isinstance(t, devtokens.DeviceToken) or not t.made_by or (
+            if not isinstance(t, aitokens.AssistantToken) or not t.made_by or (
                     t.user and self.config.get_user(t.user) is None):
                 continue
             self.api_token_used.pop(t.id, None)
@@ -1645,9 +1645,9 @@ class AppState:
                     "whose account was deleted" if isinstance(maker, PersonalToken)
                     and self.config.get_user(maker.user) is None
                     else "which was revoked" if maker.id else "which was replaced or revoked")
-            text = f"{devtokens.described(self.config, t)}: made with {why}"
-            self.log(f"device token revoked: {text}")
-            self.audit("local", "device_token_revoke", (f"{t.user}'s " if t.user else "") + text,
+            text = f"{aitokens.described(self.config, t)}: made with {why}"
+            self.log(f"assistant token revoked: {text}")
+            self.audit("local", "assistant_token_revoke", (f"{t.user}'s " if t.user else "") + text,
                        user="(with its access token)" if person else "(with its API token)")
 
     # ---------------- first-run setup ----------------
@@ -1853,25 +1853,25 @@ class AppState:
 
     def line_keys(self) -> set[str]:
         """The keys of the lines there are, live or saved."""
-        return {*devtokens.line_keys(self.config), *devtokens.line_keys(self.saved)}
+        return {*aitokens.line_keys(self.config), *aitokens.line_keys(self.saved)}
 
-    def forget_gone_lines(self, was: set[str], tokens: list[devtokens.DeviceToken]) -> None:
-        """The lines that are gone since `was` (line_keys) leave the device tokens; so do those
+    def forget_gone_lines(self, was: set[str], tokens: list[aitokens.AssistantToken]) -> None:
+        """The lines that are gone since `was` (line_keys) leave the assistant tokens; so do those
         that weren't there then either, from the tokens the change left alone (`tokens`: all
         there were)."""
         gone = was - self.line_keys()
         kept = {id(t) for t in tokens}
-        self.config.device_tokens = [
-            t for one in self.config.device_tokens for t in devtokens.forget_lines(
-                [one], gone | ({k for k in one.lines if k != devtokens.ALL_LINES} - was
+        self.config.assistant_tokens = [
+            t for one in self.config.assistant_tokens for t in aitokens.forget_lines(
+                [one], gone | ({k for k in one.lines if k != aitokens.ALL_LINES} - was
                                if id(one) in kept else set()))]
 
-    def tell_desk(self, before: list[devtokens.DeviceToken]) -> None:
-        """What a device token that was changed, revoked or stopped by a change of the settings
+    def tell_desk(self, before: list[aitokens.AssistantToken]) -> None:
+        """What an assistant token that was changed, revoked or stopped by a change of the settings
         (`before`: the tokens there were) still does on the lines ends now, and what any does on
         a line that is connected to something else since."""
-        def changed(token: devtokens.DeviceToken) -> None:
-            if devtokens.live(self, token.id) != token:
+        def changed(token: aitokens.AssistantToken) -> None:
+            if aitokens.live(self, token.id) != token:
                 self.desk.token_changed(token.id)
         todo: list[Callable[[], None]] = [functools.partial(changed, t) for t in before]
         for tell in (*todo, self.desk.lines_changed):
@@ -1885,7 +1885,7 @@ class AppState:
         not held up by that; one line in the log for each place in a while."""
         at = traceback.extract_tb(e.__traceback__)[-1:]
         where = f" ({os.path.basename(at[0].filename)}:{at[0].lineno})" if at else ""
-        self.log_refused(("desk", where), "device tokens: the desk failed, what a person did "
+        self.log_refused(("desk", where), "assistant tokens: the desk failed, what a person did "
                          f"went on without it: {type(e).__name__}: {e}{where}")
 
     def _layers(self) -> tuple[list[dict], list[dict]]:
@@ -1917,8 +1917,8 @@ class AppState:
             snapshot = _snapshot(self.config)
             saved_snapshot = _snapshot(self.saved)
             layers = self._layers()
-            lines, tokens = self.line_keys(), list(self.config.device_tokens)
-            makers, now = devtokens.makers(self.config), storage.now()
+            lines, tokens = self.line_keys(), list(self.config.assistant_tokens)
+            makers, now = aitokens.makers(self.config), storage.now()
             before = self.disk_config().to_dict()
             edit = ConfigEdit()
 
@@ -1931,12 +1931,12 @@ class AppState:
                 # an account deleted (or given another sign-in method): its access tokens go
                 # with it, in the same save; so do its saved console commands, and those of
                 # a mapping that is gone from the live and the saved configuration (and the
-                # device tokens made with a REST token that is gone or has expired)
+                # assistant tokens made with a REST token that is gone or has expired)
                 pruned = self.config.prune_personal_tokens(now)
                 self._prune_library()
                 # (and a gone mapping's default bootloader environment and board)
                 bootenv_section.prune(self.config.bootenv, self._mapping_ids())
-                # (and a gone line in the device tokens: one that comes back under its id is
+                # (and a gone line in the assistant tokens: one that comes back under its id is
                 # theirs again only when a person says so)
                 self.forget_gone_lines(lines, tokens)
             except UnicodeEncodeError as e:   # (the block measured or wrote such a text)

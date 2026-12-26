@@ -35,7 +35,7 @@ devralabilir.
    bir tür ya da bir desen verin: her metin olabilen bir değer kendi komutunu da taşıyabilir.
 4. **Asistanların bağlanmasına izin verin** (bir admin): *Ayarlar → Yapay zekâ asistanları (MCP)*. *Ayarlar
    → Web arayüzü erişimi* altında giriş zorunlu kalsın; yoksa sayfaya ulaşan herkes istekleri onaylayabilir.
-5. **Token'ları oluşturun:** *Ayarlar → Cihaz token'ları → Yeni cihaz token'ı…*
+5. **Token'ları oluşturun:** *Ayarlar → Asistan token'ları → Yeni asistan token'ı…*
 
     | Token | Hatlar | Haklar | Bitiş |
     |---|---|---|---|
@@ -83,4 +83,5 @@ devralabilir.
 - [Laboratuvarda yapay zekâ asistanları](../kilavuz/ai-lab.md) · [Yapay zekâ asistanları (MCP)](../kilavuz/ai-assistants.md)
 - [Konsol komutları ve diziler](../kilavuz/console.md) ·
   [DTR, RTS ve sıfırlama desenleri](../kilavuz/console.md#dtr-rts-ve-sıfırlama-desenleri)
-- [REST API: cihaz token'ları](../kilavuz/rest-api.md#cihaz-tokenları) · [Güvenlik](../kilavuz/security.md)
+- [REST API: asistan token'ları](../kilavuz/rest-api.md#asistan-tokenları) ·
+  [Güvenlik](../kilavuz/security.md)

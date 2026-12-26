@@ -29,8 +29,8 @@ its backups for ever. Never removed: local accounts, admins, and the last accoun
 (an empty account list would open first-run setup again). An account without any
 sign-in on record is only removed when the records go back that far for its kind of
 sign-in — older versions did not record every LDAP sign-in; this one records every kind, from
-its first start on. The device tokens of an account that is away rest by the same rule
-(SignIns.absent, devtokens.owner_rests).
+its first start on. The assistant tokens of an account that is away rest by the same rule
+(SignIns.absent, aitokens.owner_rests).
 """
 from __future__ import annotations
 

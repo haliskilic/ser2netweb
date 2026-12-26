@@ -33,11 +33,11 @@ klasörünü verin:
   kullanıcı hesapları ve parolaları, REST API token'ları (hesapların kendi token'ları, cihaz
   token'ları ve bunların açık olup olmadığı da) ve cluster anahtarı, onları da geri yüklemek için kutu
   işaretlenmedikçe olduğu gibi kalır (işaretlenirse diğer herkesin oturumu da kapanır). Önizleme, geri
-  gelecek ya da değişecek her cihaz token'ını hatları ve haklarıyla, kalkacak olanları da listeler
+  gelecek ya da değişecek her asistan token'ını hatları ve haklarıyla, kalkacak olanları da listeler
   (3.14.0). Asistanların duraklatılmış ya da bir hattın onlara kapalı olması, kutu işaretlense de şimdiki
-  gibi kalır; şu an duraklatılmış bir cihaz token'ı da duraklatılmış kalır. *Yalnızca eşlemeleri* (ve
-  CAN hatlarını, eşlemelerinin önyükleyicilerini de gizli alanları olmadan) içe aktarma önizlemesinden
-  geçer. Geri yükleme,
+  gibi kalır; şu an duraklatılmış bir asistan token'ı da duraklatılmış kalır. *Yalnızca eşlemeleri*
+  (ve CAN hatlarını, eşlemelerinin önyükleyicilerini de gizli alanları olmadan) içe aktarma
+  önizlemesinden geçer. Geri yükleme,
   `config.json`'un yeniden yüklenmesi gibi uygulanır (aşağıya bakın): değiştirmediği
   eşlemeler istemcileriyle çalışmayı sürdürür, yönetim arayüzü TLS ayarı hemen kullanılır
   (yüklenemeyen dosyalar geri yüklemeyi reddettirir), yönetim arayüzü adresi bir sonraki
@@ -191,17 +191,17 @@ klasörünü verin:
   tutar: `shared`, `mappings` (eşleme kimliğine göre) ve `users` (hesaba göre); her biri REST
   API'nin gösterdiği gibi öğelerden oluşan bir liste
   ([Konsol komutları ve diziler](console.md)).
-- `config.json`'daki [cihaz token'ı](ai-lab.md) anahtarları (3.14.0); her biri yalnızca varsayılanından
-  farklıysa yazılır: `device_tokens` (her birinin adı, SHA-256'sı, hatları, hakları, bitişleri,
-  hesabı ve hangi REST API token'ıyla oluşturulduğu), `device_tokens_enabled` (`false`: hiçbiri oluşturulamaz ve kullanılamaz),
-  `device_token_idle_days` (30: LDAP ya da SSO hesabınınkiler, o kadar gün oturum açılmazsa beklemeye
-  geçer; `0`: hiçbir zaman), `assistants_paused` (`true`: hepsi duraklatılmış) ve `assistants_kept_off`
-  (onlara kapalı hatlar, her biri 1970'ten beri saniye olarak bitiş zamanıyla; `0`: biri yeniden açana
-  kadar): `{"m-<eşleme kimliği>": 1798300800, "c-<CAN hattı kimliği>": 0}`. Buraya elle, kullanılabilir
+- `config.json`'daki [asistan token'ı](ai-lab.md) anahtarları (3.14.0); her biri yalnızca
+  varsayılanından farklıysa yazılır: `assistant_tokens` (her birinin adı, SHA-256'sı, hatları,
+  hakları, bitişleri, hesabı ve hangi REST API token'ıyla oluşturulduğu), `assistant_tokens_enabled`
+  (`false`: hiçbiri oluşturulamaz ve kullanılamaz), `assistant_token_idle_days` (30: LDAP ya da SSO
+  hesabınınkiler, o kadar gün oturum açılmazsa beklemeye geçer; `0`: hiçbir zaman),
+  `assistants_paused` (`true`: hepsi duraklatılmış) ve `assistants_kept_off` (onlara kapalı hatlar,
+  her biri 1970'ten beri saniye olarak bitiş zamanıyla; `0`: biri yeniden açana kadar): `{"m-<eşleme kimliği>": 1798300800, "c-<CAN hattı kimliği>": 0}`. Buraya elle, kullanılabilir
   bir zaman verilmeden yazılan hat, biri yeniden açana kadar kapalı kalır; günlüğe bir not düşer.
   `personal_token_idle_days` (`0`: hiçbir zaman) hesapların kendi erişim token'ları için aynı gün
-  sayısıdır. Silinen bir hat cihaz token'larından çıkar; bir yedekten ya da değişiklik geçmişinden geri
-  gelince onu yeniden işaretleyin.
+  sayısıdır. Silinen bir hat asistan token'larından çıkar; bir yedekten ya da değişiklik geçmişinden
+  geri gelince onu yeniden işaretleyin.
 - `ha-discovery.json` (3.13.0) — eşlemelerin Home Assistant'a tanıttıkları, broker'a ve
   eşlemeye göre; artık istenmeyenler oradan geri alınsın diye. Silinirse bu arada kaldırılan bir
   nokta Home Assistant'ta kalır.
@@ -231,9 +231,9 @@ bilgilerini (`history.archive`), kartların otomatik açılışı durduran metin
 parolalarını ve sıfırlama webhook'larını (`bootenv.boards.<id>.credentials`) ve *Filo güncellemeleri*'nin uzak
 düğümlerinin REST API token'larını (`fleet.nodes[].token`: bu düğüm onları gönderir) açık
 metin olarak tutar. Yerel parolalar scrypt hash'i, bu düğümün kendi REST API token'ları da,
-cihaz token'larıyla birlikte, yalnızca hash'leri olarak saklanır. `backups/` aynı dosyanın önceki kopyalarını tutar (indirilen bir yedekte oturum
-anahtarı yoktur), eşleme dışa aktarımı da MQTT parolalarını ve MQTT ile TLS anahtar
-parolalarını içerir. Bu
+asistan token'larıyla birlikte, yalnızca hash'leri olarak saklanır. `backups/` aynı dosyanın önceki
+kopyalarını tutar (indirilen bir yedekte oturum anahtarı yoktur), eşleme dışa aktarımı da MQTT
+parolalarını ve MQTT ile TLS anahtar parolalarını içerir. Bu
 makinede bunları yalnızca ser2netweb'in çalıştığı hesap okuyabilir; her kopyayı — kopyalanan bir
 veri klasörünü ya da Docker volume'unu, bir disk ya da VM imajını, indirilen bir yedeği, bir
 dışa aktarımı — bir parola kasası gibi koruyun. Böyle bir kopya sızarsa neyin değiştirileceği
@@ -341,8 +341,8 @@ orada olan sürümlerin işaretleri yeniden geçerli olur. 3.13'ten 3.12'ye ya d
 eşlemenin konsoldaki önceki çıktısı, BREAK süresi ve hat eylemleri (`options.console_replay_kb`,
 `break_ms`, `line_actions`) ilk kayıtta dışarıda kalır (konsol boş açılır, BREAK 0,25 sn sürer);
 DTR / RTS adımı ya da kendi süresinde bir BREAK içeren kayıtlı bir dizi kitaplıkta kalır ama orada
-çalıştırılamaz. 3.14'ten 3.13'e ya da daha eskiye: cihaz token'ları ve çevresindeki ayarlar
-(yukarıdaki `device_tokens` ve yanındaki anahtarlar) bilinmeyen olarak bildirilir ve ilk kayıtta
+çalıştırılamaz. 3.14'ten 3.13'e ya da daha eskiye: asistan token'ları ve çevresindeki ayarlar
+(yukarıdaki `assistant_tokens` ve yanındaki anahtarlar) bilinmeyen olarak bildirilir ve ilk kayıtta
 dışarıda bırakılır; bu token'lar orada çalışmaz, yedek onları tutar. Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
 (SIGHUP'ı durdurma sayardı) ve systemd onu durmuş bırakır: eski sürümün unit'ini geri koyun
 ve böyle bir sürümün hiç yanıtlamadığı `notify.conf` drop-in'ini kaldırın.
