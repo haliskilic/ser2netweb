@@ -2011,6 +2011,8 @@
   "not done: not allowed to this token": "yapılmadı: token'ın buna yetkisi yok",
   "not done: paused": "yapılmadı: duraklatılmış",
   "not done: the token doesn’t work any more": "yapılmadı: token artık çalışmıyor",
+  "not done: the line was changed": "yapılmadı: hattın bağlantısı değişti",
+  "the line was changed": "hattın bağlantısı değişti",
   "not done: too much at once": "yapılmadı: tek seferde çok fazla",
   "refused by a person": "bir kişi reddetti",
   "reservation ended": "ayırma sona erdi",

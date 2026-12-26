@@ -23,9 +23,21 @@ same action for DENIED_S.
 
 **What ends it all.** A person who acts on the line (person_acted: typing, a web action, "Take
 over"), "Keep assistants off", a pause, an edit or a revocation of the token (token_changed):
-the reservation, the requests, the approvals given and the running jobs of what it is about
-end at once. A sweep every SWEEP_S sees what nobody told the desk (an account deleted, the
-token expired, config.json read again, the line gone).
+the reservation, the requests, the approvals given, the running jobs and the calls under way of
+what it is about end at once. A sweep every SWEEP_S sees what nobody told the desk (an account
+deleted, the token expired, config.json read again, the line gone).
+
+**Calls under way.** permit() gives the call its Turn: this token, this line, the rights it asked
+for. What the call does with it, and lasts (an answer it waits for, a pattern on DTR / RTS, a
+BREAK, a job's end), runs in during(): when the line or the token is taken from it, it is
+cancelled there and then, lets go of the port (settled() waits for that, so that a person's
+first key arrives) and ends with the Refused that says why. A call that only reads takes its turn
+from reading(): a person on the line doesn't end it, the end of the token or of the right does.
+What goes on after its call has answered (CAN frames in the bus's queue) is told to running().
+
+**The line itself.** Everything above is for the line as it is connected then: its port and
+serial settings, the target it connects to, a bus's adapter and bit timing (_target). When one
+of these changes, all of it ends as "changed": a yes to one device is none to the next one.
 
 Used on the event loop only."""
 from __future__ import annotations
@@ -38,8 +50,8 @@ import secrets
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Coroutine, Iterator
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Optional
+from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
 from . import asyncwait, devtokens
 from .devtokens import ASK, CONTROL, READ, RESTART, RUN, SEND
@@ -47,6 +59,8 @@ from .devtokens import ASK, CONTROL, READ, RESTART, RUN, SEND
 if TYPE_CHECKING:
     from .devtokens import DeviceToken
     from .state import AppState
+
+T = TypeVar("T")
 
 PERSON_S = 60.0          # after a person acted on a line, no assistant acts there for this long
 CLIENT_S = 5.0           # the same after another client wrote to the device
@@ -70,7 +84,8 @@ ACTIVITY_KEPT = 200
 JOBS_KEPT = 1000         # ended jobs whose token is remembered (owns_job)
 ACTED_KEPT = 1024        # lines whose last person is remembered
 SWEEP_S = 2.0
-STOP_WAIT_S = 2.0        # settled(): for a stopped job to let go of the port
+STOP_WAIT_S = 2.0        # settled(): for a stopped job or call to let go of the port
+CALL_LOOK_S = 0.5        # how often a call under way looks whether its token's time is over
 AUDIT_MAX = 300          # audit records of actions one by one in AUDIT_WINDOW_S, then counted
 AUDIT_WINDOW_S = 600.0
 AUDIT_REPEAT_S = 600.0   # the same action of a token again: counted, not recorded each time
@@ -87,7 +102,7 @@ _BY_TOKEN = re.compile(r"(?:assistant |exchange \(|.* \(job [0-9a-f]+, )(?:.* \(
 class Refused(Exception):
     """An action that may not go on. `code`: paused, kept_off, no_right, act_ended, taken_over,
     reserved, in_use, waiting (a person has not answered yet: the same call again joins), denied,
-    revoked, limit. `text`: English, for the caller to act on; `holder`: who has the line;
+    revoked, changed (the line is connected to something else now), limit. `text`: English, for the caller to act on; `holder`: who has the line;
     `retry_s`: when to try again (0: not by waiting); `left_s` (waiting): how long a person
     still has to answer."""
 
@@ -179,6 +194,7 @@ class Approval:
     by: str = ""         # who answered
     answered: float = 0.0   # (the desk's clock)
     caller: Optional[asyncio.Event] = field(default=None, repr=False)   # the call that waits
+    why: Optional[Refused] = field(default=None, repr=False)   # (withdrawn: what ended it)
 
     def settle(self, state: str, now: float, by: str = "") -> None:
         self.state, self.answered, self.by = state, now, by
@@ -189,8 +205,8 @@ class Approval:
 @dataclass
 class Activity:
     """One of the last actions (the page, GET /api/v1/assistants). `result`: done, not_done, asked,
-    approved, denied, expired, refused:<code>, reserved, released, taken_over, paused, resumed,
-    kept_off, let_on, ended; `count`: that many in a row, `at`: the last of them."""
+    approved, denied, expired, refused:<code>, reserved, released, taken_over, changed, paused,
+    resumed, kept_off, let_on, ended; `count`: that many in a row, `at`: the last of them."""
     at: float
     name: str
     label: str
@@ -230,21 +246,57 @@ class _Held:
     # of a short one: until when each action let go in the last SHORT_S keeps it, and a job
     calls: list[float] = field(default_factory=list)
     job: float = 0.0
+    last_minute: bool = False   # its limit came while a call ran: that one may finish
+
+
+class _Span:
+    """A token's time on a line, from its first action there until something ends it."""
+
+    __slots__ = ("token_id", "ended")
+
+    def __init__(self, token_id: str) -> None:
+        self.token_id = token_id
+        self.ended: Optional[Refused] = None
+
+
+@dataclass(eq=False)
+class Turn:
+    """What permit() (or reading()) let a call do: `rights` on `line`, for `token`. Something may
+    take it from the call at any time, for good: `ended` says what, for whoever asks lost()."""
+    token: DeviceToken
+    line: str
+    rights: tuple[str, ...]
+    reads: bool
+    target: str          # what the line was connected to (Desk._target)
+    span: _Span = field(repr=False)
+    ended: Optional[Refused] = None
+
+
+@dataclass(eq=False)
+class _Running:
+    """What a call does with its turn now: `over` is done when it has ended, `stop` ends it."""
+    turn: Turn
+    over: asyncio.Future[Any]
+    stop: Callable[[], object]
+    told: bool = False   # stop() was called
 
 
 class _Line:
     """What device tokens have on one line; gone when it holds nothing."""
 
-    __slots__ = ("held", "asks", "grants", "jobs")
+    __slots__ = ("held", "asks", "grants", "jobs", "calls", "spans", "target")
 
-    def __init__(self) -> None:
+    def __init__(self, target: str = "") -> None:
         self.held: Optional[_Held] = None
         self.asks: dict[tuple[str, str], Approval] = {}     # (token id, digest)
         self.grants: dict[tuple[str, str], float] = {}      # (token id, right) -> its end
         self.jobs: dict[tuple[str, str], str] = {}          # (kind, job id) -> token id
+        self.calls: set[_Running] = set()                   # those that act
+        self.spans: dict[str, _Span] = {}                   # token id -> its time here
+        self.target = target                                # (Desk._target)
 
     def __bool__(self) -> bool:
-        return bool(self.held or self.asks or self.grants or self.jobs)
+        return bool(self.held or self.asks or self.grants or self.jobs or self.calls)
 
 
 class _Acted:
@@ -264,6 +316,16 @@ class KeptOff:
 def _plain(value: Any, limit: int = TEXT_MAX) -> str:
     from .web.routes.common import plain_text   # (here: the web layer imports this package)
     return plain_text(value, limit)
+
+
+def _changed() -> Refused:
+    return Refused("changed", "The line was changed: it is connected to something else, or with "
+                              "other settings. Look at it again, then ask anew.", retry_s=1.0)
+
+
+def _withdrawn() -> Refused:
+    return Refused("revoked", "A person changed this device token meanwhile. Look again at what "
+                              "you may do, then ask again.", retry_s=1.0)
 
 
 def _span(seconds: float) -> str:
@@ -309,7 +371,8 @@ class Desk:
         self._pause_now = False                 # paused, whether it could be saved or not
         self._pauses = 0
         self._ended: OrderedDict[tuple[str, str], str] = OrderedDict()   # jobs: their token
-        self._stopping: dict[str, set[asyncio.Task[Any]]] = {}   # line -> jobs told to stop
+        self._stopping: dict[str, set[asyncio.Future[Any]]] = {}   # line -> what was told to stop
+        self._reading: set[_Running] = set()    # the calls under way that only read
         self._tasks: set[asyncio.Task[Any]] = set()
         self._timer: Optional[asyncio.TimerHandle] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -330,6 +393,7 @@ class Desk:
         self._closed = True
         for line in list(self._lines):
             self._end_line(line, "closed", "ser2netweb")
+        self._end_reading()
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
@@ -337,16 +401,19 @@ class Desk:
 
     # ---------------------------------------------------------------- the gate
     async def permit(self, token: DeviceToken, line: str, action: Action, *, ip: str = "",
-                     wait_s: float = 0.0, record: bool = True) -> None:
+                     wait_s: float = 0.0, record: bool = True) -> Turn:
         """Returns when the action may go on now (audited, the line reserved for a moment);
         raises Refused. Waits up to `wait_s` for a person where the right is "ask". The caller
-        acts at once after it; what holds the port meanwhile is the caller's to handle.
-        `record` False: the caller tells what became of it (done()), and that is recorded."""
-        ends = self._now() + min(max(0.0, wait_s), WAIT_MAX_S)
+        acts at once after it, with the Turn it gets (during(), lost()); what holds the port
+        meanwhile is the caller's to handle. `record` False: the caller tells what became of it
+        (done()), and that is recorded."""
+        ends, target = self._now() + min(max(0.0, wait_s), WAIT_MAX_S), self._target(line)
         try:
             while True:
                 for right in action.rights:
                     live = self._may(token, line, right)
+                if self._target(line) != target:
+                    raise _changed()
                 ask = self._consent(live, line, action, ip)
                 if ask is None:
                     break
@@ -358,6 +425,8 @@ class Desk:
         self._hold(live, line)
         if record:
             self.done(live, line, action, ip=ip)
+        span = self._at(line).spans.setdefault(live.id, _Span(live.id))
+        return Turn(live, line, action.rights, False, target, span)
 
     def done(self, token: DeviceToken, line: str, action: Action, outcome: str = "", *,
              went: bool = True, right: str = "", ip: str = "") -> None:
@@ -399,13 +468,14 @@ class Desk:
         said = stop.text[:1].upper() + stop.text[1:] + "."
         return Refused("revoked", said, retry_s=5.0 if stop.status == 503 else 0.0)
 
-    def _open_to(self, token: DeviceToken, line: str, right: str = "") -> DeviceToken:
+    def _open_to(self, token_id: str, line: str, right: str = "") -> DeviceToken:
         """The token as it is now when it may do `right` ("": anything but reading) on the line
         and nobody keeps it off; raises Refused. A line it doesn't have is refused as one that
         doesn't exist is."""
-        if (problem := self.token_problem(token.id)) is not None:
+        self._look_at(line)
+        if (problem := self.token_problem(token_id)) is not None:
             raise problem
-        live = self._token(token.id)
+        live = self._token(token_id)
         if live is None:   # (token_problem said it already)
             raise Refused("revoked", "This device token was revoked.")
         if not live.has_line(line) or not self.line_name(line):
@@ -438,7 +508,7 @@ class Desk:
 
     def _may(self, token: DeviceToken, line: str, right: str) -> DeviceToken:
         """Everything permit() looks at before a person is asked; raises Refused."""
-        live = self._open_to(token, line, right)
+        live = self._open_to(token.id, line, right)
         wrote = self._client_wrote(line)
         if wrote is not None:
             who, ago = wrote
@@ -455,11 +525,16 @@ class Desk:
             return held.label, left if held.short else min(left, held.last + held.idle_s
                                                            - self._now())
         at = self._lines.get(line)
-        for (kind, job_id), owner in list(at.jobs.items()) if at is not None else ():
-            if owner != token_id and self._runs(kind, job_id):
+        for owner in self._at_it(at) if at is not None else ():
+            if owner != token_id:
                 other = self._token(owner)
                 return (other.audit_label if other is not None else "Another assistant"), SHORT_S
         return None
+
+    def _at_it(self, at: _Line) -> list[str]:
+        """The tokens whose jobs and calls run on the line now (one for each of them)."""
+        return [owner for job, owner in at.jobs.items() if self._runs(*job)] \
+            + [call.turn.token.id for call in at.calls if not call.over.done()]
 
     def _client_wrote(self, line: str) -> Optional[tuple[str, float]]:
         """Who but a device token wrote to the device in the last CLIENT_S, and how long ago
@@ -564,13 +639,7 @@ class Desk:
                                      "goes on with it, this one ended.", approval=ask.id,
                           left_s=left)
         if ask.state == WITHDRAWN:
-            token = self._token(ask.token_id)
-            if token is not None:   # (why, when the state of things says it)
-                for right in ask.action.rights:
-                    self._open_to(token, ask.line, right)
-            raise Refused("revoked", "The request for a person's approval was withdrawn: the "
-                                     "token was changed, or somebody else took the line. Look "
-                                     "again at what you may do, then ask again.", retry_s=1.0)
+            raise ask.why or _withdrawn()
         if ask.state == WAITING and now >= ends and left > 0:
             raise Refused("waiting", f"A person has to approve this and has not answered yet "
                                      f"({_span(left)} left). Make the same call again to go on "
@@ -597,6 +666,7 @@ class Desk:
         now = self._now()
         ask = next((a for a in self.approvals() if a.id == approval_id), None)
         if ask is not None:
+            self._look_at(ask.line)   # (it may be withdrawn by that)
             self._age(ask, now)
         if ask is None or ask.state in (EXPIRED, WITHDRAWN, USED):
             return "gone"
@@ -633,7 +703,7 @@ class Desk:
     def reserve(self, token: DeviceToken, line: str, reason: str, minutes: float) -> Reservation:
         """Reserves the line, or renews and changes the token's own reservation. `minutes`: its
         limit (0: RESERVE_MIN, at most RESERVE_MAX_MIN). Raises Refused."""
-        live = self._open_to(token, line)
+        live = self._open_to(token.id, line)
         now, wall = self._now(), time.time()
         if not 0 < minutes < float("inf"):   # (also NaN)
             minutes = RESERVE_MIN
@@ -658,8 +728,8 @@ class Desk:
         return got
 
     def release(self, token: DeviceToken, line: str) -> bool:
-        """Ends the token's own reservation (its running jobs go on, and keep other device tokens
-        off the line until they end); False when it has none."""
+        """Ends the token's own reservation (its running jobs and calls go on, and keep other
+        device tokens off the line until they end); False when it has none."""
         held = self._held(line)
         if held is None or held.token_id != token.id:
             return False
@@ -675,7 +745,8 @@ class Desk:
             held.last = self._now()
 
     def still_mine(self, token_id: str, line: str) -> bool:
-        """Between the steps of a longer action after permit(): nobody ended it meanwhile."""
+        """Between the steps of a longer action after permit(): nobody ended it meanwhile. (Of
+        any call of the token: lost() tells it of one.)"""
         held = self._held(line)
         return held is not None and held.token_id == token_id \
             and self.token_problem(token_id) is None
@@ -690,8 +761,8 @@ class Desk:
                       key=lambda r: r.since)
 
     def _held(self, line: str) -> Optional[_Held]:
-        """The line's reservation, unless its time is over. A job of its token that runs on the
-        line keeps a short one, and one that would end for being idle."""
+        """The line's reservation, unless its time is over. A job or a call of its token that
+        runs on the line keeps a short one, and one that would end for being idle."""
         at = self._lines.get(line)
         held = at.held if at is not None else None
         if at is None or held is None:
@@ -699,8 +770,18 @@ class Desk:
         now = self._now()
         if now < held.ends and now < held.last + held.idle_s:
             return held
-        if (held.short or now < held.ends) and any(
-                owner == held.token_id and self._runs(*job) for job, owner in at.jobs.items()):
+        calls = [c for c in at.calls if c.turn.token.id == held.token_id and not c.over.done()]
+        if calls and not held.short and now >= held.ends:   # (its limit, in the middle of an action: it may finish)
+            self._note(held.name, held.label, line, "", "ended")
+            held.short = held.last_minute = True
+            held.last, held.idle_s, held.ends = now, SHORT_S, now + SHORT_S
+            held.until = time.time() + SHORT_S
+            return held
+        if held.last_minute:
+            for call in calls:
+                self._end_call(call, Refused("act_ended", "The reservation of this line reached "
+                                             "its limit, and the minute to finish is over."))
+        elif (held.short or now < held.ends) and held.token_id in self._at_it(at):
             held.last = now
             if held.short:
                 held.ends = held.job = now + SHORT_S
@@ -763,11 +844,24 @@ class Desk:
             await self.settled(line)
 
     def stopping(self, line: str) -> bool:
-        """Is a job that was told to stop still on the line?"""
+        """Is a job or a call that was told to stop still on the line?"""
         return line in self._stopping
 
+    def _wait_for(self, line: str, end: asyncio.Future[Any]) -> None:
+        """settled() waits for `end`: until then what was told to stop may have the port."""
+        self._stopping.setdefault(line, set()).add(end)
+
+        def gone(done: asyncio.Future[Any]) -> None:
+            left = self._stopping.get(line)
+            if left is not None:
+                left.discard(done)
+                if not left:
+                    del self._stopping[line]
+        end.add_done_callback(gone)
+
     async def settled(self, line: str, timeout: float = STOP_WAIT_S) -> None:
-        """Wait until the jobs told to stop on the line have ended, at most `timeout`."""
+        """Wait until the jobs and calls told to stop on the line have ended, at most
+        `timeout`."""
         tasks = self._stopping.get(line)
         if tasks:
             await asyncio.wait(set(tasks), timeout=timeout)
@@ -844,6 +938,7 @@ class Desk:
         self._pauses += 1
         for line in list(self._lines):
             self._end_line(line, "paused", who, ip=ip)
+        self._end_reading()
         self._note("", "", "", "", "paused", by=who)
         self.state.audit(ip, "assistant_pause_all", "", user=who)
         await self._saved(self._set_paused(True))
@@ -865,10 +960,12 @@ class Desk:
             self.state.config.assistants_paused = on
 
     def token_changed(self, token_id: str) -> None:
-        """The token was revoked, paused or edited: its reservations, waiting approvals and
-        running jobs end. (Called once the change is made.)"""
+        """The token was revoked, paused or edited: its reservations, waiting approvals, running
+        jobs and calls end; one that only reads when it may no longer. (Called once the change is
+        made.)"""
         for line in list(self._lines):
             self._end_token(line, token_id, "the desk (its token was changed)")
+        self._end_reading()
 
     def may_go_on(self, token_id: str) -> bool:
         """May what a device token started go on (Jobs.may_still_write)? What is about one line
@@ -877,13 +974,160 @@ class Desk:
         return token is not None and not token.act_ended() \
             and self.token_problem(token_id) is None
 
+    # ---------------------------------------------------------------- calls under way
+    def reading(self, token: DeviceToken, line: str = "", right: str = READ) -> Turn:
+        """The turn of a call that only reads (or waits for what the token started): it needs
+        `right` on the line, "": what it does is about no line. Raises Refused."""
+        turn = Turn(token, line, (right,), True, self._target(line), _Span(token.id))
+        if (why := self.lost(turn)) is not None:
+            raise why
+        return turn
+
+    def lost(self, turn: Turn) -> Optional[Refused]:
+        """Why the turn is over, None: it is not. For right before something goes out, when
+        something was waited for since permit(); over once is over for good."""
+        if turn.ended is None:
+            turn.ended = turn.span.ended or self._why_not(turn)
+        return turn.ended
+
+    async def during(self, turn: Turn, work: Coroutine[Any, Any, T]) -> T:
+        """`work`'s result: what a call does with its turn. When the turn is over first, `work`
+        is cancelled at once, its end waited for, and why raised (Refused): nothing it had so
+        far is given back. Whoever cancels this cancels `work` too."""
+        if (why := self.lost(turn)) is not None:
+            work.close()
+            raise why
+        task = asyncio.ensure_future(work)
+        call, waited = self.running(turn, task, task.cancel), 0.0
+        try:
+            while not task.done():
+                await asyncio.wait({task}, timeout=CALL_LOOK_S)
+                if task.done():
+                    break
+                if not call.told:
+                    if (why := self.lost(turn)) is not None:
+                        self._end_call(call, why)
+                elif (waited := waited + CALL_LOOK_S) >= STOP_WAIT_S:   # (it missed that)
+                    task.cancel()
+        finally:
+            if not task.done():   # (who waits for it was cancelled)
+                task.cancel()
+                await asyncio.wait({task})
+        if call.told and turn.ended is not None:
+            if not task.cancelled():
+                task.exception()   # (seen: what it failed with is of no use now)
+            raise turn.ended
+        return task.result()
+
+    def running(self, turn: Turn, over: asyncio.Future[Any], stop: Callable[[], object]
+                ) -> _Running:
+        """Notes something a call does with its turn, until `over` is done; `stop` is called
+        when the turn is over first, and turn.ended says why."""
+        call, line, calls = _Running(turn, over, stop), turn.line, self._reading
+        if not turn.reads:
+            at = self._at(line)   # (a new one when the token gave the line back meanwhile)
+            at.spans.setdefault(turn.token.id, turn.span)
+            calls = at.calls
+        calls.add(call)
+
+        def gone(_done: asyncio.Future[Any]) -> None:
+            calls.discard(call)
+            if not turn.reads:
+                self._tidy(line)
+        over.add_done_callback(gone)
+        return call
+
+    def _why_not(self, turn: Turn) -> Optional[Refused]:
+        """Why a turn is over as things are now."""
+        line = turn.line
+        try:
+            if not turn.reads:
+                for right in turn.rights:
+                    self._open_to(turn.token.id, line, right)
+            elif (problem := self.token_problem(turn.token.id)) is not None:
+                return problem
+            elif line:
+                live = self._token(turn.token.id)
+                if live is None or not live.has_line(line) or not self.line_name(line):
+                    return Refused("no_right", "This token has no such line.")
+                if not all(live.may(line, right) for right in turn.rights):
+                    return Refused("no_right", f"This token may not {_DOING[turn.rights[0]]} "
+                                               "this line any more.")
+        except Refused as e:
+            return e
+        return _changed() if self._target(line) != turn.target else None
+
+    def _cut(self, token_id: str, line: str, why: str = "") -> Refused:
+        """What the calls of a token are told whose time on the line ends now."""
+        if why == "changed":
+            return _changed()
+        try:
+            self._open_to(token_id, line)
+        except Refused as e:
+            return e
+        return _withdrawn()
+
+    def _end_call(self, call: _Running, why: Refused) -> None:
+        if call.told or call.over.done():
+            return
+        call.told, call.turn.ended = True, call.turn.ended or why
+        if isinstance(call.over, asyncio.Task) and not call.turn.reads:   # (it may have the port)
+            self._wait_for(call.turn.line, call.over)
+        call.stop()
+
+    def _end_span(self, at: _Line, span: _Span, why: Refused) -> None:
+        """A token's time on the line is over: its calls end, its requests are told why."""
+        span.ended = span.ended or why
+        for call in list(at.calls):
+            if call.turn.token.id == span.token_id:
+                self._end_call(call, why)
+        for ask in at.asks.values():
+            if ask.token_id == span.token_id:
+                ask.why = why
+
+    def _end_reading(self) -> None:
+        """The calls that only read, of a token that may no longer."""
+        for call in list(self._reading):
+            if (why := self.lost(call.turn)) is not None:
+                self._end_call(call, why)
+
+    # ---------------------------------------------------------------- what a line is
+    def _target(self, line: str) -> str:
+        """A mark of what the line is connected to now ("": no such line)."""
+        cfg, ident = self.state.config, line[2:]
+        what: list[Any] = []
+        if line.startswith("m-") and (m := cfg.get_mapping(ident)) is not None:
+            net = m.network
+            what = [m.kind, asdict(m.serial), asdict(m.serial_b) if m.kind != "net" else None,
+                    [net.remote_host, net.remote_port, net.remote_targets]
+                    if net.mode == "client" else None]
+        elif line.startswith("c-") and (bus := cfg.get_can_bus(ident)) is not None:
+            what = [asdict(bus.adapter), asdict(bus.bus)]
+        return hashlib.sha256(repr(what).encode("utf-8", "backslashreplace")).hexdigest() \
+            if what else ""
+
+    def _look_at(self, line: str) -> None:
+        """Is the line still connected to what it was when a device token came to it? Else
+        everything they have there ends."""
+        at = self._lines.get(line)
+        if at is not None and self.line_name(line) and self._target(line) != at.target:
+            self._end_line(line, "changed", "the desk (the line was changed)")
+
+    def lines_changed(self) -> None:
+        """The mappings or CAN buses were changed (state.edit_config)."""
+        for line in list(self._lines):
+            self._look_at(line)
+        self._end_reading()
+
     # ---------------------------------------------------------------- jobs
-    def note_job(self, token_id: str, line: str, job_id: str, kind: str) -> None:
+    def note_job(self, token_id: str, line: str, job_id: str, kind: str,
+                 turn: Optional[Turn] = None) -> None:
         """A job a device token started ("serial": state.sequences, "can": the buses' registry),
         so it can be stopped with the token (token_changed, person_acted, pause). Called right
-        after its start; one whose permission ended meanwhile is stopped here."""
+        after its start; one whose permission (`turn`) ended meanwhile is stopped here."""
         self._at(line).jobs[(kind, job_id)] = token_id
-        if not self.still_mine(token_id, line):
+        if self.lost(turn) is not None if turn is not None \
+                else not self.still_mine(token_id, line):
             at = self._lines[line]
             del at.jobs[(kind, job_id)]
             self._remember((kind, job_id), token_id)
@@ -919,17 +1163,8 @@ class Desk:
         if serial is None or not serial.running:
             return
         self.state.sequences.stop(job_id, Who(by, "", by, ip))
-        task = serial.task
-        if task is not None and not task.done():
-            self._stopping.setdefault(line, set()).add(task)
-
-            def gone(done: asyncio.Task[Any]) -> None:
-                left = self._stopping.get(line)
-                if left is not None:
-                    left.discard(done)
-                    if not left:
-                        del self._stopping[line]
-            task.add_done_callback(gone)
+        if serial.task is not None and not serial.task.done():
+            self._wait_for(line, serial.task)
 
     # ---------------------------------------------------------------- what is on a line
     def line_name(self, line: str) -> str:
@@ -956,13 +1191,13 @@ class Desk:
         for line in list(self._lines):
             r = self.reservation(line)
             at = self._lines.get(line)   # (gone when only its reservation was left, and ended)
-            jobs = [owner for job, owner in (at.jobs.items() if at is not None else ())
-                    if self._runs(*job)]
+            jobs = sum(self._runs(*job) for job in at.jobs) if at is not None else 0
+            owners = self._at_it(at) if at is not None else []
             if r is not None:
-                out.append(AtWork(line, self.line_name(line), r.name, r.label, r, len(jobs)))
-            elif jobs and (token := self._token(jobs[0])) is not None:
+                out.append(AtWork(line, self.line_name(line), r.name, r.label, r, jobs))
+            elif owners and (token := self._token(owners[0])) is not None:
                 out.append(AtWork(line, self.line_name(line), token.name, token.audit_label,
-                                  None, len(jobs)))
+                                  None, jobs))
         return sorted(out, key=lambda w: w.reservation.since if w.reservation else 0.0)
 
     def marks(self, kind: str) -> dict[str, dict[str, Any]]:
@@ -998,7 +1233,7 @@ class Desk:
     def _at(self, line: str) -> _Line:
         at = self._lines.get(line)
         if at is None:
-            at = self._lines[line] = _Line()
+            at = self._lines[line] = _Line(self._target(line))
         self._arm()
         return at
 
@@ -1013,6 +1248,11 @@ class Desk:
         if at is None:
             return
         now = self._now()
+        calls = [call for call in at.calls if not call.over.done()]
+        for ask in at.asks.values():   # (who only asked so far)
+            at.spans.setdefault(ask.token_id, _Span(ask.token_id))
+        for span in at.spans.values():
+            self._end_span(at, span, self._cut(span.token_id, line, why))
         live = [a for a in at.asks.values() if a.state in (WAITING, APPROVED)]
         for ask in at.asks.values():
             ask.settle(WITHDRAWN, now, by)
@@ -1021,15 +1261,17 @@ class Desk:
             self._remember(job, owner)
         for (kind, job_id), _owner in running:
             self._stop_job(line, kind, job_id, by, ip)
-        if why != "taken_over" or not (at.held or live or running or at.grants):
+        if why not in ("taken_over", "changed") or not (at.held or live or running or at.grants or calls):
             return
         tokens = {at.held.label: at.held.name} if at.held else {a.label: a.name for a in live}
-        for _job, owner in running:
+        for owner in [owner for _job, owner in running] + [call.turn.token.id for call in calls]:
             token = self._token(owner)
             if token is not None:
                 tokens.setdefault(token.audit_label, token.name)
         for label, name in tokens.items():
-            self._note(name, label, line, how, why, by=by)
+            self._note(name, label, line, how, why, by=by if why == "taken_over" else "")
+        if why == "changed":   # (the change itself has its own audit record)
+            return
         self.state.audit(ip, "assistant_takeover", f"{self.line_name(line) or line}: {how}"
                          + (f", from {', '.join(tokens)}" if tokens else ""), user=by)
 
@@ -1039,6 +1281,8 @@ class Desk:
         if at is None:
             return
         now = self._now()
+        span = at.spans.pop(token_id) if token_id in at.spans else _Span(token_id)
+        self._end_span(at, span, self._cut(token_id, line))
         for key in [k for k in at.asks if k[0] == token_id]:
             at.asks.pop(key).settle(WITHDRAWN, now)
         for grant in [k for k in at.grants if k[0] == token_id]:
@@ -1069,12 +1313,22 @@ class Desk:
         if self._lines:
             self._arm()
 
+    @staticmethod
+    def _rights_at(at: _Line, token: DeviceToken) -> Iterator[str]:
+        """The rights that what the token has on the line needs."""
+        yield from (r for (t, _digest), ask in at.asks.items() if t == token.id
+                    and ask.state in (WAITING, APPROVED) for r in ask.action.rights)
+        yield from (r for t, r in at.grants if t == token.id)
+        yield from (r for call in at.calls if call.turn.token.id == token.id
+                    for r in call.turn.rights)
+
     def _tokens_at(self, at: _Line) -> Iterator[str]:
         if at.held is not None:
             yield at.held.token_id
         yield from (k[0] for k in at.asks)
         yield from (k[0] for k in at.grants)
         yield from at.jobs.values()
+        yield from (call.turn.token.id for call in at.calls)
 
     def sweep(self) -> None:
         """What time ends, and what nobody told the desk."""
@@ -1083,10 +1337,14 @@ class Desk:
             if self.paused or self.kept_off(line) is not None or not self.line_name(line):
                 self._end_line(line, "ended", "the desk")
                 continue
-            at = self._lines[line]
+            self._look_at(line)
+            at = self._lines.get(line)
+            if at is None:
+                continue
             for token_id in set(self._tokens_at(at)):
                 token = self._token(token_id)
-                if token is None or not self.may_go_on(token_id) or not token.has_line(line):
+                if token is None or not self.may_go_on(token_id) or not token.acts_on(line) \
+                        or any(not token.may(line, right) for right in self._rights_at(at, token)):
                     self._end_token(line, token_id, "the desk (its token may not act any more)")
             for ask_key, ask in list(at.asks.items()):
                 was = ask.state

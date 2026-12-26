@@ -15,6 +15,9 @@ limit is waited for whole:
     request for the next one;
   * reservations: the short one, idle, the limit, a job that runs, reading, the bounds;
   * jobs: stopped with the line, the token, all of them; one noted too late; whose it is;
+  * calls under way: each way they end, at once, the port let go before a person's key; a call
+    that only reads; a reservation's limit in the middle of one;
+  * a line that is connected to something else: whatever was for the one before ends;
   * people: typing is cheap, the takeover once; settled() waits for the port;
   * the sweep: an account gone, a token expired, a line deleted, config.json read again;
   * the settings: kept over a restart, not saved, saved while a request is cancelled, not from a
@@ -34,6 +37,7 @@ import sys
 import tempfile
 import time
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests import _server  # noqa: F401  (puts the repo root and lib/ on sys.path)
@@ -901,6 +905,280 @@ def test_shown() -> None:
     print("the exact bytes as text  OK")
 
 
+# ---------------------------------------------------------------------------- calls under way
+class Port:
+    """What a call has while it runs: `work` holds it for `seconds`."""
+
+    def __init__(self) -> None:
+        self.held, self.sent = False, []
+
+    async def work(self, seconds=30.0, say="answer"):
+        self.held = True
+        try:
+            await asyncio.sleep(seconds)
+            return say
+        finally:
+            self.held = False
+
+
+async def ended(call, port=None) -> Refused:
+    """Why `call` was ended, at once and with the port let go."""
+    at = asyncio.get_running_loop().time()
+    try:
+        got = await call
+    except Refused as e:
+        assert asyncio.get_running_loop().time() == at, "not at once"
+        assert port is None or not port.held
+        return e
+    raise AssertionError(f"it went on: {got}")
+
+
+def test_calls() -> None:
+    rig, other = token(rights={"read": "free", "send": "free", "control": "ask"}), token("other")
+
+    async def go(w: World) -> None:
+        d, port = w.desk, Port()
+        w.lines_changed = d.lines_changed
+
+        async def start(tok=rig, action=SEND, line=A):
+            turn = await d.permit(tok, line, action)
+            call = asyncio.ensure_future(d.during(turn, port.work()))
+            await ticks()
+            assert port.held and d.lost(turn) is None
+            return turn, call
+
+        # nothing comes: its result, its error; whoever waits for it is cancelled
+        turn = await d.permit(rig, A, SEND)
+        assert await d.during(turn, port.work(70)) == "answer" and d.reservation(A)
+        await ticks()
+        assert not d._lines[A].calls
+        try:
+            await d.during(turn, port.work("no"))
+            raise AssertionError
+        except TypeError:
+            pass
+        turn, call = await start()
+        call.cancel()
+        await asyncio.wait({call})
+        assert call.cancelled() and not port.held and d.lost(turn) is None
+        # it keeps the line while it runs, also when the token gives it back
+        turn, call = await start()
+        assert d.release(rig, A) and await w.code(other) == "reserved" and d.at_work()
+        d.person_acted(A, "ali", "typed")
+        assert (await ended(call, port)).code == "taken_over"
+        # each way it ends
+        for code, end, undo in (
+                ("taken_over", lambda: d.person_acted(A, "ali", "typed"), None),
+                ("kept_off", lambda: d.keep_off(A, 1, "ali"), lambda: d.let_on(A, "ali")),
+                ("paused", lambda: d.pause("ali"), lambda: d.resume("ali"))):
+            d._acted.clear()
+            turn, call = await start()
+            if undo is None:
+                end()
+                assert d.stopping(A) and port.held   # (let go of before a person's key)
+                await d.settled(A)
+                assert not port.held and not d.stopping(A)
+                why = await ended(call, port)
+            else:
+                did = asyncio.ensure_future(end())
+                why = await ended(call, port)
+                await did
+            assert why.code == code and d.lost(turn) is why, why
+            if undo is not None:
+                await undo()
+            assert d.lost(turn) is why, "over once, over for good"
+        assert d.activity[-1].result == "resumed" and not d._reading
+        # the token: its right for this, the line, all of it; another call of it changes nothing
+        d._acted.clear()
+        for change, code in (({"rights": {"read": "free", "control": "free"}}, "revoked"),
+                             ({"lines": (B,)}, "no_right"), ({"paused": True}, "paused"),
+                             ({"act_until": 1.0}, "act_ended"), ({"expires": 1.0}, "revoked")):
+            turn, call = await start()
+            w.config.device_tokens[0] = new = D.devtokens.replaced(rig, **change)
+            d.token_changed(rig.id)
+            assert (await ended(call, port)).code == code, code
+            if code == "revoked" and "rights" in change:   # (what is left to it)
+                await d.permit(new, A, Action("control", "reset"))
+                assert d.still_mine(rig.id, A) and d.lost(turn).code == "revoked"
+                d.release(new, A)
+            w.config.device_tokens[0] = rig
+        # ... also when nobody told the desk, or its time runs out
+        for change, code in (({"rights": {"read": "free"}}, "no_right"),
+                             ({"expires": time.time() + 3}, "revoked")):
+            turn, call = await start()
+            w.config.device_tokens[0] = D.devtokens.replaced(rig, **change)
+            real, began = time.time, w.loop.time()
+            with mock.patch.object(time, "time", lambda: real() + w.loop.time() - began):
+                try:
+                    await call
+                    raise AssertionError(code)
+                except Refused as e:
+                    assert e.code == code and w.loop.time() - began < 4, (e.code, e)
+            w.config.device_tokens[0] = rig
+        # a stop of ser2netweb
+        turn, call = await start()
+        d.close()
+        why = await ended(call, port)
+        assert why.code == "paused" and "stopping" in why.text, why
+        d.open()
+        # one that missed its cancellation is told again; it never goes on for long
+        async def deaf():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.sleep(50)
+            await asyncio.sleep(50)
+        turn = await d.permit(rig, A, SEND)
+        call = asyncio.ensure_future(d.during(turn, deaf()))
+        await ticks()
+        began = w.loop.time()
+        d.person_acted(A, "ali", "typed")
+        await d.settled(A)
+        assert w.loop.time() - began <= D.STOP_WAIT_S
+        await asyncio.wait({call})
+        assert w.loop.time() - began <= D.STOP_WAIT_S + 1 and call.exception().code == "taken_over"
+
+    run(go, rig, other)
+    print("a call under way: ends at once with the line or the token, and lets the port go  OK")
+
+
+def test_reading() -> None:
+    rig = token(rights={"read": "free", "send": "free"})
+
+    async def go(w: World) -> None:
+        d, port = w.desk, Port()
+
+        async def start(line=A, right="read"):
+            call = asyncio.ensure_future(d.during(d.reading(rig, line, right), port.work()))
+            await ticks()
+            return call
+        # a person on the line, or no assistant there: it goes on
+        call = await start()
+        d.person_acted(A, "ali", "typed")
+        await d.keep_off(A, 0, "ali")
+        assert await call == "answer"
+        for change, code in (({"rights": {"send": "free"}}, "no_right"),
+                             ({"lines": (B,)}, "no_right"), ({"paused": True}, "paused")):
+            call, no_line = await start(), await start("")
+            w.config.device_tokens[0] = D.devtokens.replaced(rig, **change)
+            d.token_changed(rig.id)
+            assert (await ended(call)).code == code
+            if code == "paused":
+                assert (await ended(no_line)).code == code
+            else:
+                assert await no_line == "answer"
+            w.config.device_tokens[0] = rig
+        call = await start()
+        w.config.device_tokens.clear()
+        d.token_changed(rig.id)
+        assert (await ended(call)).code == "revoked"
+        for line, right in ((B, "read"), (A, "run"), ("", "read")):
+            try:
+                d.reading(rig, line, right)
+                raise AssertionError(line)
+            except Refused as e:
+                assert e.code == ("revoked"), e
+        w.config.device_tokens.append(rig)
+        for line, right in ((B, "read"), (A, "run")):
+            try:
+                d.reading(rig, line, right)
+                raise AssertionError(line)
+            except Refused as e:
+                assert e.code == "no_right", e
+        call = await start()
+        await d.pause("ali")
+        assert (await ended(call)).code == "paused" and not d._reading
+    run(go, rig)
+    print("a call that only reads: ends with its token or its right, not with a person  OK")
+
+
+def test_limit_in_an_action() -> None:
+    rig, other = token(), token("other")
+
+    async def go(w: World) -> None:
+        d, port = w.desk, Port()
+        for seconds, code in ((50, ""), (90, "act_ended")):
+            d.reserve(rig, A, "flash", 1)
+            await asyncio.sleep(50)
+            turn = await d.permit(rig, A, SEND)
+            began = w.loop.time()
+            call = asyncio.ensure_future(d.during(turn, port.work(seconds)))
+            await asyncio.sleep(20)   # (the minute is over)
+            assert d.still_mine(rig.id, A) and d.lost(turn) is None
+            assert await w.code(other) == "reserved"
+            try:
+                assert await call == "answer" and not code
+            except Refused as e:
+                assert e.code == code and 60 <= w.loop.time() - began < 75, (e, w.loop.time())
+            await asyncio.sleep(60)
+            assert await w.code(other) == "ok" and d.release(other, A)
+        # one that is idle, with a call that lasts: no limit yet
+        d.reserve(rig, A, "", 100)
+        turn = await d.permit(rig, A, SEND)
+        assert await d.during(turn, port.work(700)) == "answer"
+        assert not d.reservation(A).short
+    run(go, rig, other)
+    print("a reservation's limit in the middle of an action: that may finish, within a minute  OK")
+
+
+def test_line_changed() -> None:
+    rig, shy = token(lines=("*",)), token("shy", lines=("*",), rights={"send": "ask"})
+
+    async def go(w: World) -> None:
+        d, port, m = w.desk, Port(), w.config.get_mapping(A[2:])
+        car = w.config.get_can_bus(BUS[2:])
+
+        def new(what, name, value):
+            def change():
+                setattr(what, name, value)
+            return change
+        for line, change in (
+                (A, new(m.serial, "port", "/dev/new")), (A, new(m.serial, "baudrate", 115200)),
+                (A, lambda: setattr(m.serial.advanced, "rs485_enabled", True)),
+                (A, new(m.network, "mode", "client")), (A, new(m.network, "remote_host", "h")),
+                (BUS, new(car.adapter, "channel", "vcan1")),
+                (BUS, new(car.bus, "bitrate", 125000))):
+            asked = asyncio.ensure_future(w.refused(shy, line, wait_s=60))
+            await ticks()
+            assert len(d.waiting()) == 1
+            turn = await d.permit(rig, line, SEND)
+            call = asyncio.ensure_future(d.during(turn, port.work()))
+            read = asyncio.ensure_future(d.during(d.reading(rig, line), port.work()))
+            await ticks()
+            change()
+            d.lines_changed()
+            assert (await ended(call)).code == (await ended(read)).code == "changed"
+            assert (await asked).code == "changed" and not d.waiting()
+            assert d.reservation(line) is None and d.lost(turn).code == "changed"
+            assert d.activity[-1].result in ("changed", "refused:changed"), d.activity[-1]
+            assert await w.code(rig, line) == "ok" and d.release(rig, line)   # (a new one)
+        # nobody told the desk: the yes comes after it, or the write; the 15 minutes
+        asked = asyncio.ensure_future(w.refused(shy, wait_s=60))
+        await ticks()
+        ask = d.waiting()[0]
+        m.serial.port = "/dev/other"
+        assert d.answer(ask.id, "15min", "ali") == "gone" and (await asked).code == "changed"
+        asked = asyncio.ensure_future(w.refused(shy, wait_s=60))
+        await ticks()
+        d.answer(d.waiting()[0].id, "once", "ali")
+        m.serial.port = "/dev/new"
+        assert (await asked).code == "changed"
+        asked = asyncio.ensure_future(w.code(shy, wait_s=60))
+        await ticks()
+        d.answer(d.waiting()[0].id, "15min", "ali")
+        assert await asked == "ok" and await w.code(shy) == "ok"
+        turn = await d.permit(shy, A, SEND)
+        m.serial.parity = "E"
+        assert d.lost(turn).code == "changed" and await w.code(shy) == "waiting"
+        # what doesn't make it another device
+        d.person_acted(A, "ali", "typed")
+        d._acted.clear()
+        turn = await d.permit(rig, A, SEND)
+        m.name, m.options.break_ms, m.network.port = "renamed", 400, 4999
+        d.lines_changed()
+        assert d.lost(turn) is None and d.reservation(A)
+    run(go, rig, shy)
+    print("a line that is connected to something else: every yes, reservation and call ends  OK")
+
+
 def main() -> None:
     test_refusals()
     test_approvals()
@@ -908,6 +1186,10 @@ def main() -> None:
     test_reservations()
     test_jobs()
     test_person_is_cheap()
+    test_calls()
+    test_reading()
+    test_limit_in_an_action()
+    test_line_changed()
     test_sweep()
     test_settings()
     test_shown()

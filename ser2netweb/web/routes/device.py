@@ -46,7 +46,7 @@ CAN_MAX_AGE_MS = 10_000  # a device token's frame waits no longer for its turn: 
 #                          the bus over is not surprised by one much later
 STATUS = {"paused": 403, "no_right": 403, "act_ended": 403, "denied": 403, "revoked": 403,
           "kept_off": 409, "taken_over": 409, "reserved": 409, "in_use": 409, "waiting": 409,
-          "limit": 429}
+          "changed": 409, "limit": 429}
 
 
 @dataclass

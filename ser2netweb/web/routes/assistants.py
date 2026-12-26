@@ -80,7 +80,9 @@ def _result_text(a: Activity) -> str:
              "refused:in_use": _("not done: another client writes there"),
              "refused:denied": _("not done: no permission"),
              "refused:revoked": _("not done: the token doesn’t work any more"),
-             "refused:limit": _("not done: too much at once")}
+             "refused:limit": _("not done: too much at once"),
+             "changed": _("the line was changed"),
+             "refused:changed": _("not done: the line was changed")}
     return texts.get(a.result, a.result)
 
 

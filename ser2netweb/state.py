@@ -1661,10 +1661,12 @@ class AppState:
 
     def tell_desk(self, before: list[devtokens.DeviceToken]) -> None:
         """What a device token that was changed, revoked or stopped by a change of the settings
-        (`before`: the tokens there were) still does on the lines ends now."""
+        (`before`: the tokens there were) still does on the lines ends now, and what any does on
+        a line that is connected to something else since."""
         for token in before:
             if devtokens.live(self, token.id) != token:
                 self.desk.token_changed(token.id)
+        self.desk.lines_changed()
 
     def _layers(self) -> tuple[list[dict], list[dict]]:
         return ([m.to_dict() for m in self.config.mappings],
