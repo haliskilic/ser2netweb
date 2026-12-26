@@ -74,16 +74,21 @@ seçim formu doldurur, sonra her satırı değiştirebilirsiniz:
 
 **Önce sor.** Asistan bir insanın onayını gerektiren bir şey istediğinde üst çubuktaki **Asistanlar**
 bağlantısının yanındaki sayı bunu bütün operatörlere bildirir; o sayfa isteği gösterir: hangi token, hangi
-hat, gönderilecek baytların metin ve onaltılık hâli; kayıtlı bir komut ya da dizi için, birinin kişisel kitaplığından
-gelse de, değerleri yerine konmuş adımları. **Bir kez izin ver** yalnızca bu işlemi geçirir. **15 dakika
-izin ver**, bu token'ın bu hatta yapacağı, sorunun başlığındaki türden her şeyi (örneğin kontrol hatlarını
-değiştirmeyi) kapsar, ne olursa olsun; başka bir tür yeniden sorulur. İki dakika içinde yanıt gelmezse
-**Hayır** sayılır ve hiçbir şey gönderilmez. Bir insan **Hayır** dedikten sonra token o hatta bir dakika,
-üst üste üçüncüsünden sonra 10 dakika boyunca hiçbir şey soramaz.
+hat, gönderilecek baytların metin ve onaltılık hâli; kayıtlı bir komut ya da dizi için, birinin kişisel
+kitaplığından gelse de, değerleri yerine konmuş adımları. **Bir kez izin ver** yalnızca bu işlemi
+geçirir. **15 dakika izin ver**, bu token'ın bu hatta yapacağı, sorunun başlığındaki türden her şeyi
+(örneğin kontrol hatlarını değiştirmeyi) kapsar, ne olursa olsun; başka bir tür yeniden sorulur. İki
+dakika içinde yanıt gelmezse **Hayır** sayılır ve hiçbir şey gönderilmez.
+
+Bir insan **Hayır** dedikten sonra token o hatta bir dakika, üst üste üçüncüsünden sonra 10 dakika
+boyunca hiçbir şey soramaz. Birlikte bekleyen isteklere verilen hayırlar tek sayılır, üstünden bir saat
+geçen bir hayır artık sayılmaz. Bunun ne zaman biteceği *Asistanlar* sayfasında ve hattın konsolunda
+yazar; oradaki **Şimdi sorabilsin** bunu hemen bitirir, *Asistanlara yeniden aç* da.
 
 Bir istek, yerinde bir saniye durduktan sonra yanıtlanabilir; böylece başka bir şey için yapılan bir
 tıklama hiçbir şeye izin vermez. Yanıtlanan istek birkaç saniye daha orada kalır; kimin, ne zaman
-yanıtladığını ve bir şey gönderilip gönderilmediğini söyler.
+yanıtladığını ve sonucunu söyler: örneğin yalnızca bir bölümünün gönderildiğini ya da hattın yeniden
+başlatıldıktan sonra çalışmadığını.
 
 İki türden bir işlem, örneğin açılış istemini de yanıtlayan bir sıfırlama, bunu söyleyen tek bir sorudur
 ve **Bir kez izin ver** hepsini kapsar. Her izin o an bağlı olan cihaz içindir: hattın portu, seri
@@ -119,7 +124,9 @@ olanlar da, orada reddedilir. Yeniden başlatma, bir kayıt ve birinin düzenli 
 Denetim kaydı token'ı hesabıyla birlikte yazar (`ayse (device-token:claude-bench)`):
 `assistant_send`, `assistant_control`, `assistant_run`, `assistant_restart`, kimin izin verdiği ya da
 reddettiği (`assistant_approve`, `assistant_deny`), kimsenin yanıtlamadığı istekler
-(`assistant_unanswered`) ve kimin devraldığı (`assistant_takeover`). Bir token'ın dakikada en çok 60 kaydını tek tek yazar, gerisini tek kayıtta toplar (`assistant_actions`).
+(`assistant_unanswered`), bir hayırdan sonra token'ın yeniden sormasına kimin izin verdiği
+(`assistant_ask_again`) ve kimin devraldığı (`assistant_takeover`). Bir token'ın dakikada en çok 60
+kaydını tek tek yazar, gerisini tek kayıtta toplar (`assistant_actions`).
 
 ## Güvene kalanlar
 
@@ -320,7 +327,7 @@ sözcüklerden biriyle başlar; REST API'de bunlar `error` alanındadır.
 | `act_ended` | işlem yapabileceği süre doldu; okumayı sürdürür | orada yeni bir süre verin |
 | `revoked` ya da HTTP `401` | token iptal edildi, az önce değiştirildi ya da süresi doldu; ya da hesabı veya onu oluşturan token artık çalışmıyor | *Ayarlar → Cihaz token'ları* altında token'a bakın ya da yenisini oluşturun. Bir değişiklikten sonra asistan yeniden sorabilir |
 | `unfinished` | cihazın isteminde yarıda kesilmiş bir komut duruyor; hiçbir şey gönderilmedi | bir şey yapmanız gerekmez: yanıt asistana [onu nasıl temizleyeceğini](#bir-çağrı-yarıda-kalınca) söyler |
-| `limit` | bir seferde çok fazla: üç istek zaten yanıt bekliyor ya da 32 hat ayrılmış. Ya da bir insan az önce bu hatta hayır dedi | *Asistanlar* sayfasında bekleyenleri yanıtlayın ya da asistan hat bıraksın. Hayır dendiyse asistana bunun yerine ne yapacağını söyleyin |
+| `limit` | bir seferde çok fazla: üç istek zaten yanıt bekliyor ya da 32 hat ayrılmış. Ya da bir insan az önce bu hatta hayır dedi | *Asistanlar* sayfasında bekleyenleri yanıtlayın ya da asistan hat bıraksın. Hayır dendiyse asistana bunun yerine ne yapacağını söyleyin; **Şimdi sorabilsin** hemen sormasına izin verir |
 | `paused` | bir insan bütün asistanları ya da bu token'ı duraklattı | *Asistanlar* sayfasında ya da *Ayarlar → Cihaz token'ları* altında yeniden izin verin |
 
 *No line has this key or name*, token'da olmayan bir hat demektir. Böyle bir hat olsa da olmasa da

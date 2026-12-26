@@ -241,7 +241,8 @@ the top bar says how many actions wait.
 - A request can be answered once it has stood in its place for a second; until then its buttons
   are dimmed. So a double click, or a click meant for something else, never allows the next one.
   What has its answer stays there for a moment with who gave it, when, and what became of it: a
-  part of it went out, say, or the line doesn't run after its restart. If somebody was faster than you, you see the same, with **Take over** beside it.
+  part of it went out, say, or the line doesn't run after its restart. If somebody was faster than
+  you, you see the same, with **Take over** beside it.
 - An answer is for the device that is connected now: when the line's port, its serial settings,
   where it connects to on the network or the CAN bus's adapter or bit rate change, reservations,
   requests and permissions for it end.

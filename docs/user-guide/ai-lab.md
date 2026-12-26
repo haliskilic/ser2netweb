@@ -74,16 +74,20 @@ change every row afterwards:
 
 **Ask first.** When an assistant wants something that needs a person's yes, the number beside
 **Assistants** in the top bar tells every operator, and that page shows the request: which token, which
-line, and the exact bytes as text and in hexadecimal; for a saved command or sequence, its steps with the values
-filled in, also when it comes from somebody's personal library. **Allow once** lets this one action
-through. **Allow for 15 minutes** covers everything of the kind the question's heading names (switching
-the control lines, for example) from this token on this line, whatever it is; another kind asks again.
-No answer within two minutes counts as **No**, and nothing is sent. Once a person has said **No**, the
-token can't ask for anything on that line for a minute, after the third in a row for 10 minutes.
+line, and the exact bytes as text and in hexadecimal; for a saved command or sequence, its steps with
+the values filled in, also when it comes from somebody's personal library. **Allow once** lets this one
+action through. **Allow for 15 minutes** covers everything of the kind the question's heading names
+(switching the control lines, for example) from this token on this line, whatever it is; another kind
+asks again. No answer within two minutes counts as **No**, and nothing is sent.
+
+Once a person has said **No**, the token can't ask for anything on that line for a minute, after the
+third in a row for 10 minutes. Noes to requests that waited together count as one, and one from more
+than an hour ago doesn't count any more. The *Assistants* page and the line's console say until when;
+**Ask again now** there ends it at once, and so does *Let assistants on again*.
 
 You can answer a request once it has stood in its place for a second, so that a click meant for something
-else allows nothing. It then stays there for some seconds and says who answered, when, and whether
-anything went out.
+else allows nothing. It then stays there for some seconds and says who answered, when, and what became
+of it: that only a part of it went out, for example, or that the line doesn't run after its restart.
 
 An action of two kinds, such as a reset that also answers the boot prompt, is one question that says
 so, and **Allow once** covers all of it. Every yes is for the device that is connected now: it ends when
@@ -119,8 +123,8 @@ the approved ones. A restart is refused for a recording and for frames somebody 
 **Afterwards.** The [traffic history](traffic-history.md) marks what an assistant sent with
 *AI: name*. The audit log names the token, with its account (`alice (device-token:claude-bench)`):
 `assistant_send`, `assistant_control`, `assistant_run`, `assistant_restart`, who approved or refused
-(`assistant_approve`, `assistant_deny`), what nobody answered (`assistant_unanswered`) and who took over
-(`assistant_takeover`). Of one token it
+(`assistant_approve`, `assistant_deny`), what nobody answered (`assistant_unanswered`), who let a token
+ask again after a no (`assistant_ask_again`) and who took over (`assistant_takeover`). Of one token it
 writes up to 60 records a minute one by one and sums the rest up in one (`assistant_actions`).
 
 ## What stays a matter of trust
@@ -322,7 +326,7 @@ API has them in `error`.
 | `act_ended` | the hours in which it may act are over; it still reads | give it more hours there |
 | `revoked`, or HTTP `401` | the token was revoked, was changed just now or has expired, or its account or the token it was made with doesn't work any more | look at the token under *Settings → Device tokens*, or make a new one. After a change the assistant may ask again |
 | `unfinished` | half a command that was cut off stands at the device's prompt; nothing was sent | nothing: the answer tells the assistant [how to clear it](#when-a-call-is-cut-off) |
-| `limit` | too much at once: three requests wait for an answer already, or 32 lines are reserved. Or a person said no on this line shortly before | answer what waits under *Assistants*, or let it release lines. After a no, tell the assistant what to do instead |
+| `limit` | too much at once: three requests wait for an answer already, or 32 lines are reserved. Or a person said no on this line shortly before | answer what waits under *Assistants*, or let it release lines. After a no, tell the assistant what to do instead; **Ask again now** lets it ask at once |
 | `paused` | a person paused all assistants or this token | let them act again under *Assistants* or *Settings → Device tokens* |
 
 *No line has this key or name* means a line the token doesn't have. The answer is the same whether
