@@ -1607,9 +1607,27 @@ class AppState:
     def _mapping_ids(self) -> set[str]:
         return {m.id for m in self.config.mappings} | {m.id for m in self.saved.mappings}
 
-    def _line_keys(self) -> set[str]:
+    def line_keys(self) -> set[str]:
         """The keys of the lines there are, live or saved."""
         return {*devtokens.line_keys(self.config), *devtokens.line_keys(self.saved)}
+
+    def forget_gone_lines(self, was: set[str], tokens: list[devtokens.DeviceToken]) -> None:
+        """The lines that are gone since `was` (line_keys) leave the device tokens; so do those
+        that weren't there then either, from the tokens the change left alone (`tokens`: all
+        there were)."""
+        gone = was - self.line_keys()
+        kept = {id(t) for t in tokens}
+        self.config.device_tokens = [
+            t for one in self.config.device_tokens for t in devtokens.forget_lines(
+                [one], gone | ({k for k in one.lines if k != devtokens.ALL_LINES} - was
+                               if id(one) in kept else set()))]
+
+    def tell_desk(self, before: list[devtokens.DeviceToken]) -> None:
+        """What a device token that was changed, revoked or stopped by a change of the settings
+        (`before`: the tokens there were) still does on the lines ends now."""
+        for token in before:
+            if devtokens.live(self, token.id) != token:
+                self.desk.token_changed(token.id)
 
     def _layers(self) -> tuple[list[dict], list[dict]]:
         return ([m.to_dict() for m in self.config.mappings],
@@ -1640,7 +1658,7 @@ class AppState:
             snapshot = _snapshot(self.config)
             saved_snapshot = _snapshot(self.saved)
             layers = self._layers()
-            lines = self._line_keys()
+            lines, tokens = self.line_keys(), list(self.config.device_tokens)
             before = self.disk_config().to_dict()
             edit = ConfigEdit()
 
@@ -1659,9 +1677,7 @@ class AppState:
                 bootenv_section.prune(self.config.bootenv, self._mapping_ids())
                 # (and a gone line in the device tokens: one that comes back under its id is
                 # theirs again only when a person says so)
-                if gone := lines - self._line_keys():
-                    self.config.device_tokens = devtokens.forget_lines(
-                        self.config.device_tokens, gone)
+                self.forget_gone_lines(lines, tokens)
             except UnicodeEncodeError as e:   # (the block measured or wrote such a text)
                 refusal = self._unstorable()
                 undo()
@@ -1687,6 +1703,7 @@ class AppState:
             edit.live = live
             if not written:
                 self.still_accepted(live_still)
+                self.tell_desk(tokens)
                 return
             save = asyncio.ensure_future(self.asave(backup=backup))
             cancelled = await _to_its_end(save)
@@ -1696,6 +1713,7 @@ class AppState:
                     undo()
                 raise error
             edit.saved, edit.backed_up = True, save.result()
+            self.tell_desk(tokens)
             # (write_config left what config.json still has in tolerated)
             self.still_accepted(live_still, dict(self.config.tolerated))
             if cancelled:
