@@ -24,6 +24,7 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
 - Expose 10+ USB-serial devices attached to one server to networked applications
 - Reach SCADA / Modbus-RTU devices from remote clients (raw or RFC2217)
 - Network access to device consoles (switches, routers, embedded boards)
+- Let an AI assistant read what the devices sent, through MCP
 - RFC2217 for devices that need remote baud/parity changes
 - Bridge two serial ports together (serial↔serial)
 - Share a lab's CAN bus (a USB-CAN adapter such as a Kvaser Leaf v3) with developers' PCs
@@ -79,7 +80,8 @@ deeper into.
 
 - [Usage](usage.md): mappings in the web UI, the console, Settings, /metrics
 - [Live and default settings](live-settings.md): a change runs at once; Save as default keeps it
-- [Console commands and sequences](console.md): saved commands, sequences on many mappings, file sending
+- [Console commands and sequences](console.md): saved commands, sequences on many mappings, file
+  sending, the last output, BREAK and SysRq, DTR / RTS
 - [Traffic history of serial and network lines](line-history.md): what a mapping records, replay as a virtual device
 - [Traffic history](traffic-history.md): the History tab, downloads, sizes, other nodes
 - [Content alerts](content-alerts.md): rules that report a text or bytes in the traffic
@@ -93,7 +95,8 @@ deeper into.
 
 - [REST API](rest-api.md): JSON at /api/v1 with tokens, examples
 - [AI assistants (MCP)](ai-assistants.md): an assistant reads device output and searches the history
-- [Modbus and MQTT: overview](modbus-mqtt.md): the gateway, Modbus points, MQTT, Sparkplug B;
+- [Modbus and MQTT: overview](modbus-mqtt.md): the gateway, Modbus points, MQTT, Sparkplug B,
+  Home Assistant;
   point by point: [MQTT, Modbus, Sparkplug B: reference](../MODBUS-MQTT.md)
 - [Archive destinations](archives.md): the history kept elsewhere: folder, SFTP, FTPS, SMB, WebDAV, S3
 - [Command-line options and environment variables](command-line.md): every option and environment variable
@@ -103,7 +106,7 @@ deeper into.
 ### Secure and operate
 
 - [Security](security.md): passwords, TLS, roles, before opening it to a network; in depth:
-  [LDAP / AD and OIDC sign-in](../SSO.md), [reverse proxy](../REVERSE-PROXY.md)
+  [LDAP / AD and OIDC sign-in](../SSO.md) and who may sign in, [reverse proxy](../REVERSE-PROXY.md)
 - [LAN cluster](cluster.md): trust between nodes, upgrading a cluster
 - [Updates](updates.md): the release check, Install, the cluster, the Linux updater
 - [Automatic and fleet updates](fleet-updates.md): automatic patch installs, update rings, many nodes
