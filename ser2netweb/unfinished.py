@@ -6,7 +6,11 @@ takes whatever is sent next for the rest of it: "setenv b" and "version" run as 
 So the next device token's call that sends something there is refused once, told what stands there
 and how to clear it; not one that begins by clearing it (CLEARS). It is forgotten as soon as anybody
 writes to the device or switches its lines (a reset), when the mapping gets another port, and
-after KEPT_S."""
+after KEPT_S.
+
+What was given as bytes (`binary`: hex, base64) is a frame for a device, not a line at a prompt:
+none of CLEARS clears it, and a frame that begins with one of them doesn't either. The device drops
+the unfinished one after its own timeout, and the next call is told so."""
 from __future__ import annotations
 
 import time
@@ -29,6 +33,7 @@ class _Half:
     size: int
     port: Any       # what the mapping was connected to
     at: float
+    binary: bool
 
 
 def rest_of(data: bytes) -> bytes:
@@ -54,26 +59,35 @@ class Unfinished:
         self.state = state
         self._lines: dict[str, _Half] = {}   # one a line, of the lines there are
 
-    def left(self, line: str, who: str, sent: bytes, at: float) -> None:
+    def left(self, line: str, who: str, sent: bytes, at: float, binary: bool = False) -> None:
         """What `who` (Who.label, a token's audit label) wrote on `line` ("m-<mapping id>") was cut
-        off after `sent`, the last of it at `at` (monotonic)."""
+        off after `sent`, the last of it at `at` (monotonic). `binary`: it was given as bytes."""
         self._lines = {k: h for k, h in self._lines.items() if self._stands(k, h)}
-        if rest := rest_of(sent):
-            self._lines[line] = _Half(who, rest[:SHOWN_MAX], len(rest), self._port(line), at)
+        if rest := bytes(sent) if binary else rest_of(sent):
+            self._lines[line] = _Half(who, rest[:SHOWN_MAX], len(rest), self._port(line), at,
+                                      binary)
 
     def look(self, line: str, who: str, data: bytes = b"") -> str:
         """What stands there and how to clear it, for a call of `who` that sends `data` next, and
         that once; "" when nothing does, or `data` clears it itself."""
         half = self._lines.get(line)
-        if half is None or (data and data[0] in CLEARS and self._stands(line, half)):
+        if half is None or (data and data[0] in CLEARS and not half.binary
+                            and self._stands(line, half)):
             return ""
         del self._lines[line]
         if not self._stands(line, half):
             return ""
         from .desk import shown_bytes   # (it imports this module)
-        shown = f" ({shown_bytes(half.data)}{'…' if half.size > SHOWN_MAX else ''})" \
+        sent = f"{half.size} byte{'' if half.size == 1 else 's'}"
+        text = half.data.hex(" ") if half.binary else shown_bytes(half.data)
+        shown = f" ({text}{'…' if half.size > SHOWN_MAX else ''})" \
             if half.who == who else ", sent by somebody else"
-        return (f"{half.size} byte{'' if half.size == 1 else 's'} of a command that was cut off "
+        if half.binary:
+            return (f"The last binary write on this line was cut off after {sent}{shown}. The "
+                    "device may take what is sent next for the rest of it. A binary device drops an "
+                    "unfinished frame after its own timeout: wait that long, then send the whole "
+                    "frame")
+        return (f"{sent} of a command that was cut off "
                 f"stand at this line's prompt{shown}, and what is sent next is appended to them. "
                 "Look at the line's output, then clear them first with ctrl-c or ctrl-u (a line "
                 "break would run them)")

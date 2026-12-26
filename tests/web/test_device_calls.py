@@ -844,6 +844,24 @@ async def test_long_exchange(lab: Lab) -> None:
             assert f"{n} bytes of a command" in got["detail"] and "ctrl-u" in got["detail"], got
             assert not lab.mine.heard and line not in lab.desk.unfinished._lines
             assert not lab.desk.waiting(), "a person was asked about it"
+        # ... after bytes (hex, base64) it is a device with frames that is meant, not a prompt
+        for given, frame in (("hex", "02 0d " + "41 " * 1998), ("base64", "Ag1B" + "QUFB" * 665)):
+            lab.fresh()
+            call = asyncio.ensure_future(lab.call("free", "POST", M + "/exchange", {
+                "until": {"gap_ms": 50}, "timeout_s": 0.3, given: frame}))
+            while len(lab.mine.heard) < 300:
+                assert not call.done(), call.result()
+                await asyncio.sleep(0.01)
+            lab.desk.person_acted(line, "op", "typed")
+            st, got, _h = await asyncio.wait_for(call, 1)
+            n = got["sent_bytes"]
+            frame_half = lab.desk.unfinished._lines[line]
+            lab.fresh()
+            lab.desk.unfinished._lines[line] = frame_half
+            st, got, _h = await lab.call("free", "POST", M + "/exchange", {"hex": "03 06"})
+            assert (st, got["error"]) == (409, "unfinished") and f"after {n} bytes (02 0d 41 " in \
+                got["detail"] and "own timeout" in got["detail"], (given, st, got)
+            assert "ctrl-" not in got["detail"] and not lab.mine.heard, got
         # ... but not one that clears it, nor another kind of token, whose bytes also go in whole
         for name, text in (("free", "\x15help"), ("ci", "z" * 2000)):
             lab.fresh()

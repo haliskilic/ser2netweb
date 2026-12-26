@@ -34,6 +34,9 @@ from ser2netweb import desk as D
 
 CONFIG = {k: v for k, v in config([token(1, "free", FREE), token(2, "ask", ASK)]).items()
           if k not in ("users", "api_tokens")}
+# the clock the page's script measures the second with, stopped while a check looks (Desk.stop)
+CLOCK = """{ const real = performance.now.bind(performance); window.testStopped = null;
+  performance.now = () => window.testStopped === null ? real() : window.testStopped; }"""
 OVER = """([x, y]) => { const e = document.elementFromPoint(x, y), b = e && e.closest('button');
   return b ? b.id : ''; }"""
 
@@ -72,7 +75,20 @@ class Desk:
         self.desk._noes.clear()
         self.desk._over.clear()
 
+    async def stop(self) -> None:
+        """No time passes for the page's script until go()."""
+        await self.page.evaluate("() => { window.testStopped = performance.now(); }")
+
+    async def later(self, ms: int) -> None:
+        """`ms` later on the stopped clock; the script has looked again."""
+        await self.page.evaluate("ms => { window.testStopped += ms; }", ms)
+        await self.page.wait_for_timeout(700)
+
+    async def go(self) -> None:
+        await self.page.evaluate("() => { window.testStopped = null; }")
+
     async def open(self, *asks) -> None:
+        await self.page.add_init_script(CLOCK)
         await self.page.goto(BASE + "/assistants")
         for a in asks:
             await self.page.wait_for_selector(f"#ask-{a.id}")
@@ -127,7 +143,8 @@ async def stands_a_second(w: Page) -> None:
     # one that has just come: every button waits, and none of them answers
     await lab.open()
     await page.wait_for_selector("#ai-last-title")
-    one, first = await lab.ask(b"version\r")
+    await lab.stop()
+    one, first = await lab.ask(b"version\r", also=("control",))
     await page.wait_for_selector(f"#ask-{one.id}-once")
     assert await page.evaluate(state, one.id) == ["true"] * 3
     await page.mouse.click(*await lab.at(f"#ask-{one.id}-once"))
@@ -138,17 +155,22 @@ async def stands_a_second(w: Page) -> None:
     assert await page.locator("#ui-status .notice").count() == 1, "said once"
     await asyncio.sleep(0.1)
     assert one.state == D.WAITING and w.count("POST", "/approvals/") == 0
-    await lab.ready(one)
+    await lab.later(900)
+    assert await page.evaluate(state, one.id) == ["true"] * 3, "0.9 s are no second"
+    await lab.later(110)
+    assert await page.evaluate(state, one.id) == ["false"] * 3, "a second is"
     assert await page.evaluate("() => document.activeElement.id") == f"ask-{one.id}-15min"
     # a new one is below, and changes nothing about the first
-    two, second = await lab.ask(b"reboot\r\n")
+    two, second = await lab.ask(b"reboot\r\n", also=("control",))
     await page.wait_for_selector(f"#ask-{two.id}-once")
     assert await page.evaluate(state, one.id) == ["false"] * 3, "it stands as it did"
     assert await page.evaluate(state, two.id) == ["true"] * 3
     ids = await page.evaluate("() => [...document.querySelectorAll('.ai-request')].map(e => e.id)")
     assert ids == [f"ask-{one.id}", f"ask-{two.id}"], ids
     # somebody else answers the first and its card goes: the second comes under the pointer
+    await lab.go()
     await lab.ready(two)
+    await lab.stop()
     x, y = await lab.at(f"#ask-{one.id}-once")
     await page.mouse.move(x, y)
     lab.desk.answer(one.id, "once", "somebody")
@@ -160,13 +182,18 @@ async def stands_a_second(w: Page) -> None:
     await page.mouse.click(x, y)
     await asyncio.sleep(0.1)
     assert two.state == D.WAITING, "a click meant for the first one"
+    await lab.go()
     await lab.ready(two)
-    # its question changes: it has to be read again
+    await lab.stop()
+    # its question changes (and nothing about its place): it has to be read again
+    at = await lab.at(f"#ask-{two.id}-once")
     two.right = "control"
     await page.evaluate("() => htmx.trigger(document.body, 'refreshAssistants')")
     assert await w.until("([id, t]) => document.getElementById(id).textContent.includes(t)",
                          [f"ask-{two.id}-h", "control lines"], 5000)
     assert await page.evaluate(state, two.id) == ["true"] * 3
+    assert await lab.at(f"#ask-{two.id}-once") == at
+    await lab.go()
     await lab.ready(two)
     await page.keyboard.press("Shift+Tab")
     await page.focus(f"#ask-{two.id}-no")
@@ -189,6 +216,7 @@ async def page_gets_shorter(w: Page) -> None:
     x, y = await lab.at(f"#ask-{one.id}-once")
     assert await page.evaluate("() => window.scrollY") == before > 100
     lab.desk.activity.clear()
+    await lab.stop()
     await page.evaluate("() => htmx.trigger(document.body, 'refreshAssistants')")
     assert await w.until("y => window.scrollY < y", before, 5000), "it still fills the window"
     assert await page.evaluate(f"() => document.getElementById('ask-{one.id}-once')"
@@ -271,11 +299,16 @@ async def what_became_of_it(w: Page) -> None:
     assert await w.until("() => document.getElementById('ui-alert').textContent.trim()", None, 5000)
     said = await lab.text("#ui-alert")
     assert "Allowed by somebody at" in said and "It went out." in said, said
+    await lab.stop()
     w.answers.clear()
     take = f"#ask-{two.id}-take"
     await page.wait_for_selector(take, timeout=5000)
     assert await page.get_attribute(take, "aria-disabled") == "true"
-    assert lab.desk.reservation(A) is None or lab.desk.reservation(A).name == "ask"
+    lab.desk._acted.clear()
+    await page.mouse.click(*await lab.at(take))
+    await asyncio.sleep(0.2)
+    assert w.count("POST", "/take-over") == 0, "a click that was meant for No"
+    await lab.go()
     await page.click(take)   # (waits until it can be clicked)
     assert await w.wait(lambda: A in lab.desk._acted, 5), "taken over"
     lab.fresh()

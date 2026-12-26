@@ -213,7 +213,7 @@ operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:
   adımlarının bırakacağı durumda bırakır, BREAK kapatılır, porta çoktan verilmiş baytlar da
   sizinkilerden önce gider. Terminalin cihaza kendiliğinden verdiği yanıtlar yazmak sayılmaz.
 - **Devral** hiçbir şey göndermeden aynısını yapar.
-- **Sizin başlattığınız iş sonuna kadar sürer**: hatta bir konsol işiniz, bir CAN gönderimi, önyükleyici
+- **Sizin başlattığınız iş sonuna kadar sürer**: hatta bir konsol işi, bir CAN gönderimi, önyükleyici
   üzerinden bir yazma ya da benzeri bir iş çalışırken asistanın işlemi, en başta da yeniden
   başlatma, geri çevrilir. Asistana neyin çalıştığı ve kimin başlattığı söylenir. Onay vermek de
   bunu değiştirmez.
