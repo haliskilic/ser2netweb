@@ -1,2 +1,3 @@
-{#- every page's line about waiting requests (_shell.html #ai-ask): `n`, `names` (the first three) -#}
-{% if n %}<div class="banner warn ai-ask-line"><strong>{{ ngettext("%(num)s action of an assistant waits for your answer", "%(num)s actions of assistants wait for your answer", n) }}</strong> ({{ names|join(", ") }}) <a class="btn sm" id="ai-ask-open" href="{{ base }}/assistants">{{ _("Look and answer") }}</a></div>{% endif %}
+{#- every page's line about waiting requests (_shell.html #ai-ask): `n`, `names` (the first
+    three); `here`: on the Assistants page itself, for a screen reader -#}
+{% if n and here %}{{ ngettext("%(num)s action of an assistant waits for your answer", "%(num)s actions of assistants wait for your answer", n) }}{% elif n %}<div class="banner warn ai-ask-line"><strong>{{ ngettext("%(num)s action of an assistant waits for your answer", "%(num)s actions of assistants wait for your answer", n) }}</strong> ({{ names|join(", ") }}) <a class="btn sm" id="ai-ask-open" href="{{ base }}/assistants">{{ _("Look and answer") }}</a></div>{% endif %}

@@ -36,7 +36,7 @@
 <main{% if page_url %} data-page-url="{{ base }}{{ page_url }}"{% endif %}>
   {#- (3.14.0) how many requests of assistants wait for a person: a live region, filled when
       there are any #}
-  {% if assistants_on and operator %}<div id="ai-ask" role="status" hx-get="{{ base }}/api/assistants/banner" hx-trigger="load, every 3s, refreshAssistants from:body" hx-swap="innerHTML"></div>{% endif %}
+  {% if assistants_on and operator and not on_assistants|default(false) %}<div id="ai-ask" role="status" hx-get="{{ base }}/api/assistants/banner" hx-trigger="load, every 3s, refreshAssistants from:body" hx-swap="innerHTML"></div>{% endif %}
   {% block main %}{% endblock %}
 </main>
 {# what an action did and why a request failed (app.js "feedback"): live regions, so
