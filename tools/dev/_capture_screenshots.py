@@ -824,8 +824,9 @@ def capture_lab(page, base: str, shot, tokens: dict[str, str]) -> None:
         reply=" ", wait_for="=> ", timeout_s=20)), daemon=True)
     ask.start()
     page.goto(f"{base}/assistants")
-    page.wait_for_selector(".ai-request")
-    page.wait_for_timeout(500)
+    # (its buttons take a click once the request has stood there for a second)
+    page.wait_for_selector(".ai-request button[aria-disabled='false']")
+    page.wait_for_timeout(300)
     shot("17-assistants.png", "main")
     page.goto(f"{base}/")
     row = page.locator("tr", has_text="Board-07")
@@ -839,8 +840,11 @@ def capture_lab(page, base: str, shot, tokens: dict[str, str]) -> None:
     shot("19-console-assistant.png", "#form-panel")
     page.click("#console-close")
     page.goto(f"{base}/assistants")
-    page.locator(".ai-request button[id$='-no']").click()
+    page.locator(".ai-request button[id$='-no'][aria-disabled='false']").click()
     ask.join(60)
+    # for the next language: the token may ask again, and the answered request has gone
+    page.locator("button[id^='ai-q-']").click()
+    page.wait_for_selector(".ai-request", state="detached", timeout=90_000)
     print("   ", (said or ["no answer"])[0][:160])
     mcp_tool(base, bench, "release_line", line="Board-07")
 
@@ -1030,7 +1034,7 @@ def main() -> int:
             with contextlib.suppress(OSError), \
                     open(os.path.join(tmp, name, "out.log"), encoding="utf-8",
                          errors="replace") as fh:
-                print(f"--- node {name}:\n" + "".join(fh.readlines()[-30:]), file=sys.stderr)
+                print(f"--- node {name}:\n" + "".join(fh.readlines()[-60:]), file=sys.stderr)
         raise
     finally:
         for proc in nodes + ([socat] if socat else []):

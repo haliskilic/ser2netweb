@@ -20,16 +20,16 @@ first on a line. No assistant can act until you make such a token.
 - **AI assistants can work on devices (MCP):** with a device token an assistant can send a command
   and read the answer, switch DTR / RTS, send a BREAK, run saved commands and sequences, send CAN
   frames, read and write Modbus points, reserve a line and restart it. One call can reset a board
-  and stop its boot countdown. A call repeated after a lost connection is told what the first one
-  did; nothing is sent twice by it.
+  and stop its boot countdown. A call repeated within two minutes after a lost connection is
+  told what the first one did; it sends nothing a second time.
 - **Assistants page:** who works on which line, what waits for a person's yes (with exactly what
-  would be sent, also the steps of a saved sequence), the last actions, and *Pause all
-  assistants*.
+  would be sent, also the steps of a saved sequence), what became of it, the last actions, and
+  *Pause all assistants*.
 - **People come first:** typing or acting on a line ends what an assistant does there at once, and
   no assistant interrupts a job somebody else started. The console and the CAN pages show an
   assistant at work, with *Take over* and *Keep assistants off* (which outlasts a restart, as the
   pause does); the tables of mappings and buses and the traffic history name it too. After a *No*
-  a token can't ask again on that line for a while.
+  a token can't ask again on that line for a while, unless a person lets it (*Ask again now*).
 - **Reservations:** an assistant or a script reserves a line, so that two of them don't work on
   the same board; a reservation ends by itself when it is not used.
 - **LDAP / SSO accounts:** a device token rests when its account has not signed in for 30 days
