@@ -1049,7 +1049,12 @@ async def test_person_wins(a):
     # kept off, and let on again
     a.desk._acted.clear()
     await a.desk.keep_off(B, 1, "op")
-    await a.no("send_and_read", "kept_off", "tell the person", line=B, text="x")
+    with mock.patch.object(a.state, "log") as said:
+        await a.no("send_and_read", "kept_off", "tell the person", line=B, text="x")
+        await a.no("send_and_read", "no_right", who="runner", line=B, text="x")
+    whys = [c.args[0].split(" -> ")[1].split(" by ")[0] for c in said.call_args_list
+            if " -> " in c.args[0]]
+    assert whys == ["refused (kept_off)", "refused (no_right)"], said.call_args_list
     head, _ = await a.ok("line_status", line=B)
     assert head["kept_off_until"].startswith("20") and head["line_actions"] == ["Reset"], head
     assert await a.desk.let_on(B, "op")
