@@ -211,6 +211,9 @@ sent last. People come first:
   leaves the lines as its last steps would, a BREAK is switched off, and bytes the port already
   has still go out before yours. What the terminal answers to the device by itself is not typing.
 - **Take over** does the same without sending anything.
+- **What you started runs to its end**: while a console job of yours, a CAN transmission, a flash
+  through the bootloader or the like runs on the line, an assistant's action is refused, a restart
+  above all, with what runs and who started it. Not even an approval lets it through.
 - **Keep assistants off** closes the line to all of them for 1 hour, for 8 hours, or until someone
   lets them on again. A restart of ser2netweb changes nothing about it: the hours go on.
 
@@ -221,15 +224,26 @@ waits until 5 seconds after what a client wrote.
 
 The page **Assistants** (operators and admins; its link is there once a device token exists)
 shows all of it at a glance: the actions that wait for a person's answer with every byte of them,
-the lines assistants have or are kept off, their last 200 actions, and **Pause all assistants**,
-which stops them at once and lasts until someone lets them act again, also after a restart. Every
-other page says when an action waits. *Allow once* is for that one action; *Allow for 15 minutes*
-covers everything of the kind the request names from that token on that line. An action of two kinds
-(a reset that also answers the boot prompt) is one request that says so. No answer within 2
-minutes means no. Both are for the device that is connected now: when the line's port, its serial
-settings, where it connects to on the network or the CAN bus's adapter or bit rate change,
-reservations, requests and permissions for it end. The audit log keeps the answers as
-`assistant_approve` and `assistant_deny`.
+the lines assistants have or are kept off, their last 200 actions and, apart from those, the last
+100 that were refused, and **Pause all assistants**, which stops them at once and lasts until
+someone lets them act again, also after a restart. On every page, the number beside the link in
+the top bar says how many actions wait.
+
+- *Allow once* is for that one action; *Allow for 15 minutes* covers everything of the kind the
+  request names from that token on that line. An action of two kinds (a reset that also answers
+  the boot prompt) is one request that says so.
+- After a **No** the token can't ask on that line for a minute, after the third in a row for 10
+  minutes. No answer within 2 minutes means no too.
+- A request can be answered once it has stood in its place for a second; until then its buttons
+  are dimmed. So a double click, or a click meant for something else, never allows the next one.
+  What has its answer stays there for a moment with who gave it, when, and whether anything went
+  out. If somebody was faster than you, you see the same, with **Take over** beside it.
+- An answer is for the device that is connected now: when the line's port, its serial settings,
+  where it connects to on the network or the CAN bus's adapter or bit rate change, reservations,
+  requests and permissions for it end.
+
+The audit log keeps the answers as `assistant_approve` and `assistant_deny`, and a request that
+nobody answered as `assistant_unanswered`.
 
 ## BREAK and SysRq
 
