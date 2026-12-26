@@ -214,7 +214,8 @@ sent last. People come first:
 - **Keep assistants off** closes the line to all of them for 1 hour, for 8 hours, or until someone
   lets them on again. A restart of ser2netweb changes nothing about it: the hours go on.
 
-Whoever opens the web pages without signing in, where that is allowed, counts as a person too. A
+Whoever opens the web pages without signing in, where that is allowed, counts as a person too, also
+from the assistant's own computer: [require a login](security.md) where a token asks first. A
 call with a REST API token doesn't: on a serial line it is another client, and an assistant only
 waits until 5 seconds after what a client wrote.
 

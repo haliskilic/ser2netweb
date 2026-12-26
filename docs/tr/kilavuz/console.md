@@ -213,7 +213,8 @@ operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:
 - **Asistanlara kapat** hattı hepsine kapatır: 1 saatliğine, 8 saatliğine ya da biri yeniden açana
   kadar. ser2netweb'in yeniden başlaması bunu değiştirmez: süre işlemeye devam eder.
 
-Oturum açmadan girişe izin verilen yerde, web sayfalarını öyle açan biri de insan sayılır. REST
+Oturum açmadan girişe izin verilen yerde, web sayfalarını öyle açan biri de insan sayılır, asistanın
+kendi bilgisayarından açan da: önce soran bir token varsa [girişi zorunlu tut](security.md). REST
 API token'ıyla yapılan bir çağrı sayılmaz: seri hatta o da bir istemcidir ve asistan yalnızca bir
 istemcinin yazdığı son bayttan 5 saniye sonrasına kadar bekler.
 

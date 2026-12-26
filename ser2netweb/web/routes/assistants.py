@@ -35,6 +35,7 @@ from ...desk import (ANSWERS, NOT, ONCE, WHILE, Activity, Approval, AtWork, Kept
 from ...i18n import _
 from ...sequences import library, shown
 from ...sequences.model import parse_item
+from .. import auth
 from ..starlette_compat import Route as LimitedRoute
 from . import device
 from .common import Ctx, acting_user, client_ip, has_role, notice, read_form, unchanged_or
@@ -204,6 +205,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return unchanged_or(request, await ctx.arender(
             request, "_assistants.html", paused=state.desk.paused,
             tokens=len(state.config.device_tokens),
+            anyone_answers=auth.anyone_answers(state.config),
+            may_close=has_role(ctx.current_user(request), "admin"),
             asks=[_ask_view(a, _saved(state, request, a.action.item) is not None)
                   for a in state.desk.waiting()],
             work=[_work_view(w) for w in state.desk.at_work()],
