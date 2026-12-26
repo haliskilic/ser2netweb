@@ -368,10 +368,7 @@ def owner_rests(state: AppState, user: User, created: float, days: int) -> Optio
     since = time.time() - days * 86400
     if created >= since:
         return False
-    last = state.signins.last(user)
-    if last is not None and last >= since:
-        return False
-    return True if state.signins.loaded else None
+    return state.signins.absent(user, since)
 
 
 def signed_in_then(cfg: AppConfig, token: DeviceToken) -> float:

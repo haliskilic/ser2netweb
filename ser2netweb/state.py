@@ -812,7 +812,7 @@ class AppState:
         # when each account last signed in (from its file and audit.log, then every session
         # issued); the file as it was read or written last, the task that writes it
         self.signins = SignIns()
-        self._signins_kept = ""
+        self._signins_kept, self._signins_due = "", False
         self._signins_task: Optional[asyncio.Task[None]] = None
         self._signins_stop = asyncio.Event()
         # sessions issued per account (Ctx.set_session), and that count with the account's
@@ -1369,7 +1369,8 @@ class AppState:
                 await self.revoke_outlived_tokens()
             except Exception as e:  # never let maintenance crash the loop
                 self.log(f"removing device tokens of expired access tokens failed: {e}")
-            self.keep_sign_ins()   # (without the accounts that are gone)
+            # (without the accounts that are gone; until when they are all on record)
+            self.keep_sign_ins(refresh=True)
             await asyncio.sleep(LOG_MAINTENANCE_INTERVAL)
 
     # ---------------- sign-ins: last sign-in, unused LDAP/OIDC accounts ----------------
@@ -1397,23 +1398,31 @@ class AppState:
         self.signins.note(user.username, user.source)
         self.keep_sign_ins()
 
-    def keep_sign_ins(self) -> None:
+    def keep_sign_ins(self, refresh: bool = False) -> None:
         """Have the sign-ins' file say what is known now: written in a thread, at most once per
-        SIGN_INS_EVERY_S. (Not before it has been read.)"""
+        SIGN_INS_EVERY_S. (Not before it has been read.) `refresh`: also when that hasn't
+        changed: it says until when sign-ins were recorded."""
+        self._signins_due |= refresh
         if self.signins.loaded and (self._signins_task is None or self._signins_task.done()):
             self._signins_task = asyncio.ensure_future(self._write_sign_ins())
 
     async def _stop_sign_ins(self) -> None:
         """The last ones, that still waited to be written."""
         self._signins_stop.set()
-        self.keep_sign_ins()
+        self.keep_sign_ins(refresh=True)
         if self._signins_task is not None:
             await asyncio.wait({self._signins_task}, timeout=SIGN_INS_EVERY_S)
 
     async def _write_sign_ins(self) -> None:
-        while (text := self.signins.text(self.config.users)) != self._signins_kept:
+        while True:
+            now, users = time.time(), self.config.users
+            text = self.signins.text(users, 0)
+            if text == self._signins_kept and not self._signins_due:
+                return
+            self._signins_due = False
             try:
-                await asyncio.to_thread(signins.write_file, self.signins_path, text)
+                await asyncio.to_thread(signins.write_file, self.signins_path,
+                                        self.signins.text(users, now))
             except OSError as e:   # (tried again with the next sign-in, and hourly)
                 self.log(f"{signins.FILE} could not be written: {e}")
                 return
