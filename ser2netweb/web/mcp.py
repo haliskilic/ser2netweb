@@ -276,6 +276,10 @@ class ToolError(Exception):
     """What a tool answers instead of a result, for the model to act on (isError)."""
 
 
+class Cancelled(Exception):
+    """The client took the call back (notifications/cancelled): it gets no answer."""
+
+
 class TooFast(Exception):
     """A token's budget is used up: 429."""
 
@@ -976,6 +980,9 @@ class Tools:
             texts, failed = await tool.run(self, request, who, checked), False
         except ToolError as e:
             texts, failed = [str(e)], True
+        except Cancelled:
+            self._note(who, tool, line, sent, "cancelled")
+            raise
         self._note(who, tool, line, sent, "refused" if failed else "ok")
         return {"content": [{"type": "text", "text": t} for t in texts], "isError": failed}
 
@@ -1210,28 +1217,34 @@ class Endpoint:
             if not isinstance(method, str) or not isinstance(params, dict):
                 raise RpcError(INVALID_REQUEST, "Invalid request: method must be a string and "
                                "params an object", 400)
-            if "id" not in message:
-                return None, 202   # (a notification: none of them changes anything here)
+            if "id" not in message:   # (a notification: one of them changes something here)
+                if method == "notifications/cancelled" and self.tools.acting is not None:
+                    self.tools.acting.cancelled(who, params.get("requestId"))
+                return None, 202
+            request.state.mcp_id = rid   # (what the client takes the call back by)
             modern = check_version(request, method, params)
             result = await self._method(request, who, method, params, modern, alone)
             if modern:
                 result = {"resultType": "complete", **result,
                           "_meta": {_META + "serverInfo": self._server()}}
             return {"jsonrpc": "2.0", "id": rid, "result": result}, 200
+        except Cancelled:
+            return None, 202
         except RpcError as e:
             return _error_body(rid, e), e.status if modern or e.status != 404 else 200
         except Exception as e:
             self.state.log(f"MCP request failed: {type(e).__name__}: {e}")
             return _error_body(rid, RpcError(INTERNAL_ERROR, "Internal error")), 500
 
-    def _offered(self, who: Caller) -> list[Tool]:
-        """The tools to list. A paused token's are those it has when it isn't: it comes here
+    def _offered(self, who: Caller, listed: bool = False) -> list[Tool]:
+        """The tools to list (`listed`: as they are listed for this caller). A paused token's are those it has when it isn't: it comes here
         without its lines, and a client keeps the list. Its calls are refused (Tools.call)."""
         token = who.device
         if token is not None and token.paused:
             who = replace(who, device=next((t for t in self.state.config.device_tokens
                                             if t.id == token.id), token))
-        return self.tools.offered(who)
+        tools, acting = self.tools.offered(who), self.tools.acting
+        return [acting.shown(t, who) for t in tools] if listed and acting is not None else tools
 
     def _instructions(self, who: Caller) -> str:
         acting = self.tools.acting
@@ -1247,7 +1260,7 @@ class Endpoint:
         # (whose tools: the token's, so no shared cache may keep the list)
         caching = {"ttlMs": TTL_MS, "cacheScope": "private"} if modern else {}
         if method == "tools/list":
-            return {"tools": [t.view() for t in self._offered(who)], **caching}
+            return {"tools": [t.view() for t in self._offered(who, listed=True)], **caching}
         if method == "tools/call":
             name = params.get("name")
             tool = TOOLS.get(name) if isinstance(name, str) else None

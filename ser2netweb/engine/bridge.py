@@ -2243,15 +2243,17 @@ class MappingRunner:
 
     async def send_break(self, who: str, sid: int = 0, user: str = "", *,
                          hold: Optional[WriterHold] = None, ms: Optional[int] = None,
-                         on_begin: Callable[[], None] = lambda: None) -> bool:
+                         on_begin: Callable[[], None] = lambda: None,
+                         before: Callable[[], None] = lambda: None) -> bool:
         """Send a serial BREAK (a telnet client's IAC BRK, the web console; ``who`` for the
         log): the line is held in the break condition for ``ms`` milliseconds (None:
         options.break_ms), on the event loop's timer. One at a time; False when none was
         sent (a read-only mapping, the port not open, a port that can't, another writer's
         hold: hold_writers) or the port closed or the mapping stopped during it.
         ``on_begin`` is called once it is on the line (an audit record: whatever happens
-        after, the device saw a BREAK). Logged at most once a minute, with a count; one sent is a
-        LINE_EVENT "break" by the session ``sid`` / ``user``."""
+        after, the device saw a BREAK), ``before`` right before that, with nothing awaited
+        between: what it raises ends the call with none sent. Logged at most once a minute,
+        with a count; one sent is a LINE_EVENT "break" by the session ``sid`` / ``user``."""
         if self.mapping.network.read_only:
             self._break_log(f"serial BREAK from {who} not sent: the mapping is read-only")
             return False
@@ -2276,6 +2278,7 @@ class MappingRunner:
                 self._break_log(f"serial BREAK from {who} not sent: the serial port is not "
                                 "open")
                 return False
+            before()
             try:
                 ser.break_condition = True
             except Exception as e:  # (a stand-in or a port without break control)
@@ -2355,14 +2358,16 @@ class MappingRunner:
     async def play_lines(self, steps: list[LineStep] | Pulse, who: str, sid: int = 0,
                          user: str = "", *, hold: Optional[WriterHold] = None,
                          action: str = "",
-                         on_switched: Callable[[], None] = lambda: None) -> None:
+                         on_switched: Callable[[], None] = lambda: None,
+                         before: Callable[[], None] = lambda: None) -> None:
         """Play a pattern on the port's DTR, RTS and break condition (linesteps.parse;
         ``action``: its name), one at a time with the BREAKs. However it ends — cancelled, a
         port that fails — the lines are left as its last steps leave them, never held in a
         reset. Raises LineRefused. Each change is a LINE_EVENT by the session ``sid`` /
         ``user``. ``on_switched`` is called once the first change is made (an audit record:
-        whatever happens after, something was switched). The times are the event loop's:
-        right to a few ms, more on a busy machine."""
+        whatever happens after, something was switched). ``before`` is called right before
+        that, with nothing awaited between: what it raises ends the call with nothing switched.
+        The times are the event loop's: right to a few ms, more on a busy machine."""
         moves = steps.steps(None) if isinstance(steps, Pulse) else steps
         try:
             self._check_lines(moves, who, sid, user, hold)
@@ -2370,6 +2375,7 @@ class MappingRunner:
                 ser = self._check_lines(moves, who, sid, user, hold)
                 if isinstance(steps, Pulse):
                     moves = steps.steps(read_lines(ser)[steps.line])
+                before()
                 await self._play(ser, moves, sid, user, action, on_switched)
         except LineRefused as e:
             self._lines_log(f"DTR / RTS not switched for {who}: {e}")

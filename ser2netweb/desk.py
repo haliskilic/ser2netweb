@@ -509,12 +509,8 @@ class Desk:
     def _may(self, token: DeviceToken, line: str, right: str) -> DeviceToken:
         """Everything permit() looks at before a person is asked; raises Refused."""
         live = self._open_to(token.id, line, right)
-        wrote = self._client_wrote(line)
-        if wrote is not None:
-            who, ago = wrote
-            left = max(0.1, CLIENT_S - ago)
-            raise Refused("in_use", f"Another client wrote to this line {ago:.0f} s ago. Look at "
-                                    "its output, then try again.", holder=who, retry_s=left)
+        if (busy := self.in_use(line)) is not None:
+            raise busy
         return live
 
     def _other(self, token_id: str, line: str) -> Optional[tuple[str, float]]:
@@ -536,6 +532,17 @@ class Desk:
         return [owner for job, owner in at.jobs.items() if self._runs(*job)] \
             + [call.turn.token.id for call in at.calls if not call.over.done()]
 
+    def in_use(self, line: str) -> Optional[Refused]:
+        """Somebody else (_client_wrote) works on the line: nothing goes in between. permit()
+        looks at it first, a call that writes more than once before each of them."""
+        wrote = self._client_wrote(line)
+        if wrote is None:
+            return None
+        who, ago = wrote
+        return Refused("in_use", f"Another client wrote to this line {ago:.0f} s ago. Look at "
+                                 "its output, then try again.", holder=who,
+                       retry_s=max(0.1, CLIENT_S - ago))
+
     def _client_wrote(self, line: str) -> Optional[tuple[str, float]]:
         """Who but a device token wrote to the device in the last CLIENT_S, and how long ago
         (a serial line's; bridge.MappingRunner.inputs leaves the poll string out). A person's
@@ -556,6 +563,19 @@ class Desk:
         return None
 
     # ---------------------------------------------------------------- a person's yes
+    def withdraw(self, token_id: str, line: str, action: Action) -> None:
+        """The client took back the call that asks for `action`: nobody has to answer any more,
+        and a yes it didn't use is gone. (A no stays.)"""
+        at, key = self._lines.get(line), (token_id, action.digest())
+        ask = at.asks.get(key) if at is not None else None
+        if at is None or ask is None or ask.state not in (WAITING, APPROVED):
+            return
+        del at.asks[key]
+        ask.settle(WITHDRAWN, self._now())
+        self._note(ask.name, ask.label, line, _plain(action.what) + ": taken back by the client",
+                   "not_done", data=action.data)
+        self._tidy(line)
+
     def _needs(self, token: DeviceToken, line: str, action: Action) -> list[str]:
         """The rights of an action a person has to say yes to (and has not, for 15 minutes)."""
         at, now = self._lines.get(line), self._now()
