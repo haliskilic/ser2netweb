@@ -44,7 +44,7 @@ from .can.manager import CanManager
 from .capture import Captures
 from .certwatch import CertWatch
 from .config import (
-    AppConfig, ConfigError, ConfigStore, ConfigWriteError, PersonalToken, User, lock_down_dir,
+    ApiToken, AppConfig, ConfigError, ConfigStore, ConfigWriteError, PersonalToken, User, lock_down_dir,
     mapping_file, node_name as configured_name, unstorable_text, valid_mapping_id,
 )
 from .contentwatch import ContentWatch
@@ -812,7 +812,7 @@ class AppState:
         # when each account last signed in (from its file and audit.log, then every session
         # issued); the file as it was read or written last, the task that writes it
         self.signins = SignIns()
-        self._signins_kept = ""
+        self._signins_kept, self._signins_due = "", False
         self._signins_task: Optional[asyncio.Task[None]] = None
         self._signins_stop = asyncio.Event()
         # sessions issued per account (Ctx.set_session), and that count with the account's
@@ -1369,7 +1369,8 @@ class AppState:
                 await self.revoke_outlived_tokens()
             except Exception as e:  # never let maintenance crash the loop
                 self.log(f"removing device tokens of expired access tokens failed: {e}")
-            self.keep_sign_ins()   # (without the accounts that are gone)
+            # (without the accounts that are gone; until when they are all on record)
+            self.keep_sign_ins(refresh=True)
             await asyncio.sleep(LOG_MAINTENANCE_INTERVAL)
 
     # ---------------- sign-ins: last sign-in, unused LDAP/OIDC accounts ----------------
@@ -1397,23 +1398,31 @@ class AppState:
         self.signins.note(user.username, user.source)
         self.keep_sign_ins()
 
-    def keep_sign_ins(self) -> None:
+    def keep_sign_ins(self, refresh: bool = False) -> None:
         """Have the sign-ins' file say what is known now: written in a thread, at most once per
-        SIGN_INS_EVERY_S. (Not before it has been read.)"""
+        SIGN_INS_EVERY_S. (Not before it has been read.) `refresh`: also when that hasn't
+        changed: it says until when sign-ins were recorded."""
+        self._signins_due |= refresh
         if self.signins.loaded and (self._signins_task is None or self._signins_task.done()):
             self._signins_task = asyncio.ensure_future(self._write_sign_ins())
 
     async def _stop_sign_ins(self) -> None:
         """The last ones, that still waited to be written."""
         self._signins_stop.set()
-        self.keep_sign_ins()
+        self.keep_sign_ins(refresh=True)
         if self._signins_task is not None:
             await asyncio.wait({self._signins_task}, timeout=SIGN_INS_EVERY_S)
 
     async def _write_sign_ins(self) -> None:
-        while (text := self.signins.text(self.config.users)) != self._signins_kept:
+        while True:
+            now, users = time.time(), self.config.users
+            text = self.signins.text(users, 0)
+            if text == self._signins_kept and not self._signins_due:
+                return
+            self._signins_due = False
             try:
-                await asyncio.to_thread(signins.write_file, self.signins_path, text)
+                await asyncio.to_thread(signins.write_file, self.signins_path,
+                                        self.signins.text(users, now))
             except OSError as e:   # (tried again with the next sign-in, and hourly)
                 self.log(f"{signins.FILE} could not be written: {e}")
                 return
@@ -1434,7 +1443,7 @@ class AppState:
                 return []
             before = self.config.users
             tokens, devices = self.config.personal_tokens, self.config.device_tokens
-            makers, at = list(tokens), storage.now()
+            makers, at = devtokens.makers(self.config), storage.now()
             library = copy.deepcopy(self.config.console_library)
             self.config.users = [u for u in before if not any(u is g for g in gone)]
             pruned = self.config.prune_personal_tokens(at)  # (their access tokens go with them,
@@ -1461,33 +1470,34 @@ class AppState:
         return gone
 
     async def revoke_outlived_tokens(self) -> None:
-        """Device tokens made with an access token that has expired since: they were refused from
+        """Device tokens made with a REST token that has expired since: they were refused from
         that moment (devtokens.stopped); now they go."""
-        now = storage.now()
-        if any(devtokens.outlived(t, self.config.personal_tokens, now)
-               for t in self.config.device_tokens):
+        now, there = storage.now(), devtokens.makers(self.config)
+        if any(devtokens.outlived(t, there, now) for t in self.config.device_tokens):
             async with self.edit_config():
                 pass   # (it drops them)
 
-    def _tell_outlived(self, pruned: Sequence[object], makers: list[PersonalToken],
+    def _tell_outlived(self, pruned: Sequence[object], makers: dict[str, ApiToken],
                        now: float) -> None:
-        """Logs and audits the device tokens among `pruned` that went with the access token they
+        """Logs and audits the device tokens among `pruned` that went with the REST token they
         were made with (`makers`: those there were). Those of a deleted account went with it."""
         for t in pruned:
             if not isinstance(t, devtokens.DeviceToken) or not t.made_by or (
                     t.user and self.config.get_user(t.user) is None):
                 continue
             self.api_token_used.pop(t.id, None)
-            maker = next((m for m in makers if m.id == t.made_by), None)
-            why = "an access token that is gone" if maker is None else \
-                f"the access token {maker.audit_label}, " + (
+            maker = makers.get(t.made_by)
+            person = isinstance(maker, PersonalToken)
+            why = "a token that is gone" if maker is None else \
+                f"the {'access token' if person else 'API token'} {maker.audit_label}, " + (
                     "which has expired" if maker.expired(now) else
-                    "whose account was deleted" if self.config.get_user(maker.user) is None
-                    else "which was revoked")
+                    "whose account was deleted" if isinstance(maker, PersonalToken)
+                    and self.config.get_user(maker.user) is None
+                    else "which was revoked" if maker.id else "which was replaced or revoked")
             text = f"{devtokens.described(self.config, t)}: made with {why}"
             self.log(f"device token revoked: {text}")
             self.audit("local", "device_token_revoke", (f"{t.user}'s " if t.user else "") + text,
-                       user="(with its access token)")
+                       user="(with its access token)" if person else "(with its API token)")
 
     # ---------------- first-run setup ----------------
     @property
@@ -1744,7 +1754,7 @@ class AppState:
             saved_snapshot = _snapshot(self.saved)
             layers = self._layers()
             lines, tokens = self.line_keys(), list(self.config.device_tokens)
-            makers, now = list(self.config.personal_tokens), storage.now()
+            makers, now = devtokens.makers(self.config), storage.now()
             before = self.disk_config().to_dict()
             edit = ConfigEdit()
 
@@ -1757,7 +1767,7 @@ class AppState:
                 # an account deleted (or given another sign-in method): its access tokens go
                 # with it, in the same save; so do its saved console commands, and those of
                 # a mapping that is gone from the live and the saved configuration (and the
-                # device tokens made with an access token that is gone or has expired)
+                # device tokens made with a REST token that is gone or has expired)
                 pruned = self.config.prune_personal_tokens(now)
                 self._prune_library()
                 # (and a gone mapping's default bootloader environment and board)

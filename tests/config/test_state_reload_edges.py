@@ -32,10 +32,11 @@ import sys
 import tempfile
 import time
 import types
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from ser2netweb import accounts, live, state as state_mod, tlsreload
+from ser2netweb import accounts, devtokens, live, state as state_mod, tlsreload
 from ser2netweb.config import AppConfig, ConfigStore, LdapSettings
 from ser2netweb.reload import reload_config
 from ser2netweb.state import AppState
@@ -368,11 +369,19 @@ async def _sign_ins_kept(d: str) -> None:
         + [{"username": "eve", "source": "oidc", "role": "operator"}]
     day, now = 86400, time.time()
 
-    def started(st, records=()):
-        st.read_audit = lambda: [{"time": time.strftime(
-            "%Y-%m-%d %H:%M:%S", time.localtime(now - days * day)), "action": "login",
-            "detail": "operator, ldap", "user": who} for who, days in records]
+    def started(st, records=(), log=0.001):
+        """Its audit log: these sign-ins, and what else goes back `log` days (None: nothing)."""
+        def record(who, days, action="login"):
+            return {"time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - days * day)),
+                    "action": action, "detail": "operator, ldap", "user": who}
+        found = [record(*r) for r in records] + (
+            [record("ayse", log, "mapping_edit")] if log is not None else [])
+        st.read_audit = lambda: sorted(found, key=lambda r: r["time"], reverse=True)
         return st.load_sign_ins()
+
+    def file():
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
     # an upgrade: the audit log fills the file once
     st, logged = make_state(d, users=[admin(), *people])
     path = os.path.join(d, "sign-ins.json")
@@ -381,11 +390,12 @@ async def _sign_ins_kept(d: str) -> None:
     assert not os.path.exists(path) and st._signins_task is None
     await started(st, [("ayse", 12), ("gone", 3), ("ben", 200)])
     await st._stop_sign_ins()
-    with open(path, encoding="utf-8") as fh:
-        kept = json.load(fh)
-    assert sorted(kept) == ["accounts", "since"] and list(kept["accounts"]) == [
+    kept = file()
+    assert sorted(kept) == ["accounts", "recorded", "since"] and list(kept["accounts"]) == [
         "Ayse", "ben", "eve"], kept   # (an account and a time, of the accounts there are)
     assert abs(kept["since"]["ldap"] - (now - 200 * day)) < 2, kept
+    assert abs(kept["recorded"]["from"] - (now - 200 * day)) < 2, kept
+    assert 0 <= time.time() - kept["recorded"]["until"] < 60, kept
     if POSIX:
         assert os.stat(path).st_mode & 0o777 == 0o600
     # a start whose audit log has been rotated since: the file knows
@@ -403,21 +413,29 @@ async def _sign_ins_kept(d: str) -> None:
     writes, write = [], state_mod.signins.write_file
     state_mod.signins.write_file = lambda p, text: (writes.append(text), write(p, text))
     try:
-        while st._signins_task.done() is False and st._signins_kept == "":
+        # (nothing new: written again only to say until when, hourly and at the stop)
+        st.signins.note("eve", "oidc", now - 5 * day)
+        while st._signins_kept == "":
             await asyncio.sleep(0.01)
         writes.clear()
         for n in range(50):
             st.signins.note("eve", "oidc", now + 10 + n)
             st.keep_sign_ins()
             await asyncio.sleep(0)
-        assert len(writes) <= 1, len(writes)
+        assert len(writes) <= 1 and st._signins_task.done() is False, len(writes)
         st.config.users.remove(st.config.get_user("ben"))   # (it goes with its account)
         await st._stop_sign_ins()
         assert len(writes) <= 2 and st._signins_task.done(), len(writes)
+        writes.clear()
+        st.keep_sign_ins()
+        await st._signins_task
+        assert not writes, "written although nothing changed"
+        st.keep_sign_ins(refresh=True)
+        await st._signins_task
+        assert len(writes) == 1
     finally:
         state_mod.signins.write_file = write
-    with open(path, encoding="utf-8") as fh:
-        kept = json.load(fh)
+    kept = file()
     assert kept["accounts"]["eve"] == int(now + 59) and "ben" not in kept["accounts"], kept
     assert not os.path.exists(path + ".tmp") and not logged, logged
     # what can't be used: said, the audit log counts, and it is written anew
@@ -430,8 +448,7 @@ async def _sign_ins_kept(d: str) -> None:
         assert abs(st.signins.last(ayse) - (now - day)) < 2 and st.signins.last(eve) is None
         assert ("sign-ins.json could not be read" in " ".join(logged)) is ("Ayse" not in text)
         await st._stop_sign_ins()
-        with open(path, encoding="utf-8") as fh:
-            assert list(json.load(fh)["accounts"]) == ["Ayse"]
+        assert list(file()["accounts"]) == ["Ayse"]
     # no room for it: said, and it goes on
     st, logged = make_state(d, users=[admin(), *people])
     await started(st)
@@ -450,6 +467,68 @@ async def _sign_ins_kept(d: str) -> None:
 
 def test_sign_ins_kept():
     run(_sign_ins_kept)
+
+
+async def _sign_ins_gap(d: str) -> None:
+    """An older release ran in between: it writes sign-ins to the audit log only."""
+    day, now = 86400, time.time()
+    people = [{"username": n, "source": "ldap", "role": "operator"} for n in ("old", "new", "mia")]
+    path = os.path.join(d, "sign-ins.json")
+
+    def stamp(days):
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - days * day))
+
+    async def start(records, until=40, begun=300, more=None):
+        """The file ends `until` days ago; the audit log has these (days, action, user)."""
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"accounts": {"old": now - 100 * day, "new": now - 50 * day},
+                       "since": {"ldap": now - 290 * day}, **({"recorded": {
+                           "from": now - begun * day, "until": now - until * day}}
+                           if until is not None else {}), **(more or {})}, fh)
+        st, logged = make_state(d, users=[admin(), *people], external_users_expire_days=60)
+        st.read_audit = lambda: [{"time": stamp(days), "action": action, "user": user,
+                                  "detail": "operator, ldap"} for days, action, user in records]
+        await st.load_sign_ins()
+        await st._stop_sign_ins()
+        assert not logged, logged
+        return st, [u.username for u in st.signins.expired(st.config.users, 60)], [
+            u.username for u in st.config.users
+            if devtokens.owner_rests(st, u, now - 200 * day, 30)]
+
+    # the audit log goes back to before the file's end: whoever isn't in there did not sign in
+    log = [(1, "mapping_edit", "admin"), (20, "login", "new"), (41, "mapping_edit", "admin")]
+    st, gone, resting = await start(log)
+    assert (gone, resting) == (["old", "mia"], ["old", "mia"]), (gone, resting)
+    assert abs(st.signins.began - (now - 300 * day)) < 2
+    # it was rotated since: somebody may have signed in between, and nobody can tell
+    st, gone, resting = await start(log[:2])
+    assert (gone, resting) == ([], []), (gone, resting)
+    assert abs(st.signins.began - (now - 20 * day)) < 2
+    assert st.signins.last(st.config.get_user("old")), "still shown as the last one known"
+    with open(path, encoding="utf-8") as fh:
+        kept = json.load(fh)
+    assert abs(kept["recorded"]["from"] - (now - 20 * day)) < 2 and abs(
+        kept["since"]["ldap"] - (now - 20 * day)) < 2, kept   # (and so at the next start)
+    # ... until they have been on record for so long again
+    with mock.patch.object(time, "time", lambda: now + 11 * day):
+        users = st.config.users
+        assert [u.username for u in users if devtokens.owner_rests(st, u, 1.0, 30)] \
+            == ["old", "new", "mia"]
+        assert st.signins.expired(users, 60, now + 39 * day) == []
+        assert [u.username for u in st.signins.expired(users, 60, now + 41 * day)] \
+            == ["old", "new", "mia"]
+    # a log that is empty or gone, and a file that doesn't say until when: from now on
+    for records, until in (([], 40), ([], None), (log[:1], None)):
+        st, gone, resting = await start(records, until)
+        assert (gone, resting) == ([], []), (records, until, gone, resting)
+    # a first record of a clock that wasn't set yet covers nothing
+    st, gone, resting = await start([*log[:2], (now / day, "mapping_edit", "admin")])
+    assert (gone, resting) == ([], []) and st.signins.began > now - 21 * day, (gone, resting)
+    print("a gap in what is on record: nobody rests or is removed for it  OK")
+
+
+def test_sign_ins_gap():
+    run(_sign_ins_gap)
 
 
 async def _orphan_traces_and_trims(d: str) -> None:
@@ -678,6 +757,7 @@ def main():
     test_loops_go_on()
     test_files()
     test_sign_ins_kept()
+    test_sign_ins_gap()
     test_orphan_traces_and_trims()
     test_admin_tls_off_on_network()
     test_live_edges()

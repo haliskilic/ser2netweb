@@ -25,13 +25,13 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Collection, Iterable, NamedTuple, Optional, Union
 
-from .config import (API_TOKEN_NAME, ROLE_RANK, ApiToken, FieldNote, _API_TOKEN_ID, _SHA256_HEX,
-                     _epoch, _shown, _unknown_keys, new_api_token_id)
+from .config import (API_TOKEN_NAME, ROLE_RANK, ApiToken, FieldNote, PersonalToken, _API_TOKEN_ID,
+                     _SHA256_HEX, _epoch, _shown, _unknown_keys, new_api_token_id)
 
 if TYPE_CHECKING:
     from starlette.requests import HTTPConnection
 
-    from .config import AppConfig, PersonalToken, User
+    from .config import AppConfig, User
     from .live import SavedLayer
     from .state import AppState
 
@@ -50,6 +50,7 @@ DAYS_DEFAULT = 30            # how long a new one works unless its maker says ot
 IDLE_DAYS_DEFAULT = 30       # AppConfig.device_token_idle_days
 IDLE_DAYS_MAX = 3650
 LATE = 253_370_764_800.0     # (epoch seconds) after the year 9999: no date to show
+MAIN = "main:"               # made_by of one that the main REST API token made (maker_id)
 LINE_KEY = re.compile(r"[mc]-[A-Za-z0-9_]{1,64}")
 
 
@@ -61,8 +62,8 @@ class DeviceToken(ApiToken):
     answers nothing until whoever paused it (`paused_by`: OWNER, ADMIN, both) lets it go on
     (with_pause); `user`/`source`: the account it belongs to ("": made by an admin for no
     account); `gone`: the lines it had that were deleted since (it reaches none of them, also
-    not when one comes back); `made_by`: the id of the personal access token it was made with
-    over the REST API (""): it ends with that one and rests with it (outlived, stopped). Its
+    not when one comes back); `made_by`: which REST token it was made with (maker_id; "": none,
+    in the web UI): it ends with that one and rests with it (outlived, stopped). Its
     role is always viewer: only may() lets it do more. A change of one replaces the object in
     AppConfig.device_tokens (dataclasses.replace), so a request that began before keeps what it
     was checked with."""
@@ -279,8 +280,9 @@ def load(raw: Any, taken: Collection[str], unknown: Optional[list[FieldNote]] = 
         by = tuple(w for w in (OWNER, ADMIN) if isinstance(paused_by, list) and w in paused_by) \
             or ((OWNER,) if d.get("paused", False) is not False else ())
         made_by = d.get("made_by") or ""
-        if made_by and not (isinstance(made_by, str) and _API_TOKEN_ID.fullmatch(made_by)):
-            made_by = "unknown"   # (no access token has this id: it goes)
+        if made_by and not (isinstance(made_by, str)
+                            and _API_TOKEN_ID.fullmatch(made_by.removeprefix(MAIN))):
+            made_by = "unknown"   # (no token has this id: it goes)
         tokens.append(DeviceToken(
             id=tid, name=name, sha256=digest.strip().lower(), role="viewer",
             created=_epoch(d.get("created")),
@@ -368,10 +370,26 @@ def owner_rests(state: AppState, user: User, created: float, days: int) -> Optio
     since = time.time() - days * 86400
     if created >= since:
         return False
-    last = state.signins.last(user)
-    if last is not None and last >= since:
-        return False
-    return True if state.signins.loaded else None
+    return state.signins.absent(user, since)
+
+
+def maker_id(token: ApiToken) -> str:
+    """How a device token names the REST token it was made with: by its id; the main one
+    (api_token_hash) has none, and is another once it was replaced: by its hash's hash."""
+    return token.id or MAIN + hashlib.sha256(token.sha256.encode("utf-8", "replace")
+                                             ).hexdigest()[:16]
+
+
+def makers(cfg: AppConfig) -> dict[str, ApiToken]:
+    """The REST tokens there are that device tokens can have been made with, by maker_id."""
+    main = [ApiToken(sha256=cfg.api_token_hash, role=cfg.api_token_role)] \
+        if cfg.api_token_hash else []
+    return {maker_id(t): t for t in (*main, *cfg.api_tokens, *cfg.personal_tokens)}
+
+
+def maker_of(cfg: AppConfig, token: DeviceToken) -> Optional[ApiToken]:
+    """The REST token it was made with, if there is one."""
+    return makers(cfg).get(token.made_by) if token.made_by else None
 
 
 def signed_in_then(cfg: AppConfig, token: DeviceToken) -> float:
@@ -382,20 +400,25 @@ def signed_in_then(cfg: AppConfig, token: DeviceToken) -> float:
     return next((m.created for m in cfg.personal_tokens if m.id == token.made_by), 0.0)
 
 
-def outlived(token: DeviceToken, makers: Iterable[PersonalToken], now: Optional[float] = None
-             ) -> bool:
-    """Is the access token it was made with gone, or (with `now`) over? It goes with it."""
-    return bool(token.made_by) and not any(
-        m.id == token.made_by and not (now is not None and m.expired(now)) for m in makers)
+def outlived(token: DeviceToken, there: dict[str, ApiToken], now: Optional[float] = None) -> bool:
+    """Is the REST token it was made with gone (`there`: makers()), or (with `now`) over? It goes
+    with it."""
+    if not token.made_by:
+        return False
+    maker = there.get(token.made_by)
+    return maker is None or (now is not None and maker.expired(now))
 
 
 def _maker_stops(state: AppState, token: DeviceToken, now: Optional[float]) -> Optional[Stop]:
-    """Why the access token a device token was made with doesn't work now, which stops it too."""
+    """Why the REST token a device token was made with doesn't work now, which stops it too."""
     cfg = state.config
-    maker = next((t for t in cfg.personal_tokens if t.id == token.made_by), None)
+    maker = maker_of(cfg, token)
     if maker is None or maker.expired(now):
-        return Stop(401, "unauthorized", "the access token it was made with was revoked or has "
+        return Stop(401, "unauthorized", "the token it was made with was revoked, replaced or has "
                                          "expired")
+    if not isinstance(maker, PersonalToken):
+        return None if ROLE_RANK.get(maker.role, 0) >= ROLE_RANK["operator"] else Stop(
+            401, "unauthorized", "the API token it was made with only reads now")
     if cfg.personal_tokens_enabled is not True:
         return Stop(401, "unauthorized", "it was made with an access token, and those are "
                                          "switched off")

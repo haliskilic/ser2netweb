@@ -453,6 +453,44 @@ def test_made_with(srv, admin, op):
     print("made with an access token: ends, rests and goes with it, the audit log says why  OK")
 
 
+def test_main_token():
+    """What the main REST API token makes goes when it is replaced or revoked: said before."""
+    with Server(config()) as srv:
+        admin, op = Person(srv, "admin"), Person(srv, "op")
+        new = {"lines": "*", "rights": {"read": "free"}, "expires_days": 0}
+        for name in ("one", "two"):
+            st, made = rest(srv, RAW["admin"], "POST", "/device-tokens", {**new, "name": name})
+            assert st == 201 and made["made_with"] == "api-token", made
+        st, page = admin.get("/settings")
+        assert page.count("Made with the REST API token: it goes when that one is replaced or "
+                          "revoked.") == 2
+        assert "until it is given the new one. 2 device tokens made with it are revoked too." \
+            in page and page.count("2 device tokens made with it are revoked too.") == 2
+        assert "Made with the REST API token" in admin.get(
+            f"/settings/device-tokens/{made['id']}")[1]
+        assert "Made with" not in op.get("/settings")[1]
+        # another role: the same token
+        admin.post("/settings/api-token/role", {"api_token_role": "operator"})
+        assert rest(srv, made["token"], "GET", "/info")[0] == 200
+        admin.post("/settings/api-token/role", {"api_token_role": "viewer"})
+        assert rest(srv, made["token"], "GET", "/info")[0] == 401
+        assert "only reads now" in admin.get("/settings")[1]
+        admin.post("/settings/api-token/role", {"api_token_role": "admin"})
+        assert rest(srv, made["token"], "GET", "/info")[0] == 200
+        st, page = admin.post("/settings/api-token", {"api_token_role": "admin"})
+        assert "2 device tokens made with the one before were revoked." in page, st
+        main = shown_token(page)
+        assert rest(srv, made["token"], "GET", "/info")[0] == 401
+        assert not srv.saved_config().get("device_tokens")
+        st, made = rest(srv, main, "POST", "/device-tokens", {**new, "name": "one"})
+        assert st == 201, made
+        st, page = admin.post("/settings/api-token/revoke", {})
+        assert "1 device token made with it was revoked too." in page, st
+        assert rest(srv, made["token"], "GET", "/info")[0] == 401
+        assert audit(srv).count("the API token api-token, which was replaced or revoked") == 3
+    print("made with the main API token: goes when it is replaced or revoked  OK")
+
+
 def test_role(srv, admin, tid, raw):
     """The account's role goes down: its tokens do nothing, an access token of its makes none."""
     admin.post("/settings/users/op/role", {"role": "viewer"})
@@ -576,6 +614,7 @@ def main():
         test_made_with(srv, admin, op)
         test_role(srv, admin, tid, raw)
         test_restore(srv, admin, Person(srv, "op"), tid, raw)
+    test_main_token()
     test_odd_times()
     print("ALL OK")
 
