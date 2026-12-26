@@ -1883,7 +1883,7 @@ ACT_TOOLS: dict[str, Tool] = {t.name: t for t in (
               "type": "string", "minLength": 1, "maxLength": 200},
                      "description": "Their names. Default: all."},
           "now": {"type": "boolean", "description": "Ask the device. Default false."}},
-         ("line",), _acts(Acting.modbus_read, "modbus_read"), rights=(READ, SEND),
+         ("line",), _acts(Acting.modbus_read, "modbus_read"), rights=(READ,),
          kinds=("modbus",)),
     Tool("modbus_write", "Write a Modbus point",
          "Writes one value to a writable named point of a Modbus gateway, within its min, max and "

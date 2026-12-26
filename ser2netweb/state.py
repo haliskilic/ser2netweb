@@ -38,8 +38,8 @@ from contextlib import suppress as _suppress
 from logging.handlers import RotatingFileHandler
 from typing import Any, Optional
 
-from . import (accounts, changes, clock, clockwatch, devtokens, envvars, logsetup, storage,
-               tlsreload)
+from . import (accounts, changes, clock, clockwatch, devtokens, envvars, logsetup, signins,
+               storage, tlsreload)
 from .can.manager import CanManager
 from .capture import Captures
 from .certwatch import CertWatch
@@ -91,6 +91,7 @@ AUDIT_LOG_MAX_BYTES = 5 * 1024 * 1024  # rotate audit.log past 5 MB (one backup 
 # hourly retention deletes an older file once its first record is past the limit. audit.log
 # then keeps up to AUDIT_FILES_KEPT older files (audit.log.1 ...), so the period fits.
 AUDIT_FILES_KEPT = 5
+SIGN_INS_EVERY_S = 5.0   # sign-ins.json is written at most this often
 # all.log could not be renamed for its rotation (Windows: another program has it open):
 # written on, and rotated at the first record after this many seconds
 ROLL_RETRY_S = 60.0
@@ -808,8 +809,12 @@ class AppState:
         # when each REST API token was last used: token id ('' for api_token_hash's) ->
         # epoch seconds; in memory only (a save on every request would push out backups)
         self.api_token_used: dict[str, float] = {}
-        # when each account last signed in (from audit.log, then every session issued)
+        # when each account last signed in (from its file and audit.log, then every session
+        # issued); the file as it was read or written last, the task that writes it
         self.signins = SignIns()
+        self._signins_kept = ""
+        self._signins_task: Optional[asyncio.Task[None]] = None
+        self._signins_stop = asyncio.Event()
         # sessions issued per account (Ctx.set_session), and that count with the account's
         # pwd_version right after its "Sign out my other sessions": the same again means no
         # other session was made since, so the next click has nothing to end (and doesn't
@@ -1364,16 +1369,57 @@ class AppState:
                 await self.revoke_outlived_tokens()
             except Exception as e:  # never let maintenance crash the loop
                 self.log(f"removing device tokens of expired access tokens failed: {e}")
+            self.keep_sign_ins()   # (without the accounts that are gone)
             await asyncio.sleep(LOG_MAINTENANCE_INTERVAL)
 
     # ---------------- sign-ins: last sign-in, unused LDAP/OIDC accounts ----------------
     async def load_sign_ins(self) -> None:
-        """Read the sign-ins on record in the audit log (ser2netweb/signins.py)."""
+        """Read the sign-ins on record: their own file, and the audit log (ser2netweb/signins.py)."""
+        self._signins_stop.clear()
+        try:
+            self.signins.restore(await asyncio.to_thread(signins.read_file, self.signins_path))
+        except (OSError, ValueError) as e:
+            self.log(f"{signins.FILE} could not be read, the sign-ins come from the audit log "
+                     f"alone: {e}")
         try:
             await asyncio.to_thread(lambda: self.signins.load(self.read_audit()))
         except Exception as e:  # still usable: sign-ins from now on count
             self.signins.loaded = True
             self.log(f"could not read the sign-ins in the audit log: {e}")
+        self.keep_sign_ins()
+
+    @property
+    def signins_path(self) -> str:
+        return os.path.join(self.data_dir, signins.FILE)
+
+    def signed_in(self, user: User) -> None:
+        """A session was issued for this account."""
+        self.signins.note(user.username, user.source)
+        self.keep_sign_ins()
+
+    def keep_sign_ins(self) -> None:
+        """Have the sign-ins' file say what is known now: written in a thread, at most once per
+        SIGN_INS_EVERY_S. (Not before it has been read.)"""
+        if self.signins.loaded and (self._signins_task is None or self._signins_task.done()):
+            self._signins_task = asyncio.ensure_future(self._write_sign_ins())
+
+    async def _stop_sign_ins(self) -> None:
+        """The last ones, that still waited to be written."""
+        self._signins_stop.set()
+        self.keep_sign_ins()
+        if self._signins_task is not None:
+            await asyncio.wait({self._signins_task}, timeout=SIGN_INS_EVERY_S)
+
+    async def _write_sign_ins(self) -> None:
+        while (text := self.signins.text(self.config.users)) != self._signins_kept:
+            try:
+                await asyncio.to_thread(signins.write_file, self.signins_path, text)
+            except OSError as e:   # (tried again with the next sign-in, and hourly)
+                self.log(f"{signins.FILE} could not be written: {e}")
+                return
+            self._signins_kept = text
+            with _suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._signins_stop.wait(), SIGN_INS_EVERY_S)
 
     async def expire_external_accounts(self) -> list[User]:
         """Remove the LDAP/OIDC accounts not signed in for external_users_expire_days
@@ -1818,6 +1864,7 @@ class AppState:
                 with _suppress(asyncio.CancelledError):
                     await task
         self._maint_task = self._requests_task = None
+        await self._stop_sign_ins()
         self.failed_logins.flush()  # failed sign-ins counted but not recorded yet
         for records in (self.view_records, self.console_writes, self.exchange_records,
                         self.api_auth_failures):

@@ -169,7 +169,7 @@ async def ticks(n=5) -> None:
 
 # ---------------------------------------------------------------------------- refusals
 def test_refusals() -> None:
-    rig, other = token(), token("other", rights={"send": "free"})
+    rig, other = token(), token("other", rights={"read": "free", "send": "free"})
     ro = token("ro", rights={"read": "free"})
 
     async def go(w: World) -> None:
@@ -282,7 +282,8 @@ def test_refusals() -> None:
 
 # ---------------------------------------------------------------------------- approvals
 def ask_token(name="rig", **more) -> DeviceToken:
-    return token(name, rights={"send": "ask", "run": "ask", "control": "ask"}, **more)
+    return token(name, rights={"read": "free", "send": "ask", "run": "ask",
+                                "control": "ask"}, **more)
 
 
 def test_approvals() -> None:
@@ -464,8 +465,9 @@ def test_approvals() -> None:
         assert await w.code(rig, action=both) == "ok" and await w.code(rig) == "waiting"
     run(stale, ask_token())
 
-    run(more_rights, ask_token(), token("other", rights={"control": "free", "send": "ask"}),
-        token("looks", rights={"control": "ask"}))
+    run(more_rights, ask_token(),
+        token("other", rights={"read": "free", "control": "free", "send": "ask"}),
+        token("looks", rights={"read": "free", "control": "ask"}))
 
     async def bounds(w: World) -> None:
         d = w.desk
@@ -824,7 +826,8 @@ def test_sweep() -> None:
             w.config.assistants_kept_off.clear()
         await asyncio.sleep(10)
         assert d._timer is None, "nothing left: no more sweeping"
-    run(go, token("mine", user="ali", rights={"send": "free", "run": "free", "control": "ask"}))
+    run(go, token("mine", user="ali", rights={"read": "free", "send": "free", "run": "free",
+                                                 "control": "ask"}))
     print("the sweep: an account or a line gone, a token expired or edited, config.json read "
           "again  OK")
 

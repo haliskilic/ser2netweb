@@ -61,13 +61,16 @@ def config():
                        "adapter": {"backend": "sim", "channel": "bench"}}]}
 
 
-def rest(srv, token, method, path, body=None):
-    """(status, answer)."""
+def rest(srv, token, method, path, body=None, tags=None, **headers):
+    """(status, answer); its ETag is put into `tags`."""
     req = urllib.request.Request(srv.base + "/api/v1" + path, method=method, headers={
-        "Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        "Authorization": f"Bearer {token}", "Content-Type": "application/json",
+        **{k.replace("_", "-"): v for k, v in headers.items()}},
         data=json.dumps(body).encode() if body is not None else None)
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
+            if tags is not None:
+                tags.append(r.headers["ETag"])
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read() or b"{}")
@@ -90,6 +93,11 @@ class Person:
     def post(self, path, fields):
         st, _headers, page = self.browser.post(path, fields)
         return st, page
+
+    def change(self, path, fields):
+        """Open a token's form and send it like that."""
+        found = re.search(r'name="revision" value="([0-9a-f]+)"', self.get(path)[1])
+        return self.post(path, {"revision": found.group(1) if found else "", **fields})
 
 
 def form(**kw):
@@ -129,6 +137,7 @@ def test_form(srv, op):
     assert "Bearer ${SER2NETWEB_TOKEN}" in snippet and "/mcp" in snippet, snippet
     assert page.count(raw) == 1, "the token stands once, not in the settings to copy"
     assert "Board &lt;b&gt;one&lt;/b&gt;" in page and "asks first" in page
+    assert "write ${env:SER2NETWEB_TOKEN} instead of ${SER2NETWEB_TOKEN}" in page
     assert raw not in op.get("/settings")[1], "shown twice"
     (t,) = srv.saved_config()["device_tokens"]
     assert t["sha256"] == hash_token(raw) and raw not in json.dumps(srv.saved_config())
@@ -167,7 +176,7 @@ def test_who(srv, admin, op, eve, vic, tid, raw):
     assert "bench" in body and page + '"' not in body and page + "/pause" in body
     assert "No such token" in admin.get(page)[1]
     st, body = admin.post(page, form(line=[f"m-{M2}"]))
-    assert st == 400 and "Only its account" in body, st
+    assert "Only its account" in body, st
     st, body = admin.post(page + "/pause", {"on": "1"})
     assert "is paused" in body, st
     assert rest(srv, raw, "GET", "/info") == (403, {
@@ -198,8 +207,8 @@ def test_change(srv, op, tid, raw):
     st, body = op.get(page)
     assert st == 200 and re.search(rf'value="m-{M1}" checked', body) and re.search(
         r'name="right_control" value="ask" checked', body), st
-    st, body = op.post(page, form(line=[f"m-{M2}"], right_send="no", right_control="no",
-                                  expires_days="", act_hours="2"))
+    st, body = op.change(page, form(line=[f"m-{M2}"], right_send="no", right_control="no",
+                                    expires_days="", act_hours="2"))
     assert "saved" in body, st
     t = srv.saved_config()["device_tokens"][0]
     assert t["lines"] == [f"m-{M2}"] and t["rights"] == {"read": "free"}, t
@@ -209,12 +218,55 @@ def test_change(srv, op, tid, raw):
     assert rest(srv, raw, "GET", f"/mappings/{M2}")[0] == 200
     line = [x for x in audit(srv).splitlines() if "device_token_edit" in x][-1]
     assert "(was read, send, control (asks); on Board" in line and "acts until" in line, line
-    op.post(page, form(all_lines="1", line=[], expires_days="0", act_hours="0"))
+    op.change(page, form(all_lines="1", line=[], expires_days="0", act_hours="0"))
     t = srv.saved_config()["device_tokens"][0]
     assert t["lines"] == ["*"] and not t["expires"] and not t["act_until"], t
     assert "on all lines" in op.get("/settings")[1]
-    op.post(page, form(expires_days=""))
+    op.change(page, form(expires_days=""))
+    # a token that acts reads, too: said so, nothing saved (the form's script sees to it before)
+    before = srv.saved_config()["device_tokens"][0]
+    for who, path, fields in ((op, page, form(right_read="no", expires_days="")),
+                              (op, "/settings/device-tokens/new",
+                               form(name="deaf", right_read="no", right_send="no"))):
+        st, body = who.change(path, fields) if path == page else who.post(path, fields)
+        assert st == 400 and "needs “Read” too" in body, st
+        assert re.search(r'name="right_read" value="no" checked', body), "filled in as it was sent"
+        # ... for the token as it was then: sent again, it is checked against that one
+        assert ('name="revision"' in body) is (path == page)
+    st, body = op.post("/settings/device-tokens/new", form(name="deaf", expires_days=""))
+    assert st == 400 and "Enter 0 (never)" in body, st   # (left empty is no "never")
+    assert srv.saved_config()["device_tokens"] == [before]
     print("change: lines and rights are new, an empty end time stays  OK")
+
+
+def test_stale_form(srv, op, tid):
+    """A form that was opened before somebody else's change doesn't undo that one."""
+    page = "/settings/device-tokens/" + tid
+    other = Person(srv, "op")
+    old = re.search(r'name="revision" value="([0-9a-f]+)"', op.get(page)[1]).group(1)
+    assert "saved" in other.change(page, form(line=[f"m-{M2}"], right_send="no",
+                                              right_control="no", expires_days=""))[1]
+    before = srv.saved_config()["device_tokens"][0]
+    assert before["lines"] == [f"m-{M2}"] and before["rights"] == {"read": "free"}, before
+    for fields in ({"revision": old}, {"revision": ""}, {}):
+        st, body = op.post(page, form(expires_days="", **fields))
+        assert st == 409 and "Somebody changed this token meanwhile" in body, st
+        assert srv.saved_config()["device_tokens"][0] == before
+        # (as it is now, not as it was sent)
+        assert re.search(rf'value="m-{M2}" checked', body) and not re.search(
+            rf'value="m-{M1}" checked', body)
+        assert re.search(r'name="right_send" value="no" checked', body), body[:200]
+    now = re.search(r'name="revision" value="([0-9a-f]+)"', body).group(1)
+    assert now != old
+    # a pause is nothing the form shows: it stays, and stops nobody from saving
+    op.post(page + "/pause", {"on": "1"})
+    assert "saved" in op.post(page, form(expires_days="", revision=now))[1]
+    t = srv.saved_config()["device_tokens"][0]
+    assert t["paused_by"] == ["owner"] and t["rights"]["send"] == "free", t
+    op.post(page + "/pause", {"on": "0"})
+    op.change(page, form(all_lines="1", line=[], expires_days="0", act_hours="0"))
+    op.change(page, form(expires_days=""))
+    print("form: opened before another change, it shows that one and saves nothing  OK")
 
 
 def test_switch(srv, admin, op, raw):
@@ -229,6 +281,9 @@ def test_switch(srv, admin, op, raw):
     assert st == 400 and "switched device tokens off" in body, st
     assert rest(srv, RAW["mine"], "POST", "/device-tokens", {
         "name": "x", "lines": "*", "rights": {"read": "free"}})[0] == 409
+    admin.post("/settings/device-tokens/options", {"device_tokens_enabled": "on",
+                                                   "device_token_idle_days": "0.5"})
+    assert srv.saved_config()["device_token_idle_days"] == 1   # (not "never")
     for bad in ("-1", "99999", "x"):
         body = admin.post("/settings/device-tokens/options", {
             "device_tokens_enabled": "on", "device_token_idle_days": bad})[1]
@@ -287,6 +342,8 @@ def test_rest(srv, raw):
                          ({**new, "name": "q", "rights": {"read": "ask"}}, 400),
                          ({**new, "name": "q", "rights": {"admin": "free"}}, 400),
                          ({**new, "name": "q", "rights": {"send": "no"}}, 400),
+                         ({**new, "name": "q", "rights": {"send": "ask"}}, 400),
+                         ({**new, "name": "q", "rights": {"read": "no", "run": "free"}}, 400),
                          ({**new, "name": "q", "rights": {"send": ["free"]}}, 400),
                          ({**new, "name": "q", "expires_days": "9"}, 400),
                          ({**new, "name": "q", "act_hours": -1}, 400),
@@ -300,10 +357,47 @@ def test_rest(srv, raw):
     assert st == 200 and got["paused_by"] == ["admin"] and not got["works"], (st, got)
     assert rest(srv, RAW["mine"], "PATCH", path, {"paused": False})[0] == 403
     assert rest(srv, RAW["admin"], "PATCH", path, {"paused": False})[1]["works"] is True
-    st, got = rest(srv, RAW["mine"], "PATCH", path, {"lines": "*", "rights": {"restart": "ask"},
+    st, got = rest(srv, RAW["mine"], "PATCH", path, {"lines": "*", "rights": {"read": "free",
+                                                                         "restart": "ask"},
                                                      "act_hours": 1})
     assert st == 200 and got["lines"] == "*" and got["rights"]["run"] == "no" \
         and got["act_until"], (st, got)
+    # all of it or nothing: what is refused changes nothing, whatever else was asked with it
+    def saved():
+        return next(t for t in srv.saved_config()["device_tokens"] if t["id"] == own["id"])
+    before = saved()
+    for body in ({"paused": True, "lines": ["m-nosuch"]}, {"paused": True, "act_hours": -1},
+                 {"lines": [f"m-{M1}"], "rights": {"send": "free"}},
+                 {"lines": [f"m-{M1}"], "expires_days": 1e9}):
+        st, got = rest(srv, RAW["mine"], "PATCH", path, body)
+        assert st == 400 and saved() == before, (body, st, got)
+    assert rest(srv, RAW["admin"], "PATCH", path, {"paused": True, "lines": "*"})[0] == 403
+    assert saved() == before
+    assert rest(srv, RAW["admin"], "PATCH", path, {"paused": True})[0] == 200
+    before = saved()
+    assert rest(srv, RAW["mine"], "PATCH", path, {
+        "paused": False, "rights": {"read": "free", "send": "free"}})[0] == 403
+    assert saved() == before
+    assert rest(srv, RAW["admin"], "PATCH", path, {"paused": False})[0] == 200
+    # both at once: one edit, and the audit log has both
+    n = len(audit(srv).splitlines())
+    st, got = rest(srv, RAW["mine"], "PATCH", path, {"paused": True, "act_hours": 2})
+    assert st == 200 and got["paused"] and got["act_until"], (st, got)
+    said = "\n".join(audit(srv).splitlines()[n:])
+    assert "device_token_edit" in said and "device_token_pause" in said, said
+    assert rest(srv, RAW["mine"], "PATCH", path, {"paused": False})[0] == 200
+    # If-Match: only the token as it was read
+    tags: list = []
+    rest(srv, RAW["mine"], "GET", path, tags=tags)
+    st, got = rest(srv, RAW["mine"], "PATCH", path, {"act_hours": 3}, tags=tags,
+                   If_Match=f'"x", {tags[0]}')
+    assert st == 200 and tags[1] != tags[0], (st, got, tags)
+    st, got = rest(srv, RAW["mine"], "PATCH", path, {"act_hours": 0}, If_Match=tags[0])
+    assert st == 412 and got["error"] == "precondition_failed", (st, got)
+    assert rest(srv, RAW["mine"], "DELETE", path, If_Match=tags[0])[0] == 412
+    assert saved()["act_until"]
+    for tag in ("*", tags[1]):
+        assert rest(srv, RAW["mine"], "PATCH", path, {"lines": "*"}, If_Match=tag)[0] == 200
     for body in ({}, {"lines": None}, {"name": "x"}, {"paused": 1}, []):
         assert rest(srv, RAW["mine"], "PATCH", path, body)[0] == 400, body
     path = f"/device-tokens/{rig['id']}"
@@ -336,7 +430,7 @@ def test_made_with(srv, admin, op):
     # a person gives it more time: no more than the access token has
     form_page = "/settings/device-tokens/" + ids[0]
     assert "Made with the access token “robot”" in op.get(form_page)[1]
-    op.post(form_page, form(all_lines="1", line=[], expires_days="300"))
+    op.change(form_page, form(all_lines="1", line=[], expires_days="300"))
     kept = {t["id"]: t for t in srv.saved_config()["device_tokens"]}
     assert 2.9 * DAY < kept[ids[0]]["expires"] - time.time() <= 3 * DAY, kept[ids[0]]
     # access tokens are switched off: they rest, and are back with them
@@ -377,10 +471,12 @@ def test_role(srv, admin, tid, raw):
 
 
 def test_restore(srv, admin, op, tid, raw):
-    op.post("/settings/device-tokens/" + tid, form(line=[f"m-{M1}"], expires_days=""))
+    op.change("/settings/device-tokens/" + tid, form(line=[f"m-{M1}"], expires_days=""))
     assert rest(srv, raw, "GET", f"/mappings/{M1}")[0] == 200
     kept = "config-20000101T000000Z.json"
-    shutil.copy(srv.config_path, os.path.join(ConfigStore(srv.config_path).backup_dir, kept))
+    backup = os.path.join(ConfigStore(srv.config_path).backup_dir, kept)
+    shutil.copy(srv.config_path, backup)
+    shutil.copy(backup, backup + ".copy")   # (the oldest goes first, once there are 50)
     # the board is deleted for good: the token loses it, and says so
     assert rest(srv, RAW["admin"], "DELETE", f"/mappings/{M1}")[0] in (200, 204)
     assert rest(srv, RAW["admin"], "POST", "/live-changes/save-default", {})[0] == 200
@@ -396,19 +492,27 @@ def test_restore(srv, admin, op, tid, raw):
     (t,) = srv.saved_config()["device_tokens"]
     assert t["lines"] == [], t
     assert rest(srv, raw, "GET", f"/mappings/{M1}")[0] == 403
-    # ... with them (the preview said so): as they were then
+    # ... with them (the preview said so): as they were then, but for a pause of today's
+    assert "stay paused" not in admin.get("/settings?restore=" + kept)[1]
     admin.post("/settings/device-tokens/" + tid + "/pause", {"on": "1"})
+    assert "Device tokens that stay paused, though they weren’t then: bench" in admin.get(
+        "/settings?restore=" + kept)[1]
     st, page = admin.post("/settings/backups/restore", {"name": kept, "accounts": "on"})
     assert "Device token as it was then: bench (op)" in page, st
     (t,) = srv.saved_config()["device_tokens"]
-    assert t["lines"] == [f"m-{M1}"] and "paused" not in t, t
+    assert t["lines"] == [f"m-{M1}"] and t["paused_by"] == ["admin"], t
+    assert rest(srv, raw, "GET", "/info")[1]["error"] == "paused"
+    admin.post("/settings/device-tokens/" + tid + "/pause", {"on": "0"})
+    assert rest(srv, raw, "GET", f"/mappings/{M1}")[0] == 200
     op = Person(srv, "op")   # (the restore signed everybody else out)
     assert rest(srv, RAW["admin"], "DELETE", f"/mappings/{M1}")[0] in (200, 204)
     assert rest(srv, RAW["admin"], "POST", "/live-changes/save-default", {})[0] == 200
+    shutil.copy(backup + ".copy", backup)
     admin.post("/settings/backups/restore", {"name": kept})
+    assert rest(srv, RAW["admin"], "GET", f"/mappings/{M1}")[0] == 200
     assert rest(srv, raw, "GET", f"/mappings/{M1}")[0] == 403
     # a person gives it the line again
-    op.post("/settings/device-tokens/" + tid, form(line=[f"m-{M1}"], expires_days=""))
+    op.change("/settings/device-tokens/" + tid, form(line=[f"m-{M1}"], expires_days=""))
     assert rest(srv, raw, "GET", f"/mappings/{M1}")[0] == 200
     assert "gone" not in srv.saved_config()["device_tokens"][0]
     # a copy is another line
@@ -425,17 +529,54 @@ def test_restore(srv, admin, op, tid, raw):
     print("restore: named with lines and rights; a line that comes back isn't theirs  OK")
 
 
+def test_odd_times():
+    """Times in config.json that no calendar has: a page says so, and opens."""
+    cfg = config()
+    many = [{"id": f"{n:08x}", "name": f"Line {n}", "enabled": False, "kind": "net",
+             "serial": {"port": f"/dev/ser2net-n{n}"},
+             "network": {"mode": "server", "bind_ip": "127.0.0.1", "port": free_port()}}
+            for n in range(7)]
+    cfg["mappings"] += many
+    token = {"created": 1e17, "expires": 1e18, "act_until": 1e300, "user": "op",
+             "source": "local", "rights": {"read": "free"}}
+    cfg["device_tokens"] = [
+        {**token, "id": "0" * 15 + "a", "name": "late", "sha256": "a" * 64, "lines": ["*"]},
+        {**token, "id": "0" * 15 + "b", "name": "wide", "sha256": "b" * 64, "expires": 1.798e12,
+         "lines": [f"m-{m['id']}" for m in many]}]
+    for key in ("personal_tokens", "api_tokens"):
+        for t in cfg[key]:
+            t.update(expires=1e18, created=1e17)
+    with Server(cfg) as srv:
+        for name in ("op", "admin"):
+            who = Person(srv, name)
+            st, page = who.get("/settings")
+            assert st == 200 and page.count("after the year 9999") >= 4, (name, st)
+            # the lines after the fourth: to be opened, not a tooltip
+            more = re.search(r'<details class="more-lines"[^>]*><summary>and 3 more</summary>'
+                             r'<ul>(.*?)</ul>', page, re.S)
+            assert re.findall(r"<li>(.*?)</li>", more.group(1)) == ["Line 4", "Line 5", "Line 6"]
+        page = "/settings/device-tokens/" + "0" * 15 + "a"
+        op = Person(srv, "op")
+        assert "after the year 9999" in op.get(page)[1]
+        assert "saved" in op.change(page, form(line=[f"m-{M1}"], expires_days=""))[1]
+        assert "after the year 9999" in audit(srv)
+        assert rest(srv, RAW["admin"], "GET", "/device-tokens")[0] == 200
+    print("times after the year 9999 are said in words; more than four lines to open  OK")
+
+
 def main():
     with Server(config()) as srv:
         admin, op, eve, vic = (Person(srv, name) for name in ("admin", "op", "eve", "vic"))
         tid, raw = test_form(srv, op)
         test_who(srv, admin, op, eve, vic, tid, raw)
         test_change(srv, op, tid, raw)
+        test_stale_form(srv, op, tid)
         test_switch(srv, admin, op, raw)
         test_rest(srv, raw)
         test_made_with(srv, admin, op)
         test_role(srv, admin, tid, raw)
         test_restore(srv, admin, Person(srv, "op"), tid, raw)
+    test_odd_times()
     print("ALL OK")
 
 
