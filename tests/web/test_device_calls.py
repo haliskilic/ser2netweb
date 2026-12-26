@@ -59,7 +59,8 @@ def mapping(mid: str, name: str, port: str) -> dict:
 
 
 def bus(bid: str, name: str) -> dict:
-    return {"id": bid, "name": name, "enabled": True, "tx": {"mode": "on"},
+    return {"id": bid, "name": name, "enabled": True, "tx": {"enabled": True},
+            "bus": {"bitrate": 500000, "listen_only": False},
             "adapter": {"backend": "sim", "channel": "devicecalls"}}
 
 
@@ -254,7 +255,7 @@ async def test_can(lab: Lab) -> None:
         st, got, _h = await lab.call("free", "POST", C + "/send?wait=5", {"frames": [
             {"id": "123", "data": "0102", "max_age_ms": 500_000}, {"id": "18DAF110x", "data": ""},
             {"id": "7ff", "rtr": True, "len": 4, "max_age_ms": 20}]})
-    assert st == 200 and got["done"], (st, got)
+    assert st == 200 and got["done"] and got["results"][0]["result"] == "sent", (st, got)
     ages = [r.max_age_ns // 1_000_000 for r in asked]
     assert ages[0] == device.CAN_MAX_AGE_MS and 0 < ages[1] <= device.CAN_MAX_AGE_MS \
         and ages[2] == 20, ages
@@ -266,6 +267,13 @@ async def test_can(lab: Lab) -> None:
     assert (await lab.call("look", "GET", batch))[0] == 403
     st, got, _h = await lab.call("second", "POST", C + "/send", {"id": "1", "data": ""})
     assert st == 409 and got["error"] == "reserved", (st, got)
+    # (frames of which none went out keep nobody off: the line is free at once)
+    lab.fresh()
+    with mock.patch.object(hub, "tx_refusal", return_value="tx-disabled"):
+        st, got, _h = await lab.call("free", "POST", C + "/send", {"id": "1", "data": ""})
+    assert st == 200 and got["results"][0]["result"] == "tx-disabled", (st, got)
+    assert lab.desk.activity[-1].result == "not_done" and lab.desk.reservation(f"c-{BUS}") is None
+    assert (await lab.call("second", "POST", C + "/send", {"id": "1", "data": ""}))[0] == 200
     assert (await lab.call("free", "POST", f"/api/v1/can/buses/{BUS2}/send",
                            {"id": "1", "data": ""}))[0] == 403
     print("CAN frames: its own bus, not queued for long, its own batches  OK")
