@@ -199,6 +199,8 @@ class Lab:
     async def _start(self) -> None:
         for d in self.devices.values():
             await d.start()
+        for m in self.state.config.mappings:   # (only now: a device may have got the first one)
+            m.network.port = free_port()
         await self.state.write_config()
         await self.state.history.start()
         await self.state.sequences.load()   # (the regex workers, after another lab's end)
@@ -1235,6 +1237,16 @@ async def test_one_call_ends(a):
         assert 3.5 < time.monotonic() - began < 4.5, time.monotonic() - began
         assert head["ended"] == "timeout" and "less than timeout_s" in head["hint"], head
         await a.no("send_and_read", "a timeout_s of at most 1", timeout_s=3, **slow)
+        # (frames with 2 s of gaps, answered just in time: all of them go out)
+        call = asyncio.ensure_future(a.ok("can_send", "asks", line=C, listen_s=0.5, gap_ms=400,
+                                          frames=[{"id": "300"}] * 6))
+        await asyncio.sleep(0.8)
+        a.desk.answer(a.desk.waiting()[0].id, "once", "admin")
+        assert (await call)[0]["sent"] == 6, call
+        began = time.monotonic()
+        await a.no("can_send", "NOT DONE YET", who="asks", line=C, listen_s=0.5, gap_ms=400,
+                   frames=[{"id": "301"}] * 6)
+        assert time.monotonic() - began < 1.5, time.monotonic() - began
     print("one call: waiting, sending and reading within its time  OK")
 
 
