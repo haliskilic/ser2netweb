@@ -29,7 +29,7 @@
       <dt>{{ _("Text") }}</dt><dd><code class="ai-bytes" id="ask-{{ a.id }}-text" tabindex="0" role="group" aria-label="{{ _('The exact bytes as text') }}">{{ a.text }}</code></dd>
       <dt>{{ _("Hex") }}</dt><dd><code class="ai-bytes" id="ask-{{ a.id }}-hex" tabindex="0" role="group" aria-label="{{ _('The exact bytes in hex') }}">{{ a.hex }}</code><span class="sub">{{ ngettext("%(num)s byte", "%(num)s bytes", a.size) }}</span></dd>
       {% endif %}
-      {% if a.detail %}<dt>{{ _("Details") }}</dt><dd><div class="ai-bytes ai-detail" id="ask-{{ a.id }}-detail" lang="en" tabindex="0" role="group" aria-label="{{ _('Details') }}">{{ a.detail }}</div></dd>{% endif %}
+      {% if a.detail %}<dt>{{ _("Details") }}</dt><dd><div class="ai-bytes ai-detail" id="ask-{{ a.id }}-detail" lang="en" tabindex="0" role="group" aria-label="{{ _('Details') }}">{{ a.detail }}</div>{% if a.item %}<a id="ask-{{ a.id }}-item" href="{{ base }}/assistants/saved/{{ a.item|urlencode }}?mapping={{ a.mapping|urlencode }}" target="_blank" rel="noopener">{{ _("All of what is saved") }}</a>{% endif %}</dd>{% endif %}
     </dl>
     <div class="btn-group ai-answers" role="group" aria-labelledby="ask-{{ a.id }}-h">
       {%- for answer, text, look in [("once", _("Allow once"), " primary"), ("15min", _("Allow for 15 minutes"), ""), ("no", _("No"), " danger")] %}

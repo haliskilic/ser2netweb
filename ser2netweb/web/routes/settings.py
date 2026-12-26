@@ -1138,7 +1138,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                        u.no_role and u.source == t.source for u in state.config.users
                        if u.username == t.user),
                    "created": day(t.created) or "—", "expires": day(t.expires),
-                   "expired": t.expired(), "last_used": _used(t.id)}
+                   "expired": t.expired(), "last_used": _used(t.id),
+                   # (3.14.0: device tokens made with it go with it)
+                   "made": sum(d.made_by == t.id for d in state.config.device_tokens)}
             if t.user == me.username and t.source == me.source:
                 mine.append(row)
             elif me.role == "admin":
@@ -1262,14 +1264,19 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                     or me.role == "admin")), None)
                 if gone is None:
                     raise ConfigError(_("No such token (it may have been revoked already)."))
+                with_it = sum(d.made_by == gone.id for d in state.config.device_tokens)
                 tokens.remove(gone)
         except ConfigError as e:  # not saved: the token still works
             return await _failed(request, "access-tokens", str(e))
         state.api_token_used.pop(gone.id, None)
         state.log(f"access token {gone.name!r} of {gone.user!r} revoked")
         ctx.audit(request, "access_token_revoke", gone.audit_label)
-        return _done(request, "access-tokens", ok=_("Access token '{0}' revoked.").format(
-            gone.name))
+        ok = _("Access token '{0}' revoked.").format(gone.name)
+        if with_it:
+            ok += " " + ngettext("{0} device token made with it was revoked too.",
+                                 "{0} device tokens made with it were revoked too.",
+                                 with_it).format(with_it)
+        return _done(request, "access-tokens", ok=ok)
 
     # ---------------- LDAP / AD settings (admin only) ----------------
     def _directory_off_problem(before: tuple[int, int], name: str) -> str | None:
@@ -3257,7 +3264,8 @@ def _device_token_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig
     """The device tokens a backup's accounts and credentials bring back: each that is new or not
     as now, with what it may do on which lines (of the backup), and those that go."""
     def key(t: devtokens.DeviceToken) -> tuple:
-        return (t.name, t.user, t.source, t.lines, t.rights, t.expires, t.act_until, t.paused)
+        return (t.name, t.user, t.source, t.lines, t.rights, t.expires, t.act_until, t.paused,
+                t.made_by)
     before = {t.sha256: t for t in getattr(old, "device_tokens", [])}
     after = {t.sha256: t for t in new.device_tokens}
     out = []

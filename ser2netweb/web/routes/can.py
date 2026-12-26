@@ -335,6 +335,8 @@ class SendBatch:
         self._session: Optional[Session] = session
         self._body: Optional[bytes] = None       # (body(): the ended batch's answer)
         self._forget: Optional[asyncio.TimerHandle] = None
+        # a device token's: what records what became of it (told()), once it ends
+        self.tell: Optional[Callable[[str, bool], None]] = None
         self._timer = asyncio.get_running_loop().call_later(linger_s, self.finish)
         sink.done.add_done_callback(lambda _f: self.finish())
 
@@ -355,6 +357,20 @@ class SendBatch:
         finally:
             self.sink.close("failed", "session-closed")
             self.finished, self.ended = time.time(), time.monotonic()
+        if self.tell is not None:
+            self.tell(*self.told())
+
+    def told(self) -> tuple[str, bool]:
+        """What became of its frames, in words, and whether any went out, or may have (a failed
+        one: it was in the adapter)."""
+        rows = [row or ("failed", "", 0, 0, 0) for row in self.sink.rows()]
+        sent = sum(row[0] == "sent" for row in rows)
+        if sent == len(rows):
+            return device.plural(sent, "frame") + " went out", True
+        why = next(row[1] or row[0] for row in rows if row[0] != "sent")
+        if not any(row[0] in ("sent", "failed") for row in rows):
+            return f"{device.NOTHING} ({why})", False
+        return f"{sent} of {device.plural(len(rows), 'frame')} went out ({why})", True
 
     def settle(self) -> None:
         """Ends it now when every frame has its result (the loop may not have run the
@@ -1090,14 +1106,12 @@ class CanCalls:
         if hub is None:
             return _stopped(c)
         batch = self._submit(hub, bus, c, reqs, refs)
+        batch.tell = device.later(request)
         kept = batches_of(self.state).add(batch)
         if wait > 0 and not batch.sink.complete:
             await asyncio.wait({batch.sink.done}, timeout=wait)
         batch.settle()
         answer = batch.view(bus.id, answer=True)
-        if answer["done"] and not any(r["result"] in ("sent", "failed")   # (it may have gone)
-                                      for r in answer["results"]):
-            device.went(request, anything=False)
         if not kept:
             answer["batch"] = None
         return JSONResponse(answer)

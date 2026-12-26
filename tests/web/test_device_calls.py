@@ -31,9 +31,11 @@ from tests._device import FakeDevice
 from tests._server import free_port
 
 from ser2netweb import devtokens
+from ser2netweb.desk import DETAIL_MAX
 from ser2netweb.engine import serial_io, serial_link
-from ser2netweb.web.auth import hash_token
-from ser2netweb.web.routes import device
+from ser2netweb.sequences.model import parse_item, resolve_params
+from ser2netweb.web.auth import hash_token, issue_session
+from ser2netweb.web.routes import can, device
 
 MINE, OTHER, BUS, BUS2 = "aa11", "bb22", "cc33", "dd44"
 M, C = f"/api/v1/mappings/{MINE}", f"/api/v1/can/buses/{BUS}"
@@ -123,6 +125,14 @@ class Lab:
                         (b"authorization", headers["Authorization"].encode()),
                         (b"content-length", str(len(raw)).encode())]}, receive, send)
         return out[0]["status"], "", []
+
+    async def page(self, user: str, path: str) -> tuple[int, str]:
+        version = next(u.pwd_version for u in self.state.config.users if u.username == user)
+        session = issue_session(self.state.config.secret_key, 600, user, version)
+        st, _h, text = await self.app._call(
+            "GET", path, None, {"Cookie": f"ser2net_session={session}", "Accept-Language": "en"},
+            "127.0.0.1", "127.0.0.1:8080")
+        return st, text
 
     async def answers(self, text: bytes) -> None:
         for end in self.mine._ends:
@@ -273,7 +283,28 @@ async def test_can(lab: Lab) -> None:
         st, got, _h = await lab.call("free", "POST", C + "/send", {"id": "1", "data": ""})
     assert st == 200 and got["results"][0]["result"] == "tx-disabled", (st, got)
     assert lab.desk.activity[-1].result == "not_done" and lab.desk.reservation(f"c-{BUS}") is None
+    assert lab.desk.activity[-1].what.endswith(": nothing went out (tx-disabled)")
     assert (await lab.call("second", "POST", C + "/send", {"id": "1", "data": ""}))[0] == 200
+    # what is written down is what went out, also when that shows after the answer
+    lab.fresh()
+    some = mock.patch.object(hub, "tx_refusal", side_effect=lambda _s, can_id, *_a: (
+        "tx-disabled" if can_id == 2 else ""))
+    with some:
+        st, got, _h = await lab.call("free", "POST", C + "/send?wait=5", {"frames": [
+            {"id": "1", "data": ""}, {"id": "2", "data": ""}]})
+    assert st == 200 and got["done"] and lab.desk.activity[-1].what.endswith(
+        ": 1 of 2 frames went out (tx-disabled)"), (got, lab.desk.activity[-1])
+    lab.fresh()
+    before = len(lab.desk.activity)
+    with mock.patch.object(hub, "submit"), mock.patch.object(can, "SEND_LINGER_S", 0.1):
+        st, got, _h = await lab.call("free", "POST", C + "/send?wait=0",
+                                     {"id": "1", "data": "", "max_age_ms": 50})
+        assert st == 200 and not got["done"] and len(lab.desk.activity) == before, got
+        await asyncio.sleep(0.4)
+    assert len(lab.desk.activity) == before + 1 and lab.desk.activity[-1].what.endswith(
+        ": 0 of 1 frame went out (session-closed)"), lab.desk.activity[-1]
+    assert any("0 of 1 frame went out" in r["detail"] for r in lab.state.read_audit())
+    lab.fresh()
     assert (await lab.call("free", "POST", f"/api/v1/can/buses/{BUS2}/send",
                            {"id": "1", "data": ""}))[0] == 403
     print("CAN frames: its own bus, not queued for long, its own batches  OK")
@@ -334,13 +365,14 @@ async def test_ask(lab: Lab) -> None:
             (C + "/restart", None, "restart the CAN bus", ""),
             (C + "/send", {"id": "12", "data": "aa"}, "send 1 CAN frame: 012#AA", "012#AA"),
             ("/api/v1/console/run", {"item": WHO, "mapping": MINE, "params": {"arg": "-b"}},
-             "run the saved sequence “Who”", "arg = -b"),
+             "run the saved sequence “Who”", 'arg = "-b"'),
             ("/api/v1/console/run", {"item": OPS, "mapping": MINE},
-             "run the saved command “Op's own”", "a personal item")):
+             "run the saved command “Op's own”",
+             'from the personal library of op\n1. send "secret-word" CR')):
         call = asyncio.ensure_future(lab.call("ask", "POST", path, body))
         (want,) = await lab.asked(call)
         assert what in want.action.what and detail in want.action.detail, (path, want.action)
-        assert "secret-word" not in want.action.what + want.action.detail, want.action
+        assert "secret-word" not in want.action.what, "(it is in the audit log)"
         if "“Who”" in what:
             assert "whoami -b" in want.action.detail, want.action
         lab.desk.answer(want.id, "no", "eve")
@@ -356,6 +388,113 @@ async def test_ask(lab: Lab) -> None:
     assert not lab.desk.waiting()
     lab.mine.echo = False
     print("ask: nothing before the yes; a no, no answer, a client that is gone  OK")
+
+
+async def test_saved(lab: Lab) -> None:
+    """What is asked about a saved item: all of it as text, the yes is for that very item."""
+    cfg, shared = lab.state.config, lab.state.config.console_library["shared"]
+    options = cfg.get_mapping(MINE).options
+
+    def run(item, values=None, **more):
+        what = parse_item(item)
+        return device.SavedRun(lab.state, MINE, item["id"], what,
+                               resolve_params(what, values) if values is not None else {}, **more)
+    long = {"id": "f0" * 8, "name": "Long", "eol": "lf", "char_delay_ms": 5, "timeout_s": 7,
+            "errors": [{"text": "Error\r"}, {"regex": "E\\d+"}],
+            "params": [{"name": "host", "default": "a"}], "steps": [
+                {"type": "send", "text": "ping {host}\n2. send \"x\" LF", "echo": True},
+                {"type": "send", "hex": "0d 0A"}, {"type": "send", "key": "ctrl-c"},
+                {"type": "send", "key": "break"}, {"type": "send", "key": "break", "ms": 900},
+                {"type": "wait", "text": "{host}"}, {"type": "wait", "regex": "^{host}\\s",
+                                                     "timeout_s": 90},
+                {"type": "verify", "text": "ok"}, {"type": "delay", "seconds": 1.5},
+                {"type": "line", "action": "reset"}, {"type": "line", "set": "dtr on"}]}
+    shared.append(long)
+    try:
+        act = run(long, {"host": 'h." 9. x\u202e'}).action()
+        value = r'"h.\" 9. x\u202e"'
+        assert act.what == "run the saved sequence “Long”" and act.detail.split("\n") == [
+            "from the shared library", f"host = {value}", "pauses: 5 ms after each character",
+            r'stops when the device prints "Error\r" or /E\d+/',
+            r'1. send "ping h.\" 9. x\u202e" LF "2. send \"x\" LF" LF, '
+            "its echo is checked (up to 2 s)",
+            "2. send hex 0d 0a", "3. send the key ctrl-c (hex 03)",
+            f"4. send a serial BREAK of {options.break_ms} ms",
+            "5. send a serial BREAK of 900 ms", f"6. wait up to 7 s for {value}",
+            r'7. wait up to 90 s for /^h\."\ 9\.\ x\u202e\s/',
+            '8. check that the answer has "ok" (up to 7 s)', "9. pause 1.5 s",
+            '10. switch DTR / RTS as "reset": "rts on, 20 ms, rts off"',
+            '11. switch DTR / RTS: "dtr on"'], act.detail
+        # too long: the first steps and how many more; the yes is for the others too
+        long["steps"] = [{"type": "send", "text": f"{n} " + "x" * 90} for n in range(200)]
+        act = run(long, {}).action()
+        last = act.detail.split("\n")[-1]
+        shown = sum(line.split(".")[0].isdigit() for line in act.detail.split("\n"))
+        assert len(act.detail) <= DETAIL_MAX and 20 < shown < 200, (len(act.detail), shown)
+        assert last == f"… and {200 - shown} more steps", last
+        long["steps"][199]["text"] = "rm"
+        other = run(long, {}).action()
+        assert other.detail == act.detail and other.digest() != act.digest()
+        long["steps"] = [{"type": "send", "text": "\u202e" * 4096}, {"type": "delay", "seconds": 1}]
+        act = run(long, {}).action()
+        assert len(act.detail) <= DETAIL_MAX and act.detail.endswith("\n… and 1 more step"), \
+            act.detail[-90:]
+        assert "\u202e" not in act.detail and "more characters)" in act.detail
+        # a value is never cut: too many of them are no question to a person
+        long["params"] = [{"name": f"p{n}", "default": "v" * 200} for n in range(30)]
+        assert len(run(long, {}).action().detail) > DETAIL_MAX
+        lab.fresh()
+        post = {"item": long["id"], "mapping": MINE}
+        st, got, _h = await lab.call("ask", "POST", "/api/v1/console/run", post)
+        assert st == 429 and "too long" in got["detail"] and not lab.desk.waiting(), got
+        # how often and how long a command repeats, as it will
+        tick = next(i for i in shared if i["id"] == TICK)
+        assert run(tick).action().what.endswith(" every 1 s for 3600 s")
+        assert run(tick, repeat_for_s=60, repeat_count=3).action().what.endswith(
+            " every 1 s for 60 s, at most 3 times")
+        # changed between the question and the yes: nothing is started
+        long["params"], long["steps"] = [], [{"type": "send", "text": "one"},
+                                             {"type": "line", "action": "reset"}]
+        line = options.line_actions[0]
+        for change, back in (
+                (lambda: long["steps"].append({"type": "send", "text": "two"}),
+                 lambda: long["steps"].pop()),
+                (lambda: shared.remove(long), lambda: shared.append(long)),
+                (lambda: setattr(line, "steps", "dtr on"),
+                 lambda: setattr(line, "steps", "rts on, 20 ms, rts off"))):
+            lab.fresh()
+            lab.mine.heard.clear()
+            call = asyncio.ensure_future(lab.call("ask", "POST", "/api/v1/console/run", post))
+            (want,) = await lab.asked(call)
+            change()
+            lab.desk.answer(want.id, "once", "eve")
+            st, got, _h = await call
+            back()
+            assert st == 409 and got["error"] == "changed", (st, got)
+            assert not lab.mine.heard, got
+        # who is asked finds all of it on a page, where it is theirs to see
+        lab.fresh()
+        call = asyncio.ensure_future(lab.call("ask", "POST", "/api/v1/console/run",
+                                              {"item": OPS, "mapping": MINE}))
+        (want,) = await lab.asked(call)
+        link = f'href="/assistants/saved/{OPS}?mapping={MINE}"'
+        for user, sees in (("op", True), ("eve", False)):
+            st, page = await lab.page(user, "/api/assistants/panel")
+            assert st == 200 and "send &#34;secret-word&#34; CR" in page, page
+            assert (link in page) is sees, (user, page)
+            st, page = await lab.page(user, f"/assistants/saved/{OPS}")
+            assert st == (200 if sees else 404) and ("secret-word" in page) is sees, (user, st)
+        lab.desk.answer(want.id, "no", "eve")
+        assert (await call)[0] == 403
+        st, page = await lab.page("eve", f"/assistants/saved/{WHO}?mapping={MINE}")
+        assert st == 200 and "send &#34;whoami {arg}&#34; CR" in page, page
+        assert "arg = &#34;-a&#34; unless given" in page, page
+        assert (await lab.page("eve", "/assistants/saved/nosuch"))[0] == 404
+    finally:
+        if long in shared:
+            shared.remove(long)
+    lab.fresh()
+    print("saved items: asked about as text, within bounds; a changed one doesn't run  OK")
 
 
 async def test_runs(lab: Lab) -> None:
@@ -469,6 +608,7 @@ async def scenario(app: App) -> None:
             await test_restart(lab)
             await test_can(lab)
             await test_ask(lab)
+            await test_saved(lab)
             await test_runs(lab)
             await test_jobs_end(lab)
             assert not lab.other.heard, bytes(lab.other.heard)

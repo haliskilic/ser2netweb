@@ -408,6 +408,54 @@ def test_works(app):
     print("works: its switch, pause, end, account and the days without a sign-in  OK")
 
 
+def test_made_with(app):
+    """One made with an access token (9: eve's) goes with it, and rests with it."""
+    state, cfg = app.state, app.state.config
+    before = list(cfg.device_tokens)
+    maker = next(t for t in cfg.personal_tokens if t.id == f"{9:016x}")
+
+    def ask(n):
+        st, _h, body = app.call("GET", f"/api/v1/mappings/{MINE}", headers=bearer(n))
+        return st, json.loads(body).get("detail", "") if st != 200 else ""
+
+    # config.json: its maker's id is kept; one whose maker isn't there goes, with a note
+    raw = config([entry(20, made_by=f"{9:016x}"), entry(21, made_by=f"{7:016x}"),
+                  entry(22, made_by=["?"]), entry(23)],
+                 personal_tokens=cfg.to_dict()["personal_tokens"])
+    loaded = AppConfig.from_dict(raw)
+    assert [t.name for t in loaded.device_tokens] == ["rig20", "rig23"], loaded.device_tokens
+    assert any("rig21" in n and "rig22" in n for n in loaded.load_notes), loaded.load_notes
+    assert loaded.to_dict()["device_tokens"][0]["made_by"] == f"{9:016x}"
+    assert "made_by" not in loaded.to_dict()["device_tokens"][1]
+
+    cfg.device_tokens = [*before, *loaded.device_tokens]
+    try:
+        assert ask(20) == (200, "") == ask(23)
+        cfg.personal_tokens_enabled = False
+        assert ask(20)[0] == 401 and "switched off" in ask(20)[1] and ask(23)[0] == 200
+        cfg.personal_tokens_enabled, cfg.personal_token_idle_days = True, 20
+        state.signins._last.clear()
+        assert ask(20)[0] == 401 and "rests" in ask(20)[1] and ask(23)[0] == 200, ask(20)
+        cfg.personal_token_idle_days, eve = 0, cfg.get_user("eve")
+        eve.role = "viewer"
+        assert ask(20)[0] == 401 and "no longer an operator" in ask(20)[1], ask(20)
+        eve.role = "operator"
+        # over: refused at once, gone with the hourly look (or any change), and why
+        maker.expires = time.time() - 1
+        assert ask(20)[0] == 401 and "expired" in ask(20)[1], ask(20)
+        app.loop.run_until_complete(state.revoke_outlived_tokens())
+        left = [t.name for t in cfg.device_tokens]
+        assert "rig20" not in left and "rig23" in left, left
+        with open(state.audit_path, encoding="utf-8") as f:
+            said = [x for x in f if "device_token_revoke" in x]
+        assert len(said) == 1 and "rig20: " in said[0] \
+            and "eve (token:rig9), which has expired" in said[0], said
+    finally:
+        maker.expires, cfg.device_tokens = 0.0, before
+        cfg.personal_tokens_enabled, cfg.personal_token_idle_days = True, 0
+    print("made with an access token: ends, rests and goes with it  OK")
+
+
 # ---------------------------------------------------------------- a line that goes
 def test_gone_line(app):
     state = app.state
@@ -465,6 +513,7 @@ def main():
         test_paused_mcp(app)
         test_base_path(app)
         test_works(app)
+        test_made_with(app)
         test_gone_line(app)
     print("ALL OK")
 

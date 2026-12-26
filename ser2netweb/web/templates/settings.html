@@ -94,7 +94,7 @@
         <td class="mono">{{ t.role }}{% if t.suspended %} <span class="tag" title="{{ _('The directory or identity provider gave this account no role at its last sign-in: the token works again once a sign-in gives it one.') }}">{{ _("suspended") }}</span>{% endif %}{% if t.acts_as and t.acts_as != t.role %} <span class="muted">({{ _("acts as %(role)s", role=t.acts_as) }})</span>{% endif %}</td>
         <td>
           <form method="post" action="{{ base }}/settings/access-tokens/revoke" class="inline"
-                data-confirm="{{ _('Revoke the token “%(name)s”? Everything that uses it gets 401.', name=t.name) }}">
+                data-confirm="{{ _('Revoke the token “%(name)s”? Everything that uses it gets 401.', name=t.name) }}{% if t.made %} {{ ngettext('%(num)s device token made with it is revoked too.', '%(num)s device tokens made with it are revoked too.', t.made) }}{% endif %}">
             <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
             <input type="hidden" name="id" value="{{ t.id }}">
             <button class="btn sm danger" type="submit">{{ _("Revoke") }}</button>
@@ -170,6 +170,7 @@
       <div>{% for name, asks in t.rights %}<span class="tag"{% if asks %} title="{{ _('A person is asked each time') }}"{% endif %}>{{ name }}{% if asks %} · {{ _("asks first") }}{% endif %}</span> {% else %}<span class="muted">{{ _("nothing") }}</span>{% endfor %}</div>
       <div>{% if t.all_lines %}{{ _("on all lines") }}{% elif t.names %}{{ _("on %(lines)s", lines=t.names[:4]|join(', ')) }}{% if t.names|length > 4 %} <span title="{{ t.names[4:]|join(', ') }}">{{ ngettext("and %(num)s more", "and %(num)s more", t.names|length - 4) }}</span>{% endif %}{% else %}{{ _("on no line") }}{% endif %}{% if t.gone %} · {{ ngettext("%(num)s line was deleted", "%(num)s lines were deleted", t.gone) }}{% endif %}</div>
       <div class="muted">{% if t.act_until %}{% if t.act_ended %}{{ _("only reads since %(time)s", time=t.act_until) }}{% else %}{{ _("acts until %(time)s", time=t.act_until) }}{% endif %} · {% endif %}{{ _("created %(date)s", date=t.created) }} · {% if t.expires %}{{ _("expires %(date)s", date=t.expires) }}{% else %}{{ _("never expires") }}{% endif %} · {{ _("last used: %(time)s", time=t.last_used) }}</div>
+      {% if t.maker %}<div class="muted">{{ _("Made with the access token “%(name)s”: it goes when that one is revoked or expires.", name=t.maker) }}</div>{% endif %}
       {% if t.why %}<div class="muted">{{ t.why }}</div>{% endif %}
       <div class="token-acts">
         {% if t.edits %}<a class="btn sm" href="{{ base }}/settings/device-tokens/{{ t.id }}" aria-label="{{ _('Change %(name)s', name=t.name) }}">{{ _("Change…") }}</a>{% endif %}

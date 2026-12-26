@@ -850,30 +850,29 @@ class Acting:
                 values = resolve_params(parsed, params)
                 await check_regexes(parsed)
                 await check_params(parsed, values)
-            shown = [step.shown for step in compile_sequence(
-                parsed.as_sequence() if isinstance(parsed, Command) else parsed, values,
-                console_encoding(mapping.options))]
+            compile_sequence(parsed.as_sequence() if isinstance(parsed, Command) else parsed,
+                             values, console_encoding(mapping.options))
         except SequenceError as e:
             raise ToolError(f"nothing was started: {label(e, 400)}") from None
         repeats = isinstance(parsed, Command) and bool(parsed.repeat_s)
         if "repeat_for_s" in args and not repeats:
             raise ToolError("nothing was started: repeat_for_s is for a command that repeats")
-        for_s = args.get("repeat_for_s", 60)
-        repeat = f" every {parsed.repeat_s:g} s for {for_s} s" \
-            if isinstance(parsed, Command) and repeats else ""
-        await call.permit(_saved_action(level, item, parsed, values, shown, repeat))
-        if look()[1] != item:
+        for_s = args.get("repeat_for_s", 60) if repeats else None
+        run = device.SavedRun(self.state, mapping.id, args["item"], parsed, values, for_s)
+        action = run.action()
+        await call.permit(action)
+        await call.go()
+        if look()[1] != item or run.changed(action):
             raise ToolError("nothing was started: it was changed meanwhile. Look at list_saved, "
                             "and call again if it is still what you want")
-        await call.go()
         jobs = self.state.sequences
         try:
             if isinstance(parsed, Command):
                 job = jobs.start_command(mapping.id, parsed, starter, item=args["item"],
-                                         level=level, repeat_for_s=for_s if repeats else None)
+                                         level=level, repeat_for_s=for_s)
             else:
                 job = await jobs.start_sequence(mapping.id, parsed, values, starter,
-                                                item=args["item"], level=level)
+                                                item=args["item"], level=level, checked=True)
         except (JobRefused, SequenceError) as e:
             raise ToolError(f"nothing was started: {label(e, 300)}" + (
                 ". Try again when that has ended"
@@ -1318,16 +1317,6 @@ def _detail(talk: Talk) -> str:
     if talk.delay_s:
         out.append(f"{talk.delay_s * 1000:g} ms between two characters")
     return "\n".join(out)
-
-
-def _saved_action(level: str, item: dict[str, Any], what: Command | Sequence,
-                  values: dict[str, str], shown: list[str], repeat: str) -> Action:
-    """A saved item's run as the person who is asked sees it (routes/device.py), with a mark that
-    changes with the item: its steps may be long, or a personal item's and not shown, and a yes
-    is for the item as it was then."""
-    out = device.saved_run(str(item.get("id")), level, what, values, shown, repeat)
-    mark = hashlib.sha256(_json([item, values]).encode()).hexdigest()[:12]
-    return dataclasses.replace(out, detail=f"{out.detail}\n(version {mark})")
 
 
 def _silent(bus: Any) -> str:

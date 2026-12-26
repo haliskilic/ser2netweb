@@ -42,7 +42,7 @@ from ...sequences.model import (Command, Sequence, SequenceError, compile_sequen
 from ...sequences.regexwork import check_params, check_regexes, probe_sequence
 from ...sequences.xmodem import FILE_MAX_BYTES, PROTOCOLS, FileSource, Source
 from . import device
-from .common import Ctx, acting_user, client_ip, current_user, person_acts, plain_text
+from .common import Ctx, acting_user, client_ip, current_user, person_acts
 
 if TYPE_CHECKING:
     from starlette.requests import HTTPConnection, Request
@@ -519,6 +519,7 @@ class ConsoleCalls:
             return bad or _error(400, "validation")
         jobs = self.state.sequences
         bulk = "targets" in body or "csv" in body
+        checked = False
         wait = _wait_s(request)
         if isinstance(wait, Response):
             return wait
@@ -526,6 +527,7 @@ class ConsoleCalls:
             bad = await self._may_run(request, who, token, body, what, iid, level, bulk)
             if bad is not None:
                 return bad
+            checked = True   # (nothing is waited for from here to its start)
         try:
             if isinstance(what, Command):
                 if bulk:
@@ -549,7 +551,7 @@ class ConsoleCalls:
                 await self._acts(who, [str(body.get("mapping") or "")], "ran a sequence")
                 job = await jobs.start_sequence(str(body.get("mapping") or ""), what,
                                                 body.get("params"), who, item=iid,
-                                                level=level)
+                                                level=level, checked=checked)
                 device.note_job(request, self.state, f"m-{job.mapping_id}", job.id)
         except SequenceError as e:
             return _invalid(e)
@@ -575,22 +577,23 @@ class ConsoleCalls:
         if found is None or (level == "mapping" and found[1] != mid):
             return self._no_item(who)   # (another line's own: as one that doesn't exist)
         seq = what.as_sequence() if isinstance(what, Command) else what
-        repeat = ""
         try:
             values = {} if isinstance(what, Command) else resolve_params(seq, body.get("params"))
             await check_regexes(seq)
             await check_params(seq, values)
-            shown = [a.shown for a in compile_sequence(
-                seq, values, console_encoding(mapping.options))]
-            if isinstance(what, Command) and what.repeat_s:
-                for_s, count = (body.get(k) for k in ("repeat_for_s", "repeat_count"))
-                repeat = f" every {what.repeat_s:g} s" + (
-                    f" for {plain_text(for_s, 20)} s" if for_s is not None else "") + (
-                    f", at most {plain_text(count, 20)} times" if count is not None else "")
+            compile_sequence(seq, values, console_encoding(mapping.options))
         except SequenceError as e:
             return _invalid(e)
-        return await device.permit(request, self.state, f"m-{mid}", device.saved_run(
-            iid, level, what, values, shown, repeat))
+        run = device.SavedRun(self.state, mid, iid, what, values, body.get("repeat_for_s"),
+                              body.get("repeat_count"))
+        action = run.action()
+        if no := await device.permit(request, self.state, f"m-{mid}", action):
+            return no
+        if run.changed(action):
+            return _error(409, "changed", "nothing was started: what is saved was changed "
+                                          "meanwhile. Look at it, then run it again if it is "
+                                          "still what you want")
+        return None
 
     # ---------------- jobs
     def _job(self, request: Request) -> Optional[Job]:
@@ -1030,7 +1033,9 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                    "comes when the job ended (200) or after N seconds (202, "
                                    "still running). 409 unsupported (`reason`: kind, modbus, "
                                    "read_only, stopped) or busy (another job holds the port: "
-                                   "`job` is its id); 400 validation, or invalid with `rows` "
+                                   "`job` is its id), and for a device token changed (the item "
+                                   "was edited while a person was asked about it: nothing was "
+                                   "started); 400 validation, or invalid with `rows` "
                                    "for a bulk run; "
                                    "429 limit." + who)},
         "/console/jobs": {
