@@ -1479,6 +1479,29 @@ var panelFocus = (function () {
   };
 })();
 
+// 8b) (3.14.0) On the Assistants page and in a console's bar a button often goes with what it
+//     did: a request that is answered, a line taken over. The keyboard focus then goes to
+//     that part's [data-focus-back] (its heading: no button, so that Enter pressed once more
+//     never answers the next request), not to the top of the page.
+(function () {
+  var used = null;
+  function part(el) { return el && el.closest ? el.closest("#assistants, #ai-bar") : null; }
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var el = e.detail.elt, box = part(el);
+    if (box && box !== el && el.id) used = { id: el.id, box: box.id, menu: el.closest("[data-menu]") };
+  });
+  document.addEventListener("htmx:afterSettle", function (e) {
+    var box = e.target;
+    if (!used || !box || box.id !== used.box) return;
+    var was = used, el = document.getElementById(was.id);
+    used = null;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    if (el && was.menu) el = el.closest("[data-menu]").querySelector("[data-menu-toggle]");
+    el = el || box.querySelector("[data-focus-back]");
+    if (el) el.focus({ preventScroll: true });
+  });
+})();
+
 // 9) (3.10.0) A row's "More ▾" menu ([data-menu]: a button and a list of items): the
 //    button opens it (Enter, Space, ↓ or a click: the first item takes the focus; ↑: the
 //    last), ↑ ↓ Home End move in it, Escape closes it and gives the focus back to the button,

@@ -1,4 +1,4 @@
-{% from "_macros.html" import state_label, row_menu %}
+{% from "_macros.html" import state_label, row_menu, ai_marks %}
 {#- the fixed texts of the rows, translated once instead of once per row (half the time
     this table takes to render) #}
 {%- set t = {
@@ -120,6 +120,7 @@
       {% set rid = 'm-' ~ m.id %}
       <td class="col-name">{% if can_edit %}<input type="checkbox" class="row-select" id="{{ rid }}-select" value="{{ m.id }}" aria-label="{{ _('select %(name)s', name=m.name) }}"> {% endif %}<span class="row-name" id="{{ rid }}-name">{{ m.name|softbreak }}</span>{% if not m.enabled %} <span class="tag">{{ t.disabled }}</span>{% endif %}
         {%- set lc = live.changes.get(m.id) %}{% if lc %} <span class="tag tag-live" id="{{ rid }}-live" title="{{ t.live_added_title if lc == 'added' else t.live_changed_title }}">{{ t.live_added if lc == 'added' else t.live_changed }}</span>{% endif %}
+        {%- if ai and ai.get(m.id) %}{{ ai_marks(rid, ai[m.id], base, can_edit) }}{% endif %}
         {%- set be = boot.get(m.id) %}{% if be %}
         <div class="sub be-row" id="{{ rid }}-boot"><span class="tag" title="{{ t.boot_uboot_title if be.type == 'uboot' else t.boot_other_title }}">{{ 'U-Boot' if be.type == 'uboot' else t.boot_other }}</span>
           {%- if be.status %} <span class="tag{{ boot_class.get(be.status, '') }}" data-be-status="{{ be.status }}" title="{{ t.boot_status_title }}">{{ t['boot_' ~ be.status] }}</span>{% endif %}

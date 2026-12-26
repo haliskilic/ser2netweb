@@ -36,6 +36,7 @@ from .routes import fleet as fleet_routes
 from .routes import line_calls
 from .routes import replay as replay_routes
 from .routes import archive as archive_routes
+from .routes import assistants as assistants_routes
 from .routes import history as history_routes
 from .routes import history_nodes as history_nodes_routes
 from .routes import rollout as rollout_routes
@@ -992,6 +993,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         Route(f"{API_PREFIX}/mappings/{{mid}}/save-default", mapping_save_default,
               methods=["POST"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/revert", mapping_revert, methods=["POST"]),
+        # the desk: what device tokens do, and a person's answers (routes/assistants.py)
+        *assistants_routes.api_routes(state),
         # the serial line's calls: DTR / RTS, ... (routes/line_calls.py)
         *line_calls.api_routes(state),
         Route(f"{API_PREFIX}/mappings/{{mid}}/{{action}}", mapping_action, methods=["POST"]),
@@ -1388,6 +1391,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(history_routes.openapi_schemas())
     schemas.update(archive_routes.openapi_schemas())
     schemas.update(console_routes.openapi_schemas())
+    schemas.update(assistants_routes.openapi_schemas())
     schemas.update(line_calls.openapi_schemas())
     schemas.update(changes_routes.openapi_schemas())
     schemas.update(bootenv_routes.openapi_schemas())
@@ -2103,6 +2107,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **history_routes.openapi_paths(op),
             **archive_routes.openapi_paths(op),
             **console_routes.openapi_paths(op),
+            **assistants_routes.openapi_paths(op),
             **line_calls.openapi_paths(op),
             **changes_routes.openapi_paths(op),
             **bootenv_routes.openapi_paths(op),

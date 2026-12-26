@@ -30,8 +30,10 @@ from starlette.routing import BaseRoute, Route
 from ...can.backend import TEST_MODES
 from ...can.config import CAN_BUSES_MAX, RING_MAX, SERVICE_PORTS, CanBusConfig, bus_settings
 from ...config import WILDCARDS, valid_mapping_id
+from ...history.manager import bus_key
 from ...i18n import _
 from . import ops
+from .assistants import bar_wanted
 from .common import Ctx, current_user, has_role, unchanged_or
 
 if TYPE_CHECKING:
@@ -234,7 +236,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         resp = await ctx.arender(request, "_can_buses_body.html", buses=buses,
                                  statuses=statuses, live={"changes": changes,
                                                           "removed": removed},
-                                 **roles(request))
+                                 ai=state.desk.marks("c"), **roles(request))
         return unchanged_or(request, resp)
 
     async def form(request: Request, bus: CanBusConfig, is_new: bool) -> Response:
@@ -278,10 +280,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         from .can import caller_of_session
         from .can_toolspec import choice_labels, tool_forms
         from .history import history_context
-        from ...history.manager import bus_key
         caller = caller_of_session(request)
         return ctx.render(
             request, "can_bus.html", bus=bus, st=st, live=live, shell_name=shell_name,
+            assistants=bar_wanted(state, bus_key(bus.id)),
             offered=modes_offered(st, bus),
             server_url=str(request.base_url).rstrip("/"),
             may_configure=may_configure(request, bus), services=services,

@@ -1,0 +1,11 @@
+{#- "Keep assistants off" and its times. Wants `act` (the line's calls) and `off_id` (default
+    ai-bar); app.js section 9 opens it. -#}
+{% set oid = off_id|default("ai-bar") %}
+<div class="menu" data-menu>
+  <button type="button" class="btn sm menu-toggle" id="{{ oid }}-off" aria-haspopup="menu" aria-expanded="false" aria-controls="{{ oid }}-off-menu" data-menu-toggle>{{ _("Keep assistants off") }}<span class="caret" aria-hidden="true">▾</span></button>
+  <div class="menu-list" id="{{ oid }}-off-menu" role="menu" aria-labelledby="{{ oid }}-off" hidden>
+    {%- for hours, text in [(1, _("for 1 hour")), (8, _("for 8 hours")), (0, _("until I let them on again"))] %}
+    <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ oid }}-off-{{ hours }}" hx-post="{{ act }}/keep-off" hx-vals='{"hours": "{{ hours }}"}' hx-swap="none">{{ text }}</button>
+    {%- endfor %}
+  </div>
+</div>

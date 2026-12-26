@@ -95,7 +95,9 @@ QUIET_PATHS = {"/api/status", "/api/cluster/status", "/api/cluster/local",
                # the cluster panel's rollout progress while one runs (every 2 s)
                "/api/cluster/rollout",
                # the Fleet updates page's table, an action's results, a scan's progress
-               "/api/fleet/table", "/api/fleet/results", "/api/fleet/scan"}
+               "/api/fleet/table", "/api/fleet/results", "/api/fleet/scan",
+               # the Assistants page, and every page's line about their requests
+               "/api/assistants/panel", "/api/assistants/banner"}
 # ... and an open log's (a mapping's History panel, a CAN bus's Log tab), every 5 s; the
 # CAN pages' (the buses, a bus's status, header, clients, lending and identifier table, its
 # frames, and what its tabs of tools poll: the diagnosis, the signals and a plot's history,
@@ -106,7 +108,8 @@ QUIET_PATTERN = re.compile(r"/api/mappings/[^/]+/log|/api/can/table"
                            r"|clients|log|lend|diagnosis|signals(?:/history)?|restbus"
                            r"|jobs(?:/[^/]+)?|databases|recordings|captures(?:/[^/]+)?"
                            r"|replays(?:/[^/]+)?))?"
-                           r"|/api/can/timelines(?:/[^/]+(?:/items)?)?")
+                           r"|/api/can/timelines(?:/[^/]+(?:/items)?)?"
+                           r"|/api/assistants/lines/[^/]+/bar")
 # ... and, while they are answered (a refused or unknown one is logged), a CAN send's batch
 # that a page or a script polls (GET .../send/{batch}); a History tab's line and, with
 # Follow ticked, its events (also another node's), and its replays; the console's command
@@ -652,6 +655,9 @@ def _page_context(request: Request) -> dict:
     ui = state.config.admin_ui if state is not None else None
     return {"base": proxy.base(request),
             "node_name": node_name(ui) if ui is not None else "",
+            # (3.14.0: the link to the Assistants page and the line about their requests, only
+            # where somebody made a device token)
+            "assistants_on": state is not None and bool(state.config.device_tokens),
             "login_notice": ui.login_notice if ui is not None else "",
             "login_notice_url": ui.login_notice_url if ui is not None else ""}
 

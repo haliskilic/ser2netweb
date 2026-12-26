@@ -1,0 +1,25 @@
+{#- The console's and a CAN bus page's bar (routes/assistants.py bar): which assistant has the
+    line. `work`: AtWork as the page shows it, `last`: the newest thing one sent (operators);
+    the buttons are the operators'. -#}
+{% set act = base ~ "/api/assistants/lines/" ~ line %}
+<div class="ai-bar-row">
+  <p class="ai-bar-text" tabindex="-1" data-focus-back>
+  {%- if paused %}<span class="tag tag-ai">AI</span> {{ _("All assistants are paused.") }}
+  {%- elif kept_off %}<span class="tag tag-ai">AI</span> {% if off_until %}{{ _("Assistants are kept off this line until %(time)s.", time=off_until) }}{% else %}{{ _("Assistants are kept off this line until someone lets them on again.") }}{% endif %}
+  {%- elif work %}<span class="tag tag-ai tag-warn">{{ _("AI: %(name)s", name=work.name) }}</span> {{ _("works on this line.") }}{% if work.reason %} {{ _("Reason: %(reason)s", reason=work.reason) }}{% endif %}{% if work.jobs %} {{ _("A job of it is running.") }}{% endif %}{% if can_edit and line.startswith("m-") %} {{ _("If you type, the line is yours.") }}{% endif %}
+  {%- elif taken_over_by %}<span class="tag tag-ai">AI</span> {{ _("Assistants wait: %(who)s works here. They may come back a minute after the last action.", who=taken_over_by) }}
+  {%- else %}<span class="tag tag-ai">AI</span> {{ _("No assistant works on this line now.") }}
+  {%- endif %}
+  {%- if waiting and can_edit %} <a id="ai-bar-answer" href="{{ base }}/assistants">{{ ngettext("%(num)s action waits for your answer", "%(num)s actions wait for your answer", waiting) }}</a>{% endif %}</p>
+  {% if can_edit and not paused %}
+  <div class="btn-group">
+    {% if kept_off %}
+    <button type="button" class="btn sm" id="ai-bar-let-on" hx-post="{{ act }}/let-on" hx-swap="none" hx-disabled-elt="this">{{ _("Let assistants on again") }}</button>
+    {% else %}
+    {% if work or waiting %}<button type="button" class="btn sm" id="ai-bar-take" hx-post="{{ act }}/take-over" hx-swap="none" hx-disabled-elt="this">{{ _("Take over") }}</button>{% endif %}
+    {% include "_assistants_off_menu.html" %}
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% if last %}<p class="sub ai-last">{{ _("Last sent by %(name)s at %(time)s:", name=last.name, time=last.at) }} {% if last.text %}<code class="ai-bytes">{{ last.text }}</code>{% else %}{{ last.what }}{% endif %}</p>{% endif %}
