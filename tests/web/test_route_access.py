@@ -22,6 +22,9 @@ made from another site:
                         traffic history's sizes and deletions, its archive destinations'
                         changes, tests and uploads, a token's scopes; refused by its
                         handler for every token, an admin's too); never a session cookie
+           token-mcp    POST /mcp (ser2netweb/web/mcp.py), outside /api/v1 but behind the
+                        same token check: any token, a viewer's too (it changes nothing;
+                        which tools a token has: test_mcp); off by default (404)
            token-credentials
                         the REST API without a token: an admin's user name and password in
                         the body instead (POST /api/v1/fleet/enroll), with the sign-in's
@@ -83,8 +86,9 @@ TOKEN_OPERATOR, TOKEN_ADMIN = "token-operator", "token-admin"
 TOKEN_ADMIN_READ = "token-admin-read"
 TOKEN_CREDENTIALS = "token-credentials"
 TOKEN_NONE = "token-none"
+TOKEN_MCP = "token-mcp"
 TOKEN_CLASSES = (TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE, TOKEN_OPERATOR, TOKEN_ADMIN,
-                 TOKEN_ADMIN_READ, TOKEN_CREDENTIALS, TOKEN_NONE)
+                 TOKEN_ADMIN_READ, TOKEN_CREDENTIALS, TOKEN_NONE, TOKEN_MCP)
 FORM, HEADER, ORIGIN, NONE = "form", "header", "origin", "none"
 ORIGIN_OR_TOKEN = "origin-or-token"
 
@@ -114,6 +118,7 @@ ROUTES = {
     ("POST", "/settings/proxy"): (ADMIN, FORM),
     ("POST", "/settings/node-name"): (ADMIN, FORM),
     ("POST", "/settings/request-log"): (ADMIN, FORM),
+    ("POST", "/settings/mcp"): (ADMIN, FORM),   # the MCP endpoint on or off
     ("POST", "/settings/login-notice"): (ADMIN, FORM),
     ("POST", "/settings/sessions/revoke-all"): (ADMIN, FORM),
     ("POST", "/settings/api-token"): (ADMIN, FORM),
@@ -131,6 +136,7 @@ ROUTES = {
     ("POST", "/settings/users/role"): (ADMIN, FORM),  # the user name in a form field
     ("POST", "/settings/users/delete"): (ADMIN, FORM),
     ("POST", "/settings/users/signout"): (ADMIN, FORM),
+    ("POST", "/settings/users/forget-identity"): (ADMIN, FORM),
     ("POST", "/settings/users/expiry"): (ADMIN, FORM),
     ("POST", "/settings/users/totp-reset"): (ADMIN, FORM),
     ("POST", "/settings/retention"): (ADMIN, FORM),
@@ -176,6 +182,8 @@ ROUTES = {
     ("POST", "/settings/backups/remove-account"): (ADMIN, FORM),
     ("POST", "/settings/config/reload"): (ADMIN, FORM),
     ("GET", "/settings/backups/{name}"): (ADMIN, NONE),
+    # ---- mcp.py: the MCP endpoint for AI assistants (the REST API's tokens and gate) ----
+    ("POST", "/mcp"): (TOKEN_MCP, NONE),
     # ---- api.py: the REST API (bearer token, checked in GuardMiddleware) ----
     ("GET", "/api/v1/health"): (TOKEN_PUBLIC, NONE),
     ("GET", "/api/v1/openapi.json"): (TOKEN_PUBLIC, NONE),
@@ -208,6 +216,11 @@ ROUTES = {
     ("POST", "/api/v1/mappings/{mid}/save-default"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/revert"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/{action}"): (TOKEN_WRITE, NONE),
+    # ---- routes/line_calls.py: the serial line ----
+    ("GET", "/api/v1/mappings/{mid}/lines"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/mappings/{mid}/lines"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/mappings/{mid}/break"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/mappings/{mid}/exchange"): (TOKEN_WRITE, NONE),
     # ---- routes/updates.py: the update check (a check asks the sources: admins) and the
     # installation of the release it found ----
     ("GET", "/api/v1/updates"): (TOKEN_READ, NONE),
@@ -260,6 +273,8 @@ ROUTES = {
     ("GET", "/api/v1/history/{key}/events"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/history/{key}/export"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/history/{key}/verify"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/{key}/marks"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/history/{key}/marks"): (TOKEN_WRITE, NONE),
     ("PUT", "/api/v1/history/{key}/settings"): (TOKEN_NONE, NONE),
     # ---- routes/archive.py: the traffic history's archive destinations: reading them for an
     #      admin token; changing, testing or running one an admin's web session only (no
@@ -554,6 +569,8 @@ ROUTES = {
     ("GET", "/api/mappings/form"): (OPERATOR, NONE),  # the form renders stored secrets
     ("GET", "/api/mappings/{mid}/form"): (OPERATOR, NONE),
     ("POST", "/api/mappings/{mid}/modbus-read"): (OPERATOR, HEADER),  # a test read on the bus
+    ("GET", "/api/mappings/{mid}/modbus-stats"): (VIEWER, NONE),  # History's Modbus tab
+    ("POST", "/api/mappings/{mid}/modbus-stats/reset"): (OPERATOR, HEADER),
     ("GET", "/api/mappings/{mid}/log"): (VIEWER, NONE),  # (?in=history: History's Log tab)
     ("GET", "/api/mappings/{mid}/console-view"): (VIEWER, NONE),
     ("GET", "/api/mappings/{mid}/traces"): (OPERATOR, NONE),  # traces hold what is sent to the device
@@ -635,6 +652,9 @@ ROUTES = {
     # ---- routes/console.py (the to-device direction: see test_traffic_feed) ----
     ("WS", "/api/mappings/{mid}/console"): (VIEWER, ORIGIN),
     ("WS", "/api/mappings/{mid}/traffic"): (VIEWER, ORIGIN),
+    ("GET", "/api/mappings/{mid}/lines"): (OPERATOR, NONE),  # the console's DTR / RTS menu
+    ("POST", "/api/mappings/{mid}/lines"): (OPERATOR, HEADER),
+    ("GET", "/api/mappings/{mid}/break"): (OPERATOR, NONE),  # its menu
     ("POST", "/api/mappings/{mid}/break"): (OPERATOR, HEADER),  # the console's serial BREAK
     # ---- routes/cluster.py ----
     ("GET", "/api/cluster/status"): (VIEWER, NONE),  # open-access visitors: this node only
@@ -683,6 +703,8 @@ ROUTES = {
     ("GET", "/api/history/{key}/events"): (VIEWER, NONE),
     ("GET", "/api/history/{key}/export"): (VIEWER, NONE),
     ("GET", "/api/history/{key}/verify"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/marks"): (VIEWER, NONE),
+    ("POST", "/api/history/{key}/marks"): (OPERATOR, HEADER),
     ("PUT", "/api/history/{key}/settings"): (ADMIN, HEADER),
     # ---- routes/archive.py: the archive destinations page's calls (admins)
     ("GET", "/api/history/archive"): (ADMIN, NONE),
@@ -837,6 +859,9 @@ def test_inventory():
             assert access in TOKEN_CLASSES and csrf == NONE, where
             assert (access in (TOKEN_WRITE, TOKEN_ADMIN, TOKEN_CREDENTIALS, TOKEN_NONE)) == (
                 method in WRITE_METHODS), where
+            continue
+        if access == TOKEN_MCP:
+            assert (method, path, csrf) == ("POST", "/mcp", NONE), where
             continue
         assert access not in TOKEN_CLASSES, where
         assert gate_public(path) == (access in (PUBLIC, SETUP, CLUSTER_KEY)), \
@@ -1106,7 +1131,7 @@ def test_live():
     users = [{"username": u, "password_hash": hash_password(PW), "role": r, "pwd_version": 1}
              for u, r in (("admin", "admin"), ("op", "operator"), ("view", "viewer"))]
     config = {
-        "users": users,
+        "users": users, "admin_ui": {"mcp": True},
         "api_token_hash": hash_token(VIEWER_TOKEN), "api_token_role": "viewer",
         "cluster": {"enabled": True, "key": CLUSTER_KEY_VALUE, "discovery_port": free_port()},
         "mappings": [{"id": MID, "name": "route-access", "enabled": True, "kind": "net",

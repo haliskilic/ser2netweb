@@ -160,4 +160,4 @@ vardır ([CAN hatları](can.md)).
 
 ---
 
-**Sonraki:** [Önyükleyici ortamı](bootloader.md) · **İlgili:** [Özellikler](features.md) · [Seri ve ağ hatlarının trafik geçmişi](line-history.md) · [Trafik geçmişi](traffic-history.md)
+**Sonraki:** [Microsoft 365 ile bildirim e-postası](alert-mail.md) · **İlgili:** [Özellikler](features.md) · [Seri ve ağ hatlarının trafik geçmişi](line-history.md) · [Trafik geçmişi](traffic-history.md)

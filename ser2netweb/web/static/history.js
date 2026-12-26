@@ -64,6 +64,13 @@
       pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()) + "." +
       pad(d.getMilliseconds(), 3);
   }
+  // the value of a datetime-local input for a ns time (to the ms, the next one with `up`:
+  // a range "to" a record holds it)
+  function toInput(ns, up) {
+    var d = new Date(up ? Math.ceil(ns / 1e6) : Math.floor(ns / 1e6));
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" +
+      pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()) + "." + pad(d.getMilliseconds(), 3);
+  }
   // a datetime-local input's value (this browser's time) as RFC 3339 in UTC, "" for none
   function inputTime(value) {
     if (!value) return "";
@@ -75,6 +82,7 @@
 
   function History(root) {
     this.root = root;
+    root._history = this;
     this.key = root.getAttribute("data-key");
     this.apiPath = root.getAttribute("data-api") || "/api/history/" + encodeURIComponent(this.key);
     this.kind = root.getAttribute("data-kind");
@@ -119,6 +127,13 @@
     var forms = this.texts[key];
     return String(Array.isArray(forms) ? forms[n === 1 ? 0 : 1] : forms || key).split("{0}").join(n);
   };
+  // a mark was set (app.js): the events show it, once they are what is shown
+  document.addEventListener("historyMarked", function (e) {
+    document.querySelectorAll("[data-history]").forEach(function (root) {
+      var h = root._history;
+      if (h && h.key === e.detail.key && h.view === "events") h.load("newest", true);
+    });
+  });
   History.prototype.q = function (sel) { return this.root.querySelector(sel); };
   // Is there a replay to hand a session or a range to? A CAN bus: the page's replay dialog
   // (_can_history_replay.html, operators), whose script opens on any [data-history-replay]
@@ -568,6 +583,17 @@
     b.setAttribute("data-to", String(Math.floor(hi / 1e6) + 1) + "000000");
   };
 
+  // a mark's "Show from here" / "to here": its time in the filters, applied (a "to" before
+  // the "from" there, or the other way round, takes the other's place)
+  History.prototype.range = function (which, ns) {
+    var f = this.q("[data-h-filters]");
+    if (!f) return;
+    f.elements[which].value = toInput(ns, which === "to");
+    var a = f.elements.from, b = f.elements.to;
+    if (a.value && b.value && new Date(a.value) > new Date(b.value)) f.elements[which === "to" ? "from" : "to"].value = "";
+    this.load("newest", true);
+  };
+
   History.prototype.dirText = function (e) {
     return {"to": "▶", "from": "◀", "A>B": "A→B", "B>A": "B→A"}[e.dir] || "";
   };
@@ -649,6 +675,8 @@
       tr.appendChild(el("td", "mono", data ? e.len : ""));
       var c = el("td", "mono h-content");
       if (data && self.content) {
+        // (3.13.0: the adapter's copy of what was sent, not the device's output)
+        if (e.meta && e.meta.echo) c.appendChild(el("div", "h-echo muted", self.t("echo")));
         if (e.type === "can_rx" || e.type === "can_tx") c.appendChild(el("div", "", self.canText(e)));
         else {
           if (show !== "text") c.appendChild(el("div", "h-hex", self.hexText(e.hex || "")));
@@ -662,6 +690,14 @@
       } else {
         var a = e.attrs || {}, what = (self.texts.types || {})[e.type] || e.type;
         if (e.type === "line_event") what = a.what || what;
+        var isMark = e.type === "line_event" && a.what === "mark";   // (3.13.0)
+        if (isMark) {
+          what = self.t("mark") + ": " + (a.text || "");
+          a = Object.assign({}, a);
+          delete a.text;
+          if (a.mark) { a.id = a.mark; delete a.mark; }
+          tr.classList.add("h-marked");
+        }
         if (e.type === "gap") {
           var n = ["bytes", "frames", "records"].filter(function (u) { return a[u]; }).map(function (u) { return self.tn("gap_" + u, a[u]); }).join(", ");
           var why = a.why ? (self.texts.gap_whys || {})[a.why] || a.why : "";
@@ -672,6 +708,13 @@
         if (by) c.appendChild(el("span", "h-user", " " + by));
         var rest = self.attrsText(e.type === "gap" ? {} : a);
         if (rest) c.appendChild(el("span", "muted", " " + rest));
+        if (isMark) [["from", "mark_from"], ["to", "mark_to"]].forEach(function (k) {
+          var b = el("button", "btn sm h-mark-" + k[0], self.t(k[1]));
+          b.type = "button";
+          b.addEventListener("click", function () { self.range(k[0], e.ts); });
+          c.appendChild(document.createTextNode(" "));
+          c.appendChild(b);
+        });
       }
       tr.appendChild(c);
       label(tr, heads);

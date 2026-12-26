@@ -74,6 +74,9 @@ BLOCK_FIELDS = {"usb_match": {"serial_usb_match_shown"}, "trace_rotation": {"opt
                 "poll_string": {"opt_poll_string", "opt_poll_interval_s"},
                 "no_data_alarm": {"opt_no_data_alarm_s", "opt_no_data_reply_only"},
                 "console_encoding": {"opt_console_encoding"},
+                "line_actions": {"opt_line_actions_shown"},
+                "break_ms": {"opt_break_ms"},
+                "console_replay": {"opt_console_replay_kb"},
                 "serial_mqtt": {"mqtt_line_end", "mqtt_tx_shown", "mqtt_tx_enabled"},
                 "mqtt_retain": {"mqtt_retain_shown", "mqtt_retain"},
                 "mqtt_tls_files": {"mqtt_ca_file", "mqtt_client_cert", "mqtt_client_key",
@@ -94,7 +97,12 @@ BLOCK_FIELDS = {"usb_match": {"serial_usb_match_shown"}, "trace_rotation": {"opt
                 "pool": {"network_pool"},
                 "failover": {"network_remote_targets", "network_failover_return_s"},
                 "content_rules": {"opt_content_rules_shown"},
-                "usb_rebind": {"serial_usb_match_anew", "serial_b_usb_match_anew"}}
+                "ha_discovery": {"mqtt_ha_shown", "mqtt_ha_discovery", "mqtt_ha_prefix",
+                                 "modbus_point_ha_shown"},
+                "usb_rebind": {"serial_usb_match_anew", "serial_b_usb_match_anew"},
+                "modbus_line": {"opt_modbus_holdoff_s", "opt_modbus_urgent",
+                                "opt_modbus_client_framing", "opt_modbus_cache_ms"},
+                "local_echo": {"serial_local_echo", "serial_b_local_echo"}}
 # fields of every older version's form that its own posts in the fixtures leave out
 # (boxes no kitchen-sink mapping ticks, a custom baud box not in use), and the MQTT
 # client ID, which every version's save reads although only 2.9.0's form shows it

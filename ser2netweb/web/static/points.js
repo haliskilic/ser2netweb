@@ -3,7 +3,8 @@
 // an older cluster node's form posts as well — and the editor only rewrites it; a point's
 // keys it has no field for (min, max, allowed, poll, a newer node's) are kept as they are.
 // The fields of 3.1 (pulse_ms, safe_value, safe_after_s) are there when the form names
-// them in data-texts (a form shown for an older node does not: that node would drop them).
+// them in data-texts (a form shown for an older node does not: that node would drop them);
+// so are Home Assistant's of 3.13 (HA), shown while its box is ticked or one of them is set.
 // CSP-friendly: no inline handlers, the texts come from the editor's data-texts.
 (function () {
   var DTYPES = ["uint16", "int16", "uint32", "int32", "float32", "int64", "uint64", "float64",
@@ -12,7 +13,15 @@
   var FIELDS = ["name", "unit", "fn", "address", "dtype", "bit", "length", "word_order",
                 "scale", "writable"];
   var SAFETY = ["pulse_ms", "safe_value", "safe_after_s"];
-  function fieldsOf(T) { return T.pulse_ms ? FIELDS.concat(SAFETY) : FIELDS; }
+  var HA = ["unit_of_measurement", "device_class", "state_class"];
+  var STATE_CLASSES = ["", "measurement", "measurement_angle", "total", "total_increasing"];
+  function fieldsOf(T) {
+    return FIELDS.concat(T.pulse_ms ? SAFETY : [], T.device_class ? HA : []);
+  }
+  function haOn(el) {
+    var form = el.closest("form"), box = form && form.querySelector('[name="mqtt_ha_discovery"]');
+    return !!box && box.checked && !box.disabled;
+  }
   function isCoil(p) { return Number(p.fn === undefined ? 3 : p.fn) === 1; }
   // numbers past 2**53 would come back changed from JSON.parse: such JSON stays text
   var LONG_NUMBER = /(^|[^\w.])-?\d{16,}/;
@@ -52,11 +61,13 @@
     var label = document.createElement("label");
     label.setAttribute("data-field", key);
     var input;
-    if (key === "fn" || key === "dtype" || key === "word_order") {
+    if (key === "fn" || key === "dtype" || key === "word_order" || key === "state_class") {
       input = document.createElement("select");
-      var values = key === "fn" ? [1, 2, 3, 4] : key === "dtype" ? DTYPES : ORDERS;
+      var values = key === "fn" ? [1, 2, 3, 4] : key === "dtype" ? DTYPES :
+                   key === "state_class" ? STATE_CLASSES : ORDERS;
       values.forEach(function (v) { option(input, v, key === "fn" ? t(T, "fn" + v) : v); });
-      var cur = p[key] === undefined ? (key === "fn" ? 3 : key === "dtype" ? "uint16" : "ABCD") : p[key];
+      var cur = p[key] === undefined ? (key === "fn" ? 3 : key === "dtype" ? "uint16" :
+                                       key === "state_class" ? "" : "ABCD") : p[key];
       if (values.map(String).indexOf(String(cur)) === -1) option(input, cur);  // keep it as typed
       input.value = String(cur);
     } else if (key === "writable") {
@@ -67,7 +78,13 @@
     } else {
       input = document.createElement("input");
       // a safe value is true / false for a coil, a number for a register: typed as text
-      input.type = key === "name" || key === "safe_value" ? "text" : "number";
+      var ha = HA.indexOf(key) !== -1;
+      input.type = key === "name" || key === "safe_value" || ha ? "text" : "number";
+      if (ha) {
+        input.spellcheck = false;
+        input.autocapitalize = "none";
+        input.placeholder = key === "device_class" ? "temperature" : "°C";
+      }
       if (input.type === "number") input.step = key === "scale" || key === "safe_after_s" ? "any" : "1";
       if (key === "name") { input.spellcheck = false; label.className = "wide"; }
       if (key === "safe_value") { input.spellcheck = false; input.autocomplete = "off"; }
@@ -92,8 +109,9 @@
                      (k === "length" && p.dtype !== "string") ||
                      (k === "word_order" && (p.dtype === "bool" || !register)) ||
                      (k === "pulse_ms" && !(p.writable === true && isCoil(p))) ||
-                     ((k === "safe_value" || k === "safe_after_s") && p.writable !== true);
-      if (label.hidden && prune && k in p) {
+                     ((k === "safe_value" || k === "safe_after_s") && p.writable !== true) ||
+                     (HA.indexOf(k) !== -1 && !p[k] && !haOn(label));
+      if (label.hidden && prune && k in p && HA.indexOf(k) === -1) {
         delete p[k];
         var input = label.querySelector("[data-k]");
         input.value = k === "word_order" ? "ABCD" : "";
@@ -200,6 +218,10 @@
     } else if (k === "dtype" || k === "word_order") {
       if (k === "word_order" && input.value === "ABCD") delete p.word_order;
       else p[k] = input.value;
+    } else if (HA.indexOf(k) !== -1) {
+      if (input.value.trim() === "") delete p[k]; else p[k] = input.value.trim();
+      write(ed);
+      return;   // (a field just emptied stays where it is)
     } else if (k === "safe_value") {
       if (input.value.trim() === "") delete p.safe_value;
       else p.safe_value = safeValue(input.value.trim(), p);
@@ -249,6 +271,13 @@
   function onEdit(e) {
     var ed = e.target.closest ? e.target.closest("[data-points-editor]") : null;
     if (ed && ed._table && e.target.hasAttribute("data-k")) update(ed, e.target);
+    if (e.target.name === "mqtt_ha_discovery" && e.target.form) {   // its fields come and go
+      e.target.form.querySelectorAll("[data-points-editor]").forEach(function (other) {
+        other.querySelectorAll("[data-row]").forEach(function (row) {
+          showFields(row, other._points[Number(row.getAttribute("data-row"))]);
+        });
+      });
+    }
   }
   document.addEventListener("input", onEdit);
   document.addEventListener("change", onEdit);

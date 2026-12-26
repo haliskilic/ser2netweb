@@ -37,6 +37,8 @@ one whose client went away stops at the next block."""
 from __future__ import annotations
 
 import asyncio
+import collections
+import contextlib
 import contextvars
 import functools
 import inspect
@@ -57,16 +59,17 @@ from starlette.routing import BaseRoute, Route
 
 from ...config import (CONSOLE_ENCODINGS, HISTORY_MB_MAX, ROLE_RANK, ConfigError,
                        history_key_kind)
-from ...history import budget
+from ...history import budget, marks
 from ...history import export as hx
 from ...history import records as R
+from ...history.capture import record_event
 from ...history.manager import bus_key, mapping_key
 from ...history.modbus import ModbusDecoder
 from ...history.reader import PAGE_MAX, SCAN_BUDGET_S, _Scan
 from ...history.segment import read_manifest
 from ...i18n import _
-from ... import storage
-from .common import Ctx, client_ip, current_user, has_role, plain_text
+from ... import asyncwait, storage
+from .common import Ctx, acting_user, client_ip, current_user, has_role, plain_text
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -75,6 +78,9 @@ if TYPE_CHECKING:
 
 API_BASE = "/api/v1/history"
 UI_BASE = "/api/history"
+MARKS_PER_MIN = 60        # marks set on a line in a minute, at most
+MARKS_REMEMBERED = 256    # references whose record number is kept
+MARK_WAIT_S = 5.0         # for a mark to be written
 EVENTS_DEFAULT = 500      # events in one page by default (the History tab's page)
 EVENTS_MAX = 5000         # ... and at most
 SESSIONS_DEFAULT = 100
@@ -206,6 +212,10 @@ def cpu_kind(kind: str, request: Request, who: Who) -> str:
     return "search" if kind == "read" else "export"
 
 
+class Busy(Exception):
+    """No place for the call within SLOT_WAIT_S (answered 429)."""
+
+
 def _error(status: int, error: str, detail: str = "") -> JSONResponse:
     return JSONResponse({"error": error, **({"detail": detail} if detail else {})},
                         status_code=status)
@@ -256,11 +266,13 @@ def _hex_int(raw: str, name: str) -> int:
             from None
 
 
-def filters_of(request: Request) -> tuple[Optional[int], Optional[int], dict[str, Any]]:
+def filters_of(request: Request, times: Optional[dict[str, int]] = None
+               ) -> tuple[Optional[int], Optional[int], dict[str, Any]]:
     """(from, to, the reader's filters) of a request's query (from, to, session, dir, type,
-    q, qhex, can_id, can_mask). Raises ValueError."""
-    q = request.query_params
-    start, end = hx.parse_time(q.get("from")), hx.parse_time(q.get("to"))
+    q, qhex, can_id, can_mask); `times`: from / to that name a mark or a record, as looked
+    up already (HistoryCalls._times). Raises ValueError."""
+    q, times = request.query_params, times or {}
+    start, end = (times[k] if k in times else hx.parse_time(q.get(k)) for k in ("from", "to"))
     flt: dict[str, Any] = {}
     if (sid := _int(request, "session")) is not None:
         flt["session"] = sid
@@ -477,11 +489,12 @@ def page_of(reader: Any, start: Optional[int], end: Optional[int], flt: dict[str
             cancel: Optional[threading.Event] = None,
             size_of: Optional[Callable[[Any], int]] = None,
             max_bytes: Optional[int] = None,
-            keep: Optional[Callable[[Any], Any]] = None) -> dict[str, Any]:
+            keep: Optional[Callable[[Any], Any]] = None,
+            skip: Optional[Callable[[Any], bool]] = None) -> dict[str, Any]:
     """reader.events() with a way to end it early (`cancel`, looked at every block and
     every event): blocking. With size_of, the page also ends once the events add up to
     max_bytes (what the page holds and answers, about). `keep`: what the page holds of an
-    event (default the event)."""
+    event (default the event). `skip`: whether to leave an event out."""
     scan = _Scan()
     out: list = []
     full = cancelled = False
@@ -490,6 +503,11 @@ def page_of(reader: Any, start: Optional[int], end: Optional[int], flt: dict[str
                             deadline=time.monotonic() + budget_s, cancel=cancel, **flt)
     try:
         for ev in it:
+            if skip is not None and skip(ev):
+                if cancel is not None and cancel.is_set():
+                    cancelled = True
+                    break
+                continue
             if size_of is not None:
                 total += size_of(ev)
             out.append(ev if keep is None else keep(ev))
@@ -768,6 +786,10 @@ class HistoryCalls:
         # what was last said of a line's broken chain (all.log, history_broken): said again
         # only when that changes, however often somebody checks
         self._noted: dict[str, Optional[tuple[Any, Any]]] = {}
+        # (line, reference) -> the record number it had when it was looked up last
+        self._mark_nos: collections.OrderedDict[tuple[str, str], int] = collections.OrderedDict()
+        self._mark_times: dict[str, collections.deque[float]] = {}   # line -> when marks were set
+        self._last_mark_ns = 0
 
     @property
     def history(self) -> Any:
@@ -869,13 +891,138 @@ class HistoryCalls:
             "The files of this traffic history can't be read now; try again in a moment (the "
             "log says what the system answered)."))
 
+    # ------------------------------------------------------------ marks (3.13.0)
+    def _remember(self, key: str, reference: str, no: int) -> None:
+        nos = self._mark_nos
+        nos[key, reference] = no
+        nos.move_to_end((key, reference))
+        while len(nos) > MARKS_REMEMBERED:
+            nos.popitem(last=False)
+
+    async def time_of(self, key: str, value: str, place: Place) -> int:
+        """The time (ns) of the mark or record `value` names (history/marks.py) in the line,
+        looked up in the history's own threads. Raises ValueError, marks.NoMark, OSError,
+        Busy."""
+        value = value.strip()
+        reader = self.history.reader(key)
+        if not await self.work.enter("read", *place):
+            raise Busy
+        try:
+            ev = await self.work.run("read", marks.find, reader, value,
+                                     self._mark_nos.get((key, value)))
+        finally:
+            self.work.leave("read", *place)
+        self._remember(key, value, ev.no)
+        return int(ev.ts)
+
+    async def _times(self, request: Request, who: Who, key: str) -> dict[str, int] | Response:
+        """{"from" / "to": ns} for those of the query that name a mark or a record, or the
+        answer that says why one can't be used."""
+        out: dict[str, int] = {}
+        for name in ("from", "to"):
+            value = request.query_params.get(name)
+            if value is None or not marks.is_reference(value):
+                continue
+            try:
+                out[name] = await self.time_of(key, value, acting(request, who))
+            except Busy:
+                return _busy()
+            except marks.NoMark as e:
+                return _error(404, "no_mark", str(e))
+            except ValueError as e:
+                return _error(400, "validation", str(e))
+            except OSError as e:
+                return self._unreadable(key, e)
+        return out
+
+    async def mark_add(self, request: Request, who: Who) -> Response:
+        """POST /{key}/marks {"text", "id"}: a mark at this moment; answered once it is
+        written, with its record number."""
+        if who.rank < ROLE_RANK["operator"]:   # (whatever a token's scope reads)
+            return _error(403, "forbidden", "an operator or admin token is needed")
+        key, line = await self._line_or_404(request)
+        if line is None:
+            return _error(404, "not_found")
+        body = await self._body(request)
+        if not isinstance(body, dict) or not set(body) <= {"text", "id"}:
+            return _error(400, "invalid_request", "body {\"text\": \"...\", \"id\": \"...\"}")
+        try:
+            text, mark = marks.check(body.get("text"), body.get("id"))
+        except ValueError as e:
+            return _error(400, "validation", str(e))
+        store = None   # (a line just made: opened now)
+        if not line["deleted"] and self.history.limit(key) is not None:
+            store = await self.history.ensure(key)
+        if store is None or not store.recording:
+            return _error(409, "off", _("This line's traffic history is not recording now, so "
+                                        "no mark was set."))
+        now, recent = time.monotonic(), self._mark_times.setdefault(key, collections.deque())
+        while recent and now - recent[0] >= 60:
+            recent.popleft()
+        if len(recent) >= MARKS_PER_MIN:
+            return _error(429, "limit", _("At most {0} marks a minute can be set on a "
+                                          "line.").format(MARKS_PER_MIN))
+        recent.append(now)
+        # its own time: no other mark's (what finds its record again), and later than what
+        # came before it, also where the clock moves in steps (Windows: up to 16 ms)
+        self._last_mark_ns = ts = max(time.time_ns(), self._last_mark_ns) + 1
+        details: dict[str, Any] = {"ts": ts, "text": text, **({"mark": mark} if mark else {})}
+        record_event(self.state, key, marks.WHAT, acting_user(request), **details)
+
+        def written() -> Any:
+            return next((ev for ev in self.history.reader(key).iter_events(
+                ts, ts, types=[R.LINE_EVENT]) if marks.is_mark(ev)), None)
+        ev = None
+        with contextlib.suppress(asyncio.TimeoutError, OSError):
+            await asyncwait.wait_for(asyncio.wrap_future(store.flush()), MARK_WAIT_S)
+            ev = await self.work.run("read", written)
+        for _tick in range(20):   # (what comes after the answer is later than the mark)
+            if time.time_ns() > ts:
+                break
+            await asyncio.sleep(0.002)
+        if ev is None:   # (a full disk, a write error, a clock that jumped: the log says it)
+            return _error(503, "unavailable", _("The mark could not be written to the "
+                                                "history: see the log."))
+        if mark:
+            self._remember(key, f"mark:{mark}", ev.no)
+        return JSONResponse(marks.view(ev), status_code=201)
+
+    async def marks_list(self, request: Request, who: Who) -> Response:
+        key, line = await self._line_or_404(request)
+        if line is None:
+            return _error(404, "not_found")
+        times = await self._times(request, who, key)
+        if isinstance(times, Response):
+            return times
+        try:
+            start, end, _flt = filters_of(request, times)
+            limit = _int(request, "limit", SESSIONS_DEFAULT, 1, 1000) or SESSIONS_DEFAULT
+            cursor = request.query_params.get("cursor") or None
+            if cursor is not None:
+                int(cursor)
+        except ValueError as e:
+            return _error(400, "validation", str(e))
+        reader = self.history.reader(key)
+        if not await self.work.enter("read", *acting(request, who)):
+            return _busy()
+        try:
+            page = await self.work.run("read", marks.page, reader, start, end, cursor, limit,
+                                       cpu=cpu_kind("read", request, who))
+        except OSError as e:
+            return self._unreadable(key, e)
+        finally:
+            self.work.leave("read", *acting(request, who))
+        return JSONResponse(page)
+
     async def sessions(self, request: Request, who: Who) -> Response:
         key, line = await self._line_or_404(request)
         if line is None:
             return _error(404, "not_found")
+        times = await self._times(request, who, key)
+        if isinstance(times, Response):
+            return times
         try:
-            start, end = (hx.parse_time(request.query_params.get("from")),
-                          hx.parse_time(request.query_params.get("to")))
+            start, end, _flt = filters_of(request, times)
             limit = _int(request, "limit", SESSIONS_DEFAULT, 1, PAGE_MAX) or SESSIONS_DEFAULT
             cursor = request.query_params.get("cursor") or None
             if cursor is not None:
@@ -903,8 +1050,11 @@ class HistoryCalls:
         key, line = await self._line_or_404(request)
         if line is None:
             return _error(404, "not_found")
+        times = await self._times(request, who, key)
+        if isinstance(times, Response):
+            return times
         try:
-            start, end, flt = filters_of(request)
+            start, end, flt = filters_of(request, times)
             limit = _int(request, "limit", EVENTS_DEFAULT, 1, EVENTS_MAX) or EVENTS_DEFAULT
             order = request.query_params.get("order") or "asc"
             if order not in ("asc", "desc"):
@@ -962,9 +1112,12 @@ class HistoryCalls:
         if line is None:
             return _error(404, "not_found")
         fmt = request.query_params.get("format") or "text"
+        times = await self._times(request, who, key)
+        if isinstance(times, Response):
+            return times
         try:
             info = await self._format(fmt, line["kind"])
-            start, end, flt = filters_of(request)
+            start, end, flt = filters_of(request, times)
             gzip = _flag(request, "gzip")
             utc = _flag(request, "utc")
             modbus = _modbus_on(self.state, request, key)
@@ -1148,6 +1301,8 @@ CALLS: tuple[tuple[str, str, str, str], ...] = (
     ("GET", "/{key}/events", "viewer", "events"),
     ("GET", "/{key}/export", "viewer", "export"),
     ("GET", "/{key}/verify", "viewer", "verify"),
+    ("GET", "/{key}/marks", "viewer", "marks_list"),
+    ("POST", "/{key}/marks", "operator", "mark_add"),
     ("PUT", "/{key}/settings", ADMIN_SESSION, "put_line_settings"),
 )
 Handler = Callable[["Request", Who], Awaitable[Response]]
@@ -1258,6 +1413,7 @@ def ui_routes(ctx: Ctx) -> list[BaseRoute]:
         key = mapping_key(m.id)
         return await ctx.arender(request, "_history_panel.html", mapping_name=m.name, mid=m.id,
                                  traces=has_role(current_user(request), "operator"),
+                                 modbus=m.kind == "net" and m.network.protocol == "modbus",
                                  history=history_context(state, request, key, m.name))
 
     return [
@@ -1388,7 +1544,17 @@ def openapi_schemas() -> dict[str, Any]:
                                            "exception), address, count, values, "
                                            "exception, crc (ok, bad), tid, summary; a pair's "
                                            "request_no / response_no and rtt_ms"}}}
+    mark = {"type": "object", "properties": {
+        "no": {"type": "integer", "description": "its record number (no:<number>)"},
+        "time": {"type": "integer", "description": "epoch ns"},
+        "text": {"type": "string"}, "id": {"type": "string", "description": "\"\": none"},
+        "user": {"type": "string"}}}
     return {
+        "HistoryMark": mark,
+        "HistoryMarks": {"type": "object", "properties": {
+            "marks": {"type": "array", "items": mark},
+            "next": {"type": "string", "nullable": True},
+            "complete": {"type": "boolean"}}},
         "HistoryLine": line,
         "HistoryLines": {"type": "object", "properties": {"lines": {
             "type": "array", "items": {"$ref": "#/components/schemas/HistoryLine"}}}},
@@ -1453,8 +1619,12 @@ def query_parameters(call: str) -> list[dict[str, Any]]:
     """The OpenAPI query parameters of a line's `call` (sessions, events, export): this
     node's lines' and, passed on as they are, another node's (history_nodes)."""
     q = _q
-    times = [q("from", "records from this time: RFC 3339 or epoch ns"),
-             q("to", "records up to this time")]
+    times = [q("from", "records from this time: RFC 3339, epoch ns, mark:<id> (the newest "
+                       "mark with that id) or no:<record number>; 404 no_mark"),
+             q("to", "records up to this time (the same forms)")]
+    if call == "marks":
+        return [*times, q("cursor", "a next of the page before"),
+                q("limit", "1..1000 (100)", "integer")]
     filters = [q("session", "one session's records and the device side's of its time",
                  "integer"),
                q("dir", "data records of this direction only: to, from, A>B, B>A"),
@@ -1548,6 +1718,26 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                   "(cancelled true). The newest page shows what was written, "
                                   "a second old at most. 503 unavailable: the line's files "
                                   "can't be read now (try again)." + roles))},
+        "/history/{key}/marks": {
+            "get": limited(op("The marks of a line, newest first",
+                              ("200", "HistoryMarks", "the marks"), "BadRequest", "NotFound",
+                              parameters=[key, *query_parameters("marks")],
+                              description="API feature `history-marks`.")),
+            "post": limited(op("Set a mark in a line's history at this moment",
+                               ("201", "HistoryMark", "set: its record number and time"),
+                               "BadRequest", "NotFound", "Conflict", write=True,
+                               parameters=[key], body={"required": True, "content": {
+                                   "application/json": {"schema": {
+                                       "type": "object", "required": ["text"], "properties": {
+                                           "text": {"type": "string", "maxLength": 200},
+                                           "id": {"type": "string",
+                                                  "pattern": "^[A-Za-z0-9._-]{1,64}$"}}}}}},
+                               description="from= and to= of this line's calls then take "
+                                           "mark:<id>. A mark is a record of the hash chain: "
+                                           "it can't be changed or removed. 409 off: the "
+                                           "line's history doesn't record; 429: more than 60 "
+                                           "a minute on the line; 503: it could not be "
+                                           "written. API feature `history-marks`."))},
         "/history/{key}/export": {
             "get": {**op("Download a line's history (filtered range, streamed)",
                          ("200", "HistoryLines", "the file"), "BadRequest", "NotFound",

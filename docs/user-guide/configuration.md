@@ -174,6 +174,9 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
 - `config.json`'s `console_library` (3.6.0) holds the console's saved commands and
   sequences: `shared`, `mappings` (by mapping id) and `users` (by account), each a list of
   items as the REST API shows them ([Console commands and sequences](console.md)).
+- `ha-discovery.json` (3.13.0) — what the mappings announced to Home Assistant, by broker and
+  mapping, so that what is no longer wanted is taken back there. Deleted, a point removed
+  meanwhile stays in Home Assistant.
 - `sparkplug-bdseq.json` — the `bdSeq` of each Sparkplug B edge node's (group/node) last
   session; after a restart the numbering goes on from there. Deleted, the next start begins
   at 0.
@@ -185,7 +188,7 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   their request to the running ser2netweb (see below).
 
 **Secrets:** `config.json` holds, in plain text, the LDAP bind password, the OIDC client
-secret, the SMTP password, the webhook URL (which often carries a token), each mapping's
+secret, the SMTP password, the Microsoft 365 app's client secret, the webhook URL (which often carries a token), each mapping's
 MQTT broker password and MQTT client key password, the CAN buses' (`can_buses[].mqtt`),
 the TLS key passwords (a mapping's and
 the admin UI's), the cluster
@@ -295,7 +298,11 @@ environment](bootloader.md)). From 3.9 to 3.8 or older: the marks of the version
 kept under Change history (`backups/kept.json`) are ignored, so the older release prunes a
 kept version like any other (beyond the newest 50, by *Retention*) and *Delete all backups*
 deletes it; copy the ones you need out of `backups/` first. The file stays as it is: back
-on 3.9 the marks of the versions still there apply again. With this release's systemd units, a release before 2.9.0 ends on
+on 3.9 the marks of the versions still there apply again. From 3.13 to 3.12 or older: a
+mapping's earlier console output, BREAK length and line actions (`options.console_replay_kb`,
+`break_ms`, `line_actions`) are left out at the first save (the console opens empty, a BREAK lasts
+0.25 s); a saved sequence with a DTR / RTS step or a BREAK of its own length stays in the library
+but can't be run there. With this release's systemd units, a release before 2.9.0 ends on
 `systemctl reload` (it took SIGHUP as stop) and systemd leaves it stopped: put the older
 release's unit back, and remove the `notify.conf` drop-in, which such a release never
 answers.

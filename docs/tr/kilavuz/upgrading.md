@@ -52,6 +52,7 @@ satır):
 
 | Sürüm | İlk başlatması neyi değiştirir |
 |---|---|
+| 3.13.0 | verilerde hiçbir şey; konsollar, izleyicilerinki de, cihazın son çıktısıyla açılır (`options.console_replay_kb`: `0` kapatır, [Konsol](console.md)); her tek oturum açma hesabı bir sonraki girişte sağlayıcıdaki kişisine bağlanır ([Tek oturum açma](../SSO.md)) |
 | 3.12.1 | verilerde hiçbir şey; bir not, artık yazıldığı gibi gönderilen çift parantezli kayıtlı konsol komutlarını ve dizilerini adıyla bildirir ([Konsol](console.md)) |
 | 3.12.0 | verilerde hiçbir şey; her çerçeveyi doğrulayan bir adaptördeki her CAN hattı *Tek gönderen için grup gönderimi* 8 ms ile gönderir (`tx.burst_ms`, `config.json` dosyasının bir sonraki kaydında yazılır): `0` önceki zamanlamayı korur ([CAN hattı](../CAN.md)) |
 | 3.11.0 | yapılandırmada ve verilerde hiçbir şey |
@@ -79,7 +80,7 @@ bir istemciye, yazılımın sürümünü ayrıştırmasına gerek kalmadan neyi 
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/info
-# {"version": "3.12.1", "api": "1.13.0", "features": ["warnings", "changed", …], "preview": ["bootloader-env", "bootloader-board"], …}
+# {"version": "3.13.0", "api": "1.14.0", "features": ["warnings", "changed", …], "preview": ["bootloader-env", "bootloader-board"], …}
 ```
 
 | Sürüm | REST API | Eklediği özellikler |
@@ -93,7 +94,8 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/info
 | 3.6.x, 3.7.x | 1.10.0 | `traffic-history`, `history-replay`, `history-archive`, `history-fleet`, `change-history`, `content-alerts`, `console-sequences`, `bootloader-env` (önizleme) |
 | 3.8.0 | 1.11.0 | `bootloader-board` (önizleme) |
 | 3.9.0 – 3.11.0 | 1.12.0 | `change-history-bootloader`, `import-bootloader`, `config-keep` |
-| 3.12.0 | 1.13.0 | `can-send-batch` |
+| 3.12.x | 1.13.0 | `can-send-batch` |
+| 3.13.0 | 1.14.0 | `exchange`, `lines`, `break`, `console-replay`, `history-marks`, `mcp`, `mqtt-ha-discovery`, `local-echo`, `modbus-holdoff`, `modbus-urgent`, `modbus-rtu-clients`, `modbus-cache`, `modbus-stats` |
 
 ### Ölçüldü: 3.10.0'a karşı bir 3.6.1 istemcisi
 

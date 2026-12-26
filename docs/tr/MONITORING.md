@@ -59,7 +59,8 @@ Pano yalnızca Grafana'nın yerleşik panellerini kullanır (üçüncü taraf ek
    tanımlayıcıları ve TLS sertifikasının kalan günleri.
 2. **Serial Bridges & Clients** — eşleme başına RX/TX verimi, bağlı istemciler, veri yok alarmları,
    seri yeniden bağlanmalar, cihaz kayıpları, açma/bağlanma hataları, atılan baytlar/istemciler ve dışarı bağlantı durumu.
-3. **Modbus & MQTT Gateways** — okunan Modbus unit'lerinin erişilebilirliği ve hata oranları, MQTT broker bağlantı
+3. **Modbus & MQTT Gateways** — okunan Modbus unit'lerinin erişilebilirliği ve hata oranları,
+   unit başına iyi yanıt almayan istekler ve yanıt zamanları, hattın doluluğu, MQTT broker bağlantı
    durumu ve atılan MQTT mesajları.
 4. **CAN Buses** — RX/TX çerçeve hızları, hat yükü %, etkin oturumlar, hatalı/atılan çerçeveler, adaptörün TEC/REC
    hata sayaçları ve bozulmuş bağlantı durumları (`bus-off`, `error-passive`, `error-warning`).

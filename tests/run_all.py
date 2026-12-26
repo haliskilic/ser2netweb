@@ -89,12 +89,14 @@ PORTABLE = [
     "web/test_rest_patch.py",     # PATCH /api/v1/mappings/{id} (JSON merge patch)
     "web/test_rest_import.py",    # POST /api/v1/import (dry run), /api/v1/metrics
     "web/test_api_tokens.py",     # named REST API tokens (role, expiry, audit name)
+    "web/test_mcp.py",            # POST /mcp: both protocol forms, who gets in, tools, marked output
     "modbus/test_modbus_frame.py",
     "modbus/test_modbus_gateway.py",
     "modbus/test_modbus_runner_edges.py",  # listener, observe-only console, monitors, wake_serial, retrace
     "web/test_rbac.py",
     "web/test_route_access.py",   # every route and WebSocket against the access matrix
     "serial/test_console_feed.py",   # console / hex-view feeds: bounds, batches, close, limits
+    "serial/test_console_replay.py",  # the device's last output when a console opens (console_replay_kb)
     "serial/test_console_sequences.py",  # the console's sequences: model, step engine, writer hold
     "serial/test_console_model_fuzz.py",  # ... the model under seeded fuzz: round trip, junk, every refusal
     "serial/test_console_engine_edges.py",  # ... the step engine's bounds, link errors, last looks, stops
@@ -140,6 +142,7 @@ PORTABLE = [
     "mqtt/test_mqtt_recovery.py",  # MQTT/Sparkplug sessions that break; broker parts need paho
     "mqtt/test_mqtt_link.py",      # MQTT connection log, status, /metrics; broker parts need paho
     "mqtt/test_mqtt_handlers.py",  # handlers that raise, wildcards, late callbacks after close, paho 1.x codes
+    "mqtt/test_ha_discovery.py",     # Home Assistant's MQTT discovery: messages, templates, leftovers
     "mqtt/test_mqtt5.py",          # MQTT 5: clean start, expiries, reason codes; broker parts need paho
     "mqtt/test_mqtt_tls.py",       # MQTT TLS options; needs cryptography, broker parts paho
     "mqtt/test_mqtt_identity.py",  # MQTT topics, client IDs, Sparkplug nodes apart; Copy
@@ -147,6 +150,11 @@ PORTABLE = [
     "modbus/test_modbus_point_reads.py",  # word order, 64-bit, strings, bits, block reads, unit map
     "modbus/test_modbus_poll.py",
     "modbus/test_modbus_unit_health.py",
+    "modbus/test_modbus_urgent.py",      # urgent requests ahead of the others on the line
+    "modbus/test_modbus_rtu_clients.py", # masters that speak RTU over TCP
+    "modbus/test_modbus_cache.py",       # reads answered from memory
+    "modbus/test_modbus_stats.py",       # requests per unit: status, /metrics, the Modbus tab
+    "modbus/test_modbus_holdoff.py",     # the pause for a unit that does not answer
     "web/test_ldap.py",
     "web/test_oidc.py",
     "web/test_directory_login.py",  # LDAP/OIDC sign-in end to end; skips without ldap3 / authlib
@@ -236,6 +244,7 @@ PORTABLE = [
     "ops/test_notify_delivery.py",    # unusable webhook URLs, Basic auth, refused recipients, mail headers
     "ops/test_notify_budget.py",      # both channels at once, room for device events, the last state sent
     "ops/test_notify_edges.py",       # non-ASCII URLs, failure texts, STARTTLS order, worker/history/disk edges
+    "ops/test_mail_oauth.py",         # Microsoft 365 without a password, against stand-in servers
     "ops/test_syslog.py",
     "ops/test_syslog_edges.py",      # syslog: severities, bad names, idle-socket checks, stop paths
     "ops/test_monitoring_templates.py",
@@ -245,6 +254,7 @@ PORTABLE = [
     "web/test_dashboard.py",
     "modbus/test_modbus_mqtt_write.py",
     "modbus/test_modbus_mqtt_broker.py",  # edge mode with real paho and a test broker; needs paho
+    "serial/test_local_echo.py",          # serial.advanced.local_echo: the echo of an RS-485 adapter
     "modbus/test_modbus_late_replies.py",  # late replies, echoes, stops, masters that are gone
     "modbus/test_modbus_edge_state.py",   # what edge mode tells the broker, the log, the page
     "modbus/test_modbus_pulse_safe.py",   # a coil's pulse_ms, safe_value / safe_after_s
@@ -267,6 +277,8 @@ PORTABLE = [
     "serial/test_traffic_counters.py",
     "serial/test_protocol_parsers.py",
     "serial/test_protocol_commands.py",   # telnet / RFC 2217 BREAK, answers and command order
+    "serial/test_console_lines.py",       # DTR / RTS by hand, line actions, the line step
+    "serial/test_exchange.py",            # REST: bytes to the device and its answer in one call
     "serial/test_console_break.py",       # the web console's BREAK; POSIX PTYs, skips on Windows
     "serial/test_device_unavailable.py",  # disconnect_without_device (stand-in port, loopback)
     "mqtt/test_serial_mqtt.py",         # MQTT line ends, <topic>/tx writes, the poll string
@@ -485,6 +497,7 @@ PORTABLE = [
     "history/test_history_capture.py",  # what serial/network lines record: sessions, data, events
     "history/test_history_capture_edges.py",  # ... capture points and Modbus decoding at their edges
     "history/test_history_modbus.py",   # the Modbus gateway's requests and replies by requester
+    "history/test_history_marks.py",    # marks: set, listed, as from= / to= (REST, replay, command line)
     "history/test_history_events.py",   # line events with the acting user, the lines' wiring
     "history/test_history_replay.py",   # a line's history replayed as a virtual device (#205)
     "history/test_history_replay_edges.py",   # ... a replay's refusals, ports, timing, stops

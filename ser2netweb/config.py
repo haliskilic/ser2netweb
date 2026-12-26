@@ -36,8 +36,8 @@ import unicodedata
 import urllib.parse
 import uuid
 from dataclasses import dataclass, field, asdict
-from typing import Any, Iterable, Optional, Union
-from . import __version__, contentrules, envvars, i18n
+from typing import Any, Collection, Iterable, Optional, Union
+from . import __version__, contentrules, envvars, i18n, linesteps
 from .i18n import LANGUAGES, _
 from .bootenv import board as _bootenv_board
 from .bootenv import section as _bootenv
@@ -54,6 +54,7 @@ PARITY_LABELS = {"N": "None", "E": "Even", "O": "Odd", "M": "Mark", "S": "Space"
 STOPBITS = (1, 1.5, 2)
 FLOWCONTROLS = ("none", "rtscts", "xonxoff", "dsrdtr")
 LINE_STATES = ("on", "off", "keep")
+LOCAL_ECHO = ("auto", "on", "off")  # serial.advanced.local_echo
 PROTOCOLS = ("raw", "telnet", "rfc2217", "modbus")
 COMMON_BAUDRATES = (
     300, 1200, 2400, 4800, 9600, 19200, 38400, 57600,
@@ -63,9 +64,21 @@ MAX_TIMER_S = 365 * 86400  # upper bound for the per-connection timers (one year
 # a mapping's no-data alarm (MappingOptions.no_data_alarm_s): looked at every 2 s
 NO_DATA_MIN_S = 10
 NO_DATA_MAX_S = 7 * 86400
+# how much of the device's last output a web console opens with
+# (MappingOptions.console_replay_kb)
+CONSOLE_REPLAY_KB = 16
+CONSOLE_REPLAY_MAX_KB = 256
+# how long a serial BREAK lasts (MappingOptions.break_ms), and how long one may
+BREAK_MS = 250
+BREAK_RANGE_MS = (50, 3000)
 # Modbus gateway response timeout: the default, and what an edit may set
 MODBUS_TIMEOUT_DEFAULT_S = 1.0
 MODBUS_TIMEOUT_RANGE_S = (0.01, 60.0)
+MODBUS_CACHE_MS = (50, 60000)   # options.modbus_cache_ms: 0 (off) or in this range
+MODBUS_FRAMINGS = ("tcp", "rtu", "auto")   # options.modbus_client_framing
+# options.modbus_urgent: whose requests go ahead of the others that wait for the line
+MODBUS_URGENT = ("", "writes", "priority-masters", "both")
+MODBUS_HOLDOFF_MAX_S = 600  # options.modbus_holdoff_s: 0 (off) or 1 to this
 # web-UI sign-in session lifetime (AppConfig.session_timeout_s)
 SESSION_TIMEOUT_DEFAULT_S = 8 * 3600
 SESSION_TIMEOUT_MIN_S = 5 * 60
@@ -357,6 +370,7 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "ser2net.lock", "setup-code.txt", "sparkplug-bdseq.json", "hang.log",
                        "service.log",
                        "cert-notices.json",  # (ser2netweb/certwatch.py)
+                       "ha-discovery.json",  # (ser2netweb/engine/ha_discovery.py)
                        "update-state.json",  # (ser2netweb/updates/service.py)
                        "updates",            # (ser2netweb/updates/install/)
                        "history",            # (ser2netweb/history/)
@@ -366,7 +380,7 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "lost+found", ".DS_Store", "Thumbs.db", "desktop.ini"})
 _OWN_NAME = re.compile(r"(?:all|audit)\.log(?:\.\d+|\.tmp)?|(?:hang|service)\.log\.1|"
                        r"\.cfg\..+\.tmp|setup-code\.txt\.tmp|sparkplug-bdseq\.json\.tmp|"
-                       r"cert-notices\.json\.tmp|update-state\.json\.tmp")
+                       r"cert-notices\.json\.tmp|ha-discovery\.json\.tmp|update-state\.json\.tmp")
 
 
 def foreign_entries(directory: str, config_name: str = "config.json") -> Optional[list[str]]:
@@ -976,6 +990,17 @@ class SerialAdvanced:
     #     (minicom, cu: LCK..<tty> in /run/lock or /var/lock; read only, none is made)
     tiocexcl: bool = False
     respect_uucp_locks: bool = False
+    # (3.13) an RS-485 adapter that returns every byte it sends: auto (a Modbus gateway
+    # notices it by itself; any other mapping passes the echo on, as before), on (one copy of
+    # what is sent is taken out, engine/echo.py) or off (there is none). Read through
+    # local_echo().
+    local_echo: str = "auto"
+
+
+def local_echo(serial: "SerialSettings") -> str:
+    """A serial side's local_echo as it is used: a stored value edits refuse reads as auto."""
+    value = serial.advanced.local_echo
+    return value if value in LOCAL_ECHO else "auto"
 
 
 @dataclass
@@ -1656,6 +1681,60 @@ def _content_rules(value: Any, notes: list[FieldNote], path: str) -> list[Conten
 
 
 @dataclass
+class LineAction:
+    """A named pattern on a mapping's DTR / RTS lines (linesteps.py)."""
+    name: str = ""
+    steps: str = ""          # "dtr off, rts on, 100 ms, rts off"
+    confirm: bool = True     # the console asks first (REST and sequences don't)
+
+
+def line_actions_problem(actions: list[LineAction]) -> str:
+    """Why an edit refuses these line actions ("" when it doesn't). One stored that can't be
+    used stays in the file and fails when it is played, with the reason."""
+    if len(actions) > linesteps.ACTIONS_MAX:
+        return _("A mapping has at most {0} line actions.").format(linesteps.ACTIONS_MAX)
+    seen = set()
+    for i, a in enumerate(actions):
+        if not isinstance(a.name, str) or not a.name.strip() \
+                or len(a.name) > linesteps.NAME_MAX or _CONTROL_CHARS.search(a.name) \
+                or ":" in a.name:
+            return _("Line action {0}: its name must be 1 to {1} characters, without a colon "
+                     "or control characters.").format(i + 1, linesteps.NAME_MAX)
+        if fold(a.name) in seen:
+            return _("Two line actions are called {0}.").format(repr(a.name))
+        seen.add(fold(a.name))
+        try:
+            linesteps.parse(a.steps)
+        except ValueError as e:
+            return _("Line action {0}: {1}.").format(repr(a.name), e)
+    return ""
+
+
+def line_action(options: "MappingOptions", name: str) -> Optional[LineAction]:
+    """The line action called `name` (as names compare: letter case doesn't matter)."""
+    return next((a for a in options.line_actions if isinstance(a.name, str)
+                 and fold(a.name) == fold(name)), None)
+
+
+def _line_actions(value: Any, notes: list[FieldNote], path: str) -> list[LineAction]:
+    """options.line_actions as stored (as _content_rules reads its list)."""
+    if value is None or value == []:
+        return []
+    if not isinstance(value, list):
+        notes.append(FieldNote(path, "invalid", value, [], "list"))
+        return []
+    out = []
+    for i, item in enumerate(value):
+        if not isinstance(item, dict):
+            notes.append(FieldNote(f"{path}[{i}]", "invalid", item, None, "object"))
+            continue
+        action = LineAction(**_read_fields(LineAction, item, notes, f"{path}[{i}]."))
+        action.name = action.name.strip()
+        out.append(action)
+    return out
+
+
+@dataclass
 class MappingOptions:
     banner: str = ""
     openstr: str = ""
@@ -1681,6 +1760,14 @@ class MappingOptions:
     # the web console's and hex view's text encoding (CONSOLE_ENCODINGS); display and typing
     # only: what the bridge passes stays the same bytes
     console_encoding: str = "utf-8"
+    # The web console opens with the device's last output: this many KB of it are kept in
+    # memory while the mapping runs (0 = off, at most CONSOLE_REPLAY_MAX_KB). Not for a
+    # Modbus gateway. A release before 3.13.0 drops the key (its console opens empty).
+    console_replay_kb: int = CONSOLE_REPLAY_KB
+    # How long a serial BREAK holds the line: a telnet client's, the console's, a sequence's
+    # (not an RFC 2217 client's, which switches it on and off itself). Within
+    # BREAK_RANGE_MS. A release before 3.13.0 drops the key (250 ms again).
+    break_ms: int = BREAK_MS
     # RFC2217 interop knobs for non-compliant peers:
     rfc2217_poll_modem_interval_s: float = 1.0
     rfc2217_net_timeout_s: float = 3.0
@@ -1699,6 +1786,25 @@ class MappingOptions:
     # (the default): each request goes to the unit it names, as before. Read through
     # modbus_unit_map().
     modbus_unit_map: dict = field(default_factory=dict)
+    # Modbus gateway (3.13): after three requests in a row without a reply from a unit, a
+    # master's requests for it are answered 0x0B at once for this many seconds, without
+    # taking the line from the others; then the next one asks the unit again. 0 = off. Read
+    # through modbus_holdoff().
+    modbus_holdoff_s: int = 0
+    # Modbus gateway (3.13): the requests that go ahead of the others waiting for the line:
+    # "" (none: in the order they come), "writes" (every request that is not a read, MQTT's
+    # too), "priority-masters" (those of network.priority_client_ips) or "both". Read through
+    # modbus_urgent().
+    modbus_urgent: str = ""
+    # Modbus gateway (3.13): what its masters speak: "tcp" (Modbus/TCP), "rtu" (RTU over TCP:
+    # RTU frames with their CRC, as to a serial device server) or "auto" (told for each
+    # connection by its first request). Read through modbus_client_framing().
+    modbus_client_framing: str = "tcp"
+    # Modbus gateway (3.13): a master's read (FC1-4) of what another master or the poll has
+    # read within this many milliseconds is answered with that answer, without the line; a
+    # write to the unit drops its answers. 0 = off: every read goes out. Read through
+    # modbus_cache_ms().
+    modbus_cache_ms: int = 0
     # Serial-to-network mappings (not a Modbus gateway): send poll_string to the device
     # every poll_interval_s seconds while its port is open (0 = off), e.g. a scale's or an
     # analyzer's query, so its answers reach MQTT, a trace or a UDP target without a
@@ -1728,6 +1834,10 @@ class MappingOptions:
     # hex pattern in the traffic is logged and notified (contentwatch.py). Written to
     # config.json only when there are any (a release before 3.6.0 drops the key).
     content_rules: list[ContentRule] = field(default_factory=list)
+    # Named patterns on DTR / RTS (LineAction, at most linesteps.ACTIONS_MAX), such as a
+    # board's reset: the console's Lines menu, REST and sequences play them. Written to
+    # config.json only when there are any (a release before 3.13.0 drops the key).
+    line_actions: list[LineAction] = field(default_factory=list)
 
     @staticmethod
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
@@ -1735,15 +1845,19 @@ class MappingOptions:
         d = dict(d or {})
         notes = [] if notes is None else notes
         opts = MappingOptions(**_read_fields(MappingOptions, d, notes, path,
-                                             skip=("content_rules",)),
+                                             skip=("content_rules", "line_actions")),
                               content_rules=_content_rules(d.get("content_rules"), notes,
-                                                           path + "content_rules"))
+                                                           path + "content_rules"),
+                              line_actions=_line_actions(d.get("line_actions"), notes,
+                                                         path + "line_actions"))
         opts.idle_timeout_s = _legacy_seconds(opts.idle_timeout_s)
         opts.trace_both = trace_file_name(opts.trace_both)
         if not (_is_number(opts.trace_until) and math.isfinite(opts.trace_until)
                 and opts.trace_until > 0):
             opts.trace_until = 0.0  # (never a reason to refuse a stored config)
         opts._limit_no_data_alarm(notes, path)
+        opts._limit_console_replay(notes, path)
+        opts._limit_break(notes, path)
         if isinstance(opts.modbus_unit_map, dict):  # (JSON keys are text)
             opts.modbus_unit_map = {str(k): v for k, v in opts.modbus_unit_map.items()}
         return opts
@@ -1762,6 +1876,35 @@ class MappingOptions:
             warning=_("The no-data alarm must be 0 (off) or {0} to {1} seconds: {2} is "
                       "used.").format(NO_DATA_MIN_S, NO_DATA_MAX_S, used)))
         self.no_data_alarm_s = used
+
+    def _limit_console_replay(self, notes: list[FieldNote], path: str) -> None:
+        """A console_replay_kb outside 0..CONSOLE_REPLAY_MAX_KB takes the nearest value,
+        with a note (loading notes it, an edit warns)."""
+        value = self.console_replay_kb
+        used = min(max(value, 0), CONSOLE_REPLAY_MAX_KB)
+        if used == value:
+            return
+        notes.append(FieldNote(
+            path + "console_replay_kb", "replaced", value, used,
+            why=f"{path}console_replay_kb {value} is not 0..{CONSOLE_REPLAY_MAX_KB}: "
+                f"{used} is used",
+            warning=_("The earlier output in the console must be 0 (off) to {0} KB: {1} is "
+                      "used.").format(CONSOLE_REPLAY_MAX_KB, used)))
+        self.console_replay_kb = used
+
+    def _limit_break(self, notes: list[FieldNote], path: str) -> None:
+        """A break_ms outside BREAK_RANGE_MS takes the nearest value, with a note."""
+        low, high = BREAK_RANGE_MS
+        value = self.break_ms
+        used = min(max(value, low), high)
+        if used == value:
+            return
+        notes.append(FieldNote(
+            path + "break_ms", "replaced", value, used,
+            why=f"{path}break_ms {value} is not {low}..{high}: {used} is used",
+            warning=_("The BREAK length must be {0} to {1} milliseconds: {2} is used.").format(
+                low, high, used)))
+        self.break_ms = used
 
     @property
     def trace_file(self) -> str:
@@ -1800,6 +1943,32 @@ def modbus_response_timeout(opts: MappingOptions) -> float:
     if _is_number(t) and math.isfinite(t) and t > 0:
         return float(min(t, MAX_TIMER_S))
     return MODBUS_TIMEOUT_DEFAULT_S
+
+
+def modbus_holdoff(opts: MappingOptions) -> int:
+    """options.modbus_holdoff_s as it is used (seconds; 0: off, also for a stored value the
+    edits refuse)."""
+    s = opts.modbus_holdoff_s
+    return s if _is_int(s) and 1 <= s <= MODBUS_HOLDOFF_MAX_S else 0
+
+
+def modbus_urgent(opts: MappingOptions) -> str:
+    """options.modbus_urgent as it is used ("" also for a stored value the edits refuse)."""
+    return opts.modbus_urgent if opts.modbus_urgent in MODBUS_URGENT else ""
+
+
+def modbus_client_framing(opts: MappingOptions) -> str:
+    """options.modbus_client_framing as it is used ("tcp" also for a stored value the edits
+    refuse)."""
+    framing = opts.modbus_client_framing
+    return framing if framing in MODBUS_FRAMINGS else "tcp"
+
+
+def modbus_cache_ms(opts: MappingOptions) -> int:
+    """options.modbus_cache_ms as it is used (0: off, also for a stored value the edits
+    refuse)."""
+    ms = opts.modbus_cache_ms
+    return ms if _is_int(ms) and MODBUS_CACHE_MS[0] <= ms <= MODBUS_CACHE_MS[1] else 0
 
 
 def modbus_unit_map(opts: MappingOptions) -> dict[int, int]:
@@ -1906,6 +2075,12 @@ class MqttSettings:
     # get a value that old. 0: never (as before). Not for <base_topic>/status and the
     # units' states.
     message_expiry_s: int = 0
+    # Plain format: also describe what is published to Home Assistant, by retained discovery
+    # messages under <ha_prefix>/device/ (engine/ha_discovery.py; 3.13.0). The units' states
+    # are published then too, as with unit_status. ha_prefix: Home Assistant's discovery
+    # prefix, whose <ha_prefix>/status says when it has started. Read through ha_prefix()
+    ha_discovery: bool = field(default=False, metadata=_ONLY_TRUE)
+    ha_prefix: str = "homeassistant"
 
     @staticmethod
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
@@ -1960,6 +2135,12 @@ _POINT_STRICT = ("min", "max", "allowed", "poll", "word_order", "bit", "length",
 MODBUS_PULSE_MS = (50, 600000)
 MODBUS_SAFE_AFTER_S = (1, 86400)
 _POLL_STRICT = ("block_reads", "block_gap")
+# a point's keys for Home Assistant's discovery (3.13), and the state classes it knows; the
+# device classes are many and get more, so only their form is checked
+POINT_HA_KEYS = ("unit_of_measurement", "device_class", "state_class")
+HA_STATE_CLASSES = ("measurement", "measurement_angle", "total", "total_increasing")
+HA_UNIT_MAX = 32
+_HA_CLASS = re.compile(r"[a-z][a-z0-9_]{0,39}")
 
 
 def _loose_number(value: Any, whole: bool) -> Any:
@@ -2027,6 +2208,13 @@ class ModbusPoint:
     # or neither; never written by a read-only mapping.
     safe_value: Any = None
     safe_after_s: Optional[float] = None
+    # For Home Assistant's discovery only (mqtt.ha_discovery; 3.13.0), as its MQTT entities
+    # take them: "°C"; "temperature"; "measurement", "total_increasing" ... "" (the default):
+    # none. One that doesn't suit the point's kind
+    # of entity (a state class for a switch) is left out of the message
+    unit_of_measurement: str = ""
+    device_class: str = ""
+    state_class: str = ""
 
     @staticmethod
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
@@ -2287,6 +2475,16 @@ class ModbusPoll:
                 raise ConfigError(_("Point {0}: a point that is not polled (\"poll\": false) "
                                     "is write-only, so it needs \"writable\": true.").format(
                                         name))
+            if len(p.unit_of_measurement) > HA_UNIT_MAX or not (
+                    p.unit_of_measurement.isprintable()):
+                raise ConfigError(_("Point {0}: unit_of_measurement is at most {1} characters, "
+                                    "such as °C or kWh.").format(name, HA_UNIT_MAX))
+            if p.device_class and not _HA_CLASS.fullmatch(p.device_class):
+                raise ConfigError(_("Point {0}: device_class is one of Home Assistant's device "
+                                    "classes, such as temperature or energy.").format(name))
+            if p.state_class and p.state_class not in HA_STATE_CLASSES:
+                raise ConfigError(_("Point {0}: state_class must be one of {1}.").format(
+                    name, ", ".join(HA_STATE_CLASSES)))
 
 
 def unstorable_text(value: Any, where: str = "") -> Optional[str]:
@@ -2402,6 +2600,8 @@ class MappingConfig:
         if not d["options"]["content_rules"]:
             # only when there are any: a config.json without them stays as it was
             del d["options"]["content_rules"]
+        if not d["options"]["line_actions"]:
+            del d["options"]["line_actions"]
         return d
 
     def input_warnings(self) -> list[str]:
@@ -2485,6 +2685,10 @@ class MappingConfig:
         out = []
         net, o = self.network, self.options
         gateway = net.protocol == "modbus"
+        if (gateway and modbus_urgent(o) in ("priority-masters", "both")
+                and not client_networks(net.priority_client_ips)[0]):
+            out.append(_("The requests of priority masters are to go first, but the mapping "
+                         "has no high-priority client IPs: no master is one."))
         if (o.pack_gap_ms or o.pack_delimiter or o.pack_max_bytes) and net.protocol != "raw":
             out.append(_("Packing is set, but it applies to the raw protocol only: the "
                          "device's output is forwarded as it arrives."))
@@ -2548,6 +2752,9 @@ class MappingConfig:
         for side in self.serial_sides():
             if problem := port_problem(side.port):
                 raise ConfigError(problem)
+            if side.advanced.local_echo not in LOCAL_ECHO:
+                raise ConfigError(_("The adapter’s echo must be one of {0}.").format(
+                    _choices(LOCAL_ECHO)))
         if (self.kind == "serialbridge" and self.serial.port
                 and canonical_device(self.serial.port) == canonical_device(self.serial_b.port)):
             raise ConfigError(_("Serial-to-serial bridge needs two different ports."))
@@ -2584,6 +2791,8 @@ class MappingConfig:
             raise ConfigError(_("Unknown console text encoding {0}: use one of {1}.").format(
                 repr(self.options.console_encoding), ", ".join(CONSOLE_ENCODINGS)))
         self._validate_content_rules()
+        if problem := line_actions_problem(self.options.line_actions):
+            raise ConfigError(problem)
         if self.kind == "net" and self.network.protocol == "modbus":
             low, high = MODBUS_TIMEOUT_RANGE_S
             timeout = self.options.modbus_response_timeout_s
@@ -2593,6 +2802,18 @@ class MappingConfig:
             if self.mqtt.value_format not in MQTT_VALUE_FORMATS:
                 raise ConfigError(_("MQTT value format must be one of {0}.").format(
                     _choices(MQTT_VALUE_FORMATS)))
+            if self.options.modbus_holdoff_s != 0 and not modbus_holdoff(self.options):
+                raise ConfigError(_("The pause for a unit that doesn’t answer must be 0 (off) or "
+                                    "1 to {0} seconds.").format(MODBUS_HOLDOFF_MAX_S))
+            if self.options.modbus_cache_ms != 0 and not modbus_cache_ms(self.options):
+                raise ConfigError(_("The time an answer is used again must be 0 (off) or {0} to "
+                                    "{1} ms.").format(*MODBUS_CACHE_MS))
+            if self.options.modbus_client_framing not in MODBUS_FRAMINGS:
+                raise ConfigError(_("What the masters speak must be one of {0}.").format(
+                    _choices(MODBUS_FRAMINGS)))
+            if self.options.modbus_urgent not in MODBUS_URGENT:
+                raise ConfigError(_("The requests that go first must be one of {0}.").format(
+                    ", ".join(repr(v) for v in MODBUS_URGENT)))
             umap = self.options.modbus_unit_map
             if not isinstance(umap, dict) or len(modbus_unit_map(self.options)) != len(umap):
                 raise ConfigError(_("The unit map sends unit ids 0-255 to RTU units 1-255, "
@@ -2612,6 +2833,18 @@ class MappingConfig:
                 raise ConfigError(_("The MQTT base topic can't contain '+', '#' or the null "
                                     "character: no message can be published to such a topic."))
             self.check_mqtt_topics()
+            if self.mqtt.ha_discovery:
+                prefix = ha_prefix(self.mqtt)
+                if mqtt_topic_problem(prefix):
+                    raise ConfigError(_("The Home Assistant discovery prefix can't contain '+', "
+                                        "'#' or the null character."))
+                if not (ha_topic_ok(prefix) and ha_topic_ok(self.mqtt.base_topic)):
+                    raise ConfigError(_("Home Assistant takes no line breaks or other control "
+                                        "characters in the discovery prefix or the base topic."))
+                if prefix == str(self.mqtt.base_topic).strip("/"):   # (one status topic for two)
+                    raise ConfigError(_("The base topic can't be the Home Assistant discovery "
+                                        "prefix itself: use another one, such as {0}.").format(
+                                            f"{prefix}/plc1"))
 
     def check_tls_files(self) -> None:
         """An edit's check (mapping form, so also a cluster peer's save on the node it is
@@ -2947,6 +3180,43 @@ def _plain_mqtt(m: MappingConfig) -> bool:
     return m.network.protocol != "modbus" or m.mqtt.payload_format != "sparkplug_b"
 
 
+def mqtt_broker(mq: MqttSettings) -> str:
+    """A broker's name for comparisons: host:port, the host in lower case."""
+    return f"{str(mq.host).strip().lower()}:{mq.port}"
+
+
+def ha_prefix(mq: MqttSettings) -> str:
+    """Home Assistant's discovery prefix as it is used (blank: its default)."""
+    return str(mq.ha_prefix).strip().strip("/") or "homeassistant"
+
+
+def ha_topic_ok(topic: Any) -> bool:
+    """Whether Home Assistant takes `topic` (a part of one): no control characters and no
+    code points that are no characters; one such topic makes it refuse a whole message."""
+    return isinstance(topic, str) and not any(
+        c < " " or "\x7f" <= c <= "\x9f" or "\ud800" <= c <= "\udfff"
+        or "\ufdd0" <= c <= "\ufdef" or ord(c) & 0xFFFE == 0xFFFE for c in topic)
+
+
+def mqtt_unit_topics(m: MappingConfig) -> list[str]:
+    """The topics a mapping that runs publishes its units' states to (retained)."""
+    return [t for t, use, _of in _mqtt_topics(m) if use == "unit"] if plain_mqtt_runs(m) else []
+
+
+def plain_mqtt_runs(m: MappingConfig) -> bool:
+    """Whether the mapping, while it runs, has an MQTT connection in the plain format."""
+    return bool(m.kind == "net" and m.mqtt.enabled and _plain_mqtt(m)
+                and (m.network.protocol != "modbus" or m.modbus_poll.points)
+                and not mqtt_topic_problem(m.mqtt.base_topic))
+
+
+def ha_discovery_on(m: MappingConfig) -> bool:
+    """Whether the mapping describes itself to Home Assistant (engine/ha_discovery.py)."""
+    return (m.mqtt.ha_discovery is True and plain_mqtt_runs(m)
+            and not mqtt_topic_problem(ha_prefix(m.mqtt))
+            and ha_topic_ok(m.mqtt.base_topic) and ha_topic_ok(ha_prefix(m.mqtt)))
+
+
 def _mqtt_topics(m: MappingConfig) -> list[tuple[str, str, Any]]:
     """The topics a plain-format mapping uses while it runs, as (topic, use, of): use
     "status" (its retained online/offline and its Last Will) and "lines" (serial lines,
@@ -2968,7 +3238,7 @@ def _mqtt_topics(m: MappingConfig) -> list[tuple[str, str, Any]]:
         if p.writable:
             out.append((f"{base}/{p.name}/set", "set", p.name))
             out.append((f"{base}/{p.name}/set/result", "result", p.name))
-    if m.mqtt.unit_status:
+    if m.mqtt.unit_status or ha_discovery_on(m):
         out += [(f"{base}/unit{u}/status", "unit", u) for u in units]
     return out
 
@@ -3013,7 +3283,7 @@ def _mqtt_use(m: MappingConfig) -> Optional[_MqttUse]:
         return None
     if m.network.protocol == "modbus" and not m.modbus_poll.points:
         return None
-    broker = f"{str(mq.host).strip().lower()}:{mq.port}"
+    broker = mqtt_broker(mq)
     client_id = mq.client_id if isinstance(mq.client_id, str) else ""
     if not _plain_mqtt(m):
         return _MqttUse(broker, client_id, "/".join(sparkplug_identity(m)), set(), set())
@@ -3304,6 +3574,9 @@ class AdminUI:
     # '' = none, as before.
     login_notice: str = ""
     login_notice_url: str = ""
+    # The MCP endpoint, POST /mcp (Settings -> AI assistants; ser2netweb/web/mcp.py): an AI
+    # assistant with a REST API token may read the lines through it. Off by default.
+    mcp: bool = field(default=False, metadata=_ONLY_TRUE)
 
     @property
     def tls_enabled(self) -> bool:
@@ -3453,7 +3726,7 @@ def _normalize_node_name(admin: "AdminUI", notes: list[str]) -> None:
 # or a page asked for without the path would be taken for one under it (ser2netweb/web/proxy.py).
 RESERVED_PATHS = frozenset({"api", "auth", "bootenv", "can", "changes", "favicon.ico",
                             "fleet", "healthz", "history", "lang", "licenses", "login",
-                            "logout", "metrics", "settings", "setup", "static"})
+                            "logout", "mcp", "metrics", "settings", "setup", "static"})
 _URL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _HOST_NAME = re.compile(r"(?!-)[a-z0-9_-]{1,63}(?<!-)(\.(?!-)[a-z0-9_-]{1,63}(?<!-))*\.?")
 
@@ -3701,6 +3974,11 @@ class OidcSettings:
     operator_group: str = ""
     viewer_group: str = ""
     default_role: str = ""           # role when no group matched; "" => deny
+    # who may sign in at all, whatever their groups (3.13.0; oidc_auth.admission): accounts of
+    # these domains only, and only with each of these claims in the ID token ("name=value").
+    # An entry that can't be used admits nobody
+    allowed_domains: list[str] = field(default_factory=list)
+    required_claims: list[str] = field(default_factory=list)
 
     @staticmethod
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
@@ -3708,6 +3986,13 @@ class OidcSettings:
         d = dict(d or {})
         notes = [] if notes is None else notes
         return OidcSettings(**_read_fields(OidcSettings, d, notes, path))
+
+    @property
+    def rules(self) -> tuple:
+        """What decides who may sign in at all, whatever their groups: () when nothing does."""
+        if not (self.enabled and (self.allowed_domains or self.required_claims)):
+            return ()
+        return self.issuer, self.client_id, self.allowed_domains, self.required_claims
 
     def validate(self) -> None:
         if not self.enabled:
@@ -3868,6 +4153,9 @@ NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_los
                          "board_power_off")
 WEBHOOK_FORMATS = ("json", "slack", "teams", "discord", "telegram")
 SMTP_SECURITY = ("starttls", "ssl", "none")
+# how e-mail is sent: a mail server with (or without) a password, or Microsoft 365 with an app
+# registration (ser2netweb/mail_oauth.py)
+EMAIL_METHODS = ("smtp", "microsoft365")
 # the servers a mail program signs in to at Microsoft 365 and Outlook.com (the US government
 # clouds' too)
 MICROSOFT_SMTP = ("smtp.office365.com", "smtp-mail.outlook.com", "smtp.outlook.com",
@@ -3904,6 +4192,12 @@ class NotificationSettings:
     # mask_personal_data protects: text in a hand-edited one keeps it on (_PROTECTIVE)
     mask_personal_data: bool = field(default=False, metadata=_PROTECTIVE)
     email_separately: bool = field(default=False, metadata=_ONLY_TRUE)
+    # E-mail through Microsoft 365 without a password (3.13.0): the mailbox is email_from's
+    # address, the server Microsoft's; the smtp_* settings stay stored, unused meanwhile
+    email_method: str = "smtp"       # smtp | microsoft365
+    m365_tenant: str = ""            # directory (tenant) id, or a domain of the organization
+    m365_client_id: str = ""         # application (client) id
+    m365_client_secret: str = ""
 
     @staticmethod
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
@@ -3915,7 +4209,18 @@ class NotificationSettings:
         n.events = [e for e in (n.events or []) if e in NOTIFY_EVENTS]
         # a hand-edited value other than true is off, as before the setting existed
         n.email_separately = n.email_separately is True
+        if n.email_method not in EMAIL_METHODS:   # (hand-edited, or a later version's)
+            notes.append(FieldNote(
+                f"{path}email_method", "replaced", n.email_method, "smtp",
+                why=f"{path}email_method {_shown(n.email_method)} is not one of "
+                    f"{', '.join(EMAIL_METHODS)}: smtp is used"))
+            n.email_method = "smtp"
         return n
+
+    @property
+    def microsoft365(self) -> bool:
+        """E-mail goes through Microsoft 365 with an app registration (mail_oauth.py)."""
+        return self.email_method == "microsoft365"
 
     @property
     def recipients(self) -> list[str]:
@@ -3926,7 +4231,7 @@ class NotificationSettings:
         """E-mail signs in to one of Microsoft's mail servers (MICROSOFT_SMTP) with a user name
         and password, which Microsoft 365 turns off by default (notify.microsoft_note)."""
         host = self.smtp_host.strip().rstrip(".").lower()
-        return bool(self.smtp_username) and (
+        return bool(self.smtp_username) and not self.microsoft365 and (
             host in MICROSOFT_SMTP or host.endswith(".smtp.office365.com"))
 
     def validate(self) -> None:
@@ -3942,16 +4247,34 @@ class NotificationSettings:
             if self.webhook_format == "telegram" and not str(self.telegram_chat_id).strip():
                 raise ConfigError(_("Telegram needs a chat ID."))
         if self.recipients:
-            if not self.smtp_host.strip():
+            if self.microsoft365:
+                self._validate_microsoft365()
+            elif not self.smtp_host.strip():
                 raise ConfigError(_("E-mail notifications need an SMTP server."))
-            if not _is_int(self.smtp_port) or not (1 <= self.smtp_port <= 65535):
+            elif not _is_int(self.smtp_port) or not (1 <= self.smtp_port <= 65535):
                 raise ConfigError(_("SMTP port must be between 1 and 65535."))
-            if self.smtp_security not in SMTP_SECURITY:
+            elif self.smtp_security not in SMTP_SECURITY:
                 raise ConfigError(_("SMTP security must be one of {0}.").format(_choices(SMTP_SECURITY)))
             if any("@" not in a for a in self.recipients):
                 raise ConfigError(_("Each e-mail recipient needs an @."))
         if not _is_int(self.repeat_s) or not (0 <= self.repeat_s <= 86400):
             raise ConfigError(_("The repeat interval must be between 0 and 86400 seconds."))
+
+    def _validate_microsoft365(self) -> None:
+        from . import mail_oauth
+        if not (self.m365_tenant.strip() and self.m365_client_id.strip()
+                and self.m365_client_secret.strip()):
+            raise ConfigError(_("Microsoft 365 needs the tenant ID, the client ID and the client "
+                                "secret of the app registration."))
+        if not mail_oauth.tenant_ok(self.m365_tenant.strip()):
+            raise ConfigError(_("The Microsoft 365 tenant must be the directory (tenant) ID or a "
+                                "domain name of the organization."))
+        if not mail_oauth.client_id_ok(self.m365_client_id.strip()):
+            raise ConfigError(_("The Microsoft 365 client ID must be the application (client) ID, "
+                                "like 00001111-aaaa-2222-bbbb-3333cccc4444."))
+        if not mail_oauth.mailbox(self.email_from):
+            raise ConfigError(_("Microsoft 365 needs a sender (From): the address of the mailbox "
+                                "the app may send as."))
 
 
 # ---------------------------------------------------------------------------
@@ -5087,7 +5410,12 @@ class User:
     to config.json only when set.
     `no_role` (3.12.1; written only when set): the directory or identity provider said at the
     last sign-in that this LDAP / OIDC account's groups give no role any more: its access
-    tokens are suspended (AppConfig.token_owner) until a sign-in gives one again."""
+    tokens are suspended (AppConfig.token_owner) until a sign-in gives one again.
+    `oidc_sub`, `oidc_from` (3.13.0; written only when set): whose account it is at the identity
+    provider, noted at a sign-in: the ID token's `sub`, and "<issuer> <client id>", which it
+    belongs to (some providers give another `sub` to another client). A user name can be given
+    to somebody else there, or be one of several people's; the `sub` can't. `oidc_url`: the
+    issuer URL set then, when the provider names itself otherwise (oidc_auth.noted_here)."""
     username: str = ""
     password_hash: str = ""
     role: str = "admin"
@@ -5095,6 +5423,9 @@ class User:
     source: str = "local"
     totp_secret: str = ""
     no_role: bool = False
+    oidc_sub: str = ""
+    oidc_from: str = ""
+    oidc_url: str = ""
 
     @property
     def totp_on(self) -> bool:
@@ -5108,6 +5439,9 @@ class User:
             del d["totp_secret"]
         if not d["no_role"]:
             del d["no_role"]
+        for key in ("oidc_sub", "oidc_from", "oidc_url"):
+            if not d[key]:
+                del d[key]
         return d
 
     @property
@@ -5981,7 +6315,9 @@ class AppConfig:
             # which release wrote the file (older ones drop it): a later load by an older
             # release notes what it can't keep, and the backups list shows it
             "written_by": __version__,
-            "admin_ui": asdict(self.admin_ui),
+            # (mcp only when it is on: a release before 3.13.0 drops the key, and there is no
+            # such endpoint there)
+            "admin_ui": {k: v for k, v in asdict(self.admin_ui).items() if k != "mcp" or v},
             "secret_key": self.secret_key,
             "api_token_hash": self.api_token_hash,
             "api_token_role": self.api_token_role,
@@ -6089,6 +6425,42 @@ class AppConfig:
         LDAP/OIDC ones while their sign-in method is on)."""
         return sum(1 for u in self.users if u.role == "admin" and self.source_enabled(u))
 
+    def admins_let_in(self, but: Collection[str] = ()) -> int:
+        """Admins who can sign in, as far as is known: usable_admin_count without the LDAP /
+        OIDC ones whose last sign-in was refused (User.no_role) and those named in `but`."""
+        return sum(1 for u in self.users if u.role == "admin" and self.let_in(u)
+                   and (u.source == "local" or u.username not in but))
+
+    def let_in(self, user: User) -> bool:
+        """Whether the account can sign in, as far as is known: its sign-in method is on, and
+        the directory or identity provider did not refuse it a role at its last sign-in."""
+        return self.source_enabled(user) and (user.source == "local" or not user.no_role)
+
+    def admins_now(self) -> tuple[int, int]:
+        """What lost_admins compares a change with: usable_admin_count, admins_let_in."""
+        return self.usable_admin_count(), self.admins_let_in()
+
+    def lost_admins(self, before: tuple[int, int]) -> str:
+        """Whether a change left no admin who can sign in; `before`: admins_now() before it.
+        "off": no admin account has its sign-in method on any more (counted apart: accounts
+        that are suspended, User.no_role, may get in again as long as it is on). "refused":
+        the only ones that have are suspended. "": neither is so, or it was so before."""
+        if before[0] and not self.usable_admin_count():
+            return "off"
+        return "refused" if before[1] and not self.admins_let_in() else ""
+
+    @property
+    def local_admin(self) -> bool:
+        """There is a local admin account: one no rule or group of a provider shuts out."""
+        return any(u.source == "local" and u.role == "admin" for u in self.users)
+
+    def other_oidc_person(self, username: str, identity: tuple[str, str]) -> bool:
+        """Whether the OIDC account `username` is another person's than `identity` ((`from`,
+        `sub`) of an ID token): the same provider and client, but another `sub`. An account
+        without a noted `sub`, or with one of a provider set up before, is not known to be."""
+        return any(u.oidc_sub and u.oidc_from == identity[0] and u.oidc_sub != identity[1]
+                   for u in self.external_accounts(username, "oidc"))
+
     def external_accounts(self, name: str, source: str) -> list[User]:
         """The accounts of the LDAP/OIDC user who signs in as `name`. An LDAP name is the
         same name in any letter case (directories compare it that way, and a phone may
@@ -6106,7 +6478,8 @@ class AppConfig:
         found = self.named(username, "local") or self.named(username, other)
         return found[0] if found else None
 
-    def upsert_external_user(self, username: str, role: str, source: str) -> User:
+    def upsert_external_user(self, username: str, role: str, source: str,
+                             identity: tuple[str, str] = ("", "")) -> User:
         """Create or refresh a shadow account for an externally-authenticated user
         (LDAP/OIDC). Bumps pwd_version when the role or source changes.
         A sign-in through a directory or an identity provider never takes over, converts
@@ -6117,11 +6490,17 @@ class AppConfig:
         external_name() spells it).
         LDAP: the account is the one spelled like `username`, else the first in another
         letter case (external_accounts); the person's other LDAP accounts — made by
-        earlier versions for each spelling — are removed, which ends their sessions."""
+        earlier versions for each spelling — are removed, which ends their sessions.
+        OIDC: `identity` ((`from`, `sub`), see User) is noted; an account that is another
+        person's at this provider (other_oidc_person) raises AccountNameError. One noted at a
+        provider (or client) set up before goes to `identity`: whether that is the same person
+        nobody can tell, so its sessions end and its access tokens are dropped."""
         if taken := self.taken_name(username, source):
             raise AccountNameError(f"the {taken.kind} account {taken.username!r} has this name")
         if (why := external_name_problem(username)) is not None:
             raise AccountNameError(why)
+        if source == "oidc" and self.other_oidc_person(username, identity):
+            raise AccountNameError("it is the account of another person at the identity provider")
         same = self.external_accounts(username, source)
         if len(same) > 1:
             self.users = [x for x in self.users if not any(x is y for y in same[1:])]
@@ -6134,6 +6513,15 @@ class AppConfig:
             u.role, u.source = role, source
             u.pwd_version += 1
         u.no_role = False   # (a role again: its access tokens work again)
+        if source == "oidc" and identity[1] and identity != (u.oidc_from, u.oidc_sub):
+            if u.oidc_sub:
+                u.pwd_version += 1
+                self.personal_tokens = [t for t in self.personal_tokens
+                                        if (t.user, t.source) != (u.username, "oidc")]
+            u.oidc_from, u.oidc_sub = identity
+        if source == "oidc" and identity[1]:
+            url = self.oidc.issuer.strip().rstrip("/")
+            u.oidc_url = "" if identity[0].rpartition(" ")[0].rstrip("/") == url else url
         return u
 
     def get_mapping(self, mapping_id: str) -> Optional[MappingConfig]:
@@ -6942,6 +7330,15 @@ def _stat_key(st: os.stat_result) -> tuple[int, int]:
     return st.st_mtime_ns, st.st_size
 
 
+def _only_adds(old: Any, new: Any) -> bool:
+    """Whether `new` is `old` with nothing but more keys in its objects."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return all(k in new and _only_adds(v, new[k]) for k, v in old.items())
+    if isinstance(old, list) and isinstance(new, list):
+        return len(old) == len(new) and all(map(_only_adds, old, new))
+    return bool(old == new)
+
+
 class ConfigStore:
     """config.json with atomic writes, plus automatic backups.
 
@@ -7107,7 +7504,8 @@ class ConfigStore:
     def matches(self, config: AppConfig) -> bool:
         """True when config.json already holds exactly this configuration, so saving it
         would change nothing (start-up then leaves the file alone). Which release wrote it
-        doesn't count: an upgrade alone doesn't rewrite it."""
+        doesn't count, nor does a setting of this version it doesn't have yet that is at
+        its default: an upgrade alone doesn't rewrite it."""
         try:
             on_disk = json.loads(self.read_current()[0])
         except (OSError, ValueError):
@@ -7116,7 +7514,16 @@ class ConfigStore:
         if isinstance(on_disk, dict):
             on_disk.pop("written_by", None)
         mine.pop("written_by", None)
-        return on_disk == mine
+        if on_disk == mine:
+            return True
+        if not _only_adds(on_disk, mine):
+            return False
+        try:   # (what is added is what loading the file gives: the defaults)
+            loaded = json.loads(json.dumps(AppConfig.from_dict(on_disk).to_dict()))
+        except (ConfigError, TypeError, ValueError):
+            return False
+        loaded.pop("written_by", None)
+        return bool(loaded == mine)
 
     def save(self, config: AppConfig, *, validate: bool = True, backup: bool = True,
              author: Optional[dict[str, Any]] = None) -> bool:

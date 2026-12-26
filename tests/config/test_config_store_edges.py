@@ -297,6 +297,36 @@ def test_byte_order_mark():
     print("config.json with a byte order mark: loaded, kept without it  OK")
 
 
+def test_an_upgrade_alone_is_no_change():
+    s = Store()
+    try:
+        st = s.store
+        st.save(config_with(port=4001))
+        doc = json.loads(_bytes(st.path))
+        # as a release without these settings wrote it
+        for gone in (("notifications", "email_method"), ("oidc", "allowed_domains")):
+            del doc[gone[0]][gone[1]]
+        del doc["mappings"][0]["options"]["break_ms"]
+
+        def loaded(change=lambda d: None):
+            d = json.loads(json.dumps(doc))
+            change(d)
+            s.write("config.json", json.dumps(d).encode())
+            return st.load()
+        assert st.matches(loaded())
+        cfg = loaded()
+        cfg.mappings[0].options.break_ms = 300
+        assert not st.matches(cfg), "a new setting that is not at its default"
+        cfg = loaded()
+        cfg.mappings[0].network.port = 4002
+        assert not st.matches(cfg)
+        assert not st.matches(loaded(lambda d: d.update(not_a_setting=1)))
+        assert not st.matches(loaded(lambda d: d.pop("secret_key"))), "made anew at each load"
+    finally:
+        s.close()
+    print("an upgrade alone is no change: settings the file doesn't have yet, at their defaults  OK")
+
+
 def test_outside_edit_that_cannot_be_read():
     if not POSIX or ROOT:
         print("SKIP: a config.json without access (POSIX permissions, not as root)")
@@ -630,6 +660,7 @@ def main():
     test_authors_that_cannot_be_read()
     test_outside_edits_in_other_encodings()
     test_byte_order_mark()
+    test_an_upgrade_alone_is_no_change()
     test_text_utf8_cannot_carry()
     test_outside_edit_that_cannot_be_read()
     test_no_temporary_copies_left()

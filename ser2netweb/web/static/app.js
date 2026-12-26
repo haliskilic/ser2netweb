@@ -321,6 +321,23 @@ document.addEventListener("change", function (e) {
   if (anew) anew.value = "1";
 });
 
+// 2c) data-tick-on-change="a,b" on a checkbox: ticked while one of the form's fields a, b
+//     differs from what the page came with (and not all of them are empty), until the box
+//     itself is used.
+document.addEventListener("input", function (e) {
+  var form = e.target.form;
+  if (!form) return;
+  if (e.target.hasAttribute("data-tick-on-change")) { e.target.setAttribute("data-touched", "1"); return; }
+  form.querySelectorAll("[data-tick-on-change]:not([data-touched])").forEach(function (box) {
+    var names = box.getAttribute("data-tick-on-change").split(",");
+    if (names.indexOf(e.target.name) === -1) return;
+    var fields = names.map(function (n) { return form.elements[n]; }).filter(Boolean);
+    box.checked = box.defaultChecked || (
+      fields.some(function (f) { return f.value.trim() !== f.defaultValue.trim(); }) &&
+      fields.some(function (f) { return f.value.trim() !== ""; }));
+  });
+});
+
 // 2b) data-show-when="field=v1,v2": show the element only when the form control
 //     named `field` has one of those values; hidden blocks are also disabled so
 //     their inputs neither submit nor block validation (CSP-safe; no inline JS). A block
@@ -388,7 +405,8 @@ document.addEventListener("DOMContentLoaded", function () {
   syncPortPaths(document);
 });
 
-// 2b') The mapping form's content rules ([data-content-rules]): "Add a rule" puts a copy
+// 2b') The mapping form's content rules and line actions ([data-content-rules], whose
+//      data-prefix names the rows' fields: opt_cr, opt_la): "Add a rule" puts a copy
 //      of the row template at the end, Remove takes its row out. Then the rows' fields are
 //      numbered (opt_cr<N>_<key>, from their data-cr) and opt_content_rules_shown says how
 //      many rows there are, so the save reads exactly the rows shown. The pattern's
@@ -397,7 +415,7 @@ function numberContentRules(box) {
   var rows = box.querySelectorAll("[data-cr-rows] > [data-cr-row]");
   rows.forEach(function (row, i) {
     row.querySelectorAll("[data-cr]").forEach(function (f) {
-      f.name = "opt_cr" + i + "_" + f.getAttribute("data-cr");
+      f.name = (box.getAttribute("data-prefix") || "opt_cr") + i + "_" + f.getAttribute("data-cr");
     });
   });
   var count = box.querySelector("[data-cr-count]");
@@ -413,12 +431,18 @@ document.addEventListener("click", function (e) {
   if (add) {
     var tpl = box.querySelector("template[data-cr-template]");
     var row = tpl.content.firstElementChild.cloneNode(true);
-    row.querySelectorAll('[data-cr="pattern"], [data-cr="interval_s"]').forEach(function (f) {
+    row.querySelectorAll('[data-cr="pattern"], [data-cr="interval_s"], [data-cr="steps"], .needed').forEach(function (f) {
       f.required = true;
     });
+    // a line action from the example chosen next to the button: its name and its steps
+    var preset = box.querySelector("[data-cr-preset]"), chosen = preset && preset.selectedOptions[0];
+    if (chosen && preset.value) {
+      row.querySelector('[data-cr="name"]').value = chosen.textContent;
+      row.querySelector('[data-cr="steps"]').value = preset.value;
+    }
     box.querySelector("[data-cr-rows]").appendChild(row);
     numberContentRules(box);
-    var first = row.querySelector('[data-cr="pattern"]');
+    var first = row.querySelector('[data-cr="pattern"], [data-cr="name"].needed');
     if (first) first.focus();
   } else {
     var gone = remove.closest("[data-cr-row]");
@@ -657,12 +681,16 @@ function initTerm(root) {
 // routes/console.py): a text message is a notice (JSON: {"dropped": n}, {"state":
 // "stopped"}); a binary one of the hex view holds records [dir u8][time f64 BE]
 // [length u32 BE][bytes], one after another. `again`: connecting again after the mapping
-// stopped or restarted (CLOSE_STOPPED) — what the terminal shows stays.
+// stopped or restarted (CLOSE_STOPPED) — what the terminal shows stays. The console asks
+// for the device's last output (&replay=1): a notice {"replay": n, "since", "until"}, then
+// one binary message with it, before the live data.
 function connectTerm(el, mode, again) {
   var term = el._term;
   if (el._ws) { try { el._ws.onclose = null; el._ws.close(); } catch (e) {} }
   clearTimeout(el._retry);
   el._mode = mode;
+  el._replay = null;
+  term.options.disableStdin = false;
   if (!again) {
     el._retries = 0;
     term.reset();
@@ -673,17 +701,56 @@ function connectTerm(el, mode, again) {
   }
   var scheme = location.protocol === "https:" ? "wss" : "ws";
   var path = el.getAttribute(mode === "hex" ? "data-ws-hex" : "data-ws");
-  var ws = new WebSocket(scheme + "://" + location.host + path + "?v=2");
+  var ws = new WebSocket(scheme + "://" + location.host + path + "?v=2" +
+                         (mode === "text" ? "&replay=1" : ""));
   ws.binaryType = "arraybuffer";
   el._ws = ws;
   var bridge = el.getAttribute("data-bridge") === "1", opened = false, cs = charset(el);
-  function say(msg) { term.write("\r\n\x1b[33m[" + msg + "]\x1b[0m\r\n"); }
+  // what comes while the earlier output is being drawn waits for its end (`held`)
+  var replayNext = false, held = null;
+  function show(data) { if (held) held.push(data); else term.write(data); }
+  function say(msg) { show("\r\n\x1b[33m[" + msg + "]\x1b[0m\r\n"); }
+  function grey(msg) { return "\x1b[90m[" + msg + "]\x1b[0m\r\n"; }
+  function clock(ts) {
+    var d = new Date(ts * 1000), today = d.toDateString() === new Date().toDateString();
+    return today ? d.toLocaleTimeString() : d.toLocaleString();
+  }
+  // The device's output from before: drawn with the terminal's input off, so that neither
+  // its answers to the queries in it nor a key goes to the device (xterm.js sends nothing
+  // with disableStdin); what it left switched on (colours, the alternate screen, a hidden
+  // cursor, mouse reports, a scroll region) is put back before the live data.
+  function replay(data) {
+    var mine = el._replay = {};
+    held = [];
+    term.options.disableStdin = true;
+    term.write(data, function () {
+      if (el._replay !== mine) return;   // (the other view, or another connection, by now)
+      // (CAN ends an escape sequence cut off at its end)
+      var alt = term.buffer.active.type === "alternate";
+      var tail = "\x18" + (alt ? "\x1b[?1049l\x1b[999;1H" : "") +
+                 "\x1b[!p\x1b[?7h\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1006l\x1b[?2004l";
+      term.write(tail, function () {
+        if (el._replay !== mine) return;
+        term.write((alt || term.buffer.active.cursorX ? "\r\n" : "") + grey(tr("live_from_here", "live from here")), function () {
+          if (el._replay !== mine) return;
+          term.options.disableStdin = false;
+          var rest = held || [];
+          held = null;
+          rest.forEach(function (d) { term.write(d); });
+        });
+      });
+    });
+  }
   function notice(text) {
     var n = null;
     try { n = JSON.parse(text); } catch (e) {}
     if (n && n.dropped)
       say(trn("dropped", "{0} byte left out: this browser did not keep up",
               "{0} bytes left out: this browser did not keep up", n.dropped));
+    if (n && n.replay) {
+      replayNext = true;
+      show(grey(tr("earlier_output", "earlier output: {0} to {1}", clock(n.since), clock(n.until))));
+    }
     if (n && n.state === "stopped")
       say(tr("ws_not_running", "the mapping is not running: its traffic shows here once it is started"));
   }
@@ -695,7 +762,11 @@ function connectTerm(el, mode, again) {
     if (typeof ev.data === "string") { notice(ev.data); return; }
     el._retries = 0;
     var bytes = new Uint8Array(ev.data);
-    if (mode === "text") term.write(cs ? decodeBytes(bytes, cs) : bytes);
+    if (mode === "text") {
+      var text = cs ? decodeBytes(bytes, cs) : bytes;
+      if (replayNext) { replayNext = false; replay(text); }
+      else show(text);
+    }
     else term.write(hexRecords(ev.data, bridge, cs));
   };
   ws.onclose = function (ev) {
@@ -1278,6 +1349,24 @@ document.addEventListener("htmx:configRequest", function (e) {
   feedback.stale = setStale;
 })();
 
+// 7a) (3.13.0) [data-history-mark="<line>"], over a console and in the History tab: asks for a
+//     text and sets a mark in the line's traffic history at this moment; the tab, when it is
+//     open, shows the newest events then ("historyMarked", history.js).
+document.addEventListener("click", function (e) {
+  var b = e.target.closest ? e.target.closest("[data-history-mark]") : null;
+  if (!b) return;
+  var key = b.getAttribute("data-history-mark");
+  var text = window.prompt(tr("mark_ask", "The mark’s text (such as “test 12 begins”). It stays in the history for good:"), "");
+  if (text === null || !text.trim()) return;
+  b.disabled = true;
+  feedback.call("POST", basePath() + "/api/history/" + encodeURIComponent(key) + "/marks", {text: text.trim()}).then(function (r) {
+    b.disabled = false;
+    if (!r.ok) { var why = feedback.why(r); if (why) feedback.show(null, "error", why); return; }
+    feedback.show(null, "ok", tr("mark_set", "The mark “{0}” was set in the history.", r.data.text));
+    document.dispatchEvent(new CustomEvent("historyMarked", {detail: {key: key}}));
+  });
+});
+
 // 7b) Copy a one-time token or key: a [data-copy] button copies the .token-box next to
 //     it. The clipboard API works only on a secure page (https, localhost): on plain
 //     http the text is selected for Ctrl+C.
@@ -1402,13 +1491,14 @@ var panelFocus = (function () {
 (function () {
   var open = null;
   function items(list) {
-    return Array.prototype.filter.call(list.querySelectorAll('[role="menuitem"]'),
+    return Array.prototype.filter.call(list.querySelectorAll('[role^="menuitem"]'),
                                        function (b) { return !b.disabled && !b.hidden; });
   }
   function place(t, list) {
     var r = t.getBoundingClientRect(), w = list.offsetWidth, h = list.offsetHeight;
     var left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)), top = r.bottom + 4;
     if (top + h > window.innerHeight - 8 && r.top - h - 4 > 8) top = r.top - h - 4;
+    top = Math.max(8, Math.min(top, window.innerHeight - h - 8));   // (a long one: in the window)
     list.style.left = Math.round(left) + "px";
     list.style.top = Math.round(top) + "px";
   }
@@ -1440,6 +1530,14 @@ var panelFocus = (function () {
     var its = items(list);
     if (its.length) (which === "last" ? its[its.length - 1] : its[0]).focus();
   }
+  // (3.13.0) a list read anew as it opens (the console's DTR / RTS): the focus goes to its
+  // first item, unless it is on one already (htmx keeps it on the item with the same id)
+  document.addEventListener("htmx:afterSettle", function (e) {
+    if (!open || e.target !== open.list) return;
+    place(open.toggle, open.list);
+    var its = items(open.list);
+    if (its.length && !open.list.contains(document.activeElement)) its[0].focus();
+  });
   document.addEventListener("click", function (e) {
     var t = e.target.closest ? e.target.closest("[data-menu-toggle]") : null;
     if (t) {
@@ -1451,7 +1549,7 @@ var panelFocus = (function () {
     if (!open.list.contains(e.target)) { close(false); return; }
     // an item chosen: htmx has taken the click (and asked first, where it asks); the menu
     // closes and the focus goes back to its button (a panel it opens takes it then)
-    if (e.target.closest('[role="menuitem"]')) setTimeout(function () { close(true); }, 0);
+    if (e.target.closest('[role^="menuitem"]')) setTimeout(function () { close(true); }, 0);
   });
   document.addEventListener("keydown", function (e) {
     var t = e.target.closest ? e.target.closest("[data-menu-toggle]") : null;

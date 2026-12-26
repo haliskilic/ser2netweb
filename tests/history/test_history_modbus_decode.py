@@ -30,8 +30,20 @@ from ser2netweb.history.records import Event
 T0 = 1_800_000_000 * 10**9
 
 
-def ev(no, rtype, data, ms=0, sid=0):
-    return Event(no, T0 + ms * 1_000_000, rtype, sid, data)
+def ev(no, rtype, data, ms=0, sid=0, meta=None):
+    return Event(no, T0 + ms * 1_000_000, rtype, sid, data, meta)
+
+
+def test_echo():
+    """An adapter's echo of the request is not its response."""
+    req = rtu_wrap(1, bytes([3, 0, 0, 0, 2]))
+    d = ModbusDecoder()
+    for e in (ev(1, R.TO_DEVICE, req), ev(2, R.FROM_DEVICE, req, 5, meta={"dropped": True, "echo": True}),
+              ev(3, R.FROM_DEVICE, rtu_wrap(1, bytes([3, 4, 0, 7, 0, 9])), 20)):
+        d.feed(e)
+    assert 2 not in d.decoded and d.decoded[1][0]["response_no"] == 3, d.decoded
+    assert d.decoded[3][0]["values"] == [7, 9] and d.decoded[3][0]["rtt_ms"] == 20, d.decoded
+    print("echo: left out, the reply is the response  OK")
 
 
 def test_rtu_frames():
@@ -160,6 +172,7 @@ def test_pieces_and_pairing():
 
 
 if __name__ == "__main__":
+    test_echo()
     test_rtu_frames()
     test_exceptions_and_crc()
     test_tcp()

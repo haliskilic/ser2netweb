@@ -23,6 +23,7 @@ from ...bootenv import section as bootenv_section
 from ...config import (ConfigError, ConfigWriteError, MappingConfig, ModbusPoll, console_charset,
                        console_encoding, content_rule_warnings, mapping_revision)
 from ...engine import netinfo, portlist
+from ...engine.modbus_stats import worst_first
 from ...i18n import _, ngettext
 from ...notify import no_data_for
 from ...history.capture import Session, line_of
@@ -32,7 +33,8 @@ from . import bootenv as bootenv_routes
 from . import history, ops, updates
 from .common import (
     TRIGGER, Ctx, LiveTable, acting_user, action_done, bytesize, client_ip,
-    console_interactive, has_role, notice, read_form, reason, sees_to_device, start_failed,
+    console_interactive, has_role, lines_now, notice, read_form, reason, sees_to_device,
+    start_failed,
 )
 from .forms import _form_error, _parse_modbus_points, form_context
 
@@ -75,6 +77,7 @@ _SHOWN = ("state", "device", "last_error", "client_count", "dropped_clients", "b
           # a Modbus gateway's polled units, its MQTT link (only what the row shows of them:
           # _shown_status)
           "units", "mqtt",
+          "echo",  # the serial adapter echoes what is sent
           "safe")  # a gateway's points written to their safe value
 
 
@@ -84,7 +87,8 @@ def _shown_status(st: dict, key: str) -> object:
     and error (not its count of dropped messages)."""
     value = st.get(key)
     if key == "units":
-        return tuple(u.get("unit") for u in value or () if u.get("state") == "offline")
+        return tuple((u.get("unit"), u.get("state") == "offline") for u in value or ()
+                     if u.get("state") == "offline" or u.get("held_until"))
     if key == "mqtt":
         return tuple((value or {}).get(k) for k in ("state", "broker", "error"))
     if key == "safe":
@@ -422,6 +426,34 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       rows=[{"name": p.name, "unit": p.unit, "value": v, "error": e}
                             for p, v, e in rows])
 
+    async def _modbus_stats(request: Request, reset: bool) -> Response:
+        m = state.config.get_mapping(request.path_params["mid"])
+        if not m:   # (as the log: 286 stops the refresh)
+            return render(request, "_modbus_stats.html", status_code=286, gone=True)
+        runner = state.supervisor.get_runner(m.id)
+        if reset and (reset_stats := getattr(runner, "reset_stats", None)) is not None:
+            reset_stats()
+            ctx.audit(request, "modbus_stats_reset", m.name)
+        bus = runner.status.bus() if runner is not None and runner.status.bus else {}
+        digest = hashlib.sha256(json.dumps(
+            [getattr(request.state, "lang", ""), bus]).encode()).hexdigest()[:16]
+        if not reset and request.headers.get("x-content-hash") == digest:
+            return Response(status_code=204)
+        return render(request, "_modbus_stats.html", mid=m.id, bus=bus, content_hash=digest,
+                      rows=worst_first(bus["units"]) if bus else [],
+                      since=clock.stamp(bus["since"]) if bus else "",
+                      can_reset=can_edit(request))
+
+    async def mapping_modbus_stats(request: Request) -> Response:
+        """The Modbus tab of a gateway's History panel: its requests per unit."""
+        return await _modbus_stats(request, False)
+
+    async def mapping_modbus_stats_reset(request: Request) -> Response:
+        """Its "Start counting afresh"."""
+        if deny := require_role(request, "operator"):
+            return deny
+        return await _modbus_stats(request, True)
+
     async def mapping_log(request: Request) -> Response:
         """A mapping's log, newest first: the Log tab of its History panel (?in=history:
         it refreshes into that tab, _history_panel.html), else a panel of its own in
@@ -573,6 +605,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         me = current_user(request)  # what the console WebSockets will allow this user
         interactive = console_interactive(me, m)
         return render(request, "_console.html", mid=mid, mapping_name=m.name,
+                      lines=lines_now(state.supervisor.get_runner(mid)),
+                      actions=m.options.line_actions,
+                      may_mark=(has_role(me, "operator")
+                                and state.history.limit(f"m-{mid}") is not None),
                       interactive=interactive, to_device=sees_to_device(me, m),
                       # the commands panel (routes/console_seq.py): whoever types here
                       commands=interactive, cmd_admin=has_role(me, "admin"),
@@ -777,6 +813,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/api/mappings/form", mapping_form_new),
         Route("/api/mappings/{mid}/form", mapping_form_edit),
         Route("/api/mappings/{mid}/modbus-read", mapping_modbus_read, methods=["POST"]),
+        Route("/api/mappings/{mid}/modbus-stats", mapping_modbus_stats),
+        Route("/api/mappings/{mid}/modbus-stats/reset", mapping_modbus_stats_reset,
+              methods=["POST"]),
         Route("/api/mappings/{mid}/log", mapping_log),
         Route("/api/mappings/{mid}/console-view", console_view),
         Route("/api/mappings/{mid}/traces", mapping_traces),

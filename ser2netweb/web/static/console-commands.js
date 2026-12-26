@@ -434,8 +434,11 @@
       if (shown === "command") {
         var mode = form.querySelector("[data-f=mode]").value;
         var v = form.querySelector("[data-f=value]");
-        if (mode === "key") out.key = form.querySelector("[data-f=key]").value;
-        else out[mode] = payloadIn(v);
+        if (mode === "key") {
+          out.key = form.querySelector("[data-f=key]").value;
+          var bms = parseInt(form.querySelector("[data-f=ms]").value, 10);
+          if (out.key === "break" && bms) out.ms = bms;
+        } else out[mode] = payloadIn(v);
         var eol = form.querySelector("[data-f=eol]").value;
         if (eol) out.eol = eol;
         var rep = parseFloat(form.querySelector("[data-f=repeat]").value);
@@ -466,9 +469,12 @@
           o[mode] = s[mode] || "";
           if (s.eol) o.eol = s.eol;
           if (s.echo === true || s.echo === false) o.echo = s.echo;
+          if (s.key === "break" && Number(s.ms)) o.ms = Number(s.ms);
         } else if (s.type === "wait" || s.type === "verify") {
           if (s.regex) o.regex = s.regex; else o.text = s.text || "";
           if (s.timeout_s !== undefined && s.timeout_s !== "" && s.timeout_s !== null) o.timeout_s = Number(s.timeout_s);
+        } else if (s.type === "line") {
+          if (typeof s.set === "string") o.set = s.set; else o.action = s.action || "";
         } else {
           o.seconds = Number(s.seconds || 0);
         }
@@ -502,8 +508,15 @@
       g.appendChild(vf); g.appendChild(kf);
       g.appendChild(field(t("eol", "Line ending"), eol));
       g.appendChild(field(t("repeat_s", "Repeat every (s, empty: once)"), rep));
-      function sync() { vf.hidden = mode.value === "key"; kf.hidden = mode.value !== "key"; }
+      var bf = field(t("break_ms", "BREAK length (ms, empty: the mapping’s)"),
+                     input("number", item.ms || "", {"data-f": "ms", min: "50", max: "3000"}));
+      g.appendChild(bf);
+      function sync() {
+        vf.hidden = mode.value === "key"; kf.hidden = mode.value !== "key";
+        bf.hidden = mode.value !== "key" || key.value !== "break";
+      }
       mode.addEventListener("change", sync);
+      key.addEventListener("change", sync);
       sync();
       form.appendChild(g);
     }
@@ -582,7 +595,7 @@
       function stepRow(s, i) {
         var li = el("li", "cmds-row");
         var type = select([["send", t("step_send", "send")], ["wait", t("step_wait", "wait for")],
-                           ["verify", t("step_verify", "verify")], ["delay", t("step_delay", "delay")]], s.type);
+                           ["verify", t("step_verify", "verify")], ["delay", t("step_delay", "delay")], ["line", "DTR / RTS"]], s.type);
         type.setAttribute("aria-label", t("kind", "Kind"));
         type.addEventListener("change", function () {
           var note = s.note;
@@ -590,6 +603,7 @@
           s.type = type.value;
           if (note) s.note = note;
           if (s.type === "delay") s.seconds = 1;
+          if (s.type === "line") s.action = "";
           renderSteps();
         });
         li.appendChild(type);
@@ -605,8 +619,14 @@
           if (payloadOf(s) === "key") {
             var key = select(KEYS.map(function (k) { return [k, k]; }), s.key);
             key.setAttribute("aria-label", t("mode_key", "a key"));
-            key.addEventListener("change", function () { s.key = key.value; });
+            key.addEventListener("change", function () { s.key = key.value; renderSteps(); });
             li.appendChild(key);
+            if (s.key === "break") {   // (3.13.0)
+              var bms = input("number", s.ms || "", {min: "50", max: "3000", placeholder: t("break_ms", "BREAK length (ms, empty: the mapping’s)"),
+                              "aria-label": t("break_ms", "BREAK length (ms, empty: the mapping’s)")});
+              bms.addEventListener("input", function () { s.ms = bms.value; });
+              li.appendChild(bms);
+            }
           } else {
             var m = payloadOf(s);
             var v = payloadField(s[m] || "", {spellcheck: "false", "aria-label": t("what", "Send"), "class": "cmds-grow"});
@@ -642,6 +662,20 @@
           var to = input("number", s.timeout_s !== undefined ? s.timeout_s : "", {min: "0.1", step: "0.1", placeholder: t("timeout", "Wait timeout (s)"), "aria-label": t("timeout", "Wait timeout (s)")});
           to.addEventListener("input", function () { s.timeout_s = to.value === "" ? undefined : to.value; });
           li.appendChild(to);
+        } else if (s.type === "line") {   // (3.13.0) a line action of the mapping, or a pattern
+          var way = select([["action", t("line_action", "the mapping’s action")], ["set", t("line_set", "these steps")]],
+                           typeof s.set === "string" ? "set" : "action");
+          way.setAttribute("aria-label", "DTR / RTS");
+          way.addEventListener("change", function () {
+            delete s.action; delete s.set;
+            s[way.value] = "";
+            renderSteps();
+          });
+          li.appendChild(way);
+          var lv = input("text", s[way.value] || "", {spellcheck: "false", "class": "cmds-grow", "aria-label": way.selectedOptions[0].textContent,
+                         placeholder: way.value === "set" ? "dtr off, rts on, 100 ms, rts off" : ""});
+          lv.addEventListener("input", function () { s[way.value] = lv.value; });
+          li.appendChild(lv);
         } else {
           var sec = input("number", s.seconds || 0, {min: "0", step: "0.1", "aria-label": t("seconds", "seconds")});
           sec.addEventListener("input", function () { s.seconds = sec.value; });

@@ -78,10 +78,11 @@ import ctypes
 import errno
 import functools
 import os
+import struct
 import sys
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 
 import serial
 
@@ -468,6 +469,50 @@ if os.name == "nt" and sys.platform == "win32":
             if writes is not None and self._port_handle is not None:
                 writes.cancel()  # before the handle (and with it the driver's I/O) goes
             super()._close()
+
+
+def set_lines(ser: Any, dtr: Optional[bool] = None, rts: Optional[bool] = None) -> None:
+    """Switch an open port's DTR and / or RTS (None: left as it is): both with one TIOCMSET
+    where the OS has it (a board whose reset circuit joins the two sees no state between),
+    else one after the other. Raises what the port raises (OSError: it has no such lines,
+    as a PTY)."""
+    fd = getattr(ser, "fd", None)
+    if (dtr is not None and rts is not None and isinstance(fd, int)
+            and sys.platform != "win32" and os.name == "posix"
+            and hasattr(termios, "TIOCMSET")):
+        was = struct.unpack("I", fcntl.ioctl(fd, termios.TIOCMGET, b"\0" * 4))[0]
+        now = was & ~(termios.TIOCM_DTR | termios.TIOCM_RTS)
+        now |= (termios.TIOCM_DTR if dtr else 0) | (termios.TIOCM_RTS if rts else 0)
+        fcntl.ioctl(fd, termios.TIOCMSET, struct.pack("I", now))
+        ser._dtr_state, ser._rts_state = dtr, rts   # (what pyserial's dtr / rts say)
+        return
+    for name, value in (("dtr", dtr), ("rts", rts)):
+        if value is None:
+            continue
+        kept = getattr(ser, name, None)
+        try:
+            setattr(ser, name, value)
+        except Exception:   # (pyserial notes the state before it asks the port)
+            if hasattr(ser, f"_{name}_state"):
+                setattr(ser, f"_{name}_state", kept)
+            raise
+
+
+def read_lines(ser: Any) -> dict[str, Optional[bool]]:
+    """{"dtr", "rts"} of an open port as they stand (POSIX: asked of the driver; else as they
+    were set last), None for a port that has no such lines."""
+    fd = getattr(ser, "fd", None)
+    if isinstance(fd, int) and sys.platform != "win32" and os.name == "posix":
+        try:
+            bits = struct.unpack("I", fcntl.ioctl(fd, termios.TIOCMGET, b"\0" * 4))[0]
+        except (OSError, ValueError):
+            return {"dtr": None, "rts": None}
+        return {"dtr": bool(bits & termios.TIOCM_DTR), "rts": bool(bits & termios.TIOCM_RTS)}
+    out: dict[str, Optional[bool]] = {}
+    for name in ("dtr", "rts"):
+        value = getattr(ser, name, None)
+        out[name] = bool(value) if value is not None else None
+    return out
 
 
 def serial_class() -> type:

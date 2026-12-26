@@ -33,6 +33,7 @@ from .routes import bootenv as bootenv_routes
 from .routes import console_seq as console_routes
 from .routes import changes as changes_routes
 from .routes import fleet as fleet_routes
+from .routes import line_calls
 from .routes import replay as replay_routes
 from .routes import archive as archive_routes
 from .routes import history as history_routes
@@ -62,14 +63,18 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.13.0"
+API_VERSION = "1.14.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
                 "fleet", "history-replay", "traffic-history", "history-archive",
                 "history-fleet", "console-sequences", "change-history", "content-alerts",
                 "bootloader-env", "bootloader-board", "change-history-bootloader",
-                "import-bootloader", "config-keep", "can-send-batch")
+                "import-bootloader", "config-keep", "can-send-batch",
+                # (1.14.0)
+                "exchange", "lines", "break", "console-replay", "history-marks", "mcp",
+                "mqtt-ha-discovery", "local-echo", "modbus-holdoff", "modbus-urgent",
+                "modbus-rtu-clients", "modbus-cache", "modbus-stats")
 # (features that are a preview: they work and are tested, and may still change)
 API_PREVIEW = ("bootloader-env", "bootloader-board")
 
@@ -983,6 +988,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         Route(f"{API_PREFIX}/mappings/{{mid}}/save-default", mapping_save_default,
               methods=["POST"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/revert", mapping_revert, methods=["POST"]),
+        # the serial line's calls: DTR / RTS, ... (routes/line_calls.py)
+        *line_calls.api_routes(state),
         Route(f"{API_PREFIX}/mappings/{{mid}}/{{action}}", mapping_action, methods=["POST"]),
         # the CAN buses (routes/can.py; their stream is a WebSocket of routes/can_stream.py)
         *can_routes.api_routes(state),
@@ -1023,6 +1030,7 @@ _MAPPING_CLASSES = {
     "MappingOptions": config.MappingOptions, "MqttSettings": config.MqttSettings,
     "ModbusPoll": config.ModbusPoll, "ModbusPoint": config.ModbusPoint,
     "ContentRule": config.ContentRule,
+    "LineAction": config.LineAction,
 }
 # the values a field may have (what validate() accepts)
 _ENUMS = {
@@ -1033,8 +1041,11 @@ _ENUMS = {
     ("SerialSettings", "flowcontrol"): config.FLOWCONTROLS,
     ("SerialSettings", "rts_on_open"): config.LINE_STATES,
     ("SerialSettings", "dtr_on_open"): config.LINE_STATES,
+    ("SerialAdvanced", "local_echo"): config.LOCAL_ECHO,
     ("NetworkSettings", "mode"): config.NET_MODES,
     ("NetworkSettings", "protocol"): config.PROTOCOLS,
+    ("MappingOptions", "modbus_client_framing"): config.MODBUS_FRAMINGS,
+    ("MappingOptions", "modbus_urgent"): config.MODBUS_URGENT,
     ("MqttSettings", "qos"): (0, 1, 2),
     ("MqttSettings", "payload_format"): config.MQTT_FORMATS,
     ("MqttSettings", "line_end"): config.MQTT_LINE_ENDS,
@@ -1043,6 +1054,7 @@ _ENUMS = {
     ("ModbusPoint", "fn"): (1, 2, 3, 4),
     ("ModbusPoint", "dtype"): config.MODBUS_DTYPES,
     ("ModbusPoint", "word_order"): config.MODBUS_WORD_ORDERS,
+    ("ModbusPoint", "state_class"): ("", *config.HA_STATE_CLASSES),
     ("ContentRule", "match"): config.CONTENT_MATCH_TYPES,
     ("ContentRule", "direction"): config.CONTENT_DIRECTIONS,
 }
@@ -1060,6 +1072,10 @@ _NOTES = {
                                 "URLs (socket://, rfc2217://, ...) are refused.",
     ("SerialSettings", "match"): "The USB identity (vid, pid, serial_number) the device is "
                                  "found by when its name changes; {} for none.",
+    ("SerialAdvanced", "local_echo"): "An RS-485 adapter that returns every byte it sends: "
+                                      "auto (a Modbus gateway notices it by itself, any "
+                                      "other mapping passes the echo on), on (one copy of "
+                                      "what is sent is taken out) or off (there is no echo).",
     ("NetworkSettings", "bind_ip"): "The address a server or udp mapping listens on; "
                                     "0.0.0.0 = every interface.",
     ("NetworkSettings", "allowed_client_ips"): "The clients (IP or CIDR) that may connect; "
@@ -1080,6 +1096,23 @@ _NOTES = {
                                               "remote_targets, try the first target again "
                                               "every this many seconds (5-86400) and move "
                                               "back once it answers; 0 = off.",
+    ("MappingOptions", "modbus_holdoff_s"): "Modbus gateway: once a unit gave no reply to "
+                                            "three requests in a row, masters' requests for "
+                                            "it get exception 0x0B at once for this many "
+                                            "seconds (1-600), then the next one asks it "
+                                            "again; 0 = off.",
+    ("MappingOptions", "modbus_cache_ms"): "Modbus gateway: a master's read (FC1-4) of what "
+                                           "was read within this many milliseconds (50-60000) "
+                                           "is answered from memory, without the serial line; "
+                                           "a write to the unit drops its answers. 0 = off.",
+    ("MappingOptions", "modbus_client_framing"): "Modbus gateway: what its masters speak: tcp "
+                                                 "(Modbus/TCP), rtu (RTU over TCP: RTU "
+                                                 "frames with their CRC) or auto (told for "
+                                                 "each connection by its first request).",
+    ("MappingOptions", "modbus_urgent"): "Modbus gateway: the requests that go ahead of the "
+                                         "others waiting for the line: writes (whatever is "
+                                         "not a read, MQTT's too), priority-masters (from "
+                                         "priority_client_ips), both; \"\" = none.",
     ("MappingOptions", "pack_gap_ms"): "raw: forward the device's output as one frame once "
                                        "it has sent nothing for this many milliseconds (one "
                                        "datagram per frame over UDP); 0 = off.",
@@ -1087,6 +1120,24 @@ _NOTES = {
                                           "\\\\ \\xHH for those bytes); \"\" = none.",
     ("MappingOptions", "pack_max_bytes"): "raw: a frame is sent once it has this many bytes; "
                                           "0 = 4096 while packing is on.",
+    ("MappingOptions", "console_replay_kb"): "The web console opens with this many KB of what "
+                                             "the device sent last (0-256, 0 = off; API "
+                                             "feature console-replay). Not on a Modbus "
+                                             "gateway.",
+    ("MappingOptions", "break_ms"): "How long a serial BREAK lasts (50-3000): a telnet "
+                                    "client's, the console's, a sequence's, POST "
+                                    "/mappings/{mid}/break's (API feature break).",
+    ("MappingOptions", "line_actions"): "Named patterns on DTR / RTS, such as a board's "
+                                        "reset (at most 16, API feature lines): POST "
+                                        "/mappings/{mid}/lines plays one. Left out of an "
+                                        "answer when there are none.",
+    ("LineAction", "name"): "At most 64 characters, no colon; letter case doesn't tell two "
+                            "apart.",
+    ("LineAction", "steps"): "What is switched, and how long it is held: dtr, rts or break "
+                             "with on or off, and times in ms, separated by commas, e.g. "
+                             "\"dtr off, rts on, 100 ms, rts off\". Lines before the same time "
+                             "switch together; at most 32 steps and 10 s.",
+    ("LineAction", "confirm"): "The web console asks before it plays it (REST doesn't).",
     ("MqttSettings", "password"): "Masked as ******** for a viewer token; sent back so in a PUT "
                                   "or PATCH, the stored one stays.",
     ("MqttSettings", "client_key_password"): "The password of an encrypted client_key. "
@@ -1099,6 +1150,16 @@ _NOTES = {
                                           "after the connection ends (0: not at all).",
     ("MqttSettings", "message_expiry_s"): "MQTT 5: seconds after which the broker stops "
                                           "handing out retained data (0: never).",
+    ("MqttSettings", "ha_discovery"): "Plain format: retained messages for Home Assistant's "
+                                      "MQTT discovery describe the mapping, its Modbus units "
+                                      "and points; the units' states are published too.",
+    ("MqttSettings", "ha_prefix"): "Home Assistant's discovery prefix.",
+    ("ModbusPoint", "unit_of_measurement"): "Home Assistant discovery: the unit shown (°C); "
+                                            "\"\": none.",
+    ("ModbusPoint", "device_class"): "Home Assistant discovery: the entity's device class "
+                                     "(temperature); \"\": none.",
+    ("ModbusPoint", "state_class"): "Home Assistant discovery: a sensor's state class, for "
+                                    "long-term statistics; \"\": none.",
     ("ModbusPoint", "pulse_ms"): "A writable coil: a write of true from MQTT is followed by "
                                  "a write of false this many milliseconds later (50-600000); "
                                  "null: none.",
@@ -1323,6 +1384,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(history_routes.openapi_schemas())
     schemas.update(archive_routes.openapi_schemas())
     schemas.update(console_routes.openapi_schemas())
+    schemas.update(line_calls.openapi_schemas())
     schemas.update(changes_routes.openapi_schemas())
     schemas.update(bootenv_routes.openapi_schemas())
     schemas.update(history_nodes_routes.openapi_schemas())
@@ -1350,6 +1412,10 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                 "description": "not one of writer_client_ips: what it sends "
                                                "is dropped"}}}},
             "bytes_in": {"type": "integer", "description": "read from the serial device"},
+            "echo": {"type": "boolean", "nullable": True,
+                     "description": "the serial adapter returns what is sent, and that echo is "
+                                    "left out (serial.advanced.local_echo; a Modbus gateway "
+                                    "also notices it by itself). null: not known"},
             "bytes_out": {"type": "integer", "description": "written to the serial device"},
             "bytes_dropped": {"type": "integer"},
             "reconnects": {"type": "integer"},
@@ -1370,6 +1436,26 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                 "protocol (3.1.1 or 5); with MQTT 5 also reason_code (the broker's reason "
                 "code for refusing or ending the connection, else null) and rejected "
                 "(publications the broker refused).")},
+            "units": {"type": "array", "items": {"type": "object",
+                                                 "additionalProperties": True},
+                      "description": (
+                "A Modbus gateway's polled units: unit, state (unknown, online, offline), "
+                "cause (no reply or port down), since (Unix time), errors (failed point "
+                "reads). With modbus_holdoff_s also held_until (Unix time while the unit's "
+                "requests are answered 0x0B at once, else null) and held_requests (how many "
+                "were), and the units that only masters ask and that have answered once, with "
+                "polled false and the state online or held-off.")},
+            "bus": {"type": "object", "additionalProperties": True, "description": (
+                "A Modbus gateway's line while it runs ({}: another mapping): since (Unix "
+                "time of the first count), busy_percent (of the last minute), busy_s (in "
+                "all), units: per unit on the line that has answered (unit null: the others "
+                "together) requests, ok, exceptions (code -> how many), no_reply, damaged, "
+                "late, last_ms, mean_ms and times (count, sum_s and buckets: how many took at "
+                "most 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1 and 5 s); wait_ms and "
+                "wait_max_ms, how long requests waited for their turn in the last minute "
+                "(the median and the longest; null: there were none); with "
+                "modbus_cache_ms also from_memory, how many reads were answered from "
+                "memory.")},
             "safe": {"type": "object", "additionalProperties": True, "description": (
                 "A Modbus gateway whose points have a safe value ({}: none): state (ok, "
                 "waiting: the broker or the Sparkplug primary host is away, applied: every "
@@ -1625,6 +1711,10 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                           "(setup_incomplete)."),
         "PreconditionFailed": _json("Error", "If-Match names another revision of the mapping "
                                              "(precondition_failed): GET it again."),
+        "RegexTooSlow": _json("Error", "The regex took too long on the device's answer "
+                                       "(regex); the bytes were sent (`sent`)."),
+        "NoReply": _json("Error", "The device sent nothing in time (no_reply)."),
+        "TooManyCalls": _json("Error", "Too many calls wait for a device now (limit)."),
         "LiveConflict": _json("Error", "The live settings can't be saved as default, or put "
                                        "back to default, alone (conflict): the result would "
                                        "clash with another mapping's or CAN bus's version "
@@ -2009,6 +2099,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **history_routes.openapi_paths(op),
             **archive_routes.openapi_paths(op),
             **console_routes.openapi_paths(op),
+            **line_calls.openapi_paths(op),
             **changes_routes.openapi_paths(op),
             **bootenv_routes.openapi_paths(op),
             **history_nodes_routes.openapi_paths(op),

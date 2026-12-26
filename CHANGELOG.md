@@ -6,6 +6,80 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+## [3.13.0] — 2026-12-26
+Reading the lines from an AI assistant, more tools in the console and over REST for working on
+a board, a Modbus gateway that copes better with silent units and several masters, and Home
+Assistant. New settings are off, or keep the behaviour of 3.12, except for the two items under
+*Changed* about the console and single sign-on.
+
+### Added
+- **AI assistants (MCP):** an assistant that speaks the Model Context Protocol can list the
+  lines, see their status, read what the devices sent and search the traffic history at
+  `/mcp`, with a REST API token. It only reads, and is off by default (*Settings → AI
+  assistants*).
+- **Console, the device's last output:** a console opens with what the device sent last (16 KB;
+  `options.console_replay_kb`, 0 to 256, 0 = off), marked as earlier output. Terminal queries
+  in it are not answered.
+- **DTR and RTS** can be switched from the console, over REST (`/mappings/{id}/lines`) and in
+  sequences, with named line actions per mapping, such as a board's reset.
+- **BREAK:** a length per mapping (`options.break_ms`), a long or repeated BREAK and Linux SysRq
+  keys from the console and over REST (`POST /mappings/{id}/break`), and a length for a
+  sequence's BREAK. Keys that stop or restart the machine, or make its disks read-only, ask
+  first.
+- **Traffic history, marks** set from the console, the History tab or REST. `from` and `to` take
+  `mark:<id>` or `no:<record>`, also on the command line.
+- **REST API 1.14.0:** `POST /mappings/{id}/exchange` sends bytes and answers with the device's
+  reply, ended by a pause, a delimiter, a length or a pattern; an error after the bytes went
+  out says so (`sent`).
+- **RS-485 adapters that return what is sent:** *The adapter returns what is sent (echo)* takes
+  that echo out of raw mappings and serial bridges too; a Modbus gateway still notices it by
+  itself.
+- **Modbus gateway:**
+  - a pause for units that don't answer, so a slave that is switched off no longer holds up the
+    others;
+  - writes, the requests of high-priority masters, or both can go first;
+  - masters that speak RTU over TCP, alone or beside Modbus/TCP ones;
+  - reads can be answered from what was read a moment ago;
+  - statistics per unit in a **Modbus** tab, the status and `/metrics`.
+- **Home Assistant:** *Announce to Home Assistant* makes a mapping, its Modbus units and points,
+  or a serial line appear there by MQTT discovery; points take a unit, a device class and a
+  state class.
+- **E-mail through Microsoft 365 without a password:** notifications can use an app
+  registration instead of a mailbox password (guide: *Alert mail through Microsoft 365*).
+- **Single sign-on:** *Allowed domains* and *Required claims* limit who may sign in. Settings
+  warns when any Google account would get the default role, and asks for a confirmation when new
+  rules could shut out the last admin.
+
+### Changed
+- **A console no longer opens empty**, and viewers see the earlier output too: what the device
+  sent, which includes typed text that it echoes. Set *0* where that is not wanted.
+- **Access tokens** with the scope *History: read* also reach the reading tools at `/mcp`, once
+  an admin has switched them on.
+- **The path of the public URL** can't begin with `/mcp` any more; a stored one is left out with
+  a note.
+- **Going back to 3.12** drops the new settings, and they are at their defaults after the next
+  update. E-mail goes back to the stored SMTP server; single sign-on admits everyone the groups
+  and the default role allow, and forgets whose account is whose; sequences with a DTR / RTS step
+  or a BREAK length stay in the library but can't run. Switch *Announce to Home Assistant* off
+  first, or its entities stay there.
+
+### Fixed
+- **Users:** the last admin who can sign in can no longer be demoted or deleted when the only
+  other admin is an LDAP or SSO account whose last sign-in was refused. Switching LDAP or SSO
+  off, restoring a backup and reloading the configuration no longer count such an admin either.
+- **Open on connect:** a very short use of the port gets the whole linger time; the port could
+  close at once before.
+- **Updates:** with the web UI's address or port set in the environment (containers, the install
+  script), an update alone no longer rewrites `config.json` to add new settings at their defaults.
+- **Windows:** a time without an offset that Windows can't convert, such as one in the year 1, is
+  refused as not a time; the REST API's traffic history answered with an internal error.
+
+### Security
+- **Single sign-on:** an account now belongs to one person at the identity provider (the ID
+  token's `sub`). Somebody else with the same user name can no longer sign in to it. Existing
+  accounts are bound at their next sign-in. If the provider was set up anew, *Settings → Users →
+  Forget who signed in* lets everyone back in with their tokens.
+
 ## [3.12.1] — 2026-12-25
 This release is the result of a review of the whole code base, which found and fixed several
 hundred bugs. It adds little, but some things behave differently after the update: read
@@ -3035,7 +3109,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.12.1...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.13.0...HEAD
+[3.13.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.13.0
 [3.12.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.12.1
 [3.12.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.12.0
 [3.11.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.11.0

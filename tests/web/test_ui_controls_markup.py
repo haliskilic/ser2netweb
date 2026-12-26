@@ -323,7 +323,7 @@ def settings_main(role, history=True, anonymous=False):
 
 SETTINGS_ADMIN = ["account", "access-tokens", "admin-interface", "access", "audit-log", "retention",
                   "traffic-history", "users", "ldap", "oidc", "cluster-settings", "notifications",
-                  "syslog", "updates", "tls", "reverse-proxy", "api-token", "pools", "import",
+                  "syslog", "updates", "tls", "reverse-proxy", "api-token", "ai-assistants", "pools", "import",
                   "bootloader-profiles", "change-history", "backups"]
 
 

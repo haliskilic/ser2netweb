@@ -121,7 +121,9 @@ class StepFailed(Exception):
 class Link(Protocol):
     async def write(self, data: bytes) -> None: ...
 
-    async def send_break(self) -> None: ...
+    async def send_break(self, ms: Optional[int] = None) -> None: ...
+
+    async def play_lines(self, what: str, action: bool = False) -> None: ...
 
 
 class Inbox:
@@ -139,6 +141,7 @@ class Inbox:
         self.raw = bytearray()    # raw bytes not read yet (xmodem.py)
         self.raw_lost = 0         # raw bytes dropped (nobody read them in time)
         self.closed = ""          # why no more comes ("" while it does)
+        self.lost = False         # the port went away since this was cleared (exchange.py)
         self.received = 0         # bytes in all
         self._waiters: list[asyncio.Event] = []
         self.on_text: Optional[Callable[[str], None]] = None   # (a transcript)
@@ -187,6 +190,10 @@ class Inbox:
         if not self.closed:
             self.closed = why or "closed"
             self._wake()
+
+    def port_lost(self) -> None:
+        self.lost = True
+        self._wake()
 
     def since(self, pos: int) -> str:
         return self.text[max(0, pos - self.base):]
@@ -657,12 +664,23 @@ class Session:
         await self.write_paced(eol)
         await self.delay(self.options.line_delay)
 
-    async def send_break(self) -> None:
+    async def send_break(self, ms: int = 0) -> None:
+        """A serial BREAK of `ms` milliseconds (0: the mapping's length)."""
         self.check()
         self._marks()
-        self.transcript.add("sent", "BREAK")
+        self.transcript.add("sent", f"BREAK {ms} ms" if ms else "BREAK")
         try:
-            await self.race(self.link.send_break())
+            await self.race(self.link.send_break(ms) if ms else self.link.send_break())
+        except LinkError as e:
+            raise StepFailed(e.reason, str(e)) from None
+
+    async def play_lines(self, what: str, action: bool = False) -> None:
+        """Play a pattern on DTR / RTS (linesteps), or the mapping's line action `what`."""
+        self.check()
+        self._marks()
+        self.transcript.add("sent", ("line action " if action else "lines ") + what)
+        try:
+            await self.race(self.link.play_lines(what, action))
         except LinkError as e:
             raise StepFailed(e.reason, str(e)) from None
 
@@ -710,7 +728,7 @@ class SequenceRun:
         s = self.session
         if a.type == "send":
             if a.brk:
-                await s.send_break()
+                await s.send_break(a.ms)
             elif not a.lines:
                 await s.send(a.data, a.shown)
             else:
@@ -720,6 +738,8 @@ class SequenceRun:
             await s.wait(Regex(a.regex) if a.regex else a.pattern, a.timeout)
         elif a.type == "verify":
             await s.verify(Regex(a.regex) if a.regex else a.pattern, a.timeout)
+        elif a.type == "line":
+            await s.play_lines(a.lines_action or a.lines_text, bool(a.lines_action))
         else:
             await s.delay(a.seconds)
 

@@ -218,6 +218,16 @@ async def apply_changes(state, before: Before, renew_tls: bool = False) -> Appli
     return done
 
 
+def no_admin_text(lost: str) -> str:
+    """Why a config.json or a backup is refused that leaves no admin (AppConfig.lost_admins)."""
+    if lost == "refused":
+        return _("no admin could sign in afterwards: the only admin accounts left were refused "
+                 "at their last LDAP/OIDC sign-in, or signed out in the SSO settings, and have "
+                 "not signed in since")
+    return _("no admin could sign in afterwards (LDAP/OIDC accounts "
+             "need their sign-in method on)")
+
+
 def _refusals(cur: AppConfig, new: AppConfig,
               base: Any = None) -> tuple[list[str], dict[str, Any]]:
     """Why `new` (read from config.json) can't replace the running `cur`, and what is still
@@ -239,9 +249,8 @@ def _refusals(cur: AppConfig, new: AppConfig,
     if cur.users and not new.users:
         problems.append(_("it has no user accounts: the first-run setup page would be open to "
                           "anyone who can reach the UI (restart ser2netweb to begin afresh)"))
-    elif cur.usable_admin_count() and not new.usable_admin_count():
-        problems.append(_("no admin could sign in afterwards (LDAP/OIDC accounts "
-                          "need their sign-in method on)"))
+    elif lost := new.lost_admins(cur.admins_now()):
+        problems.append(no_admin_text(lost))
     for m in new.mappings:
         old = base.get_mapping(m.id)
         if old is None or live.content(old) != live.content(m):

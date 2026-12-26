@@ -82,7 +82,10 @@ def test_grafana_dashboard():
             referenced.update(METRIC_RE.findall(q))
 
     assert len(referenced) >= 35, f"expected rich metric coverage, got {len(referenced)}"
-    unknown = sorted(m for m in referenced if m not in METRIC_INFO)
+    # (a histogram's series: its name and _bucket, _sum, _count)
+    parts = {f"{m}_{part}" for m, (kind, _text) in METRIC_INFO.items() if kind == "histogram"
+             for part in ("bucket", "sum", "count")}
+    unknown = sorted(m for m in referenced if m not in METRIC_INFO and m not in parts)
     assert not unknown, f"Grafana dashboard references unknown metrics: {unknown}"
     print(f"Grafana dashboard: {len(panels)} panels, {len(referenced)} verified metrics, "
           "0 overlaps, 0 unknown metrics  OK")

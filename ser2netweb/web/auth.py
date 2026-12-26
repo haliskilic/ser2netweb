@@ -591,7 +591,7 @@ def personal_tokens_off(cfg: AppConfig, token: ApiToken | None) -> bool:
 
 
 # What a REST API token with a scope (config.ScopedToken) may reach: (method, path) under
-# /api/v1, nothing else (no other route, no WebSocket). "fleet-monitor": what another
+# /api/v1 (and /mcp), nothing else (no other route, no WebSocket). "fleet-monitor": what another
 # node's Fleet updates page shows; "fleet-update": also check now, approve, install;
 # "history-read" (3.6.0): the traffic history's reading calls (every line's sessions, its
 # events with their content, downloads, the chain check; routes/history.py) and GET /info,
@@ -605,7 +605,8 @@ SCOPE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
     "fleet-update": _FLEET_READ | {("POST", "/api/v1/updates"),
                                    ("POST", "/api/v1/updates/install"),
                                    ("POST", "/api/v1/updates/approve")},
-    "history-read": frozenset({("GET", "/api/v1/info")}),
+    # (3.13.0: the MCP endpoint too, whose tools check the GET route each stands for)
+    "history-read": frozenset({("GET", "/api/v1/info"), ("POST", "/mcp")}),
 }
 # ... and the paths with a part that varies (a line's key), as (method, pattern). The
 # scopes whose routes have path parameters get their (method, path template) list from the
@@ -615,7 +616,7 @@ SCOPE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
 # edits) and its jobs.
 SCOPE_PATTERNS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
     "history-read": (("GET", re.compile(r"/api/v1/history(?:/[mc]-[A-Za-z0-9_]{1,64}"
-                                        r"(?:/(?:sessions|events|export|verify))?)?")),
+                                        r"(?:/(?:sessions|events|export|verify|marks))?)?")),
                      # (the other nodes' lines through this one, the overview, the search)
                      ("GET", re.compile(r"/api/v1/history/(?:overview|search|nodes/"
                                         r"(?:fleet:)?[A-Za-z0-9_.-]{1,64}(?:/[mc]-"

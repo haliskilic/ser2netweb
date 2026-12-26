@@ -33,7 +33,7 @@ from ..config import ROLE_RANK, node_name
 from ..engine import netguard
 from ..explain import explain
 from ..textfold import search_key
-from . import auth, proxy, tlsupload
+from . import auth, mcp, proxy, tlsupload
 from .routes import build_routes
 from .routes.common import bytesize, client_ip, domid, duration, since
 from .routes.forms import escaped_text, in_text_box
@@ -341,11 +341,24 @@ class GuardMiddleware:
         # the path the UI's routes see: without the public URL's path when the request came
         # under it (proxy.ProxyMiddleware), so every check below holds there too
         path = proxy.route_path(request)
+        if path == mcp.PATH + "/":   # (as clients write it, too: the same endpoint)
+            scope["path"] = scope["path"][:-1]
+            if scope.get("raw_path"):
+                scope["raw_path"] = scope["raw_path"].rstrip(b"/")
+            path = mcp.PATH
 
         # JSON REST API (/api/v1): bearer-token auth, no cookie session, no CSRF — and
         # English, like the logs (only the web UI is translated).
-        if path.startswith("/api/v1"):
+        if path.startswith("/api/v1") or path == mcp.PATH:   # (the MCP endpoint: as the API)
             await self._dispatch_api(request, scope, receive, send, state, cfg, path)
+            return
+        # an MCP client that was refused looks for an OAuth server here: there is none, and the
+        # redirect to the sign-in page would read as a broken one
+        if cfg.admin_ui.mcp is True and path.startswith(
+                ("/.well-known/oauth-", "/.well-known/openid-configuration")):
+            none = JSONResponse({"error": "not_found"}, status_code=404)
+            self._security_headers(none, state, path, request)
+            await none(scope, receive, send)
             return
 
         lang = i18n.negotiate(auth.cookie(request, i18n.COOKIE),
@@ -544,8 +557,10 @@ class GuardMiddleware:
             return
 
         def on_head(response: Response) -> None:
-            if not (request.method in ("GET", "HEAD") and response.status_code < 400
-                    and (path in API_QUIET_PATHS or API_QUIET_PATTERN.fullmatch(path))):
+            # (the MCP endpoint logs its calls itself, with the tool: web/mcp.py)
+            if not (response.status_code < 400 and (path == mcp.PATH or (
+                    request.method in ("GET", "HEAD")
+                    and (path in API_QUIET_PATHS or API_QUIET_PATTERN.fullmatch(path))))):
                 state.log(f"HTTP {ip} {request.method} {path} -> {response.status_code}{by}")
             self._security_headers(response, state, path, request)
 
@@ -579,9 +594,12 @@ class GuardMiddleware:
         # token, with the sign-in's limits: routes/fleet.py)
         if path in ("/api/v1/health", "/api/v1/openapi.json", "/api/v1/fleet/enroll"):
             return None, None
+        if path == mcp.PATH and (off := mcp.gate(request, cfg.admin_ui)) is not None:
+            return off, None
         refusal, token = auth.check_api_token(
             request, cfg, state, f"{request.method} {path}",
-            write=request.method in ("POST", "PUT", "DELETE", "PATCH"))
+            # (nothing the MCP endpoint does changes anything: its POSTs are reads)
+            write=request.method in ("POST", "PUT", "DELETE", "PATCH") and path != mcp.PATH)
         if refusal is not None:
             return JSONResponse(refusal.body, status_code=refusal.status,
                                 headers=refusal.headers or None), token

@@ -2088,6 +2088,23 @@ def main():
                         new = json.loads(page.input_value(box))[4]
                         if {"pulse_ms", "safe_value", "safe_after_s", "writable"} & set(new):
                             problems.append(f"points editor: a read-only point kept {new}")
+                        # Home Assistant's fields: there while its box is ticked, or once set
+                        ha = page.locator('#form-panel [name="mqtt_ha_discovery"]')
+                        cls = coil.locator('[data-field="device_class"]')
+                        if cls.is_visible():
+                            problems.append("points editor: a device class without discovery")
+                        page.evaluate("() => document.querySelectorAll('#form-panel details')"
+                                      ".forEach(d => { d.open = true; })")
+                        ha.check()
+                        cls.locator("input").fill(" power ")
+                        ha.uncheck()
+                        new = json.loads(page.input_value(box))[4]
+                        if new.get("device_class") != "power" or not cls.is_visible() or \
+                                coil.locator('[data-field="state_class"]').is_visible():
+                            problems.append(f"points editor: Home Assistant's fields: {new}")
+                        cls.locator("input").fill("")
+                        if "device_class" in json.loads(page.input_value(box))[4]:
+                            problems.append("points editor: an emptied device class kept")
                         page.click("#form-panel [data-points-mode]")
                         if not page.locator(box).is_visible():
                             problems.append("points editor: the JSON box is not shown again")
@@ -2278,24 +2295,24 @@ def main():
             # the content rules' rows: Add a rule / Remove number the rows' fields and the
             # count the save reads; the pattern's example follows the match type
             rows = ("() => { const b = document.querySelector('#form-panel "
-                    "[data-content-rules]'); return [b.querySelector('[data-cr-count]').value, "
+                    "#mf-alarms [data-content-rules]'); return [b.querySelector('[data-cr-count]').value, "
                     "[...b.querySelectorAll('[data-cr-rows] [data-cr]')].map(f => f.name), "
                     "b.querySelector('[data-cr-add]').disabled]; }")
             before = page.evaluate(rows)
             n_rows = int(before[0])
-            page.click("#form-panel [data-cr-add]")
+            page.click("#mf-alarms [data-cr-add]")
             count, names, _full = page.evaluate(rows)
             new = [x for x in names if x.startswith(f"opt_cr{n_rows}_")]
             if count != str(n_rows + 1) or len(new) != 7:
                 problems.append(f"content rules: Add a rule gave {count} rows, {names}")
-            last = "#form-panel [data-cr-rows] [data-cr-row]:last-child "
+            last = "#mf-alarms [data-cr-rows] [data-cr-row]:last-child "
             page.select_option(last + "[data-cr=match]", "hex")
             if page.get_attribute(last + "[data-cr=pattern]", "placeholder") != "e.g. 02 FF 10":
                 problems.append("content rules: the pattern's example did not follow the type")
             if page.evaluate(f"() => document.querySelector('{last}[data-cr=pattern]')"
                              ".required") is not True:
                 problems.append("content rules: an added row's pattern is not required")
-            page.click("#form-panel [data-cr-rows] [data-cr-row]:first-child [data-cr-remove]")
+            page.click("#mf-alarms [data-cr-rows] [data-cr-row]:first-child [data-cr-remove]")
             count, names, _full = page.evaluate(rows)
             want = [f"opt_cr{i}_{k}" for i in range(n_rows)
                     for k in ("name", "match", "enabled", "pattern", "direction", "interval_s",

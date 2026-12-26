@@ -108,6 +108,10 @@ GROUPS = (
          "MQTT ile Modbus ağ geçidi",
          "Tek RTU hattında birden çok Modbus/TCP master, sorgulanan register'lar MQTT'de ya da "
          "Sparkplug B'de"),
+        ("use-cases/home-assistant.md", "Modbus and serial lines in Home Assistant",
+         "Points, units and lines announced by MQTT discovery, with units and limits",
+         "Home Assistant'ta Modbus ve seri hatlar",
+         "Noktalar, unit'ler ve satırlar MQTT keşfiyle, birimleri ve sınırlarıyla"),
         ("use-cases/console-server.md", "Console server",
          "Serial consoles of switches, routers and boards over telnet and in the browser",
          "Konsol sunucusu",
@@ -168,6 +172,10 @@ GROUPS = (
         ("user-guide/content-alerts.md", "Content alerts",
          "Rules that report a text or bytes in the traffic",
          "Trafik içeriği uyarıları", "Trafikteki bir metni ya da baytları bildiren kurallar"),
+        ("user-guide/alert-mail.md", "Alert mail through Microsoft 365",
+         "Notification e-mails with an app registration instead of a mailbox password",
+         "Microsoft 365 ile bildirim e-postası",
+         "Posta kutusu parolası yerine uygulama kaydıyla bildirim e-postaları"),
         ("user-guide/change-history.md", "Change history",
          "Versions of the configuration, differences, restore",
          "Değişiklik geçmişi", "Yapılandırmanın sürümleri, farklar, geri yükleme"),
@@ -186,6 +194,11 @@ GROUPS = (
     ("Integrate", "Entegrasyon", (
         ("user-guide/rest-api.md", "REST API", "JSON at /api/v1 with tokens, OpenAPI, examples",
          "REST API", "/api/v1'de JSON, token'lar, OpenAPI, örnekler"),
+        ("user-guide/ai-assistants.md", "AI assistants (MCP)",
+         "An AI assistant lists the lines, reads device output and searches the history; read-only",
+         "Yapay zekâ asistanları (MCP)",
+         "Bir yapay zekâ asistanı hatları listeler, cihaz çıktısını okur, geçmişte arar; salt "
+         "okunur"),
         ("user-guide/modbus-mqtt.md", "Modbus and MQTT: overview",
          "How the Modbus gateway, Modbus points, MQTT and Sparkplug B behave",
          "Modbus ve MQTT: genel bakış",

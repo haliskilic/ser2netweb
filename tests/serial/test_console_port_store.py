@@ -54,9 +54,16 @@ class Stub:
         self.monitors: set = set()
         self.on_deferred = None
 
+    @property
+    def stopping(self) -> bool:
+        return self.status.state == "stopped"
+
     async def deferred_done(self) -> None:
         if self.on_deferred is not None:
             self.on_deferred()
+
+    async def lines_idle(self, timeout: float = 0) -> bool:
+        return True
 
     def hold_writers(self, h):
         if self.writer_hold is not None:

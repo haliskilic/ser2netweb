@@ -7,12 +7,11 @@ language, Sparkplug B, coil / discrete-input points, writable points, trace rota
 account made by 2.8.0. This test:
   * loads it with the current code: it validates, nothing is noted, and every key/value
     2.8.0 wrote is still there after a save (EXPECTED_CHANGES: none);
-  * boots the real server on it the Docker/headless way (SER2NETWEB_BIND_IP re-saves the
-    config), in a data folder laid out as 2.8.0 leaves one (built here: audit.log and
+  * boots the real server on it the Docker/headless way (SER2NETWEB_BIND_IP), in a data folder laid out as 2.8.0 leaves one (built here: audit.log and
     audit.log.1 with 4-column 2.7 and 5-column 2.8 records, backups named
     config-<UTC>.json and config-<UTC>-2.json, a mapping's log, traces with .1 / .2
-    rotations): the untouched 2.8.0 file is kept in data/backups/ next to the old backups,
-    the old passwords and the API token work, the UI speaks the configured language, and
+    rotations): config.json is left as it was (the first save puts it in data/backups/ next
+    to the old backups), the old passwords and the API token work, the UI speaks the configured language, and
     the audit log, the traces and the mapping log are read as 2.8.0 wrote them;
   * restores a backup 2.8.0 wrote (with its accounts), then the untouched 2.8.0 file: the
     mappings, the notifications and the language come back exactly as 2.8.0 wrote them.
@@ -179,18 +178,13 @@ def main():
         with srv:
             log = srv.output()
             assert "Traceback" not in log and "is not a valid mapping id" not in log, log[-2000:]
-            saved = srv.saved_config()
-            diffs = {p: n for p, _o, n in walk(boot, saved)}
-            assert diffs == EXPECTED_CHANGES, f"the re-save at start changed: {diffs}"
+            with open(srv.config_path, encoding="utf-8") as fh:
+                assert fh.read() == dump(boot), "the start alone rewrote config.json"
             store = ConfigStore(srv.config_path)
             names = store.backup_names()
             kept = [n for n in names if n in (OLD_BACKUP, BACKUP, BACKUP_2)]
             assert kept == [BACKUP_2, BACKUP, OLD_BACKUP], names  # newest first, -2 after
-            new = [n for n in names if n not in (OLD_BACKUP, BACKUP, BACKUP_2)]
-            assert dump(boot) in [store.read_backup(n) for n in new], \
-                f"the untouched 2.8.0 config.json is not among the new backups {new}"
-            print("boot (re-save): every 2.8.0 value kept, the 2.8.0 file backed up next to "
-                  "the old backups (incl. a -2 one)  OK")
+            print("boot: the 2.8.0 file left as it was, the old backups kept (incl. a -2 one)  OK")
 
             for user, pw in ACCOUNTS:
                 Browser(srv.base).login(user, pw)
@@ -215,7 +209,8 @@ def main():
             restored = restore(admin, srv, BACKUP_2)
             bridge = next(m for m in restored["mappings"] if m["kind"] == "serialbridge")
             assert bridge["enabled"] is False and len(restored["mappings"]) == 7, restored
-            untouched = next(n for n in new if store.read_backup(n) == dump(boot))
+            # (the first save, this restore, put the 2.8.0 file among the backups)
+            untouched = next(n for n in store.backup_names() if store.read_backup(n) == dump(boot))
             restored = restore(admin, srv, untouched)
             for key in ("mappings", "notifications", "admin_ui", "ldap", "oidc", "cluster"):
                 diffs = {p: n for p, _o, n in walk(boot[key], restored[key])}

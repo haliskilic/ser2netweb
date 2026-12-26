@@ -150,6 +150,14 @@ Düz metindir (satır sonları korunur, en fazla 2000 karakter, HTML olmaz;
 ziyaretçiler onu üst bardaki *Bilgilendirme* bağlantısında bulur. Değişiklikler denetim
 kaydına yazılır (`login_notice_set`). Varsayılan olarak hiçbiri yoktur.
 
+**Yapay zekâ asistanları (MCP):** `/mcp` varsayılan olarak kapalıdır (*Ayarlar → Yapay zekâ
+asistanları*, `admin_ui.mcp`; denetim kaydında `mcp_set`). Yalnızca REST API token'larını kabul eder,
+oturumu etmez; başka sitelerin sayfalarını (`Origin`, `Sec-Fetch-Site`) ve bu makinenin ya da genel
+URL'nin olmayan host adlarını (DNS rebinding) reddeder. Araçları token'ın rolüyle yalnızca okur. Bir
+cihazın gönderdikleri veri olarak işaretlenir, kaçış dizilerinden ve görünmez karakterlerden
+arındırılır; bu, prompt injection riskini azaltır ama bitirmez:
+[Yapay zekâ asistanları](ai-assistants.md#kullanmadan-önce).
+
 **Başka sitelerden gelen istekler:** tarayıcı bir değişikliği (web arayüzüne giden her
 POST, PUT, PATCH ya da DELETE) başka bir sitenin sayfasının gönderdiğini söylüyorsa istek
 403 ile reddedilir: `Sec-Fetch-Site` `same-origin` (ya da adres çubuğuna yazılınca gelen
@@ -272,7 +280,9 @@ giriş yaptığında all.log'a ayarı ve grubu belirten bir WARNING yazılır, A
 kaydedene kadar bunu gösterir. Admin'leriniz yalnızca böyle bir gruptan geliyorsa
 `ser2netweb --set-password AD` ile oluşturulan yerel bir admin'le girin (aşağıya bakın) ve
 ayarı düzeltin. Grupları artık rol vermeyen bir dizin kullanıcısının bir sonraki girişi,
-hâlâ açık olan oturumlarını da kapatır. `{username}@corp.local` ya da `CORP\{username}`
+hâlâ açık olan oturumlarını da kapatır. SSO'da *İzin verilen alan adları* ve *Zorunlu
+claim'ler*, gruplardan ve varsayılan rolden önce, kimlerin hiç girebileceğini sınırlayabilir
+([Kimler girebilir](../SSO.md#kimler-girebilir)). `{username}@corp.local` ya da `CORP\{username}`
 ile AD doğrudan bind'de, grupları okumak için hesap kullanıcı arama tabanında (boşsa
 kendi domain'inin tamamında) userPrincipalName / sAMAccountName ile bulunur; *İç içe
 grupları da say* (yalnızca AD) kullanıcının başka gruplar üzerinden üyesi olduğu grupları

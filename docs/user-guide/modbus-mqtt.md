@@ -29,7 +29,8 @@ This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT
   sent is noticed at the first read, and its echo is not taken for a slave's reply to a
   write. If the first request after the port opens is a write of a single coil or register
   (FC5, FC6, FC22), the gateway reads that address once before it (FC1 or FC3) to find out;
-  the slave may refuse that read.
+  the slave may refuse that read. The echo can also be set by hand, and taken out of raw
+  mappings too: [*Gateway settings*](../MODBUS-MQTT.md#gateway-settings) in the reference.
   Bytes that are not the reply are dropped and show up in
   the trace as `ser>drop`, in the console and in the hex view. A broadcast (unit 0) write
   (FC5/6/15/16/22) goes on the bus and is answered, after a 200 ms turnaround (at most the
@@ -63,7 +64,8 @@ This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT
   answers, all its points are read again. A slave exception (such as `0x02` for a register
   it doesn't have) is an answer; such a point is logged with its unit when it starts
   failing (at most once a minute) and when it reads again. Requests from Modbus/TCP
-  masters are not affected. Each unit's state is in the status (REST API) and `/metrics`,
+  masters are not affected, unless the gateway has a
+  [pause for units that don't answer](../MODBUS-MQTT.md#units-that-dont-answer). Each unit's state is in the status (REST API) and `/metrics`,
   the dashboard names the units that stopped answering, the **Modbus unit stopped
   answering** notifications (and answering again; off until ticked) report them, and plain MQTT can
   publish it, retained, to `<topic>/unit<N>/status` (`online` / `offline`; **Publish each
@@ -272,4 +274,4 @@ This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT
 
 ---
 
-**Next:** [Install & run](install.md) · **Related:** [MQTT, Modbus, Sparkplug B](../MODBUS-MQTT.md) · [Use case: Modbus RTU↔TCP gateway with MQTT](../use-cases/modbus-gateway-mqtt.md) · [Features](features.md)
+**Next:** [Install & run](install.md) · **Related:** [MQTT, Modbus, Sparkplug B](../MODBUS-MQTT.md) · [Use case: Modbus RTU↔TCP gateway with MQTT](../use-cases/modbus-gateway-mqtt.md) · [Use case: Home Assistant](../use-cases/home-assistant.md) · [Features](features.md)

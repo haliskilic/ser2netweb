@@ -32,7 +32,9 @@ aynı ağ geçidi seçilen register'ları sorgular ve bir MQTT broker'ına yayı
    kullanın.
 2. **Veri işleme:** **Yanıt süresi (sn)** (varsayılan 1 sn, 0,01–60 sn; istek hatta
    gittiğinde başlar). İsteğe bağlı **Birim yönlendirme**: `255=1, 0=1`, bir master'ın birim
-   255 ve birim 0 isteklerini RTU birimi 1'e gönderir.
+   255 ve birim 0 isteklerini RTU birimi 1'e gönderir. Hatta birden çok slave ya da master
+   varsa [Ağ geçidi ayarları](../MODBUS-MQTT.md#ağ-geçidi-ayarları) bölümüne de bakın,
+   örneğin kapalı bir slave için ara verme.
 3. **Master'lar** (**İstemciler ve erişim**): **İzin verilen istemci IP’leri**; **En fazla
    bağlantı** (varsayılan 1: master sayısına ayarlayın, fazlasının bağlantısı hemen
    kesilir); **Salt okunur** okuma olmayan her isteği hatta koymadan `0x01` istisnasıyla
@@ -80,6 +82,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 - Bir master ağ geçidinin portundan okur. Yanıt süresi içinde yanıt vermeyen slave `0x0B`
   (gateway timeout) istisnası verir; seri port yokken master'lar hemen `0x0A` alır.
+- Hangi slave sorun çıkarıyor: satırın **Geçmiş** panelindeki **Modbus** sekmesi
+  ([Unit başına istatistikler](../MODBUS-MQTT.md#unit-başına-istatistikler)).
 - Broker'da: `<topic>/status` `online` okur, `<topic>/<point>` her sorguda değeri taşır,
   `<topic>/unit<N>/status` her birimin `online` / `offline` durumunu. Sparkplug B: bir
   NBIRTH, birim başına bir DBIRTH, sonra DDATA.
@@ -104,10 +108,13 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
   güvenli duruma geçmesi gereken çıkışlar için bir heartbeat register'ı ve PLC'nin kendi
   watchdog'unu kullanın.
 - Yeniden deneme eklenmez: yanıt vermeyi bırakan bir birim her döngüde tek noktayla
-  sorgulanır.
+  sorgulanır. Master'ların ona giden istekleri ise, [yanıt vermeyen unit'ler için
+  ara](../MODBUS-MQTT.md#yanıt-vermeyen-unitler) ayarlanmadıkça, hattı yine her seferinde
+  yanıt süresi kadar tutar.
 
 ## Başvuru
 
+- [Noktalar Home Assistant'ta](home-assistant.md)
 - [Modbus ve MQTT](../kilavuz/modbus-mqtt.md) · [MQTT, Modbus, Sparkplug B](../MODBUS-MQTT.md)
   ([Modbus noktaları](../MODBUS-MQTT.md#modbus-noktaları), [Yazmalar](../MODBUS-MQTT.md#yazmalar),
   [Sparkplug B](../MODBUS-MQTT.md#sparkplug-b), [Sınırlar](../MODBUS-MQTT.md#sınırlar))

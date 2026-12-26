@@ -103,6 +103,36 @@ to the mapping's **Log** and **Trace files**; *Open on a page of its own* gives
   a CAN bus: *Replay from the traffic history*, operators), each session row has **Replay…**
   and the Events view **Replay this range…** (the events shown), which fill the replay in.
 
+## Marks
+
+A mark names a moment of a line (3.13.0): *test 12 begins*, *power switched off*. **Mark…** above
+a console and in the History tab (operators, a mapping's or a CAN bus's line) asks for the text
+and sets it now; the Events view shows it with your name, and its **Show from here** and **to
+here** put its time into the filters, which a download takes over too. A script or a CI job sets
+marks over the REST API and needs no clock of its own to fetch exactly what came between two:
+
+```bash
+H="Authorization: Bearer $TOKEN"; URL="http://HOST:8080/api/v1/history/m-<mapping id>"
+curl -X POST -H "$H" -d "{\"text\":\"run $RUN begins\",\"id\":\"run-$RUN-start\"}" "$URL/marks"
+./run-tests.sh
+curl -X POST -H "$H" -d "{\"text\":\"run $RUN ends\",\"id\":\"run-$RUN-end\"}" "$URL/marks"
+curl -H "$H" -o "run-$RUN.log" "$URL/export?format=text&from=mark:run-$RUN-start&to=mark:run-$RUN-end"
+```
+
+Wherever a call takes `from` and `to` (events, sessions, marks, downloads, a mapping's replay, and
+`ser2netweb history export --from --to`), `mark:<id>` stands for the newest mark with that id and
+`no:<number>` for the record with that number. Limits:
+
+- A mark is a record like the others: part of the hash chain, of every download and of the
+  archives. It can't be changed or removed, so write no personal data into it. Viewers see marks.
+- A text has 1 to 200 characters; an id 1 to 64 letters, digits, `.`, `_` or `-`. Give each run its
+  own id: one used again means its newest mark.
+- At most 60 marks a minute on a line. A line whose history is off takes none (`409`), so a script
+  notices.
+- A mark goes when the size limit drops the records around it. A mark that is not among the
+  records a call can search in 3 seconds is not found by its id: use its number.
+- Marks are set on the node that has the line, not through another node.
+
 ## Downloads
 
 **Download** takes the Events view's time range and filters (gzip optional):
@@ -162,7 +192,9 @@ small board, large downloads take longer while the lines are busy.
 | Sizes, the default, on / off | – | – | yes |
 | Deleting a line's history, or a deleted line's | – | – | yes |
 
-A viewer's Events view shows how much went which way, never what. API tokens follow their
+A viewer's Events view shows how much went which way, never what. (A console opens with the
+device's last output for viewers too, as they see it live; what was sent to the device is not
+in it: [Earlier output](console.md#earlier-output).) API tokens follow their
 role (viewer, operator); **no token changes sizes or deletes** (an admin's token neither: an
 admin does it in the web UI). A token with the scope **History: read** (*Settings → REST API
 token → More tokens*) reads every line's history, its traffic and downloads included, and
@@ -201,7 +233,8 @@ how much its sizes reserve on this node's disk, with a link to *Settings → Tra
 `/api/v1/history` (API 1.10.0, feature `traffic-history`): the lines; `.../<line>/sessions`,
 `.../events` (the filters `from`, `to`, `session`, `dir`, `type`, `q`, `qhex`, `can_id`,
 `can_mask`, `cursor`, `limit`, `order`, and `text=1`, `modbus=1`), `.../export?format=...`,
-`.../verify`. Times are RFC 3339 or epoch ns. Details: [REST API](rest-api.md) and
+`.../verify`, `.../marks` ([Marks](#marks)). Times are RFC 3339 or epoch ns, a mark or a record
+number. Details: [REST API](rest-api.md) and
 `openapi.json`.
 
 ```bash

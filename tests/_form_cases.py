@@ -88,7 +88,7 @@ _SERIAL_A = {
     "advanced": {"rs485_enabled": True, "rs485_delay_before_tx_ms": 0.5,
                  "rs485_delay_after_tx_ms": 1.5, "rs485_rts_level_for_tx": False,
                  "hangup_when_done": True, "nobreak": True, "tiocexcl": True,
-                 "respect_uucp_locks": True}}
+                 "respect_uucp_locks": True, "local_echo": "on"}}
 _SERIAL_B = {
     "port": "/dev/ttyACM5", "match": {"vid": "1a86", "pid": "7523"}, "baudrate": 19200,
     "bytesize": 6, "parity": "O", "stopbits": 1.5, "flowcontrol": "dsrdtr",
@@ -96,7 +96,7 @@ _SERIAL_B = {
     "advanced": {"rs485_enabled": True, "rs485_delay_before_tx_ms": 0.25,
                  "rs485_delay_after_tx_ms": 0.75, "rs485_rts_level_for_tx": False,
                  "hangup_when_done": True, "nobreak": True, "tiocexcl": True,
-                 "respect_uucp_locks": True}}
+                 "respect_uucp_locks": True, "local_echo": "off"}}
 _NETWORK = {
     "bind_ip": "10.0.0.5", "port": 4555, "remote_host": "plc.example", "remote_port": 2001,
     "udp_peer_host": "10.0.0.8", "udp_peer_port": 5001, "udp_peer_timeout_s": 30,
@@ -119,10 +119,15 @@ _OPTIONS = {
     "trace_max_mb": 2.5, "trace_keep": 7, "rfc2217_poll_modem_interval_s": 2.0,
     "rfc2217_net_timeout_s": 9.0, "rfc2217_restore_on_disconnect": True,
     "modbus_response_timeout_s": 2.5, "no_data_alarm_s": 300, "no_data_reply_only": True,
-    "console_encoding": "iso-8859-9", "rfc2217_signature": "ser2net kitchen sink",
+    "console_encoding": "iso-8859-9", "console_replay_kb": 64, "break_ms": 500, "rfc2217_signature": "ser2net kitchen sink",
     "poll_string": "P\\r\\n", "poll_interval_s": 0.5, "poll_with_clients": True,
     "pack_gap_ms": 25, "pack_delimiter": "\\r\\x0a", "pack_max_bytes": 1400,
-    "modbus_unit_map": {"255": 1, "0": 2},
+    "modbus_unit_map": {"255": 1, "0": 2}, "modbus_holdoff_s": 30, "modbus_urgent": "both",
+    "modbus_client_framing": "auto", "modbus_cache_ms": 500,
+    # (3.13.0; a release before it drops them)
+    "line_actions": [
+        {"name": "Reset", "steps": "dtr off, rts on, 100 ms, rts off", "confirm": False},
+        {"name": "Boot <&> mode", "steps": "dtr on, 50 ms, dtr off", "confirm": True}],
     # (3.6.0; a release before it drops them)
     "content_rules": [
         {"name": "Overheat", "match": "regex", "pattern": "TEMP=(\\d+) ALARM",
@@ -141,14 +146,17 @@ _MQTT = {
     "ca_file": TLS_FILE, "client_cert": TLS_FILE, "client_key": TLS_FILE,
     "client_key_password": "kitchen-sink-mqtt-key-pw", "tls_check_hostname": False,
     "retain": True, "value_format": "json", "protocol": "5", "clean_start": False,
-    "session_expiry_s": 600, "message_expiry_s": 90}
+    "session_expiry_s": 600, "message_expiry_s": 90,
+    # (3.13.0; a release before it drops them, and the points' keys for it)
+    "ha_discovery": True, "ha_prefix": "home/assistant"}
 _POINTS = [
     {"name": "run", "unit": 2, "fn": 1, "address": 5, "dtype": "bool", "scale": 1.0,
      "writable": True, "pulse_ms": 500, "safe_value": False, "safe_after_s": 30},
     {"name": "setpoint", "unit": 1, "fn": 3, "address": 10, "dtype": "int16", "scale": 0.1,
      "writable": True, "min": -50, "max": 150.5, "word_order": "BADC", "safe_value": 20,
      "safe_after_s": 60.5},
-    {"name": "temp", "unit": 1, "fn": 4, "address": 0, "dtype": "float32", "scale": 0.5},
+    {"name": "temp", "unit": 1, "fn": 4, "address": 0, "dtype": "float32", "scale": 0.5,
+     "unit_of_measurement": "°C", "device_class": "temperature", "state_class": "measurement"},
     {"name": "door", "unit": 3, "fn": 2, "address": 1, "dtype": "bool", "scale": 1.0},
     {"name": "label", "unit": 1, "fn": 3, "address": 20, "dtype": "string", "length": 4},
     {"name": "alarm", "unit": 1, "fn": 4, "address": 30, "dtype": "bool", "bit": 3},

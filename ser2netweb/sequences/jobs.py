@@ -52,9 +52,9 @@ from ..config import console_encoding
 from ..i18n import _
 from . import hooks
 from .engine import Options, RunResult, Session, SequenceRun, StepFailed, Transcript
-from .model import (Command, Sequence, SequenceError, compile_errors, compile_sequence,
-                    resolve_params)
-from .port import Busy, Gone, attach, unsupported_code
+from .model import (BREAK_KEY, Command, Sequence, SequenceError, Step, compile_errors,
+                    compile_sequence, resolve_params)
+from .port import Busy, Gone, Stopped, attach, unsupported_code
 from .regexwork import POOL as REGEX_POOL
 from .regexwork import check_params, check_regexes
 from .store import JobStore, summary_of
@@ -78,6 +78,15 @@ CONSOLE_GRACE_S = 5.0      # a console closed: its user's repeats end unless one
 STOP_WAIT_S = 5.0          # at shutdown, for the jobs to end
 TRANSFERS_DIR = "transfers"  # uploads waiting to be sent (data folder)
 CSV_MAX_BYTES = 1024 * 1024
+BREAK_NAME = "BREAK"       # the title of a repeated BREAK's job
+BREAK_REPEAT_S = 1.0
+BREAK_REPEAT_MAX_S = 60.0  # (a BREAK stops some devices: never for longer by one click)
+
+
+def is_sysrq(key: object) -> bool:
+    """One of the keys Linux takes after a BREAK (Documentation/admin-guide/sysrq)."""
+    return isinstance(key, str) and len(key) == 1 and key.isascii() and (
+        key.isdigit() or key.islower())
 
 
 @dataclass(frozen=True)
@@ -138,7 +147,8 @@ class Job:
         self.task: Optional[asyncio.Task] = None
         self.stopped_by = ""
         self.persisted = False    # its status and transcript are on disk (store.py)
-        self._stop_asked = False
+        self.on_break: Optional[Callable[[Job], None]] = None
+        self._stopped = asyncio.Event()   # a stop was asked for
 
     @property
     def running(self) -> bool:
@@ -475,10 +485,12 @@ class Jobs:
     async def start_sequence(self, mapping_id: str, seq: Sequence, values: Any, who: Who, *,
                              item: str = "", level: str = "", bulk: str = "",
                              gate: Optional[asyncio.Semaphore] = None,
-                             checked: bool = False) -> Job:
+                             checked: bool = False,
+                             on_break: Optional[Callable[[Job], None]] = None) -> Job:
         """Run `seq` with `values` (checked: model.resolve_params, and unless `checked` its
         regular expressions and its parameters' patterns in the regex worker) on a mapping,
-        holding its port. Raises JobRefused (SequenceError: invalid values or expressions)."""
+        holding its port. `on_break(job)`: one of its BREAKs is on the line. Raises
+        JobRefused (SequenceError: invalid values or expressions)."""
         mapping, runner = self._target(mapping_id)
         self._busy(runner)
         self._room()
@@ -491,6 +503,7 @@ class Jobs:
         actions = compile_sequence(seq, resolved, console_encoding(mapping.options))
         job = Job(self, "sequence", mapping.id, mapping.name, seq.name, who, item=item,
                   level=level, params=resolved, bulk=bulk, steps_total=len(actions))
+        job.on_break = on_break
         options = Options(char_delay=seq.char_delay_ms / 1000, line_delay=seq.line_delay_ms / 1000,
                           echo_timeout=seq.echo_timeout_s)
 
@@ -640,7 +653,7 @@ class Jobs:
                                                     "token deleted, role changed)")
                     try:
                         if action.brk:
-                            await session.send_break()
+                            await session.send_break(action.ms)
                         elif action.lines:
                             for line in action.lines:
                                 await session.write(line + action.eol)
@@ -670,6 +683,34 @@ class Jobs:
         return self._add(job, self._attached(job, runner, mapping,
                                              repeat if cmd.repeat_s else once,
                                              exclusive=False))
+
+    # ---------------- serial BREAKs (3.13.0)
+    def start_break(self, mapping_id: str, who: Who, *, ms: int = 0,
+                    repeat_for_s: float = BREAK_REPEAT_MAX_S) -> Job:
+        """A BREAK every second (BREAK_REPEAT_S; a longer one with a pause after it), e.g. to
+        reach a device's monitor while it boots: a repeating command, so it ends as one does,
+        and after BREAK_REPEAT_MAX_S at the latest. Raises JobRefused."""
+        every = max(BREAK_REPEAT_S, ms / 1000 + 0.5)
+        return self.start_command(
+            mapping_id, Command(BREAK_NAME, key=BREAK_KEY, repeat_s=every, ms=ms), who,
+            repeat_for_s=min(repeat_for_s, BREAK_REPEAT_MAX_S))
+
+    def repeated_break(self, user: str, mapping_id: str) -> Optional[Job]:
+        """The repeated BREAK `user` started on the mapping from the web UI, if one runs."""
+        return next((j for j in self._jobs.values() if j.running and j.kind == "repeat"
+                     and j.title == BREAK_NAME and not j.item and j.mapping_id == mapping_id
+                     and j.who.user == user and not j.who.rest), None)
+
+    async def start_sysrq(self, mapping_id: str, key: str, who: Who, *, ms: int = 0,
+                          on_break: Optional[Callable[[Job], None]] = None) -> Job:
+        """A BREAK and the SysRq key `key` (is_sysrq) for a Linux console, alone on the port, so
+        that nothing another writer sends is taken for the key. `on_break(job)`: the BREAK is
+        on the line (whatever comes after). Raises JobRefused."""
+        seq = Sequence(name=f"SysRq {key}", steps=[
+            Step("send", key=BREAK_KEY, ms=ms),
+            Step("delay", seconds=0.05),   # (the receiver is past the break condition)
+            Step("send", text=key, eol="none")])
+        return await self.start_sequence(mapping_id, seq, {}, who, on_break=on_break)
 
     def may_still_write(self, who: Who) -> bool:
         """Does whoever started a long job still have write permission? (A repeat ends when
@@ -816,7 +857,7 @@ class Jobs:
         """Run `body` on the mapping's port (port.attach), the job's state around it."""
         try:
             async with gate if gate is not None else contextlib.nullcontext():
-                if job._stop_asked:
+                if job._stopped.is_set():
                     job.result = {"state": "stopped", "reason": "stopped",
                                   "detail": f"stopped by {job.stopped_by} before it began",
                                   "step": None, "bytes_sent": 0}
@@ -837,10 +878,13 @@ class Jobs:
                                             "item": job.item},
                                       start={"job": job.id, "job_kind": job.kind,
                                              "title": job.title, "item": job.item,
-                                             "exclusive": exclusive}) as port:
+                                             "exclusive": exclusive},
+                                      stopped=job._stopped) as port:
                         if not binary:   # (from the first byte: the port may open now)
                             port.inbox.on_text = lambda text: job.transcript.add("received",
                                                                                    text)
+                        if (on_break := job.on_break) is not None:
+                            port.link.on_break = lambda: on_break(job)
                         job.history = port.session
                         job.state = "running"
                         self._started(job, runner)
@@ -853,7 +897,7 @@ class Jobs:
                                                         transcript=job.transcript,
                                                         on_sent=job._sent)
                         session.from_beginning()   # (what came as its port opened too)
-                        if job._stop_asked:
+                        if job._stopped.is_set():
                             session.stop("stopped", f"stopped by {job.stopped_by}")
                         try:
                             await body(session)
@@ -864,6 +908,10 @@ class Jobs:
                     job.result = {"state": "failed", "reason": "busy",
                                   "detail": f"{e} holds the serial port", "step": None,
                                   "bytes_sent": 0}
+                except Stopped:   # (it waited for a pattern on DTR / RTS to end)
+                    job.result = {"state": "stopped", "reason": "stopped",
+                                  "detail": f"stopped by {job.stopped_by} before it began",
+                                  "step": None, "bytes_sent": 0}
                 except Gone as e:
                     job.result = {"state": "failed", "reason": "mapping_stopped",
                                   "detail": str(e), "step": None, "bytes_sent": 0}
@@ -1014,8 +1062,8 @@ class Jobs:
             return None
         if not job.running:
             return job.status(steps=False)
-        job._stop_asked = True
         job.stopped_by = who.label
+        job._stopped.set()
         if job.session is not None:
             job.session.stop("stopped", f"stopped by {who.label}")
         self._audit(who, "console_job_stop", f"{job.mapping_name}: {job.kind} “{job.title}” "
@@ -1045,7 +1093,7 @@ class Jobs:
             for j in list(self._jobs.values()):
                 if j.kind == "repeat" and j.running and j.origin == "web" \
                         and j.mapping_id == mapping_id and j.who.user == user:
-                    j._stop_asked = True
+                    j._stopped.set()
                     j.stopped_by = "closing the console"
                     if j.session is not None:
                         j.session.stop("stopped", "the console was closed")
@@ -1056,7 +1104,7 @@ class Jobs:
         """At shutdown: stop every job and wait (at most STOP_WAIT_S) for them to end."""
         for j in list(self._jobs.values()):
             if j.running:
-                j._stop_asked = True
+                j._stopped.set()
                 j.stopped_by = "ser2netweb stopping"
                 if j.session is not None:
                     j.session.stop("stopped", "ser2netweb is stopping")

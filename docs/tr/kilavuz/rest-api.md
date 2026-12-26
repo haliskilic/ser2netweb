@@ -368,7 +368,8 @@ gibi çalışır (`config.json`'da `api_token_hash` / `api_token_role`); adlı t
 `/updates/approve`'a ulaşır ([*Filo güncellemeleri*](fleet-updates.md#filo-güncellemeleri), *Otomatik ve filo güncellemeleri* sayfasında); diğer her yol
 onları reddeder. `scoped_api_tokens`'ta tutulurlar; 3.5.0 öncesi bir sürüm bu anahtarı atar:
 orada çalışmaz olurlar. İki kapsam daha (3.6.0): **Geçmiş: okuma** (History: read)
-yalnızca trafik geçmişinin okuma çağrılarına (aşağıda) ve `GET /api/v1/info`'ya ulaşır;
+yalnızca trafik geçmişinin okuma çağrılarına (aşağıda), `GET /api/v1/info`'ya ve 3.13.0'dan
+beri [MCP uç noktasının](ai-assistants.md) okuma araçlarına ulaşır;
 **Önyükleyici: uygula** (`bootenv-apply`) yalnızca [önyükleyici ortamı](bootloader.md)
 çağrılarına (`/api/v1/bootenv/...`, `/api/v1/mappings/<id>/bootenv...`) ulaşır ve orada her
 modda bir yöneticinin yaptığı gibi uygular. 3.6.0 öncesi bir sürüm yalnızca bunlara sahip
@@ -417,7 +418,14 @@ listesinde `from`, `to` ve `session`; diğerleri dikkate alınmaz), `gzip=1`, `u
 `content=hex|text|both` (text) ve `modbus=1` ile dosyayı akış olarak verir (`api_history_export`
 olarak denetim kaydına yazılır; `HEAD` yalnızca başlıkları verir ve denetim kaydına yazılmaz;
 500 000 kayıttan fazla bir BLF için `400`, python-can yoksa BLF için `501`, ona yer yoksa
-`507`). `from` ve `to` 1 ile 9999 yılları arasında bir zamandır (yoksa `400`). Okuyan her çağrı,
+`507`). `from` ve `to` 1 ile 9999 yılları arasında bir zamandır (yoksa `400`) ya da
+(3.13.0, özellik `history-marks`) `mark:<id>`, o id'li en yeni işaret, ya da `no:<kayıt numarası>`; böyle
+bir şey yoksa `404` `no_mark`. `POST /history/{key}/marks` `{"text": "812 başlıyor", "id":
+"run-812-start"}` (`id` verilmeyebilir; operatör ya da admin token'ı) o âna bir
+[işaret](traffic-history.md#işaretler) koyar ve yazılınca `201` ile `no`, `time` (ns), `text`, `id` ve `user`
+alanlarını verir; hattın geçmişi kayıt yapmıyorsa `409` `off`, hatta dakikada 60'ı geçince `429`,
+yazılamadıysa `503`. `GET /history/{key}/marks?from&to&cursor&limit` onları en yeniden başlayarak
+listeler. Okuyan her çağrı,
 token aynı anda 2'sini (2 indirme) ya da herkes 8'ini (4; biri operatör ve admin token'larına
 ayrılmış; bir viewer token'ın oturum listeleri: 1, tüm izleyiciler için 2) çalıştırırken `429`
 verir: `Retry-After` sonra yeniden deneyin. İstemcisi bir dakika boyunca 1 KB/sn'den azını
@@ -498,6 +506,73 @@ yanıt vermeyebilir (`502` `timeout`): denetimi orada sürer, sonucu hattın `ch
 `/export`'un bir `HEAD`'i orada bir `HEAD`'dir: başlıklar, hiçbir şey üretilmez, denetim kaydına
 yazılmaz. Başka bir düğümün hatasının `detail`'i bir adminin token'ı için o düğümün kendi
 metni, diğerleri için sade bir metindir ("<node> does not answer").
+
+**Bir eşlemenin seri hattı** (3.13.0; viewer token'ı yalnızca okur): `GET
+/api/v1/mappings/<id>/lines` (özellik `lines`) `dtr` ve `rts`'yi (`true`: etkin; `null`: port
+kapalı ya da böyle bir hattı yok), `open`'ı ve eşlemenin eylemlerinin adlarını (`actions`;
+`options.line_actions`: `name`, `steps`, `confirm`; [adımlar](console.md#dtr-rts-ve-sıfırlama-desenleri))
+yanıtlar. `POST` şunlardan birini alır: `{"dtr": true, "rts": false}` (biri ya da ikisi),
+`{"pulse": "dtr", "ms": 100}` (hat o süre boyunca öbür durumda, sonra eski hâlinde), `{"action":
+"ESP32 reset"}` ya da `{"steps": "dtr off, rts on, 100 ms, rts off"}`; her birinin yanında
+`"capture_s"` (0 ile 30) verilebilir: yanıt o kadar sonra gelir ve `captured`, ilk değişiklikten
+itibaren cihazın gönderdiklerini `text`, `hex` ve `base64` olarak taşır (en çok 64 KB; `dropped`:
+fazlası kaç bayt). Reddedilirse: 409 `unsupported` (`reason` aşağıdaki gibi), `busy` (`job`),
+`port` (açık değil), `no_lines`, `in_use` (hattı akış denetimi ya da RS-485 sürüyor), `rfc2217`
+(bağlı bir RFC 2217 istemcisi hatları ayarlıyor); 404 `no_action`; 429 `limit` (zaten 32 çağrı
+cihaz bekliyor).
+```bash
+# bir kartı sıfırla ve sonraki 5 saniyede yazdıklarını oku
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"action":"ESP32 reset","capture_s":5}' http://HOST:8080/api/v1/mappings/<id>/lines
+```
+
+`POST /api/v1/mappings/<id>/break` (özellik `break`) bir seri BREAK gönderir: gövdesiz çağrı
+eşlemenin süresinde (`options.break_ms`), `{"ms": 500}` o kadar uzun (50 ile 3000 arası) bir
+BREAK; yanıt `{"sent": true, "ms": 500}` olur. `{"sysrq": "s"}` bir BREAK ve o Linux SysRq
+tuşunu gönderir (küçük bir harf ya da rakam; `b` ya da `c` için kimse sormaz) ve ikisi de gidince
+`job` ile yanıtlar (10 saniyeden uzun sürerse 202 ile).
+`{"repeat_for_s": 30}` (1 ile 60) o süre boyunca her saniye bir tane gönderir ve 202 ile `job`'u yanıtlar; `POST /console/jobs/<iş id>/stop` onu bitirir. Reddedilirse: 409
+`unsupported`, `busy`, `port` (açık değil, gönderemiyor ya da o sırada kapandı),
+`stopped` (SysRq işi durduruldu), 429 `limit` ([BREAK ve
+SysRq](console.md#break-ve-sysrq)).
+
+**Bir soru, bir yanıt** (3.13.0, özellik `exchange`; operatör ya da admin token'ı): `POST
+/api/v1/mappings/<id>/exchange` cihaza bayt gönderir ve gelenlerle yanıt verir. Gönderilecek şey
+`text` (eşlemenin konsol kodlamasıyla, ardından `eol`: `lf`, `crlf` ya da `none` verilmedikçe
+`cr`), `hex` ya da `base64` olur (en çok 64 KB; bunlarda `eol` yalnızca verilirse eklenir). Yanıtı
+neyin bitireceğini `until` söyler, hangisi önce gelirse: `gap_ms` (cihaz son baytından sonra bu kadar
+sustu; 1 ile 10000; `until` verilmezse `{"gap_ms": 100}`), `delimiter` (bu baytlar, `\r \n \t
+\xHH` ile; yanıta dâhildir), `length` (bayt) ya da `regex`. `timeout_s` (5; en çok 60) ve
+`max_bytes` (en çok 65536) her durumda sınırdır.
+```bash
+P=http://HOST:8080/api/v1/mappings; H="Authorization: Bearer $TOKEN"
+# teraziyi oku: yanıt CR LF ile biter
+curl -H "$H" -d '{"text":"W","until":{"delimiter":"\r\n"}}' $P/<terazi>/exchange
+# {"reply":{"hex":"20 20 31 …","base64":"ICAxMi…","text":"  12.40 kg\r\n"},"bytes":12,"ended":"delimiter","ms":38,"more":0}
+# projektörü aç (RS-232 komutları üreticiye göre değişir: kılavuzuna bak)
+curl -H "$H" -d '{"text":"PWR ON","until":{"regex":"OK|ERR"},"timeout_s":10}' $P/<projektör>/exchange
+# UPS'e durum satırını sor
+curl -H "$H" -d '{"text":"Q1","until":{"delimiter":"\r"},"timeout_s":2}' $P/<ups>/exchange
+```
+Yanıt `200`'dür: `reply` (`text`, `hex`, `base64`), `bytes`, `ended` (`delimiter`, `length`, `regex`,
+`gap`, `max` ya da `timeout`: başladı ama süresinde bitmedi), `ms` ve `more`: bitişin hemen
+ardından gelen, yanıtta olmayan bayt sayısı. `504` `no_reply`: cihaz hiçbir şey göndermedi. `409`
+`unsupported` (`reason` aşağıdaki gibi; Modbus gateway'de çalışmaz), `busy` (`job`: portu bir dizi
+ya da aktarım tutuyor) ya da `port` (açık değil, beklerken gitti ya da baytlar porta
+verildi ama port göndermiyor, örneğin akış denetimi yüzünden; sonradan gidebilirler); `422`
+`regex`: düzenli ifade gelen yanıtta çok yavaş kaldı; `429` `limit`. Bir hatadaki `"sent": true`,
+baytların cihaza gittiğini söyler. Bilinmesi
+gerekenler:
+
+- Çağrı beklerken portu tek başına tutar: o sırada diğer istemcilerin ve konsolların gönderdikleri,
+  bir dizide olduğu gibi, atılır. Sık soran bir betik konsol kullanan birini engeller.
+- Aynı eşlemedeki çağrılar sırayla çalışır ve süren bir sıfırlama deseninin ya da BREAK'in
+  bitmesini bekler; her biri en çok `timeout_s` kadar (sonra `409` `busy`).
+- Yanıt, baytlar porta verildiği anda başlar: yankı yapan bir cihaz soruyu, kendiliğinden yazan bir
+  cihaz da kendi metnini yanıta katar.
+- Yaklaşık 20'nin altındaki bir `gap_ms`, USB adaptörlerinde ve Windows'ta güvenilir değildir.
+- İş saklanmaz. Hattın geçmişinde token'ın adıyla bir oturum, denetim kaydında token ve eşleme
+  başına en çok 10 dakikada bir, sayısıyla birlikte bir `api_exchange` kaydı olur.
 
 **Konsol komutları, diziler ve dosya aktarımları** (API 1.10.0, özellik `console-sequences`;
 [kullanıcı tarafı](console.md)): operator ya da admin token'ı gerekir (viewer

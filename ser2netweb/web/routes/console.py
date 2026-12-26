@@ -11,6 +11,10 @@ The page asks for protocol 2 with ?v=2 (a socket without it gets what 2.8 sent):
     were dropped before what comes next (the viewer did not keep up); {"state": "stopped"}
     — once, at the start: the mapping is not running (nothing comes until it is started,
     which ends this socket with CLOSE_STOPPED: the page connects again);
+    {"replay": n, "since": t, "until": t} — a console asked with &replay=1: the next binary
+    message is what the device sent before (n bytes, between those Unix times:
+    engine/replaybuf.py), and what follows it is live. Whoever may open the console gets
+    it: it is the device's output, as the live view;
   - the hex view packs its records, [direction u8][time f64 BE][length u32 BE][bytes]
     one after the other (version 1: one record per message, without the length).
 
@@ -35,28 +39,36 @@ from typing import TYPE_CHECKING, Any
 from starlette.responses import PlainTextResponse, Response
 from starlette.routing import BaseRoute, Route, WebSocketRoute
 
+from ... import linesteps
+from ...config import line_action
 from ...engine import netguard
-from ...engine.bridge import TO_DEVICE
+from ...engine.bridge import TO_DEVICE, LineRefused
 from ...history.capture import Session, line_of
 from ...history.manager import mapping_key
 from ...i18n import _
+from ...sequences.jobs import JobRefused, is_sysrq
 from .. import auth, proxy
-from .common import (Ctx, acting_user, client_ip, console_interactive, current_user, notice,
-                     sees_to_device)
-from .console_seq import job_user
+from .common import (Ctx, acting_user, client_ip, console_interactive, current_user, lines_now,
+                     notice, read_form, sees_to_device)
+from .console_seq import job_user, who_of_session
 
 if TYPE_CHECKING:
     from starlette.requests import Request
     from starlette.websockets import WebSocket
 
     from ...config import MappingConfig, User
+    from ...engine.replaybuf import Replay
     from ...engine.supervisor import Runner
+    from ...sequences.jobs import Job
 
     # a viewer's sender or receiver task (_serve)
     _Task = Callable[[], Coroutine[Any, Any, None]]
 
 # the protocols whose runner sends a serial BREAK (not a Modbus gateway: an RTU bus)
 _BREAK_PROTOCOLS = ("raw", "telnet", "rfc2217")
+
+LONG_BREAK_MS = 1000
+SYSRQ_WAIT_S = 10.0     # for a BREAK and its SysRq key to go out
 
 CONSOLE_ACCESS_RECHECK_S = 2.0  # how often an open console re-checks its access
 # Consoles and hex views open at once (counted together): per account — an open-access
@@ -258,6 +270,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             mon.writer_label = source
 
         async def sender() -> None:
+            if earlier is not None and earlier.data:
+                mon.sent()   # (sending from here on: a browser that takes nothing is seen)
+                await websocket.send_json({"replay": len(earlier.data),
+                                           "since": earlier.since, "until": earlier.until})
+                await websocket.send_bytes(earlier.data)
+                session.received(len(earlier.data))
             while True:
                 chunks, dropped, ended = await mon.take()
                 if dropped and v.v2:
@@ -325,7 +343,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 writer.cancel()
                 await asyncio.gather(reader, writer, return_exceptions=True)
 
+        earlier: Replay | None = None
         try:
+            # (the copy and the monitor in one step: nothing is missing or shown twice)
+            if v.v2 and websocket.query_params.get("replay") == "1":
+                kept = getattr(v.runner, "replay", None)
+                earlier = kept.snapshot() if kept is not None else None
+            if earlier is not None:
+                mon.feed(earlier.rest)   # (half an escape sequence: live data ends it)
             v.runner.add_monitor(mon)
             state.log(f"[{v.mapping.name}] console opened by {v.user.username} ({v.peer})")
             _record_open(websocket, "console_open", v.mapping,
@@ -392,48 +417,214 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             await _end(websocket, "hex view", v, code, reason)
             _views_closed(websocket, v)
 
-    # ---------------- serial BREAK (the console's "Send BREAK") ----------------
-    async def send_break(request: Request) -> Response:
-        """POST /api/mappings/{mid}/break: a serial BREAK on the mapping's port (as a telnet
-        client's IAC BRK: the line held in the break condition for bridge.BREAK_S). For
-        whoever may type in the console (operators and admins, a network mapping that is
-        not read-only); audited as mapping_break. 204 when sent (its X-Notice says so in
-        the console's feedback area); 400 read-only or not a serial-to-network mapping,
-        409 the port is not open (or can't send one) or a job holds it: their text is shown
-        there."""
+    # ---------------- serial BREAK (the console's "Send BREAK" and its menu) ----------------
+    def _break_target(request: Request) -> tuple[MappingConfig | None, Response | None]:
+        """The mapping this user may send a BREAK on, or the refusal."""
         if deny := ctx.require_role(request, "operator"):
-            return deny
+            return None, deny
         mid = request.path_params["mid"]
         mapping = state.config.get_mapping(mid)
         runner = state.supervisor.get_runner(mid)
         if mapping is None:
-            return PlainTextResponse(_("Mapping not found"), status_code=404)
+            return None, PlainTextResponse(_("Mapping not found"), status_code=404)
         if (mapping.kind != "net" or mapping.network.protocol not in _BREAK_PROTOCOLS
                 or (runner is not None and not hasattr(runner, "send_break"))):
-            return PlainTextResponse(_("A serial BREAK can't be sent on this mapping."),
-                                     status_code=400)
+            return None, PlainTextResponse(_("A serial BREAK can't be sent on this mapping."),
+                                           status_code=400)
         if not console_interactive(current_user(request), mapping):
-            return PlainTextResponse(_("The mapping is read-only: no serial BREAK is sent."),
-                                     status_code=400)
-        # (no runner: the mapping is being restarted, its port is not open)
-        send = getattr(runner, "send_break", None)
-        if send is None or not await send(f"web console, {ctx.actor(request)}",
-                                          user=acting_user(request)):
-            held = getattr(runner, "writer_hold", None)
-            if held is not None:
+            return None, PlainTextResponse(
+                _("The mapping is read-only: no serial BREAK is sent."), status_code=400)
+        return mapping, None
+
+    def _repeating(request: Request, mid: str) -> Job | None:
+        """This user's repeated BREAK on the mapping (jobs.start_break), if one runs."""
+        return state.sequences.repeated_break(job_user(request), mid)
+
+    async def break_menu(request: Request) -> Response:
+        """GET /api/mappings/{mid}/break: the BREAK menu's items."""
+        mapping, bad = _break_target(request)
+        if mapping is None:
+            return bad or Response(status_code=404)
+        return ctx.render(request, "_console_break.html", mid=mapping.id,
+                          mapping_name=mapping.name, repeating=_repeating(request, mapping.id))
+
+    async def send_break(request: Request) -> Response:
+        """POST /api/mappings/{mid}/break: a serial BREAK on the mapping's port (as a telnet
+        client's IAC BRK: the line held in the break condition for options.break_ms). For
+        whoever may type in the console (operators and admins, a network mapping that is
+        not read-only); audited as mapping_break. 204 when sent (its X-Notice says so in
+        the console's feedback area); 400 read-only or not a serial-to-network mapping,
+        409 the port is not open (or can't send one) or a job holds it: their text is shown
+        there. `how` (3.13.0): long (LONG_BREAK_MS), repeat (every second as a job, until
+        "stop", the console's end or 60 s), stop, sysrq (with `key`: BREAK and the key
+        alone on the port, as a job: 409 when it was stopped or cut short)."""
+        mapping, bad = _break_target(request)
+        if mapping is None:
+            return bad or Response(status_code=404)
+        form = await read_form(request)
+        how, key = form.get("how", ""), form.get("key", "")
+        name = mapping.name
+        if how == "stop":
+            job = _repeating(request, mapping.id)
+            if job is not None:
+                state.sequences.stop(job.id, job.who)
+            return Response(status_code=204, headers=notice(
+                _("The BREAK on “{0}” is not repeated any more.").format(name)))
+        if how in ("repeat", "sysrq"):
+            who = who_of_session(request)
+            if who is None:
+                return Response(status_code=401)
+            if how == "sysrq" and not is_sysrq(key):
+                return PlainTextResponse(_("This is no SysRq key."), status_code=400)
+            try:
+                if how == "repeat":
+                    new = _repeating(request, mapping.id) is None
+                    if new:
+                        state.sequences.start_break(mapping.id, who)
+                    said, what = (_("A BREAK goes out on “{0}” every second, for 60 s or until "
+                                    "you stop it.").format(name), "repeated" if new else "")
+                else:
+                    begun = False
+
+                    def on_break(_job: Job) -> None:   # (whatever comes after)
+                        nonlocal begun
+                        begun = True
+                        ctx.audit(request, "mapping_break", f"{name} (SysRq {key})")
+                    job = await state.sequences.start_sysrq(mapping.id, key, who,
+                                                            on_break=on_break)
+                    ended = await state.sequences.wait(job, SYSRQ_WAIT_S)
+                    if ended and job.state == "stopped":
+                        return PlainTextResponse(
+                            _("SysRq “{0}” on “{1}” was stopped before it was finished.").format(
+                                key, name), status_code=409)
+                    if ended and job.state != "done":
+                        return PlainTextResponse(
+                            _("SysRq “{0}” on “{1}” was cut short: the serial port closed or the "
+                              "mapping stopped.").format(key, name), status_code=409) \
+                            if begun else _no_break(state.supervisor.get_runner(mapping.id))
+                    said, what = ((_("BREAK and SysRq “{0}” were sent on “{1}”.") if ended else
+                                   _("SysRq “{0}” on “{1}” is not finished yet: it goes on, and "
+                                     "shows under Jobs.")).format(key, name), "")
+            except JobRefused as e:
                 return PlainTextResponse(
-                    _("Another job holds the serial port: {0}").format(held.label),
-                    status_code=409)
-            return PlainTextResponse(_("No serial BREAK was sent: the serial port is not open, "
-                                       "or it can't send one (see the mapping's log)."),
-                                     status_code=409)
-        ctx.audit(request, "mapping_break", mapping.name)
+                    _("Another job holds the serial port: {0}").format(e) if e.code == "busy"
+                    else str(e), status_code=409)
+            if what:
+                ctx.audit(request, "mapping_break", f"{name} ({what})")
+            return Response(status_code=204, headers=notice(said))
+        # (no runner: the mapping is being restarted, its port is not open)
+        runner = state.supervisor.get_runner(mapping.id)
+        send = getattr(runner, "send_break", None)
+        ms = LONG_BREAK_MS if how == "long" else None
+        on_line = False
+
+        def on_begin() -> None:
+            nonlocal on_line
+            on_line = True
+            ctx.audit(request, "mapping_break", f"{name} ({ms} ms)" if ms else name)
+        if send is None or not await send(f"web console, {ctx.actor(request)}",
+                                          user=acting_user(request), on_begin=on_begin,
+                                          **({"ms": ms} if ms else {})):
+            return PlainTextResponse(
+                _("The serial BREAK on “{0}” was cut short: the serial port closed or the "
+                  "mapping stopped.").format(name), status_code=409) \
+                if on_line else _no_break(runner)
         return Response(status_code=204, headers=notice(
-            _("A serial BREAK was sent on “{0}”.").format(mapping.name)))
+            _("A serial BREAK was sent on “{0}”.").format(name)))
+
+    def _no_break(runner: Any) -> Response:
+        """409: why no BREAK was sent."""
+        held = getattr(runner, "writer_hold", None)
+        if held is not None:
+            return PlainTextResponse(
+                _("Another job holds the serial port: {0}").format(held.label), status_code=409)
+        return PlainTextResponse(_("No serial BREAK was sent: the serial port is not open, "
+                                   "or it can't send one (see the mapping's log)."),
+                                 status_code=409)
+
+    # ---------------- DTR / RTS (the console's menu, 3.13.0) ----------------
+    def _lines_menu(request: Request, mapping: MappingConfig,
+                    headers: dict[str, str] | None = None) -> Response:
+        return ctx.render(request, "_console_lines.html", headers=headers, mid=mapping.id,
+                          mapping_name=mapping.name, actions=mapping.options.line_actions,
+                          lines=lines_now(state.supervisor.get_runner(mapping.id)))
+
+    def _lines_target(request: Request) -> tuple[MappingConfig | None, Response | None]:
+        """The mapping whose lines this user may switch, or the refusal."""
+        if deny := ctx.require_role(request, "operator"):
+            return None, deny
+        mapping = state.config.get_mapping(request.path_params["mid"])
+        if mapping is None:
+            return None, PlainTextResponse(_("Mapping not found"), status_code=404)
+        if not console_interactive(current_user(request), mapping):
+            return None, PlainTextResponse(
+                _("DTR and RTS can't be switched on this mapping."), status_code=400)
+        return mapping, None
+
+    async def lines_menu(request: Request) -> Response:
+        """GET /api/mappings/{mid}/lines: the menu's items, with the lines as they stand."""
+        mapping, bad = _lines_target(request)
+        if mapping is None:
+            return bad or Response(status_code=404)
+        return _lines_menu(request, mapping)
+
+    async def set_lines(request: Request) -> Response:
+        """POST /api/mappings/{mid}/lines: dtr or rts = on / off, or action = a line action's
+        name (options.line_actions). Audited as mapping_lines; the answer is the menu's
+        items again, a refusal (409) its reason."""
+        mapping, bad = _lines_target(request)
+        if mapping is None:
+            return bad or Response(status_code=404)
+        form = await read_form(request)
+        name = form.get("action", "")
+        action = line_action(mapping.options, name) if name else None
+        if name and action is None:
+            return PlainTextResponse(_("The mapping has no action “{0}” any more.").format(name),
+                                     status_code=404)
+        text = action.steps if action is not None else ", ".join(
+            f"{line} {form[line]}" for line in ("dtr", "rts") if form.get(line))
+        try:
+            steps = linesteps.parse(text)
+        except ValueError as e:
+            return PlainTextResponse(_("Nothing was switched: {0}.").format(e), status_code=400)
+        runner = state.supervisor.get_runner(mapping.id)
+        play = getattr(runner, "play_lines", None)
+        shown = action.name if action is not None else text
+        switched: list[bool] = []
+
+        def on_switched() -> None:
+            switched.append(True)
+            ctx.audit(request, "mapping_lines", f"{mapping.name}: {shown}")
+        try:
+            if play is None:
+                raise LineRefused("port", "")
+            await play(steps, f"web console, {ctx.actor(request)}", user=acting_user(request),
+                       action=action.name if action is not None else "",
+                       on_switched=on_switched)
+        except LineRefused as e:
+            held = getattr(runner, "writer_hold", None)
+            if switched:
+                return PlainTextResponse(_("The serial port went away before all steps were "
+                                           "done."), status_code=409)
+            return PlainTextResponse({
+                "busy": _("Another job holds the serial port: {0}").format(
+                    held.label if held is not None else ""),
+                "port": _("Nothing was switched: the serial port is not open."),
+                "no_lines": _("This serial port has no DTR / RTS lines, or can't switch them."),
+                "in_use": _("The port uses this line itself (flow control or RS-485)."),
+                "rfc2217": _("An RFC 2217 client is connected and sets these lines itself."),
+            }.get(e.code, str(e)), status_code=409)
+        said = (_("“{0}” was played on “{1}”.").format(action.name, mapping.name)
+                if action is not None else
+                _("{0} on “{1}” was switched.").format(text.split()[0].upper(), mapping.name))
+        return _lines_menu(request, mapping, notice(said))
 
     return [
         WebSocketRoute("/api/mappings/{mid}/console", console_ws),
+        Route("/api/mappings/{mid}/lines", lines_menu, methods=["GET"]),
+        Route("/api/mappings/{mid}/lines", set_lines, methods=["POST"]),
         WebSocketRoute("/api/mappings/{mid}/traffic", traffic_ws),
+        Route("/api/mappings/{mid}/break", break_menu, methods=["GET"]),
         Route("/api/mappings/{mid}/break", send_break, methods=["POST"]),
     ]
 

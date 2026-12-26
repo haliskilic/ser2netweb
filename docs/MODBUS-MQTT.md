@@ -63,7 +63,7 @@ The connection speaks MQTT 3.1.1 unless the mapping's **MQTT version** (`mqtt.pr
 | `<topic>/<point>` (Modbus) | the value read, at every poll (see *Values*) | with **Retain the data** | the mapping's |
 | `<topic>/<point>/set` (writable points) | taken: a value to write (see *Writes*) | — (a retained copy is ignored unless **Re-apply a retained /set after every connect**) | subscribed at 1 |
 | `<topic>/<point>/set/result` | the answer to each `/set`, in the order they came | no | 1, or the mapping's if higher |
-| `<topic>/unit<N>/status` (with **Publish each unit's state**) | `online` / `offline` for each polled unit, on every change and after each connect | yes | the mapping's |
+| `<topic>/unit<N>/status` (with **Publish each unit's state** or **Announce to Home Assistant**) | `online` / `offline` for each polled unit, on every change and after each connect | yes | the mapping's |
 
 A unit goes `offline` when it gave no reply to any of its points in 3 polls in a row (or
 its serial port stayed gone that long); it keeps the last state while the mapping is
@@ -96,6 +96,7 @@ points as fields**):
 | `poll` | `false`: a write-only point (a command register), never polled, a write not read back (its address is read only to [notice an adapter that echoes](user-guide/modbus-mqtt.md)) | true |
 | `pulse_ms` | a writable coil: a write of true is followed by a write of false this many milliseconds later, 50–600000 (see *Pulses*) | — |
 | `safe_value`, `safe_after_s` | a writable point: the value written once the broker (or the Sparkplug primary host) has been away for that many seconds, 1–86400 (see *Safe values*) | — |
+| `unit_of_measurement`, `device_class`, `state_class` | for Home Assistant only (see *Home Assistant*): `°C`, `temperature`, `measurement` | — |
 
 ```json
 [
@@ -254,6 +255,191 @@ with MQTT on still needs one.
 `bdSeq` counts on across restarts (`data/sparkplug-bdseq.json`). Sparkplug data and
 commands are never retained; a retained NCMD / DCMD is ignored.
 
+## Home Assistant
+
+With **Announce to Home Assistant** (`mqtt.ha_discovery`, off by default; since 3.13.0) a
+plain-format mapping describes itself by Home Assistant's MQTT discovery. The use case
+[Modbus devices and serial lines in Home Assistant](use-cases/home-assistant.md) goes through it
+step by step.
+
+| Topic | Payload | Retained | QoS |
+|---|---|---|---|
+| `<prefix>/device/<instance id>_<mapping id>/config` | the mapping's device: its connection, a serial line's last line | yes | 1 |
+| `<prefix>/device/<instance id>_<mapping id>_u<N>/config` | a Modbus unit's device: whether it answers, and its points | yes | 1 |
+| `<prefix>/status` | taken: `online` (Home Assistant has started) has both sent again after 1–5 s | — | subscribed at 1 |
+
+`<prefix>` is `mqtt.ha_prefix` (`homeassistant`); the base topic can't be the prefix itself. An
+entity's id is made of the instance's id, the mapping's id, the unit and the point's name. Home
+Assistant reads the topics above and writes to `<topic>/<point>/set`; nothing else is added, but
+that the units' states are published as with `mqtt.unit_status`. What was announced is kept in
+`data/ha-discovery.json` and taken back once it is no longer wanted. Not with Sparkplug B.
+
+## Gateway settings
+
+What the gateway does on the serial line besides converting requests. Every setting is
+optional; as it is after an upgrade, the gateway behaves as before.
+
+### The adapter's echo
+
+Many two-wire RS-485 adapters return every byte they send. On a gateway that echo looks
+exactly like a slave's reply to a write of one coil or register, so it must not be taken for
+one. **The adapter returns what is sent (echo)** in the mapping's *Serial line* section, under
+*RS-485* (`serial.advanced.local_echo`):
+
+| Value | Modbus gateway | Any other mapping |
+|---|---|---|
+| **Automatic** (`auto`, the default) | the gateway notices the echo at the first read; if the first request is a write of one coil or register, it reads that address once before it | the echo is passed on, as before |
+| **Yes** (`on`) | each request's copy is taken off from the first request on, without that extra read; also for diagnostics (FC8) | one copy of what is written is taken out before clients, the console, MQTT or the other port get the data |
+| **No** (`off`) | nothing is looked for: use it when the extra read before a write is not wanted and the adapter has no echo | the echo is passed on |
+
+With an echo, the dashboard says *the adapter echoes what is sent* under the mapping's state
+(`echo` in the status), and the trace has it as `ser>echo`. The traffic history keeps the echo
+and names it; replays, decoded Modbus frames and AI assistants leave it out. A setting that
+doesn't match the adapter is logged: with **Yes** and no echo, single writes get exception `0x0B`; with **No**
+and an echo, a write to an absent slave is reported as done.
+
+Limits of **Yes** outside a gateway: nothing tells the echo from a device that happens to send
+the same bytes, so a device that answers with exactly what it was sent, on an adapter without
+an echo or when that echo was lost, loses that answer. Each write takes out one copy at most,
+looked for until half a second after the bytes have gone out, or a tenth of a second when
+something else is written meanwhile: a later echo is passed on. An echo that arrives damaged is
+passed on, and the next ones are found again; of writes shorter than four bytes, some echoes
+after it may be passed on too. Each port of a serial-to-serial mapping
+has its own setting.
+
+### Units that don't answer
+
+The line carries one request at a time, so each request for a slave that is switched off holds
+up everybody else for the response timeout. **Pause for a unit that doesn't answer (s)** in
+*Data handling* (`options.modbus_holdoff_s`, 1–600; 0, the default, is off) limits that: once
+three requests in a row for a unit got no reply, whoever sent them, masters get exception `0x0B`
+for that unit at once, for this many seconds, without the line being used. The next request
+after that asks the unit again; no reply begins the next pause, any reply (a slave's own
+exception too) ends it. Writes from MQTT, the off-write of a pulse, safe values, the poll and
+broadcasts always go out.
+
+The dashboard names the paused units, the log says when a pause begins and ends, and the
+status has `held_until` and `held_requests` for each unit in `units`, where with this setting
+the units that only masters ask are listed too (`"polled": false`) once they have answered.
+`/metrics` has `ser2net_modbus_unit_held_off` and `ser2net_modbus_unit_held_requests_total`.
+
+Limits: a slow slave that answers only now and then is paused too although it lives; give it a
+longer response timeout first. A master's write to a paused unit is refused (`0x0B`) without
+being tried. A paused unit that comes back is noticed only at the end of the pause, or earlier
+by the poll or an MQTT write.
+
+### Requests that go first
+
+Requests wait for the line in the order they came. With several masters a write can so wait
+behind a read of each of them. **Requests that go first** in *Data handling*
+(`options.modbus_urgent`) lets some go ahead of the others that wait:
+
+| Value | Goes first |
+|---|---|
+| **None** (`""`, the default) | nothing: in the order they come |
+| **Writes** (`writes`) | every request that is not a read: a master's, a write from MQTT or Sparkplug B, a pulse's off-write, a safe value (not the read-back after it) |
+| **Those of high-priority masters** (`priority-masters`) | the requests of masters from the **High-priority client IPs** (`network.priority_client_ips`), reads too |
+| **Both** (`both`) | either |
+
+After four such requests in a row one of the others gets its turn, so polling goes on. The
+status shows whether the setting is needed: `bus.wait_ms` and `bus.wait_max_ms` are the median
+and the longest time a request waited for the line in the last minute.
+
+Limits: a request on the line is never cut short, so an urgent one still waits for it, for a
+silent slave up to the response timeout (see *Units that don't answer*). With polling alone, or
+one master, nothing is gained. A master that sends its requests one after the other over one
+connection gets them answered in that order.
+
+### Masters that speak RTU over TCP
+
+Some software sends RTU frames with their CRC over the network (Home Assistant's
+`rtuovertcp`, programs made for a serial device server). **Masters speak** in *Data handling*
+(`options.modbus_client_framing`):
+
+| Value | Masters |
+|---|---|
+| **Modbus/TCP** (`tcp`, the default) | Modbus/TCP only |
+| **RTU over TCP** (`rtu`) | RTU frames with their CRC only |
+| **Either** (`auto`) | told for each connection by its first request, then kept |
+
+Both kinds use the line side by side; the unit map, read-only, the exceptions the gateway
+gives (`0x0B` for a slave that doesn't answer, `0x0A` while the port is gone) and everything
+else are the same. A broadcast gets no answer over RTU, as on a serial line. A frame with a
+wrong CRC ends the connection. The log says when a master speaks RTU, and the traffic
+history's session has `framing` `rtu`; a **Modbus/TCP** gateway that gets RTU frames says so in
+its log.
+
+Limits: RTU has no transaction id, so a master that gives up and asks again could take the late
+answer for the new one. The gateway therefore doesn't send an answer once something newer has
+come from that master; the request was carried out all the same: the log says what became of each
+write that went to the unit (reads, and writes that never went out, are logged once a minute), and the end of the master's session counts such answers (`unsent`). Set the master's timeout
+longer than the gateway's response timeout, and add the time it waits for the other masters. A
+master that sends requests without waiting for the answers gets only the last one's this way:
+it has to wait for each answer, or use Modbus/TCP. A request with a function code whose length is not
+known ends when the master pauses for 50 ms: send no other request right behind it. With
+**Either**, a first request that could still become an RTU one is waited for, and the connection
+is dropped if it is not whole after 3 s; a Modbus/TCP connection whose first bytes read as an
+RTU request (about one in 65,536) or as the beginning of one (for instance transaction id 16 to
+unit 12) is so misread or dropped once. For a very short first request (FC7, FC11, FC17, and
+partly FC24 or a user-defined one) that happens with every transaction id whose low byte is 22
+or 23, whatever the unit. Choose **Modbus/TCP** when no master speaks RTU. RTU over UDP is not supported.
+
+### Answers from memory
+
+When a SCADA system, Home Assistant and a logger read the same registers, each read takes its
+turn on the line. With **Use an answer again for (ms)** in *Data handling*
+(`options.modbus_cache_ms`, 50–60000; 0, the default, is off) a master that reads coils, inputs
+or registers (FC1–FC4) which were read less than this long ago, by another master or by the
+poll, gets that answer at once, without the line. Equal requests that wait for the line at the
+same time share one answer.
+
+- An answer is taken from one earlier reply that holds everything asked for, never put together
+  from several, so a 32-bit value never mixes two readings.
+- Any request to the unit that is not a read (a master's write, one from MQTT, a pulse, a safe
+  value) drops what is kept for it, whatever its outcome; a broadcast, or the port opened again,
+  drops everything.
+- Exceptions and missing replies are not kept, and nothing older than the time set is ever
+  given: such a read goes to the slave, and gets `0x0B` if it doesn't answer.
+- The poll, the read-back after an MQTT write and **Read these points now** always ask the slave.
+
+`bus.from_memory` in the status and `ser2net_modbus_from_memory_total` in `/metrics` count the
+reads answered this way; the traffic history has no record of them, as nothing was on the line
+(the master's session says how many there were).
+
+Limits: a master can get a value as old as the time set, so choose less than its control loop
+needs. Leave it off for registers that change when they are read (counters that reset, alarm
+latches): a second master would not notice, and the first would get the value twice. A write on
+a panel or by another device on the line is not seen by the gateway.
+
+### Statistics per unit
+
+Which slave, or which cable, is the bad one? The **Modbus** tab of a gateway's *History* panel
+(the row's **History** button) lists what became of the requests on the line, per unit, the
+worst first: good replies, exceptions by code, requests without a reply, damaged replies (cut
+short, a wrong CRC, or an answer to something else: often the cable, the termination, or two
+devices with one address), replies that came after the response timeout, and the response time.
+Above it: how busy the line was in the last minute, how long requests waited for it and, with
+*Answers from memory*, how many were answered so. **Start counting afresh** (operators) sets
+the table back to zero, for instance after changing a cable.
+
+The units are the ones on the line, after the unit map, polled or not. Those that have not
+answered once share the row *never answered*, so a master that scans all ids doesn't fill the
+table. Requests answered without the line, broadcasts, and a request cut off when the port went
+away are not counted.
+
+The same numbers are in `GET /api/v1/status` (`bus`) and in `/metrics`:
+
+| Metric | What |
+|---|---|
+| `ser2net_modbus_requests_total{unit,result}` | requests by result: `ok`, `exception`, `no-reply`, `damaged` |
+| `ser2net_modbus_exceptions_total{unit,code}` | exception replies by code |
+| `ser2net_modbus_late_replies_total{unit}` | replies after the response timeout |
+| `ser2net_modbus_response_seconds{unit}` | a histogram of the response times, 10 ms to 5 s |
+| `ser2net_modbus_bus_busy_seconds_total` | how long the line was in use |
+
+Limits: the times are as seen here, from the end of the request to the end of the reply; a USB
+adapter adds up to 16 ms. The numbers are kept in memory: they start again with the mapping.
+
 ## A Modbus gateway over the REST API
 
 ```bash
@@ -275,6 +461,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 For Sparkplug B add `"payload_format": "sparkplug_b"` (and optionally
 `"sparkplug_group_id"`, `"sparkplug_node_id"`, `"sparkplug_primary_host_id"`) to `mqtt`.
+For Home Assistant add `"ha_discovery": true` (and optionally `"ha_prefix"`).
 For MQTT 5 add `"protocol": "5"` (and optionally `"clean_start"`, `"session_expiry_s"`,
 `"message_expiry_s"`).
 `GET /api/v1/openapi.json` lists every field with its default; `GET /api/v1/status` gives
@@ -310,3 +497,6 @@ the MQTT connection's state and the safe values' (`safe`).
   `message_expiry_s` and the points' `pulse_ms`, `safe_value` and `safe_after_s`: the
   mapping then speaks MQTT 3.1.1, a pulsed coil stays on when it is written true, and no
   safe value is written.
+- A 3.12 node (a fleet edit from one keeps them) or going back to 3.12 drops
+  `mqtt.ha_discovery`, `ha_prefix` and the points' `unit_of_measurement`, `device_class` and
+  `state_class`; what Home Assistant got stays at the broker, so switch discovery off first.

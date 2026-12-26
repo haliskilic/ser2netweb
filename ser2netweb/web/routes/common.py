@@ -341,6 +341,12 @@ def sees_to_device(user: User | None, mapping: MappingConfig) -> bool:
     return mapping.kind != "net" or has_role(user, "operator")
 
 
+def lines_now(runner: Any) -> dict[str, bool | None]:
+    """DTR and RTS of a mapping's open port for the console's menu (None: not known)."""
+    read = getattr(runner, "lines", None)
+    return read() if read is not None else {"dtr": None, "rts": None}
+
+
 class Ctx:
     """The templates + shared AppState, and the per-request helpers built on them."""
 

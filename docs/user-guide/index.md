@@ -61,6 +61,7 @@ deeper into.
     - [Share a USB serial device](../use-cases/share-serial-port.md)
     - [RFC 2217 server for virtual COM ports](../use-cases/rfc2217-virtual-com.md)
     - [Modbus RTU↔TCP gateway with MQTT](../use-cases/modbus-gateway-mqtt.md)
+    - [Modbus and serial lines in Home Assistant](../use-cases/home-assistant.md)
     - [Console server](../use-cases/console-server.md)
     - [CAN bus over Ethernet](../use-cases/can-over-ethernet.md)
 - [Troubleshooting](troubleshooting.md): short answers to common problems — ports,
@@ -82,6 +83,7 @@ deeper into.
 - [Traffic history of serial and network lines](line-history.md): what a mapping records, replay as a virtual device
 - [Traffic history](traffic-history.md): the History tab, downloads, sizes, other nodes
 - [Content alerts](content-alerts.md): rules that report a text or bytes in the traffic
+- [Alert mail through Microsoft 365](alert-mail.md): notification e-mails without a mailbox password
 - [Change history](change-history.md): versions of the configuration, differences, restore
 - [CAN buses: overview](can.md): a USB-CAN adapter shared over the network; in depth:
   [CAN buses in depth](../CAN.md) (setting up a bus, the developer-PC client, bench results)
@@ -90,6 +92,7 @@ deeper into.
 ### Integrate
 
 - [REST API](rest-api.md): JSON at /api/v1 with tokens, examples
+- [AI assistants (MCP)](ai-assistants.md): an assistant reads device output and searches the history
 - [Modbus and MQTT: overview](modbus-mqtt.md): the gateway, Modbus points, MQTT, Sparkplug B;
   point by point: [MQTT, Modbus, Sparkplug B: reference](../MODBUS-MQTT.md)
 - [Archive destinations](archives.md): the history kept elsewhere: folder, SFTP, FTPS, SMB, WebDAV, S3

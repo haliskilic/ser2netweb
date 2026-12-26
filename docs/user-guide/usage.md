@@ -56,7 +56,9 @@ Working with the web UI: adding a mapping, starting, stopping, copying and editi
   device on network mappings that aren't read-only (a Modbus gateway's console only
   watches its bus, and opens in the hex view); their console's **Send BREAK** puts the
   serial line in the break condition for 0.25 s, as a telnet client's BREAK does (audited
-  as `mapping_break`). An operator's text view is a terminal: when the device's output holds a
+  as `mapping_break`; other lengths, repeating and Linux SysRq: [BREAK and
+  SysRq](console.md#break-and-sysrq)). It opens with the device's last output (3.13.0; 16 KB unless the mapping
+  says otherwise): see [Earlier output](console.md#earlier-output). An operator's text view is a terminal: when the device's output holds a
   terminal query (`ESC [ c`), it answers the device by itself, as full-screen programs expect;
   to only watch a device with a binary protocol, use the hex view, which sends nothing by
   itself. The hex view shows both directions; viewers
@@ -126,7 +128,12 @@ Working with the web UI: adding a mapping, starting, stopping, copying and editi
   UI's and each enabled TLS mapping's; also `certificates` in `/api/v1/status`, with the
   days left); for a Modbus gateway's
   polled units whether each answers (`ser2net_modbus_unit_up`) and its failed reads
-  (`ser2net_modbus_unit_poll_errors_total`); for a mapping that publishes to MQTT whether
+  (`ser2net_modbus_unit_poll_errors_total`), and with a pause for units that don't answer
+  whether each is paused (`ser2net_modbus_unit_held_off`) and the requests answered meanwhile
+  (`ser2net_modbus_unit_held_requests_total`), and the reads answered from memory
+  (`ser2net_modbus_from_memory_total`); for every running Modbus gateway the requests per unit
+  and result, response times and the line's use
+  ([Statistics per unit](../MODBUS-MQTT.md#statistics-per-unit)); for a mapping that publishes to MQTT whether
   it is connected to its broker (`ser2net_mqtt_connected`) and the messages it could not
   hand to it (`ser2net_mqtt_messages_dropped_total`); also `ser2net_up`, the steps of the system clock seen since the start
   (`ser2net_clock_steps_total`), the number of

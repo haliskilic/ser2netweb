@@ -652,8 +652,66 @@
       "type": "timeseries"
     },
     {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2 },
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 36 },
+      "id": 29,
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom" },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "sum by (mapping, unit, result) (rate(ser2net_modbus_requests_total{instance=~\"$instance\", result!=\"ok\"}[$__rate_interval]))",
+          "legendFormat": "{{mapping}} unit {{unit}} {{result}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Modbus Requests Without a Good Reply by Unit",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2 },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 36 },
+      "id": 30,
+      "options": {
+        "legend": { "displayMode": "list", "placement": "bottom" },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "rate(ser2net_modbus_response_seconds_sum{instance=~\"$instance\"}[$__rate_interval]) / rate(ser2net_modbus_response_seconds_count{instance=~\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{mapping}} unit {{unit}}",
+          "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "rate(ser2net_modbus_bus_busy_seconds_total{instance=~\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{mapping}} line in use (1 = always)",
+          "refId": "B"
+        }
+      ],
+      "title": "Modbus Response Time (mean) & Line in Use",
+      "type": "timeseries"
+    },
+    {
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 36 },
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 43 },
       "id": 19,
       "panels": [],
       "title": "CAN Buses",
@@ -668,7 +726,7 @@
         },
         "overrides": []
       },
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 37 },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 44 },
       "id": 20,
       "options": {
         "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] },
@@ -711,7 +769,7 @@
           }
         ]
       },
-      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 37 },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 44 },
       "id": 21,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom" },
@@ -742,7 +800,7 @@
         },
         "overrides": []
       },
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 44 },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 51 },
       "id": 22,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom" },
@@ -787,7 +845,7 @@
         },
         "overrides": []
       },
-      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 44 },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 51 },
       "id": 23,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom" },
@@ -812,7 +870,7 @@
     },
     {
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 51 },
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 58 },
       "id": 24,
       "panels": [],
       "title": "Traffic History, Archive Sync & Syslog",
@@ -827,7 +885,7 @@
         },
         "overrides": []
       },
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 52 },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 59 },
       "id": 25,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom" },
@@ -870,7 +928,7 @@
         },
         "overrides": []
       },
-      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 52 },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 59 },
       "id": 26,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom" },
@@ -924,7 +982,7 @@
           }
         ]
       },
-      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 59 },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 66 },
       "id": 27,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom" },
@@ -961,7 +1019,7 @@
         },
         "overrides": []
       },
-      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 59 },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 66 },
       "id": 28,
       "options": {
         "legend": { "displayMode": "list", "placement": "bottom" },

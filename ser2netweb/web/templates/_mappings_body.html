@@ -176,8 +176,11 @@
         {% endif %}
         {% set quiet = no_data_for(m, st) %}
         {% if quiet %}<div class="err-small" title="{{ _('the mapping’s no-data alarm: %(n)s s', n=m.options.no_data_alarm_s) }}">⚠ {{ _("no data from the device for %(n)s s", n=quiet) if not m.options.no_data_reply_only else _("no answer from the device for %(n)s s", n=quiet) }}</div>{% endif %}
+        {% if st and st.echo and state == 'running' %}<div class="sub" title="{{ _('Its echo is taken out and not passed on (the mapping’s serial settings, RS-485).') }}">{{ _("the adapter echoes what is sent") }}</div>{% endif %}
         {% set silent = (st.units if st and st.units else [])|selectattr('state', 'equalto', 'offline')|map(attribute='unit')|list %}
         {% if state == 'running' and silent %}<div class="err-small" data-units-offline title="{{ t.units_offline }}">⚠ {{ ngettext("Modbus unit not answering: %(units)s", "Modbus units not answering: %(units)s", silent|length, units=silent|join(', ')) }}</div>{% endif %}
+        {% set held = (st.units if st and st.units else [])|selectattr('held_until')|rejectattr('state', 'equalto', 'offline')|map(attribute='unit')|list %}
+        {% if state == 'running' and held %}<div class="warn-small" data-units-held title="{{ _('No reply to several requests in a row: masters get exception 0x0B for them at once, and they are asked again now and then (the mapping’s pause for a unit that doesn’t answer).') }}">⚠ {{ ngettext("Modbus unit paused, it doesn’t answer: %(units)s", "Modbus units paused, they don’t answer: %(units)s", held|length, units=held|join(', ')) }}</div>{% endif %}
         {% set mq = st.mqtt if st and st.mqtt else {} %}
         {% if mq.state == 'down' %}<div class="err-small" data-mqtt-down title="{{ t.mqtt_down }}">⚠ {{ _("MQTT: no connection to %(broker)s (%(error)s)", broker=mq.broker, error=mq.error) }}</div>
         {% elif mq.state == 'off' %}<div class="err-small" data-mqtt-down title="{{ t.mqtt_off }}">⚠ {{ _("MQTT off: %(error)s", error=mq.error) }}</div>{% endif %}

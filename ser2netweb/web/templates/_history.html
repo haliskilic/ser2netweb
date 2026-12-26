@@ -13,6 +13,7 @@
        'loading': _('Loading…'),
        'none_sessions': _('No sessions in this range.'),
        'none_events': _('No events match.'),
+       'echo': _('the adapter’s echo of what was sent'),
        'used': _('%(used)s of %(limit)s', used='{0}', limit='{1}'),
        'used_off': _('%(used)s (recording is off)', used='{0}'),
        'coverage': _('last %(span)s', span='{0}'),
@@ -70,6 +71,7 @@
        'mb_crc_bad': _('CRC bad'), 'mb_rtt': _('answered in %(ms)s ms', ms='{0}'),
        'mb_request': _('request'), 'mb_response': _('response'), 'mb_tid': _('transaction'),
        'replay': _('Replay…'),
+       'mark': _('mark'), 'mark_from': _('Show from here'), 'mark_to': _('to here'),
        'cover_hint': _('At the rate written so far this size covers about %(span)s; an admin can make it larger.', span='{0}'),
        'cover_hint_admin': _('At the rate written so far this size covers about %(span)s.', span='{0}')
      }|tojson|forceescape }}">
@@ -82,6 +84,7 @@
       <div><dt>{{ _("Recording") }}</dt><dd data-h-state>…</dd></div>
     </dl>
     <div class="actions">
+      {% if h.content and not h.remote %}<button type="button" class="btn sm" data-history-mark="{{ h.key }}" id="h-mark-{{ h.key }}" title="{{ _('Set a mark with a text in the traffic history at this moment') }}">{{ _("Mark…") }}</button>{% endif %}
       <button type="button" class="btn sm primary" data-h-download-toggle aria-expanded="false" aria-controls="h-download-{{ h.key }}">{{ _("⤓ Download") }}</button>
     </div>
   </div>

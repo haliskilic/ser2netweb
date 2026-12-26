@@ -107,6 +107,37 @@ sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** se
   satırında **Yeniden oynat…**, Olaylar görünümünde **Bu aralığı yeniden oynat…** (gösterilen
   olaylar) bulunur ve yeniden oynatmayı doldurur.
 
+## İşaretler
+
+Bir işaret, hattın bir ânına ad verir (3.13.0): *test 12 başlıyor*, *güç kesildi*. Konsolun
+üstündeki ve Geçmiş sekmesindeki **İşaretle…** (operatörler; bir eşlemenin ya da CAN hattının
+hattında) metni sorar ve işareti o âna koyar. Olaylar görünümü onu adınla gösterir; yanındaki
+**Buradan itibaren göster** ve **buraya kadar** düğmeleri zamanını süzgeçlere yazar, indirme de
+bu süzgeçleri kullanır. Bir betik ya da CI işi, REST API ile işaret koyar ve iki işaretin arasında
+gelenleri kendi saatine bakmadan alır:
+
+```bash
+H="Authorization: Bearer $TOKEN"; URL="http://HOST:8080/api/v1/history/m-<eşleme kimliği>"
+curl -X POST -H "$H" -d "{\"text\":\"$RUN başlıyor\",\"id\":\"run-$RUN-start\"}" "$URL/marks"
+./run-tests.sh
+curl -X POST -H "$H" -d "{\"text\":\"$RUN bitti\",\"id\":\"run-$RUN-end\"}" "$URL/marks"
+curl -H "$H" -o "run-$RUN.log" "$URL/export?format=text&from=mark:run-$RUN-start&to=mark:run-$RUN-end"
+```
+
+`from` ve `to` alan her çağrıda (olaylar, oturumlar, işaretler, indirmeler, bir eşlemenin yeniden
+oynatılması ve `ser2netweb history export --from --to`) `mark:<id>` o id'li en yeni işaretin,
+`no:<numara>` o numaralı kaydın yerine geçer. Sınırları:
+
+- İşaret de öbürleri gibi bir kayıttır: özet zincirinde, her indirmede ve arşivlerde yer alır.
+  Değiştirilemez ve silinemez; içine kişisel veri yazma. İzleyiciler işaretleri görür.
+- Metin 1 ile 200 karakter, id 1 ile 64 arası harf, rakam, `.`, `_` ya da `-` olur. Her çalıştırmaya
+  ayrı bir id ver: yeniden kullanılan bir id, en yeni işaretini gösterir.
+- Bir hatta dakikada en çok 60 işaret konur. Geçmişi kapalı bir hat işaret almaz (`409`); betik
+  bunu fark eder.
+- Boyut sınırı çevresindeki kayıtları silince işaret de gider. Çağrının 3 saniyede
+  arayabildiği kayıtların arasında olmayan bir işaret id'siyle bulunmaz: numarasını kullan.
+- İşaret, hattın bulunduğu düğümde konur; başka bir düğüm üzerinden konmaz.
+
 ## İndirmeler
 
 **İndir**, Olaylar görünümünün zaman aralığını ve süzgeçlerini alır (gzip isteğe bağlı):
@@ -167,6 +198,8 @@ kartta hatlar meşgulken büyük indirmeler daha uzun sürer.
 | Bir hattın ya da silinmiş bir hattın geçmişini silme | – | – | evet |
 
 Bir izleyicinin Olaylar görünümü hangi yöne ne kadar gittiğini gösterir, neyin gittiğini asla.
+(Konsol, izleyiciler için de cihazın son çıktısıyla açılır: onu canlıyken de görürler; cihaza
+gönderilen bunun içinde yoktur: [Önceki çıktı](console.md#önceki-çıktı).)
 API token'ları rollerine uyar (viewer, operator); **hiçbir token boyut değiştirmez ya da
 silmez** (bir adminin token'ı da: bunu bir admin web arayüzünde yapar). **Geçmiş: okuma**
 (History: read) kapsamlı bir token (*Ayarlar → REST API token'ı → Diğer token'lar*) her hattın
@@ -206,7 +239,8 @@ boyutları bu düğümün diskinde ne kadar yer ayırıyor; *Ayarlar → Trafik 
 `/api/v1/history` (API 1.10.0, özellik `traffic-history`): hatlar; `.../<hat>/sessions`,
 `.../events` (süzgeçler `from`, `to`, `session`, `dir`, `type`, `q`, `qhex`, `can_id`,
 `can_mask`, `cursor`, `limit`, `order` ve `text=1`, `modbus=1`), `.../export?format=...`,
-`.../verify`. Zamanlar RFC 3339 ya da epoch ns'dir. Ayrıntılar: [REST API](rest-api.md) ve
+`.../verify`, `.../marks` ([İşaretler](#işaretler)). Zamanlar RFC 3339 ya da epoch ns'dir; bir
+işaret ya da kayıt numarası da olur. Ayrıntılar: [REST API](rest-api.md) ve
 `openapi.json`.
 
 ```bash

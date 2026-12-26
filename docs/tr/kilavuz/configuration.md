@@ -186,6 +186,9 @@ klasörünü verin:
   tutar: `shared`, `mappings` (eşleme kimliğine göre) ve `users` (hesaba göre); her biri REST
   API'nin gösterdiği gibi öğelerden oluşan bir liste
   ([Konsol komutları ve diziler](console.md)).
+- `ha-discovery.json` (3.13.0) — eşlemelerin Home Assistant'a tanıttıkları, broker'a ve
+  eşlemeye göre; artık istenmeyenler oradan geri alınsın diye. Silinirse bu arada kaldırılan bir
+  nokta Home Assistant'ta kalır.
 - `sparkplug-bdseq.json` — her Sparkplug B edge node'unun (grup/düğüm) son oturumunun
   `bdSeq`'i; yeniden başlatmadan sonra numara buradan devam eder. Silinirse sonraki
   açılış 0'dan başlar.
@@ -197,7 +200,7 @@ klasörünü verin:
   isteklerini çalışan ser2netweb'e bıraktığı yer (aşağıya bakın).
 
 **Gizli değerler:** `config.json` LDAP bind parolasını, OIDC client secret'ı, SMTP
-parolasını, webhook URL'sini (çoğu zaman içinde bir token vardır), her eşlemenin MQTT broker
+parolasını, Microsoft 365 uygulamasının client secret'ını, webhook URL'sini (çoğu zaman içinde bir token vardır), her eşlemenin MQTT broker
 parolasını ve MQTT istemci anahtarı parolasını, CAN hatlarınınkileri (`can_buses[].mqtt`), TLS anahtar parolalarını (bir eşlemenin ve
 yönetim arayüzünün), cluster
 anahtarını (tüm düğümlerin eşlemelerini okumaya ve değiştirmeye yeter) ve oturum anahtarı
@@ -313,7 +316,11 @@ yükseltmek*). 3.9'dan 3.8'e ya da daha eskiye: Değişiklik geçmişi'nde korun
 işaretleri (`backups/kept.json`) yok sayılır; eski sürüm korunan bir sürümü de diğerleri gibi
 budar (en yeni 50'nin ötesinde, *Saklama süresi* ile) ve *Tüm yedekleri sil* onu siler:
 gerekenleri önce `backups/` dışına kopyalayın. Dosya olduğu gibi kalır: 3.9'a dönünce hâlâ
-orada olan sürümlerin işaretleri yeniden geçerli olur. Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
+orada olan sürümlerin işaretleri yeniden geçerli olur. 3.13'ten 3.12'ye ya da daha eskiye: bir
+eşlemenin konsoldaki önceki çıktısı, BREAK süresi ve hat eylemleri (`options.console_replay_kb`,
+`break_ms`, `line_actions`) ilk kayıtta dışarıda kalır (konsol boş açılır, BREAK 0,25 sn sürer);
+DTR / RTS adımı ya da kendi süresinde bir BREAK içeren kayıtlı bir dizi kitaplıkta kalır ama orada
+çalıştırılamaz. Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
 (SIGHUP'ı durdurma sayardı) ve systemd onu durmuş bırakır: eski sürümün unit'ini geri koyun
 ve böyle bir sürümün hiç yanıtlamadığı `notify.conf` drop-in'ini kaldırın.
 

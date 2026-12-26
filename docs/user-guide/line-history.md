@@ -32,7 +32,7 @@ its byte counts are those of the whole connection. A history turned on starts wi
 | `tls` | the same over TLS (`protocol` says which) | — (`tls_subject`) |
 | `connect-out` | the link of a connect-out mapping to its target | — |
 | `udp` | each sender of a UDP mapping (ends after 2 minutes without a datagram, or the peer timeout); at most 20 new senders a second get a session of their own, the datagrams of the others share one (`many senders`, their number counted) | — |
-| `modbus-tcp` | a Modbus/TCP master of a Modbus gateway | — |
+| `modbus-tcp` | a master of a Modbus gateway (Modbus/TCP, or RTU over TCP: `framing` `rtu`) | — |
 | `mqtt`, `sparkplug` | the writes from MQTT (`<base_topic>/tx`, a point's `/set`) or Sparkplug B DCMDs | — (the broker's clients are the broker's to know) |
 | `console` | the web console (may write: operators and admins) | the signed-in user |
 | `web` | a hex view, or the mapping form's Modbus test read | the signed-in user |
@@ -61,8 +61,9 @@ account that is merely named so shows its own `auth`.
 | Event | When |
 |---|---|
 | `port-open`, `port-close`, `port-error` | the serial port opened (device, settings), closed, could not be opened or went away (`lost`); a failed open is recorded once per error, not at every retry |
-| `serial-setting` | an RFC 2217 client changed a setting or line (setting, value, what it was; `refused` when the port did not take it), in its session's name, or a job set DTR or RTS (a board's reset), in the job's; `serial-settings-restored` after the client left |
+| `serial-setting` | an RFC 2217 client changed a setting or line (setting, value, what it was; `refused` when the port did not take it), in its session's name, or a job set DTR or RTS (a board's reset), in the job's, or a user or a REST call did (3.13.0; `action`: the line action's name); `serial-settings-restored` after the client left |
 | `break` | a serial BREAK (a telnet client's, the web console's, a job's) |
+| `mark` | a mark set by a user, a script or a CI job (3.13.0; `text`, and `mark`: its id): see [Marks](traffic-history.md#marks) |
 | `kick`, `refused` | a client kicked to make room (in its session's name), a connection or datagram refused by the allow-list, at max connections or with the port not open: at most one a minute per address and reason and 20 a minute per line; how many were held back (`held`) and from how many addresses is recorded with the next one, or when the minute is over (`why`: `held back`, with `repeated` and `repeats`: the addresses that retried most), so senders that are not let in can't fill the history |
 | `write-refused` | a write refused: from MQTT or Sparkplug B (read-only, invalid, too long, busy), a request a read-only Modbus gateway refused, the input of a client that may only listen; bytes or a BREAK discarded while a job holds the port (`why` `held`, `job`: its id, `source`, `bytes`), once per session and job: the totals are in the job's `hold-end` |
 | `live-change`, `start`, `stop`, `restart` | a mapping or a CAN bus created, changed or deleted (live; also by a reload of config.json, a backup restore and a restore from the change history, and a mapping by an import: `via`, `version`; a changed CAN bus: `sections`), started, stopped, restarted; a save of the form with nothing changed records nothing |

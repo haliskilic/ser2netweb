@@ -84,6 +84,7 @@ import collections
 import concurrent.futures
 import contextlib
 import errno
+import functools
 import inspect
 import io
 import ipaddress
@@ -110,17 +111,21 @@ else:  # pragma: no cover - exercised only on Python 3.10
     from exceptiongroup import BaseExceptionGroup
 
 from .. import asyncwait, i18n, storage
+from ..linesteps import TOTAL_MAX_MS, LineStep, Pulse, final, to_text
 from ..history.capture import NULL_LINE, RefusalLimiter, Session
 from ..config import (
-    MQTT_TX_MAX_BYTES, MappingConfig, canonical_ip, connect_targets, failover_return, host_port,
-    mapping_file, mqtt_topic_problem, pack_settings, poll_bytes, pool_member, port_linger,
-    udp_peer_address, udp_peer_timeout, udp_targets,
+    BREAK_MS, BREAK_RANGE_MS, MQTT_TX_MAX_BYTES, MappingConfig, canonical_ip,
+    connect_targets, failover_return, host_port, local_echo, mapping_file, mqtt_topic_problem,
+    pack_settings, poll_bytes, pool_member, port_linger, udp_peer_address, udp_peer_timeout, udp_targets,
 )
 from . import netguard, portdiag, serial_io, sockopts, tls
 from .netguard import LogEvery as _LogEvery
 from .access import AccessPolicy, connection_order, server_ssl
+from .echo import EchoFilter
 from .protocols import make_session
 from .protocols.base import BREAK, ProtocolError, ProtocolSession
+from .replaybuf import ReplayBuffer
+from .serial_compat import read_lines, set_lines
 from .serial_link import (
     SENT_POLL_S, Backoff, FailureLog, Hints, NoteLog, SerialLink, Steadiness, close_stream,
     fmt_duration, sent_within, unsent,
@@ -128,6 +133,7 @@ from .serial_link import (
 from .writerhold import WriterHold
 
 if TYPE_CHECKING:
+    from .ha_discovery import HaDiscovery
     from .mqtt_pub import MqttPublisher
 
 READ_CHUNK = 4096
@@ -162,8 +168,14 @@ TCP_CLOSE_TIMEOUT_S = 5.0
 # what it has not read yet
 CLOSE_LINGER_S = 2.0
 # a serial BREAK (telnet IAC BRK, the web console): the line is held in the break condition
-# this long, as pyserial's send_break() and most terminal programs do
-BREAK_S = 0.25
+# this long, as pyserial's send_break() and most terminal programs do, unless the mapping
+# says otherwise (options.break_ms)
+BREAK_S = BREAK_MS / 1000
+# how long a job waits for a pattern on DTR / RTS or a BREAK under way (lines_idle): the
+# longest of both, one after the other, and a little
+LINES_IDLE_S = (TOTAL_MAX_MS + BREAK_RANGE_MS[1]) / 1000 + 1.0
+# how long stop() waits for the one it ended to put the lines in their end state
+LINES_STOP_S = 0.5
 # before a BREAK or an RFC 2217 setting change, the data the client sent ahead of it gets
 # up to this long to leave the port (its line time, twice, plus 0.2 s): a port that holds
 # its output (flow control, a driver that never reports an empty queue) delays the command
@@ -797,7 +809,7 @@ class RunnerStatus:
     waiting: bool = False
     # counted at the device, once (not per client, no telnet/RFC2217 control bytes);
     # serial<->serial bridge: in = port A -> B, out = port B -> A
-    bytes_in: int = 0       # read from the serial device
+    bytes_in: int = 0       # read from the serial device (without the echo taken out)
     bytes_out: int = 0      # handed to the serial device (from clients, datagrams, the console)
     bytes_dropped: int = 0  # sent for the device but not written: the port was not open,
     #                         a UDP datagram found UDP_BACKLOG_MAX bytes waiting, or the
@@ -832,6 +844,9 @@ class RunnerStatus:
     # what to know about the serial port(s) open now (portdiag.Note): a setting a port did
     # not take at open (RTS / DTR, RS-485 mode); as_dict() has them (and hint) as text
     warnings: tuple = ()
+    # the serial adapter returns what is sent and that is left out (serial.advanced.local_echo;
+    # a Modbus gateway notices it by itself); None: not known
+    echo: Optional[bool] = None
     trace_error: str = ""   # why the mapping's trace is not written now (bridge.Tracer)
     # the serial devices open now, for the Ports page's "in use" (both ports of a
     # serial<->serial bridge, whose `device` reads "A <-> B"); not part of as_dict()
@@ -859,6 +874,8 @@ class RunnerStatus:
     # None before one), "ts" (when, ms since the epoch), "error" (why the last read failed;
     # "" when it gave the value)}
     points: list[dict] = field(default_factory=list)
+    # a Modbus gateway while it runs: gives what as_dict() shows of its line (as_dict "bus")
+    bus: Optional[Callable[[], dict]] = None
     # the MQTT publisher's connection to its broker while the mapping runs (empty: MQTT
     # off): MqttPublisher.state — "state" (connecting | connected | down | off), "broker",
     # "since", "error", "dropped", "protocol" ("3.1.1" | "5"); MQTT 5 also "reason_code"
@@ -961,6 +978,7 @@ class RunnerStatus:
             "hint": self.hint.text(i18n.gettext) if self.hint else "",
             "warnings": portdiag.texts(self.warnings, i18n.gettext),
             "trace_error": self.trace_error,
+            "echo": self.echo,
             # the device: when it last sent something (None: not yet), how long it has sent
             # nothing and how long what was sent to it has had no answer (s; None: not
             # running / nothing waits for an answer)
@@ -969,6 +987,7 @@ class RunnerStatus:
             "reply_wait_s": _since(self._unanswered_since, now),
             "units": [dict(u) for u in self.units],
             "points": [dict(p) for p in self.points],
+            "bus": self.bus() if self.bus is not None else {},
             "mqtt": dict(self.mqtt),
             "safe": ({**self.safe, "points": [dict(p) for p in self.safe.get("points", ())]}
                      if self.safe else {}),
@@ -1110,6 +1129,9 @@ class _ClientConn:
 
     async def run(self) -> None:
         m = self.runner.mapping
+        if self._kicked.is_set():   # (while it waited for the port: _line_ready)
+            await _close_client(self.writer)
+            return
         # Create the protocol session. RFC2217 needs the live serial instance.
         ser = self.runner.serial_instance
         if ((m.network.protocol == "rfc2217" and ser is None)
@@ -1303,6 +1325,8 @@ class _ClientConn:
                 self._send_net(session.take_net_out())
             else:
                 part.apply()
+                if part.purge and not read_only and not self.listen_only:
+                    runner.port_purged()
                 self._send_net(session.take_net_out())
         return written
 
@@ -1488,6 +1512,21 @@ class _ClientConn:
                                                                   self._close_look)
 
 
+class LineRefused(Exception):
+    """No line was switched (MappingRunner.play_lines): `code` (LINE_REFUSALS) and an
+    English text."""
+
+    def __init__(self, code: str, text: str) -> None:
+        super().__init__(text)
+        self.code = code
+
+
+# read_only: the mapping; busy: a job holds the port; port: not open (or closed meanwhile);
+# no_lines: the port has no such line; in_use: the port drives the line itself (flow control,
+# RS-485); rfc2217: a connected RFC 2217 client sets the lines
+LINE_REFUSALS = ("read_only", "busy", "port", "no_lines", "in_use", "rfc2217")
+
+
 class MappingRunner:
     def __init__(self, mapping: MappingConfig, logger=None, trace_dir: Optional[str] = None,
                  history=None):
@@ -1508,7 +1547,11 @@ class MappingRunner:
         self._clients: set = set()
         self._monitors: set = set()  # browser console observers (read traffic)
         self._traffic: set = set()   # live hex view observers: both directions
+        # the device's last output, what a web console opens with (options.console_replay_kb)
+        self.replay = ReplayBuffer(mapping.options.console_replay_kb * 1024)
         self._mqtt: Optional[MqttPublisher] = None  # optional MQTT publisher (serial -> broker)
+        # ... and Home Assistant's discovery of it (the supervisor's keeps a file)
+        self.ha: Optional[HaDiscovery] = None
         self._stop = asyncio.Event()
         # the serial port shared by server/client/udp (a serial<->serial bridge opens its own)
         self._link = SerialLink(mapping.serial, self.status, self._stop, self._log,
@@ -1518,7 +1561,10 @@ class MappingRunner:
         self._access = AccessPolicy(mapping.network)
         self._drop_log = _LogEvery(self._log)  # data for the device that was not written
         self._break_lock = asyncio.Lock()      # one serial BREAK at a time
+        self._line_end = asyncio.Event()       # ends its wait: no port, a stop
         self._break_log = _LogEvery(self._log)
+        self._lines_log = _LogEvery(self._log)
+        self._quiet_log = _LogEvery(self._log)   # what holds of moments discarded
         self._refusal_log = netguard.RefusalLog(self._log)  # refused connections
         # MQTT writes (<base_topic>/tx) waiting for the serial port, and their bytes
         self._tx_topic = ""
@@ -1554,6 +1600,14 @@ class MappingRunner:
             co = ""
         self._closeon = co.encode("utf-8", "replace") if co else b""
         self._closeon_tail = b""  # rolling carry-over so matches across reads aren't missed
+        # an adapter that echoes what is sent (serial.advanced.local_echo "on"; a serial
+        # bridge has one per side: _serialbridge_supervisor)
+        self._echo = (EchoFilter(self._from_device, self._echoed)
+                      if mapping.kind == "net" and local_echo(mapping.serial) == "on" else None)
+        self._pair_echo: dict[str, EchoFilter] = {}   # a serial bridge's: "A", "B"
+        self.status.echo = True if self._echo is not None or (
+            mapping.kind == "serialbridge"
+            and "on" in (local_echo(mapping.serial), local_echo(mapping.serial_b))) else None
         # packing (options.pack_*, raw protocol): the frames the clients get
         self._packer: Optional[Packer] = None
         self._pack_gap = 0.0
@@ -1586,6 +1640,12 @@ class MappingRunner:
                 + ("" if gap else f" (an unfinished one is sent after {PACK_IDLE_FLUSH_S:g} s "
                                   "without a byte)")
                 + (", one datagram per frame" if m.network.mode == "udp" else ""))
+
+    @property
+    def stopping(self) -> bool:
+        """The mapping has stopped, or stop() has begun: a job, a session or a call that
+        waited must not begin on it any more (nothing would feed or end it)."""
+        return self._stop.is_set() or self.status.state == "stopped"
 
     @property
     def serial_instance(self):
@@ -1657,6 +1717,7 @@ class MappingRunner:
         self._demand_changed()
 
     def _feed_monitors(self, data: bytes) -> None:
+        self.replay.feed(data)
         for mon in list(self._monitors):
             mon.feed(data)
 
@@ -1682,8 +1743,9 @@ class MappingRunner:
         if self._hold is not None:
             return self._hold
         self._hold = hold
-        self._log(f"{hold.label} holds the serial port: what other clients send for the "
-                  "device is discarded until it ends")
+        if not hold.quiet:
+            self._log(f"{hold.label} holds the serial port: what other clients send for the "
+                      "device is discarded until it ends")
         return None
 
     def release_writers(self, hold: WriterHold) -> None:
@@ -1693,9 +1755,11 @@ class MappingRunner:
         if self._hold is not hold:
             return
         self._hold = None
-        self._log(f"{hold.label} released the serial port"
-                  + (f" ({hold.total} bytes from other writers were discarded)"
-                     if hold.total else ""))
+        if hold.total or not hold.quiet:
+            log = self._quiet_log if hold.quiet else self._log
+            log(f"{hold.label} released the serial port"
+                      + (f" ({hold.total} bytes from other writers were discarded)"
+                         if hold.total else ""))
         deferred, self._deferred = list(self._deferred.items()), {}
         if deferred:
             self._later(self._run_deferred(hold, deferred))
@@ -1779,6 +1843,8 @@ class MappingRunner:
     # ---------------- lifecycle ----------------
     async def start(self) -> None:
         self._stop.clear()
+        self._line_end.clear()
+        self.replay.clear()
 
         if self.mapping.kind == "serialbridge":
             self._tracer = open_tracer(self.mapping, self.trace_dir, self._log, self.status)
@@ -1827,10 +1893,15 @@ class MappingRunner:
             # optional MQTT publisher: serial lines -> broker (net mappings), and with
             # tx_enabled writes from <base_topic>/tx -> the serial port
             if self.mapping.mqtt.enabled:
+                from .ha_discovery import HaDiscovery
                 from .mqtt_pub import MqttPublisher
                 subs = self._mqtt_subscriptions()
+                ha = self.ha = self.ha or HaDiscovery(self.mapping, self._log)
                 self._mqtt = MqttPublisher(self.mapping.mqtt, logger=self._log,
-                                           subscriptions=subs)
+                                           subscriptions={**subs, **ha.subscriptions()},
+                                           state_topics=ha.subscriptions(),
+                                           on_connect=ha.connected)
+                ha.attach(self._mqtt)
                 self.status.mqtt = self._mqtt.state
                 self._mqtt.connect()
                 if subs:
@@ -1842,6 +1913,9 @@ class MappingRunner:
                     self._poll_loop(*poll), name=f"poll:{self.mapping.name}")
             if self._pack_note:
                 self._log(self._pack_note)
+            if self._echo is not None:
+                self._log("the serial adapter echoes what is sent (the mapping's setting): one "
+                          "copy of it is taken out")
             if self._access.writers_only:
                 self._log("only the writer client IPs may send to the device; other clients "
                           "only listen")
@@ -1874,6 +1948,7 @@ class MappingRunner:
 
     async def stop(self) -> None:
         self._stop.set()
+        self._line_end.set()
         self._refusals.cancel()
         # Stop accepting new connections first (but do NOT await wait_closed yet).
         if self._server is not None:
@@ -1897,12 +1972,15 @@ class MappingRunner:
             self._pack_timer = None
         if self._mqtt is not None:
             mqtt, self._mqtt = self._mqtt, None
+            if self.ha is not None:
+                await self.ha.close()
             await mqtt.aclose()
         self.status.mqtt = {}
         if self._server is not None:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(self._server.wait_closed(), timeout=5.0)
             self._server = None
+        await self.lines_idle(LINES_STOP_S)   # (a pattern's end state, while the port is open)
         for task in (self._serial_task, self._main_task, self._tx_task, self._poll_task):
             if task:
                 task.cancel()
@@ -2100,6 +2178,7 @@ class MappingRunner:
             self._tracer.write("net>ser", data)
         self.history.to_device(sid, data)
         self._feed_traffic(TO_DEVICE, data)
+        self._expect_echo(data)
         w.write(data)
         self.status.bytes_out += len(data)
         if source != "poll string":
@@ -2163,13 +2242,16 @@ class MappingRunner:
         await sent_within(w, min(SETTLE_MAX_S, 0.2 + 2 * line_time))
 
     async def send_break(self, who: str, sid: int = 0, user: str = "", *,
-                         hold: Optional[WriterHold] = None) -> bool:
+                         hold: Optional[WriterHold] = None, ms: Optional[int] = None,
+                         on_begin: Callable[[], None] = lambda: None) -> bool:
         """Send a serial BREAK (a telnet client's IAC BRK, the web console; ``who`` for the
-        log): the line is held in the break condition for BREAK_S, on the event loop's
-        timer. One at a time; False when none was sent (a read-only mapping, the port not
-        open, a port that can't, another writer's hold: hold_writers). Logged at most once
-        a minute, with a count; one sent is a LINE_EVENT "break" by the session ``sid`` /
-        ``user``."""
+        log): the line is held in the break condition for ``ms`` milliseconds (None:
+        options.break_ms), on the event loop's timer. One at a time; False when none was
+        sent (a read-only mapping, the port not open, a port that can't, another writer's
+        hold: hold_writers) or the port closed or the mapping stopped during it.
+        ``on_begin`` is called once it is on the line (an audit record: whatever happens
+        after, the device saw a BREAK). Logged at most once a minute, with a count; one sent is a
+        LINE_EVENT "break" by the session ``sid`` / ``user``."""
         if self.mapping.network.read_only:
             self._break_log(f"serial BREAK from {who} not sent: the mapping is read-only")
             return False
@@ -2182,7 +2264,13 @@ class MappingRunner:
             self._break_log(f"serial BREAK from {who} not sent: {held.label} holds the serial "
                             "port")
             return False
+        ms = ms or self.mapping.options.break_ms
         async with self._break_lock:
+            if self._hold is not None and self._hold is not hold:   # (taken while it waited)
+                self._hold.refuse_break(who)
+                self._break_log(f"serial BREAK from {who} not sent: {self._hold.label} holds "
+                                "the serial port")
+                return False
             ser = self._link.serial
             if ser is None or self._stop.is_set():
                 self._break_log(f"serial BREAK from {who} not sent: the serial port is not "
@@ -2193,20 +2281,164 @@ class MappingRunner:
             except Exception as e:  # (a stand-in or a port without break control)
                 self._break_log(f"serial BREAK from {who} not sent: {type(e).__name__}: {e}")
                 return False
-            self.history.event("break", user, sid, ms=int(BREAK_S * 1000))
+            self.history.event("break", user, sid, ms=ms)
             try:
-                await asyncio.sleep(BREAK_S)
+                on_begin()
+                whole = await self._line_wait(ms)
             finally:
                 with contextlib.suppress(Exception):
                     ser.break_condition = False
-        self._break_log(f"serial BREAK sent ({who})")
+        self._break_log(f"serial BREAK sent ({who})" if whole else
+                        f"serial BREAK from {who} cut short: the serial port closed or the "
+                        "mapping stopped")
+        return whole
+
+    async def _line_wait(self, ms: int) -> bool:
+        """Hold the lines as they are for `ms`: False when the port closed or the mapping
+        stops meanwhile (at once: nobody waits for a pattern on a port that is gone)."""
+        if ms <= 0:
+            return True
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncwait.wait_for(self._line_end.wait(), ms / 1000)
+            return False
         return True
+
+    async def lines_idle(self, timeout: float = LINES_IDLE_S) -> bool:
+        """Wait until no pattern plays on DTR / RTS and no BREAK is on: a job that has just
+        taken the hold then begins with lines nobody else moves (those that wait their turn
+        are refused by the hold). False: not within `timeout` seconds."""
+        async def turn() -> None:
+            async with self._break_lock:
+                pass
+        if self._break_lock.locked():
+            try:
+                await asyncwait.wait_for(turn(), timeout)
+            except asyncio.TimeoutError:
+                return False
+        return True
+
+    def lines(self) -> dict[str, Optional[bool]]:
+        """{"dtr", "rts"} of the open port as they stand; None for one that is not known
+        (the port is closed, or has no such line)."""
+        ser = self._link.serial
+        return read_lines(ser) if ser is not None else {"dtr": None, "rts": None}
+
+    def _check_lines(self, steps: list[LineStep], who: str, sid: int, user: str,
+                     hold: Optional[WriterHold]) -> Any:
+        """The open port `steps` may be played on now; raises LineRefused."""
+        if self.mapping.network.read_only:
+            raise LineRefused("read_only", "the mapping is read-only")
+        held = self._hold
+        if held is not None and hold is not held:
+            if held.first_time((sid, who, "lines")):
+                self.history.event("write-refused", user, sid, why="held", refused="lines",
+                                   by=held.label, job=held.job, source=who)
+            raise LineRefused("busy", f"{held.label} holds the serial port")
+        ser = self._link.serial
+        if ser is None or self._stop.is_set():
+            raise LineRefused("port", "the serial port is not open")
+        rs485 = (self.mapping.serial.advanced.rs485_enabled is True
+                 or getattr(ser, "rs485_mode", None) is not None)
+        for name, used, why in (
+                ("rts", rs485, "RS-485 direction control"),
+                ("rts", getattr(ser, "rtscts", False), "RTS/CTS flow control"),
+                ("dtr", getattr(ser, "dsrdtr", False), "DSR/DTR flow control")):
+            if used and any(getattr(s, name) is not None for s in steps):
+                raise LineRefused("in_use", f"the port uses {name.upper()} itself: {why}")
+        # (a job's own hold keeps such a client's changes out: hold_writers)
+        if hold is None and self.mapping.network.protocol == "rfc2217" and any(
+                not c.closing for c in self._clients if isinstance(c, _ClientConn)):
+            raise LineRefused("rfc2217", "an RFC 2217 client is connected and sets the "
+                                         "lines itself")
+        return ser
+
+    async def play_lines(self, steps: list[LineStep] | Pulse, who: str, sid: int = 0,
+                         user: str = "", *, hold: Optional[WriterHold] = None,
+                         action: str = "",
+                         on_switched: Callable[[], None] = lambda: None) -> None:
+        """Play a pattern on the port's DTR, RTS and break condition (linesteps.parse;
+        ``action``: its name), one at a time with the BREAKs. However it ends — cancelled, a
+        port that fails — the lines are left as its last steps leave them, never held in a
+        reset. Raises LineRefused. Each change is a LINE_EVENT by the session ``sid`` /
+        ``user``. ``on_switched`` is called once the first change is made (an audit record:
+        whatever happens after, something was switched). The times are the event loop's:
+        right to a few ms, more on a busy machine."""
+        moves = steps.steps(None) if isinstance(steps, Pulse) else steps
+        try:
+            self._check_lines(moves, who, sid, user, hold)
+            async with self._break_lock:   # (as it is once it is this one's turn)
+                ser = self._check_lines(moves, who, sid, user, hold)
+                if isinstance(steps, Pulse):
+                    moves = steps.steps(read_lines(ser)[steps.line])
+                await self._play(ser, moves, sid, user, action, on_switched)
+        except LineRefused as e:
+            self._lines_log(f"DTR / RTS not switched for {who}: {e}")
+            raise
+        self._lines_log(f"DTR / RTS switched ({who}): " + (action or to_text(moves)))
+
+    async def _play(self, ser: Any, steps: list[LineStep], sid: int, user: str,
+                    action: str, on_switched: Callable[[], None]) -> None:
+        extra = {"action": action} if action else {}
+
+        told = False
+
+        def changed() -> None:
+            nonlocal told
+            if not told:
+                told = True
+                on_switched()
+
+        def switch(s: LineStep) -> None:
+            was = read_lines(ser)
+            try:
+                set_lines(ser, s.dtr, s.rts)
+            except Exception:
+                if read_lines(ser) != was:   # (one of the two was switched)
+                    changed()
+                raise
+            if s.dtr is not None or s.rts is not None:
+                changed()
+            for name, value in (("dtr", s.dtr), ("rts", s.rts)):
+                if value is not None:
+                    self.history.event("serial-setting", user, sid, setting=name, value=value,
+                                       was=was[name], **extra)
+            if s.brk is not None:
+                ser.break_condition = s.brk
+                changed()
+                self.history.event("serial-setting", user, sid, setting="break", value=s.brk,
+                                   was=not s.brk, **extra)
+        done = False
+        try:
+            for s in steps:
+                if self._link.serial is not ser:
+                    raise LineRefused("port", "the serial port closed meanwhile")
+                try:
+                    switch(s)
+                except Exception as e:
+                    raise LineRefused("no_lines", "the port can't switch this line "
+                                                  f"({type(e).__name__}: {e})") from e
+                if not await self._line_wait(s.ms):
+                    raise LineRefused("port", "the serial port closed meanwhile")
+            done = True
+        finally:
+            if not done and self._link.serial is ser:
+                end = final(steps)
+                for part in (LineStep(end.dtr, end.rts), LineStep(brk=end.brk)):
+                    with contextlib.suppress(Exception):
+                        switch(part)
 
     def _serial_changed(self, serial) -> None:
         """SerialLink: the port was reopened (``serial``) or closed (None). With
         disconnect_without_device a closed port disconnects every client. Otherwise an RFC
         2217 session drives the port itself, so the connected client's session follows it:
         the client stays connected through a reconnect and keeps its settings."""
+        if serial is None:   # (a pattern ends, an exchange waits for no answer any more)
+            self._line_end.set()
+            for mon in list(self._monitors):
+                if (lost := getattr(mon, "port_lost", None)) is not None:
+                    lost()
+        elif not self._stop.is_set():
+            self._line_end.clear()
         if serial is None and self.drops_clients and not self._stop.is_set():
             if self._clients:
                 self._log(f"serial port closed: disconnecting {len(self._clients)} "
@@ -2258,6 +2490,7 @@ class MappingRunner:
             self._tracer.write("net>ser", data)
         self.history.to_device(0, data)
         self._feed_traffic(TO_DEVICE, data)
+        self._expect_echo(data)
         writer.write(data)
         self.status.count_own(len(data))
         await writer.drain()
@@ -2312,7 +2545,14 @@ class MappingRunner:
     async def _line_ready(self, client: _ClientConn) -> None:
         """Before an RFC 2217 client's session begins: the port is put back first (with
         rfc2217_restore_on_disconnect) from what the client before it set, which may have
-        been kicked for it a moment ago and not be done yet."""
+        been kicked for it a moment ago and not be done yet. A pattern on DTR / RTS or a
+        BREAK under way ends first (no other begins: play_lines)."""
+        if self.mapping.network.protocol == "rfc2217" and self._break_lock.locked():
+            client.waits = True
+            try:
+                await self.lines_idle()
+            finally:
+                client.waits = False
         if not self._restores:
             return
         client.waits = True
@@ -2356,6 +2596,12 @@ class MappingRunner:
                 stop.cancel()
         return link.is_open and not self._stop.is_set()
 
+    async def port_open(self, timeout: float) -> bool:
+        """Wait until the serial port is open, at most `timeout` seconds: is it?"""
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncwait.wait_for(self._serial_open(), timeout)
+        return self._link.is_open
+
     def _drop(self, n: int, why: str) -> None:
         """Count data for the device that is not written, and log it (rate-limited)."""
         if n <= 0:
@@ -2376,6 +2622,8 @@ class MappingRunner:
         try:
             await self._serial_read_loop(reader)
         finally:
+            if self._echo is not None:
+                self._echo.reset()
             if self._packer is not None:  # the port is gone: what waited is the last frame
                 self._pack_flush()
 
@@ -2397,8 +2645,11 @@ class MappingRunner:
                 while True:  # until nobody has wanted the port for the linger time
                     await demand.idle.wait()
                     # (stop() cancels it: asyncwait, never a lost cancellation)
-                    with contextlib.suppress(asyncio.TimeoutError):
+                    try:
                         await asyncwait.wait_for(demand.wanted.wait(), timeout=linger)
+                        continue   # (also when it is not wanted any more: a short REST call)
+                    except asyncio.TimeoutError:
+                        pass
                     # what the last client sent may still be on its way to the device, and
                     # the restored settings and the close string come after it
                     await self._port_sent_out(demand.wanted.is_set, self._line_busy)
@@ -2434,18 +2685,43 @@ class MappingRunner:
             data = await reader.read(READ_CHUNK)
             if not data:
                 raise ConnectionError("serial EOF / device removed")
-            self.status.bytes_in += len(data)  # once, whoever receives it (or nobody)
-            if self._tracer:
-                self._tracer.write("ser>net", data)
-            self.history.from_device(data)
-            self._feed_monitors(data)
-            self._feed_traffic(FROM_DEVICE, data)
-            if self._mqtt is not None:
-                self._mqtt.feed(data)
-            if self._packer is None:
-                self._to_clients(data)
+            if self._echo is None:
+                self._from_device(data)
             else:
-                self._pack(data)
+                self._echo.feed(data)
+
+    def _from_device(self, data: bytes) -> None:
+        """What the device sent (without its adapter's echo): recorded, counted, passed on."""
+        self.status.bytes_in += len(data)  # once, whoever receives it (or nobody)
+        if self._tracer:
+            self._tracer.write("ser>net", data)
+        self.history.from_device(data)
+        self._feed_monitors(data)
+        self._feed_traffic(FROM_DEVICE, data)
+        if self._mqtt is not None:
+            self._mqtt.feed(data)
+        if self._packer is None:
+            self._to_clients(data)
+        else:
+            self._pack(data)
+
+    def _expect_echo(self, data: bytes) -> None:
+        if self._echo is not None:
+            baud = getattr(self._link.serial, "baudrate", 0) or self.mapping.serial.baudrate
+            self._echo.sent(data, 11 / max(1, int(baud)))
+
+    def port_purged(self) -> None:
+        """An RFC 2217 client emptied the port's buffers: an echo may be gone with them."""
+        if self._echo is not None:
+            self._echo.purged()
+
+    def _echoed(self, data: bytes) -> None:
+        """The adapter's copy of what was sent: nobody gets it; the trace and the traffic
+        history have it, marked. It is not counted: the device did not send it (the no-data
+        alarm would take it for an answer)."""
+        if self._tracer:
+            self._tracer.write("ser>echo", data)
+        self.history.from_device(data, 0, dropped=True, echo=True)
 
     def _to_clients(self, data: bytes) -> None:
         """The device's output for the clients: as it was read, or a frame (packing)."""
@@ -2925,6 +3201,11 @@ class MappingRunner:
                 self.history.event("port-open", device=f"{da} <-> {db}",
                                    settings=f"{sides[0].compact()} <-> {sides[1].compact()}")
                 notes(self.status.warnings)
+                self._pair_echo = {
+                    tag[0]: EchoFilter(functools.partial(self._pair_passed, w, tag),
+                                       functools.partial(self._pair_echoed, tag[0]))
+                    for side, w, tag in ((sides[0], wb, "A>B"), (sides[1], wa, "B>A"))
+                    if local_echo(side) == "on"}
                 async with TaskGroup() as tg:
                     tg.create_task(self._pump_serial_pair(ra, wb, "A>B"))
                     tg.create_task(self._pump_serial_pair(rb, wa, "B>A"))
@@ -2957,6 +3238,8 @@ class MappingRunner:
             finally:
                 steady.closed()
                 self.status.warnings = ()
+                for echo in self._pair_echo.values():
+                    echo.reset()
                 if was_open:
                     self.history.event("port-close")
                 await asyncio.gather(*(close_stream(port[1], self._log, self._close_dropped)
@@ -2970,24 +3253,40 @@ class MappingRunner:
     def _close_dropped(self, n: int) -> None:
         self.status.bytes_dropped += n
 
-    async def _pump_serial_pair(self, reader, writer, tag: str) -> None:
+    def _pair_passed(self, writer, tag: str, data: bytes) -> None:
+        """What one port of a serial bridge gave (``tag``: "A>B" from port A), without its
+        adapter's echo: to the other port."""
         # port A is "the device" of the counters and the live view: A -> B counts as in,
         # B -> A as out
         from_a = tag.startswith("A")
+        if self._tracer:
+            self._tracer.write(tag, data)
+        self.history.pair(tag, data)
+        self._feed_monitors(data)
+        self._feed_traffic(FROM_DEVICE if from_a else TO_DEVICE, data)
+        if (echo := self._pair_echo.get(tag[-1])) is not None:
+            side = self.mapping.serial_b if from_a else self.mapping.serial
+            echo.sent(data, 11 / max(1, side.baudrate))
+        writer.write(data)
+        if from_a:
+            self.status.bytes_in += len(data)
+        else:
+            self.status.bytes_out += len(data)
+
+    def _pair_echoed(self, side: str, data: bytes) -> None:
+        if self._tracer:
+            self._tracer.write(f"{side}>echo", data)
+
+    async def _pump_serial_pair(self, reader, writer, tag: str) -> None:
+        echo = self._pair_echo.get(tag[0])
         while not self._stop.is_set():
             data = await reader.read(READ_CHUNK)
             if not data:
                 raise ConnectionError(f"serial EOF ({tag})")
-            if self._tracer:
-                self._tracer.write(tag, data)
-            self.history.pair(tag, data)
-            self._feed_monitors(data)
-            self._feed_traffic(FROM_DEVICE if from_a else TO_DEVICE, data)
-            writer.write(data)
-            if from_a:
-                self.status.bytes_in += len(data)
+            if echo is None:
+                self._pair_passed(writer, tag, data)
             else:
-                self.status.bytes_out += len(data)
+                echo.feed(data)
             await writer.drain()
 
 

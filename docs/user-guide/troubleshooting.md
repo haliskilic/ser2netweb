@@ -56,6 +56,14 @@ name, `/dev/serial/by-id/…`, or tick *Find this device by its USB identity if 
 in the mapping's *Serial line* section: ser2netweb then finds the adapter under its new name
 ([Device names](../LINUX-SERIAL.md#device-names)).
 
+### Everything sent to the device comes back
+
+What you type shows twice, or a program gets its own request in front of each answer: the
+two-wire RS-485 adapter returns what it sends. Set **The adapter returns what is sent (echo)** to
+**Yes** in the mapping's *Serial line* section, under *RS-485*. A Modbus gateway notices it by
+itself ([The adapter's echo](../MODBUS-MQTT.md#the-adapters-echo)). If the device itself echoes
+(a login prompt, a modem), leave the setting alone.
+
 ## Web UI and sign-in
 
 ### The web UI can't be reached from another computer

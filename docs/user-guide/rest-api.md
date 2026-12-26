@@ -342,8 +342,9 @@ was last used (since ser2netweb started; never written to disk). The first token
 also `POST /api/v1/updates`, `/updates/install` and `/updates/approve` ([*Fleet updates*](fleet-updates.md#fleet-updates)
 on the *Automatic and fleet updates* page); every other route refuses them. They are kept in `scoped_api_tokens`,
 which a release before 3.5.0 drops: there they stop working. Two more scopes (3.6.0):
-**History: read** reaches the traffic history's reading calls only (below) and
-`GET /api/v1/info`; **Bootloader: apply** (`bootenv-apply`) reaches only the
+**History: read** reaches the traffic history's reading calls only (below),
+`GET /api/v1/info` and, since 3.13.0, the reading tools of the
+[MCP endpoint](ai-assistants.md); **Bootloader: apply** (`bootenv-apply`) reaches only the
 [bootloader environment](bootloader.md)'s calls (`/api/v1/bootenv/...`,
 `/api/v1/mappings/<id>/bootenv...`) and applies there as an admin does, in every mode. A
 release before 3.6.0 ignores a token with only these (it stops working there; see below).
@@ -389,7 +390,13 @@ session list: `from`, `to` and `session`; the others are ignored),
 `gzip=1`, `utc=1`, `content=hex|text|both` (text) and `modbus=1`, streams the file (audited
 as `api_history_export`; `HEAD` answers the headers only and is not audited; `400` for a BLF
 of more than 500 000 records, `501` for BLF without python-can, `507` without room for it).
-`from` and `to` are times of the years 1 to 9999 (else `400`). Every reading call answers
+`from` and `to` are times of the years 1 to 9999 (else `400`), or (3.13.0, feature
+`history-marks`) `mark:<id>`, the newest mark with that id, or `no:<record number>`; `404`
+`no_mark` when there is none. `POST /history/{key}/marks` `{"text": "run 812 begins", "id":
+"run-812-start"}` (`id` may be left out; an operator or admin token) sets a [mark](traffic-history.md#marks)
+now and answers `201` with its `no`, `time` (ns), `text`, `id` and `user` once it is written; `409` `off`
+when the line's history doesn't record, `429` past 60 a minute on the line, `503` when it could not be
+written. `GET /history/{key}/marks?from&to&cursor&limit` lists them, newest first. Every reading call answers
 `429` while the token runs 2 of them (2 downloads) or everybody 8 (4, one of them kept for
 operator and admin tokens; a viewer token's session lists: 1, and 2 for all viewers): try
 again after `Retry-After`. A download whose client takes less than 1 KB/s for a minute is
@@ -468,6 +475,70 @@ line's `chain` has the result.
 A `HEAD` of `/export` is a `HEAD` there: the headers, nothing made, not audited.
 The `detail` of another node's error is that node's own text for an admin's token, a plain
 one ("<node> does not answer") for any other.
+
+**The serial line of a mapping** (3.13.0; a viewer token may only read): `GET
+/api/v1/mappings/<id>/lines` (feature `lines`) answers `dtr` and `rts` (`true`: asserted; `null`:
+the port is closed or has no such line), `open` and the names of the mapping's `actions`
+(`options.line_actions`: `name`, `steps`, `confirm`; [the steps](console.md#dtr-rts-and-reset-patterns)).
+`POST` takes `{"dtr": true, "rts": false}` (one or both), `{"pulse": "dtr", "ms": 100}` (the
+line's other state for that long, then back), `{"action": "ESP32 reset"}` or `{"steps": "dtr off, rts on,
+100 ms, rts off"}`, and with any of them `"capture_s"` (0 to 30): the answer then comes that
+much later, with `captured`: what the device sent from the first change on, as `text`, `hex` and
+`base64` (at most 64 KB; `dropped`: bytes past that). Refusals: 409 `unsupported` (`reason` as
+below), `busy` (`job`), `port` (not open), `no_lines`, `in_use` (flow control or RS-485 drives
+the line), `rfc2217` (a connected RFC 2217 client sets the lines); 404 `no_action`; 429 `limit`
+(32 calls wait for devices already).
+```bash
+# reset a board and read what it prints in the next 5 seconds
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"action":"ESP32 reset","capture_s":5}' http://HOST:8080/api/v1/mappings/<id>/lines
+```
+
+`POST /api/v1/mappings/<id>/break` (feature `break`) sends a serial BREAK: without a body one of the
+mapping's length (`options.break_ms`), `{"ms": 500}` one that long (50 to 3000); the answer is
+`{"sent": true, "ms": 500}`. `{"sysrq": "s"}` sends a BREAK and that Linux SysRq key (a lower-case
+letter or a digit; nothing asks before `b` or `c`), and answers with its `job` once both went out
+(202 when that takes longer than 10 seconds).
+`{"repeat_for_s": 30}` (1 to 60) sends one every second for that long and answers 202 with the
+`job`, which `POST /console/jobs/<job id>/stop` ends. Refusals: 409 `unsupported`, `busy`, `port`
+(not open, it can't send one, or it closed meanwhile), `stopped` (the SysRq job was stopped), 429 `limit` ([BREAK and SysRq](console.md#break-and-sysrq)).
+
+**One question, one answer** (3.13.0, feature `exchange`; an operator or admin token): `POST
+/api/v1/mappings/<id>/exchange` sends bytes to the device and answers with what came back. What to
+send is `text` (in the mapping's console encoding, followed by `eol`: `cr` unless `lf`, `crlf` or
+`none` is given), `hex` or `base64` (at most 64 KB; `eol` only when given). `until` says what ends the
+answer, whichever comes first: `gap_ms` (the device was quiet that long after its last byte; 1 to
+10000; `{"gap_ms": 100}` when `until` is left out), `delimiter` (these bytes, with `\r \n \t
+\xHH`; part of the answer), `length` (bytes) or `regex`. `timeout_s` (5; at most 60) and `max_bytes`
+(65536 at most) bound it in every case.
+```bash
+P=http://HOST:8080/api/v1/mappings; H="Authorization: Bearer $TOKEN"
+# read a scale: the answer ends with CR LF
+curl -H "$H" -d '{"text":"W","until":{"delimiter":"\r\n"}}' $P/<scale>/exchange
+# {"reply":{"hex":"20 20 31 …","base64":"ICAxMi…","text":"  12.40 kg\r\n"},"bytes":12,"ended":"delimiter","ms":38,"more":0}
+# switch a projector on (the commands differ by maker: see its manual)
+curl -H "$H" -d '{"text":"PWR ON","until":{"regex":"OK|ERR"},"timeout_s":10}' $P/<projector>/exchange
+# ask a UPS for its status line
+curl -H "$H" -d '{"text":"Q1","until":{"delimiter":"\r"},"timeout_s":2}' $P/<ups>/exchange
+```
+The answer is `200` with `reply` (`text`, `hex`, `base64`), `bytes`, `ended` (`delimiter`, `length`,
+`regex`, `gap`, `max` or `timeout`: it began and did not end in time), `ms`, and `more`: how many
+bytes came right after the end, which are not in it. `504` `no_reply`: the device sent nothing. `409`
+`unsupported` (`reason` as below; not for a Modbus gateway), `busy` (`job`: a sequence or a transfer
+holds the port) or `port` (not open, it went away meanwhile, or the bytes were handed to the
+port, which is not sending: flow control, say; they may still go out); `422` `regex`: the
+regex was too slow on what came; `429` `limit`. `"sent": true` in an error says that the device got the
+bytes. Worth knowing:
+
+- The call holds the port alone while it waits: what other clients and consoles send meanwhile is
+  discarded, as during a sequence. A script that asks often gets in the way of a console user.
+- Calls on one mapping take turns, and wait for a reset pattern or BREAK under way, for
+  `timeout_s` at most (then `409` `busy`).
+- The answer begins when the bytes are handed to the port: a device that echoes puts the question
+  into it, and one that speaks by itself its own text.
+- A `gap_ms` below about 20 is not reliable with USB adapters and on Windows.
+- No job is kept. The line's history has a session in the token's name, and the audit log an
+  `api_exchange` record per token and mapping, every 10 minutes at most, with a count.
 
 **Console commands, sequences and file transfers** (API 1.10.0, feature
 `console-sequences`; [the user side](console.md)): an operator or admin

@@ -31,12 +31,12 @@ from ...config import (
     API_TOKEN_DAYS_MAX, API_TOKEN_NAME, API_TOKEN_ROLES, API_TOKEN_SCOPES, API_TOKENS_MAX,
     BACKUPS_MIN_KEPT,
     EXPIRE_DAYS_MAX, EXPIRE_DAYS_MIN, HSTS_MAX_AGE_MAX, LOG_DAYS_MAX, NODE_NAME_ENV,
-    NODE_NAME_MAX, NOTIFY_EVENTS, REQUEST_LOG_MODES, ROLES, SMTP_SECURITY,
+    EMAIL_METHODS, NODE_NAME_MAX, NOTIFY_EVENTS, REQUEST_LOG_MODES, ROLES, SMTP_SECURITY,
     SYSLOG_FACILITIES, SYSLOG_FRAMINGS, SYSLOG_STREAMS, SYSLOG_TRANSPORTS, TRACE_DAYS_MAX,
     UI_LANGUAGES, WEBHOOK_FORMATS, LOGIN_NOTICE_MAX,
     LOGIN_NOTICE_URL_MAX, PERSONAL_TOKENS_MAX, PERSONAL_TOKENS_PER_USER, ROLE_RANK, ApiToken,
     AppConfig, ClusterSettings, ConfigError, HistorySettings, PersonalToken, ScopedToken,
-    NotificationSettings, NotText, SyslogSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS,
+    NotificationSettings, NotText, OidcSettings, SyslogSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS,
     backup_time,
     clean_login_notice, data_path, external_name_problem, fill_missing_ids, host_port,
     lock_down_dir,
@@ -68,7 +68,8 @@ from .common import (
     set_token_scopes, unchanged_or,
 )
 from .forms import (
-    _checkbox, _ldap_from_form, _oidc_from_form, _password_problem, _username_problem, json_text,
+    _checkbox, _ldap_from_form, _oidc_from_form, _oidc_rules_problem, _password_problem,
+    _username_problem, json_text,
 )
 
 if TYPE_CHECKING:
@@ -230,6 +231,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         serve_ip, serve_port, serving_tls = state.admin_serving()
         configured = state.config.admin_ui
         hint_kind, hint_command = console.reconfigure_hint(state.data_dir, state.service_name)
+        from .. import mcp   # (here: it imports this package, no import cycle)
         # (off the event loop: a big page, and its first load compiles the template)
         resp = await ctx.arender(request, "settings.html", status_code=status_code, ok=ok,
                                  error=error, **server_clock, section=section, submitted=submitted or {},
@@ -253,6 +255,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       unknown_keys=state.config.unknown_keys,
                       admin=state.config.admin_ui, hsts_max=HSTS_MAX_AGE_MAX,
                       hostname=socket.gethostname(), node_name_max=NODE_NAME_MAX,
+                      mcp_url=mcp.address(request, state.config.admin_ui),
+                      mcp_config=mcp.client_config(mcp.address(request, state.config.admin_ui)),
+                      mcp_foreign=bool(mcp.refused_host(request, state.config.admin_ui)),
                       request_log_modes=REQUEST_LOG_MODES, login_notice_max=LOGIN_NOTICE_MAX,
                       login_notice_url_max=LOGIN_NOTICE_URL_MAX,
                       # the variables that set them for this run, named as they are set
@@ -285,6 +290,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       ldap_tls_problem=state.ldap_tls_problem,
                       oidc=state.config.oidc, oidc_problem=oidc_problem,
                       oidc_redirect_uri=oidc_redirect,
+                      oidc_open_to_google=oidc_auth.open_to_google(state.config.oidc),
+                      oidc_accounts=sum(u.source == "oidc" for u in state.config.users),
+                      # (their sessions and tokens outlast a refusal: nobody knows whose)
+                      oidc_unknown=any(u.source == "oidc" and not (
+                          u.oidc_sub and oidc_auth.noted_here(u, state.config.oidc))
+                          for u in state.config.users),
                       oidc_redirect_auto=not state.config.oidc.redirect_uri.strip() and not published,
                       oidc_redirect_public=not state.config.oidc.redirect_uri.strip() and bool(published),
                       oidc_redirect_http=oidc_auth.redirect_uri_is_plain_http(oidc_redirect),
@@ -294,6 +305,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       session_minutes=state.config.session_timeout_s // 60,
                       notify=state.config.notifications, notify_events=NOTIFY_EVENTS,
                       webhook_formats=WEBHOOK_FORMATS, smtp_security=SMTP_SECURITY,
+                      email_methods=EMAIL_METHODS,
                       syslog=state.config.syslog,
                       syslog_status=state.syslog.status() if admin else None,
                       syslog_transports=SYSLOG_TRANSPORTS, syslog_framings=SYSLOG_FRAMINGS,
@@ -797,6 +809,25 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         ctx.audit(request, "request_log_set", mode)
         return _done(request, "audit-log", ok=_("Saved: which web UI requests all.log records."))
 
+    # ---------------- the MCP endpoint for AI assistants ----------------
+    async def settings_mcp_post(request: Request) -> Response:
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        on = _checkbox(form, "mcp")
+        try:
+            async with state.edit_config():
+                state.config.admin_ui.mcp = on   # (read here: a reload replaces it)
+        except ConfigError as e:  # not saved: nothing changed
+            return await _failed(request, "ai-assistants", str(e))
+        what = "on" if on else "off"
+        state.log(f"MCP endpoint for AI assistants: {what}")
+        ctx.audit(request, "mcp_set", what)
+        return _done(request, "ai-assistants", ok=_("Saved: AI assistants can connect.") if on
+                     else _("Saved: AI assistants can’t connect."))
+
     # ---------------- behind a reverse proxy ----------------
     async def settings_proxy_post(request: Request) -> Response:
         if deny := require_role(request, "admin"):
@@ -1217,14 +1248,32 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             gone.name))
 
     # ---------------- LDAP / AD settings (admin only) ----------------
-    def _directory_off_problem(before: int, name: str) -> str | None:
+    def _directory_off_problem(before: tuple[int, int], name: str) -> str | None:
         """Switching LDAP/OIDC off signs its accounts out (auth.session_user): refuse
         when that would leave no admin who can sign in."""
-        if before and not state.config.usable_admin_count():
+        lost = state.config.lost_admins(before)
+        if lost == "refused":
+            return _("Not saved: no admin could sign in any more. The other admin accounts were "
+                     "refused at their last sign-in, or signed out in the SSO settings, and have "
+                     "not signed in since. Add a local admin account first (Users), or keep {0} "
+                     "sign-in on.").format(name)
+        if lost:
             return _("Not saved: no admin could sign in any more, because every admin account "
                      "comes from {0}. Add a local admin account first (Users), or keep {0} "
                      "sign-in on.").format(name)
         return None
+
+    def _shut_out_problem(form: Form, old: OidcSettings, new: OidcSettings) -> str | None:
+        """New rules for who may sign in with SSO, and no local admin who could correct a
+        wrong one: to be confirmed (the box oidc_confirm_rules, which the refusal shows)."""
+        ui = state.config.admin_ui
+        if new.rules in ((), old.rules) or _checkbox(form, "oidc_confirm_rules") \
+                or (not ui.require_login and ui.anonymous_role == "admin") \
+                or state.config.local_admin:
+            return None
+        return _("Not saved yet: there is no local admin account, so if these rules shut the "
+                 "admins out, nobody could correct them here. Add a local admin first (Users), "
+                 "or check the rules, tick the box below and save again.")
 
     def _directory_off_note(was_on: bool, now_on: bool, source: str, name: str) -> str:
         if was_on and not now_on and any(u.source == source for u in state.config.users):
@@ -1262,7 +1311,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         try:
             async with state.edit_config():
                 old = state.config.ldap
-                before = state.config.usable_admin_count()
+                before = state.config.admins_now()
                 state.config.ldap = new = _ldap_from_form(form, old)
                 if problem := (_directory_off_problem(before, "LDAP")
                                or _ca_file_problem(state.config.ldap)):
@@ -1290,24 +1339,43 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         form = await read_form(request)
         if not auth.csrf_token_matches(request, form.get("_csrf")):
             return csrf_failed()
-        old, new = state.config.oidc, None
+        old, new, signed_out, confirm = state.config.oidc, None, 0, False
+        me = current_user(request)
         try:
             async with state.edit_config():
                 old = state.config.oidc
-                before = state.config.usable_admin_count()
+                before = state.config.admins_now()
                 state.config.oidc = new = _oidc_from_form(form, old)
-                if problem := _directory_off_problem(before, "OIDC"):
+                if problem := (_oidc_rules_problem(new) or _directory_off_problem(before, "OIDC")):
                     raise ConfigError(problem)
+                if problem := _shut_out_problem(form, old, new):
+                    confirm = True
+                    raise ConfigError(problem)
+                if _checkbox(form, "oidc_sign_out"):
+                    # as after a refused sign-in: sessions end, access tokens wait for the
+                    # next sign-in. Not the account that saves: it can correct a wrong rule
+                    for user in state.config.users:
+                        if user.source == "oidc" and not (me and me.username == user.username):
+                            user.pwd_version += 1
+                            user.no_role = True
+                            signed_out += 1
         except ConfigError as e:
             # refused: the form again with what was sent, but the stored client secret
             shown = dataclasses.replace(new, client_secret=old.client_secret) if new else None
             return await _failed(request, "oidc",
-                                 str(e) + _typed_again(form, "oidc_client_secret"), oidc=shown)
+                                 str(e) + _typed_again(form, "oidc_client_secret"), oidc=shown,
+                                 oidc_confirm=confirm or _checkbox(form, "oidc_confirm_rules"),
+                                 oidc_sign_out=_checkbox(form, "oidc_sign_out"))
         _clear_group_warnings("oidc")
-        state.log(f"OIDC settings updated (enabled={state.config.oidc.enabled})")
+        said = f"; {signed_out} account(s) signed out" if signed_out else ""
+        state.log(f"OIDC settings updated (enabled={state.config.oidc.enabled}{said})")
         ctx.audit(request, "oidc_settings",
-                    "enabled" if state.config.oidc.enabled else "disabled")
-        return _done(request, "oidc", ok=_("OIDC (SSO) settings saved.")
+                    ("enabled" if state.config.oidc.enabled else "disabled") + said)
+        ok = _("OIDC (SSO) settings saved.")
+        if signed_out:
+            ok += " " + ngettext("{0} SSO account was signed out.",
+                                 "{0} SSO accounts were signed out.", signed_out).format(signed_out)
+        return _done(request, "oidc", ok=ok
                      + _directory_off_note(old.enabled, state.config.oidc.enabled, "oidc", "OIDC"))
 
     # ---------------- user management (admin only) ----------------
@@ -1324,18 +1392,19 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
 
     def _last_admin(target: User) -> bool:
         """Would demoting / deleting this admin leave no admin, or none who can sign in
-        (an LDAP/OIDC admin can't while that method is off)?"""
+        (an LDAP/OIDC admin can't while that method is off or after a refused sign-in)?"""
         cfg = state.config
-        return cfg.admin_count() <= 1 or (cfg.source_enabled(target)
-                                          and cfg.usable_admin_count() <= 1)
+        return (cfg.admin_count() <= 1 or (cfg.let_in(target) and cfg.admins_let_in() <= 1)
+                or (cfg.source_enabled(target) and cfg.usable_admin_count() <= 1))
 
     def _leaves_no_admin(gone: list[User]) -> bool:
         """Would deleting these accounts leave no admin, or none who can sign in?"""
         cfg = state.config
         admins = [u for u in gone if u.role == "admin"]
         rest = [u for u in cfg.users if u.role == "admin" and not any(u is g for g in gone)]
-        return bool(admins) and (not rest or (any(cfg.source_enabled(u) for u in admins)
-                                              and not any(cfg.source_enabled(u) for u in rest)))
+        return bool(admins) and (not rest or any(
+            any(map(can, admins)) and not any(map(can, rest))
+            for can in (cfg.let_in, cfg.source_enabled)))
 
     async def settings_users_create(request: Request) -> Response:
         if deny := require_role(request, "admin"):
@@ -1644,6 +1713,38 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             set_session(resp, request, target)  # your own row: you stay signed in here
         return resp
 
+    async def settings_users_forget_identity(request: Request) -> Response:
+        """Forget whose SSO account it is (User.oidc_sub): one (`username`), or `all`. The next
+        sign-in under the name is noted again, for a provider that gave everybody a new `sub`;
+        the account keeps its sessions, access tokens and saved commands."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        every = _checkbox(form, "all")
+        username = _target_name(request, form)
+        try:
+            async with state.edit_config():
+                targets = [u for u in state.config.users if u.source == "oidc"
+                           and (every or u.username == username)]
+                if not targets and not every:
+                    raise ConfigError(_("User not found."))
+                forgotten = [u.username for u in targets if u.oidc_sub]
+                for u in targets:
+                    u.oidc_sub = u.oidc_from = u.oidc_url = ""
+        except ConfigError as e:
+            return await _failed(request, "users", str(e))
+        for name in forgotten:
+            state.log(f"OIDC: who signed in as {name!r} was forgotten; the next sign-in under "
+                      f"the name is noted")
+        ctx.audit(request, "user_forget_identity",
+                  f"all SSO accounts ({len(forgotten)})" if every else username)
+        return _done(request, "users", ok=ngettext(
+            "Forgotten who signed in to {0} SSO account: whoever signs in under its name next "
+            "gets it.", "Forgotten who signed in to {0} SSO accounts: whoever signs in under "
+            "their names next gets them.", len(forgotten)).format(len(forgotten)))
+
     async def settings_users_password(request: Request) -> Response:
         """An admin sets another local account's password (it forgot it, or it must
         be taken away from someone): the account is signed out everywhere."""
@@ -1929,6 +2030,19 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # the personal-data boxes: a form without them (a page opened before the upgrade)
         # keeps what is stored
         privacy = "notify_privacy_fields" in form
+        # what the page doesn't post stays as stored: the fields of the method not chosen (its
+        # script disables them), and the method itself on a page opened before the upgrade
+        method = form.get("notify_email_method", old.email_method)
+
+        def smtp(name: str, default: str) -> str:
+            if method != "smtp" and f"notify_{name}" not in form:
+                return str(getattr(old, name))
+            return form.get(f"notify_{name}", default).strip()
+
+        def m365(name: str) -> str:
+            return form.get(f"notify_{name}", getattr(old, name)).strip()
+        if method != "smtp" and "notify_smtp_port" not in form:
+            port = old.smtp_port
         return NotificationSettings.from_dict({
             "enabled": _checkbox(form, "notify_enabled"),
             "events": [e for e in NOTIFY_EVENTS if _checkbox(form, f"notify_event_{e}")],
@@ -1938,11 +2052,16 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             "telegram_chat_id": form.get("notify_telegram_chat_id", "").strip(),
             "email_to": form.get("notify_email_to", "").strip(),
             "email_from": form.get("notify_email_from", "").strip(),
-            "smtp_host": form.get("notify_smtp_host", "").strip(),
+            "smtp_host": smtp("smtp_host", ""),
             "smtp_port": port,
-            "smtp_security": form.get("notify_smtp_security", "starttls"),
-            "smtp_username": form.get("notify_smtp_username", "").strip(),
+            "smtp_security": smtp("smtp_security", "starttls"),
+            "smtp_username": smtp("smtp_username", ""),
             "smtp_password": pw if pw else old.smtp_password,   # blank => keep the stored one
+            "email_method": method,
+            "m365_tenant": m365("m365_tenant"),
+            "m365_client_id": m365("m365_client_id"),
+            "m365_client_secret": (form.get("notify_m365_client_secret", "").strip()
+                                   or old.m365_client_secret),   # (blank => as stored)
             "mask_personal_data": (_checkbox(form, "notify_mask_personal_data") if privacy
                                    else old.mask_personal_data),
             "email_separately": (_checkbox(form, "notify_email_separately") if privacy
@@ -1964,17 +2083,21 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             # refused: the form again with what was sent (if it could be read), but the
             # stored webhook URL and SMTP password
             shown = (None if sent is old else dataclasses.replace(
-                sent, webhook_url=old.webhook_url, smtp_password=old.smtp_password))
+                sent, webhook_url=old.webhook_url, smtp_password=old.smtp_password,
+                m365_client_secret=old.m365_client_secret))
             return await _failed(request, "notifications", str(e) + _typed_again(
-                form, "notify_webhook_url", "notify_smtp_password"), notify=shown)
+                form, "notify_webhook_url", "notify_smtp_password",
+                "notify_m365_client_secret"), notify=shown)
         new = state.config.notifications
         state.log(f"notification settings saved (enabled={new.enabled}, events={','.join(new.events)}, "
                   f"personal data {'masked' if new.mask_personal_data else 'sent'}, e-mail "
-                  f"{'to each recipient' if new.email_separately else 'to all recipients at once'})")
+                  f"{'to each recipient' if new.email_separately else 'to all recipients at once'}"
+                  f"{', through Microsoft 365' if new.microsoft365 else ''})")
         ctx.audit(request, "notification_settings", "; ".join(
             ["enabled" if new.enabled else "disabled"]
             + (["personal data masked"] if new.mask_personal_data else [])
-            + (["e-mail to each recipient"] if new.email_separately else [])))
+            + (["e-mail to each recipient"] if new.email_separately else [])
+            + (["e-mail through Microsoft 365"] if new.microsoft365 else [])))
         if form.get("then") == "test":
             if not configured_channels(new):
                 return _done(request, "notifications", error=_(
@@ -2419,7 +2542,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 previous["mappings"] = list(cur.mappings)    # (rebased in place below)
                 previous["can_buses"] = list(cur.can_buses)
                 applied_from = reload.capture(cur)
-                usable_before = cur.usable_admin_count()
+                admins_before = cur.admins_now()
                 # a backup made before the data directory moved (or on another machine) names
                 # TLS files of the old one: those of this data directory's tls folder are used
                 # (the backup's own admin UI and mappings, before they are taken)
@@ -2456,9 +2579,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                         cur.cluster.enabled = False
                         notes.append(_("The cluster stays off: this backup had it on, but its "
                                        "key was not restored."))
-                if usable_before and not cur.usable_admin_count():
-                    raise ConfigError(_("no admin could sign in afterwards (LDAP/OIDC accounts "
-                                        "need their sign-in method on)"))
+                if lost := cur.lost_admins(admins_before):
+                    raise ConfigError(reload.no_admin_text(lost))
         except ConfigError as e:  # nothing restored
             return await _failed(request, "backups", _("Restore rejected: {0}").format(e))
         if not edit.saved:   # (nothing written: what it moved to the boards is on disk
@@ -2510,6 +2632,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             ok.append(_("Its archive destinations and backup passphrase were not restored: "
                         "they stay as they are (Settings → Traffic history → Archive "
                         "destinations)."))
+        if rules := _rules_note(before, cur, cur.local_admin):
+            ok.append(rules)
+            state.log("WARNING: the restored configuration has rules for who may sign in with SSO, "
+                      "and there is no local admin account: `ser2netweb --set-password NAME` "
+                      "creates one")
         if shorter := _shorter_retention(before, cur):
             ok.append(shorter)
         if changes:
@@ -2840,6 +2967,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/settings/proxy", settings_proxy_post, methods=["POST"]),
         Route("/settings/node-name", settings_node_name_post, methods=["POST"]),
         Route("/settings/request-log", settings_request_log_post, methods=["POST"]),
+        Route("/settings/mcp", settings_mcp_post, methods=["POST"]),
         Route("/settings/login-notice", settings_login_notice_post, methods=["POST"]),
         Route("/settings/sessions/revoke-all", settings_sessions_revoke_all, methods=["POST"]),
         Route("/settings/api-token", settings_api_token_post, methods=["POST"]),
@@ -2858,6 +2986,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/settings/users/role", settings_users_role, methods=["POST"]),
         Route("/settings/users/delete", settings_users_delete, methods=["POST"]),
         Route("/settings/users/signout", settings_users_signout, methods=["POST"]),
+        Route("/settings/users/forget-identity", settings_users_forget_identity,
+              methods=["POST"]),
         Route("/settings/users/expiry", settings_users_expiry, methods=["POST"]),
         Route("/settings/users/totp-reset", settings_users_totp_reset, methods=["POST"]),
         Route("/settings/retention", settings_retention, methods=["POST"]),
@@ -2959,6 +3089,7 @@ def _directory_labels() -> dict[str, str]:
         "client_id": "Client ID", "client_secret": "Client secret",
         "redirect_uri": "Redirect URI", "scopes": "Scopes",
         "username_claim": _("Username claim"), "groups_claim": _("Groups/roles claim"),
+        "allowed_domains": _("Allowed domains"), "required_claims": _("Required claims"),
     }
 
 
@@ -3003,6 +3134,8 @@ def _setting_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> 
                 diff(name, role(was), role(now))
             elif isinstance(now, bool):
                 diff(name, onoff(was), onoff(now))
+            elif isinstance(now, list):
+                diff(name, ", ".join(was) or "—", ", ".join(now) or "—")
             else:
                 diff(name, was or "—", now or "—")
     diff(_("Session lifetime (minutes)"), f"{old.session_timeout_s / 60:g}",
@@ -3095,6 +3228,17 @@ def _restore_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig,
     return _setting_changes(old, new) + (_account_changes(old, new) if with_accounts else [])
 
 
+def _rules_note(old: AppConfig | types.SimpleNamespace, new: AppConfig,
+                local_admin: bool) -> str:
+    """What to know about the rules for SSO sign-ins that a backup brings back while there is no
+    local admin account ("": there is one, or it changes no rules)."""
+    if local_admin or new.oidc.rules in ((), old.oidc.rules):
+        return ""
+    return _("It brings back rules for who may sign in with SSO (allowed domains, required "
+             "claims), and there is no local admin account: if they shut the admins out, only "
+             "ser2netweb --set-password NAME on this computer lets somebody in again.")
+
+
 def _restore_preview(name: str, cur: AppConfig, backup: AppConfig, me: User | None) -> dict:
     notes = []
     accounts_ok = bool(backup.users) and backup.admin_count() > 0
@@ -3108,6 +3252,12 @@ def _restore_preview(name: str, cur: AppConfig, backup: AppConfig, me: User | No
         elif mine.role != me.role:
             notes.append(_("In this backup your account “{0}” has the role {1}.").format(
                 me.username, mine.role))
+    if note := _rules_note(cur, backup, cur.local_admin):
+        notes.append(note)
+    elif accounts_ok and _rules_note(cur, backup, backup.local_admin):
+        notes.append(_("It brings back rules for who may sign in with SSO, and its user accounts "
+                       "have no local admin: restore them only if you are sure that the rules let "
+                       "an admin in."))
     if shorter := _shorter_retention(cur, backup):
         notes.append(shorter)
     return {"name": name, "time": backup_time(name), "settings": _setting_changes(cur, backup),

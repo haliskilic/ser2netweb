@@ -366,9 +366,9 @@ class _PortManager(_PortManagerBase):
                 parts.append(bytes(out))
                 out.clear()
 
-        def later(apply: Callable[[], None], settle: bool = False) -> None:
+        def later(apply: Callable[[], None], settle: bool = False, purge: bool = False) -> None:
             flush()
-            parts.append(PortCommand(apply, settle))
+            parts.append(PortCommand(apply, settle, purge))
 
         i, n = 0, len(data)
         while i < n:
@@ -412,7 +412,8 @@ class _PortManager(_PortManagerBase):
                     acts = _acts_on_port(suboption)
                     if parts or acts is not None:
                         later(partial(self._telnet_process_subnegotiation, suboption),
-                              settle=acts is True)
+                              settle=acts is True,
+                              purge=acts is False and suboption[2] in _PURGE_VALUES)
                     else:
                         self._telnet_process_subnegotiation(suboption)
             elif byte in _NEGOTIATION:

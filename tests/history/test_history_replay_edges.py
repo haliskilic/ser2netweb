@@ -544,6 +544,38 @@ class SetClock:
         return self.steady
 
 
+def test_timed_replay_leaves_the_echo_out():
+    key = f"m-{A}"
+    with Tmp() as tmp:
+        state = State(tmp, config(mapping(A, "alpha")), free_port())
+        st = HistoryStore(os.path.join(tmp, key), key, limit=50 * 1024 * 1024, label=key,
+                          kind="mapping")
+        state.history.store = lambda _key: st
+        for piece, echo in ((b"typed", True), (b"Hello", False), (b"typed", True), (b"!", False),
+                            (b"typed", True)):
+            st.from_device(piece, 0, **({"dropped": True, "echo": True} if echo else {}))
+        st.flush().result(10)
+
+        async def play():
+            mgr = RP.ReplayManager(state)
+            job = await mgr.start(RP.ReplaySpec(key, speed=0), user="ali")
+            r, w = await asyncio.open_connection("127.0.0.1", job.port)
+            try:
+                got = await asyncio.wait_for(r.readexactly(6), 15)
+                t0 = time.monotonic()
+                while job.reached is None and time.monotonic() < t0 + 20:
+                    await asyncio.sleep(0.01)
+                assert got == b"Hello!" and job.reached == 1.0, (got, job.reached)
+            finally:
+                w.close()
+                await mgr.stop(job.id)
+        try:
+            run(play())
+        finally:
+            st.close()
+    print("timed replay: the adapter's echo is left out  OK")
+
+
 def test_timed_replay_across_a_clock_step():
     """The clock set while the line recorded: everything after the start of the range is
     played, at the recorded pace, and records dated earlier do not look trimmed."""

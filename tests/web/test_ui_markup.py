@@ -452,8 +452,10 @@ def test_htmx_config():
 # third-party secrets and the user name / id beside each: never this UI's sign-in
 SECRET_FIELDS = {"mqtt_password", "ldap_bind_password", "oidc_client_secret", "key",
                  "notify_smtp_password", "notify_webhook_url", "tls_key_password",
+                 "notify_m365_client_secret",
                  "network_tls_key_password"}
-SECRET_IDS = {"mqtt_username", "ldap_bind_dn", "oidc_client_id", "notify_smtp_username"}
+SECRET_IDS = {"mqtt_username", "ldap_bind_dn", "oidc_client_id", "notify_smtp_username",
+              "notify_m365_client_id"}
 PM_OPT_OUT = ("data-1p-ignore", "data-lpignore", "data-bwignore")
 
 
@@ -697,7 +699,10 @@ def test_number_fields_required():
                 "serial_b_rs485_delay_before_tx_ms", "serial_b_rs485_delay_after_tx_ms",
                 # (blank: packing off, the default linger, no return to the first target)
                 "opt_pack_gap_ms", "opt_pack_max_bytes", "network_port_linger_s",
-                "network_failover_return_s"}
+                "network_failover_return_s",
+                # (blank: no pause for a unit that doesn't answer)
+                # (... and every read goes to the slave)
+                "opt_modbus_holdoff_s", "opt_modbus_cache_ms"}
     # (a <template>'s fields have no name until app.js puts a copy into the form)
     numbers = [n for n in root.walk() if n.tag == "input" and n.attrs.get("type") == "number"
                and n.attrs.get("name")]

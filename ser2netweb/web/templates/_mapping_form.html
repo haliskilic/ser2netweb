@@ -68,7 +68,7 @@
     <label class="chk"><input type="checkbox" name="{{ prefix }}respect_uucp_locks" {% if s.advanced.respect_uucp_locks %}checked{% endif %}> <span class="chk-text">{{ _("Don't open a port another program has locked with a UUCP lock file") }}<span class="hint">{{ _('For minicom and cu: <span class="mono">LCK..</span> files in /run/lock or /var/lock. ser2netweb makes none.') }}</span></span></label>
   </details>
   {% endif %}
-  <details class="sub-fold rs485"{% if s.advanced.rs485_enabled %} open{% endif %}>
+  <details class="sub-fold rs485"{% if s.advanced.rs485_enabled or s.advanced.local_echo != 'auto' %} open{% endif %}>
     <summary>{{ _("RS-485 (half-duplex, hardware auto-RTS)") }}</summary>
     <label class="chk"><input type="checkbox" name="{{ prefix }}rs485_enabled" {% if s.advanced.rs485_enabled %}checked{% endif %}> <span class="chk-text">{{ _("Enable RS-485 mode") }}<span class="hint">{{ _('Linux <span class="mono">TIOCSRS485</span>; the driver must support it.') }}</span></span></label>
     <div class="grid3">
@@ -78,6 +78,11 @@
         <input type="number" step="any" min="0" name="{{ prefix }}rs485_delay_after_tx_ms" value="{{ s.advanced.rs485_delay_after_tx_ms }}"></label>
       <label class="chk chk-pad"><input type="checkbox" name="{{ prefix }}rs485_rts_level_for_tx" {% if s.advanced.rs485_rts_level_for_tx %}checked{% endif %}> {{ _("RTS high during TX") }}</label>
     </div>
+    {% if 'local_echo' not in hide %}
+    <label>{{ _("The adapter returns what is sent (echo)") }}
+      <select name="{{ prefix }}local_echo">{% for value, label in [("auto", _("Automatic")), ("on", _("Yes: take the echo out")), ("off", _("No"))] %}<option value="{{ value }}" {% if value == s.advanced.local_echo %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      <span class="hint">{{ _("Many two-wire RS-485 adapters do. Automatic: a Modbus gateway notices it by itself; other mappings pass the echo on. Works with RS-485 mode on or off.") }}</span></label>
+    {% endif %}
   </details>
 {% endmacro %}
 
@@ -112,6 +117,19 @@
   <p class="muted mb-sm">{{ _("Switched off by ser2netweb: %(why)s. Tick On to run it again.", why=r.disabled_reason) }}</p>
   {%- endif %}
   <input type="hidden"{{ cr_field(i, named, 'reason') }} value="{{ r.disabled_reason if r else '' }}">
+</div>
+{%- endmacro %}
+
+{#- a line action's row (opt_la<N>_...): the same rules as a content rule's row #}
+{% macro line_action_row(i, a) %}
+{%- macro named(key) %} data-cr="{{ key }}"{% if a is not none %} name="opt_la{{ i }}_{{ key }}"{% endif %}{% endmacro %}
+<div class="list-row" data-cr-row>
+  <div class="grid2">
+    <label>{{ _("Action name") }} <input type="text" class="needed"{{ named('name') }} value="{{ a.name if a else '' }}" maxlength="64" pattern="[^:]+" title="{{ _('without a colon') }}"{% if a is not none %} required{% endif %} placeholder="{{ _('e.g. %(example)s', example='Reset') }}"></label>
+    <label>{{ _("Steps") }} <input type="text" class="mono"{{ named('steps') }} value="{{ a.steps if a else '' }}" maxlength="1000"{% if a is not none %} required{% endif %} placeholder="dtr off, rts on, 100 ms, rts off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+    <label class="chk"><input type="checkbox"{{ named('confirm') }} {% if not a or a.confirm is sameas true %}checked{% endif %}> {{ _("Ask before it is played in the console") }}</label>
+    <div class="row-actions start"><button type="button" class="btn sm danger" data-cr-remove>{{ _("Remove") }}</button></div>
+  </div>
 </div>
 {%- endmacro %}
 
@@ -408,7 +426,7 @@
   </details>
 
   <details class="fsec" id="mf-data" data-index-title="{{ _('Data handling') }}">
-    {{ fsec_head(_("Data handling"), _("Banner, close-on string, packing, polling, protocol options")) }}
+    {{ fsec_head(_("Data handling"), _("Banner, close-on string, packing, polling, DTR / RTS actions, protocol options")) }}
     <div class="fsec-body">
     {%- set hidden_chars = _("It holds control characters (NUL, CR or LF) that this box can’t show; they are kept unless you change the text.") %}
     <div class="grid2" data-show-when="network_protocol=raw,telnet,rfc2217">
@@ -432,6 +450,22 @@
         <input type="text" name="opt_modbus_unit_map" value="{{ mapping.options.modbus_unit_map_text }}" placeholder="255=1" autocapitalize="none" autocorrect="off" spellcheck="false">
         <span class="hint">{{ _("Optional: unit id from the master = RTU unit, such as 255=1, 0=1. Empty: as sent.") }}</span></label>
     </div>
+    {% if 'modbus_line' not in hide %}
+    <div class="grid2" data-show-when="network_protocol=modbus">
+      <label>{{ _("Pause for a unit that doesn’t answer (s)") }}
+        <input type="number" name="opt_modbus_holdoff_s" min="0" max="600" value="{{ mapping.options.modbus_holdoff_s }}">
+        <span class="hint">{{ _("After three requests without a reply, masters get exception 0x0B for that unit at once for this long, so it doesn’t hold up the others. 0: off.") }}</span></label>
+      <label>{{ _("Requests that go first") }}
+        <select name="opt_modbus_urgent">{% for value, label in [("", _("None: in the order they come")), ("writes", _("Writes")), ("priority-masters", _("Those of high-priority masters")), ("both", _("Both"))] %}<option value="{{ value }}" {% if value == mapping.options.modbus_urgent %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+        <span class="hint">{{ _("They don’t wait behind the reads of other masters and the poll. Writes: from MQTT too. High-priority masters: Clients and access.") }}</span></label>
+      <label>{{ _("Masters speak") }}
+        <select name="opt_modbus_client_framing">{% for value, label in [("tcp", "Modbus/TCP"), ("rtu", _("RTU over TCP")), ("auto", _("Either: told by the first request"))] %}<option value="{{ value }}" {% if value == mapping.options.modbus_client_framing %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+        <span class="hint">{{ _("RTU over TCP: software that sends RTU frames with their CRC over the network, as to a serial device server.") }}</span></label>
+      <label>{{ _("Use an answer again for (ms)") }}
+        <input type="number" name="opt_modbus_cache_ms" min="0" max="60000" value="{{ mapping.options.modbus_cache_ms }}">
+        <span class="hint">{{ _("A master that reads what was read this recently gets that answer, without the serial line. Values can be this old; leave it off for registers that change when they are read. 0: off; else 50 to 60000.") }}</span></label>
+    </div>
+    {% endif %}
     {% endif %}
     {% if 'rfc2217_restore' not in hide %}
     <div data-show-when="network_protocol=rfc2217">
@@ -457,6 +491,13 @@
         <span class="hint">{{ _("A frame is sent once it has this many bytes. 0: 4096 while packing is on.") }}</span></label>
     </div>
     {% endif %}
+    {% if 'break_ms' not in hide %}
+    <div class="grid2" data-show-when="network_protocol=raw,telnet,rfc2217">
+      <label>{{ _("BREAK length (ms)") }}
+        <input type="number" required name="opt_break_ms" min="50" max="3000" value="{{ mapping.options.break_ms }}">
+        <span class="hint">{{ _("How long a serial BREAK from the console, a telnet client or a sequence lasts. Some servers need 500. An RFC 2217 client sets its own.") }}</span></label>
+    </div>
+    {% endif %}
     {% if 'poll_string' not in hide %}
     <div data-show-when="network_protocol=raw,telnet,rfc2217">
       <div class="grid3">
@@ -467,6 +508,20 @@
           <input type="number" name="opt_poll_interval_s" min="0" max="86400" step="any" value="{{ '%g'|format(mapping.options.poll_interval_s) }}">
           <span class="hint">{{ _("0: off.") }}</span></label>
         <label class="chk chk-pad"><input type="checkbox" name="opt_poll_with_clients" {% if mapping.options.poll_with_clients %}checked{% endif %}> {{ _("Also while a TCP client is connected") }}</label>
+      </div>
+    </div>
+    {% endif %}
+    {% if 'line_actions' not in hide %}
+    {%- set la_max = line_actions_max|default(16) %}
+    <div class="fsec-group" data-show-when="network_protocol=raw,telnet,rfc2217" data-content-rules data-prefix="opt_la" data-max="{{ la_max }}">
+      <h4 class="fsec-sub">{{ _("DTR / RTS actions") }}</h4>
+      <p class="hint mb-sm">{{ _("Named patterns on the port’s DTR and RTS lines, such as a board’s reset: the console’s DTR / RTS menu, sequences and the REST API play them. Steps are separated by commas: dtr, rts or break with on or off, and times in ms; what stands before a time switches together. On most TTL adapters, on is the low level at the pin. Check the examples against your board’s wiring.") }}</p>
+      <input type="hidden" name="opt_line_actions_shown" value="{{ mapping.options.line_actions|length }}" data-cr-count>
+      <div data-cr-rows>{% for a in mapping.options.line_actions %}{{ line_action_row(loop.index0, a) }}{% endfor %}</div>
+      <template data-cr-template>{{ line_action_row(0, none) }}</template>
+      <div class="btn-group">
+        <select data-cr-preset aria-label="{{ _('Example for the new action') }}"><option value="">{{ _("empty") }}</option>{% for name, steps in line_presets|default([]) %}<option value="{{ steps }}">{{ name }}</option>{% endfor %}</select>
+        <button type="button" class="btn sm" data-cr-add{% if mapping.options.line_actions|length >= la_max %} disabled{% endif %}>{{ _("Add an action") }}</button>
       </div>
     </div>
     {% endif %}
@@ -501,7 +556,7 @@
   </details>
 
   <details class="fsec" id="mf-trace" data-index-title="{{ _('Trace and console') }}">
-    {{ fsec_head(_("Trace and console"), _("Record the traffic to a file; the console’s text encoding")) }}
+    {{ fsec_head(_("Trace and console"), _("Record the traffic to a file; the console’s text encoding and earlier output")) }}
     <div class="fsec-body">
     <div class="grid2">
       <label>{{ _("Trace file name") }}
@@ -534,6 +589,11 @@
           ("cp437", _("CP437 (DOS, US)"))] %}<option value="{{ value }}" {% if value == mapping.options.console_encoding %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
         <span class="hint">{{ _("How the web console and the hex view show the device’s text and send what is typed. The bridge passes bytes unchanged.") }}</span>
       </label>
+      {% if 'console_replay' not in hide %}
+      <label data-show-when="network_protocol=raw,telnet,rfc2217">{{ _("Earlier output in the console (KB)") }}
+        <input type="number" required name="opt_console_replay_kb" min="0" max="256" value="{{ mapping.options.console_replay_kb }}">
+        <span class="hint">{{ _("How much of what the device sent last a console shows when it opens, to viewers too. Kept in memory only. 0: off; at most 256.") }}</span></label>
+      {% endif %}
     </div>
     {% endif %}
     </div>
@@ -585,6 +645,17 @@
     <div data-show-when="mqtt_payload_format=plain">
       <input type="hidden" name="mqtt_retain_shown" value="1">
       <label class="chk"><input type="checkbox" name="mqtt_retain" {% if mapping.mqtt.retain %}checked{% endif %}> <span class="chk-text">{{ _("Retain the data") }}<span class="hint">{{ _("Serial lines and Modbus values: a subscriber that connects later gets the last one at once.") }}</span></span></label>
+    </div>
+    {% endif %}
+    {% if 'ha_discovery' not in hide %}
+    <div data-show-when="mqtt_payload_format=plain">
+      <input type="hidden" name="mqtt_ha_shown" value="1">
+      <div class="grid2">
+        <label class="chk chk-pad"><input type="checkbox" name="mqtt_ha_discovery" {% if mapping.mqtt.ha_discovery is sameas true %}checked{% endif %}> <span class="chk-text">{{ _("Announce to Home Assistant") }}<span class="hint">{{ _("Its MQTT discovery: the mapping, the Modbus units and their points appear there by themselves; writable points as switches, numbers and lists.") }}</span></span></label>
+        <label>{{ _("Discovery prefix") }}
+          <input type="text" name="mqtt_ha_prefix" value="{{ mapping.mqtt.ha_prefix }}" placeholder="homeassistant" autocapitalize="none" autocorrect="off" spellcheck="false">
+          <span class="hint">{{ _("As set in Home Assistant’s MQTT integration. The broker must let this mapping publish below it.") }}</span></label>
+      </div>
     </div>
     {% endif %}
     <div class="grid3">
@@ -678,6 +749,7 @@
       <span class="muted">[{"name","unit","fn":1 coils|2 discrete inputs|3 holding|4 input,"address","dtype":"uint16|int16|uint32|int32|float32|{% if 'point_options' not in hide %}int64|uint64|float64|string|{% endif %}bool","scale","writable":true}] — {{ _('writable points (coils, holding registers) take values from MQTT <span class="mono">&lt;topic&gt;/&lt;point&gt;/set</span> or a Sparkplug DCMD to their unit’s device (<span class="mono">unit&lt;N&gt;</span>)') }}{% if 'point_options' not in hide %}; {{ _('optional: <span class="mono">"min"</span>, <span class="mono">"max"</span> and <span class="mono">"allowed": [ … ]</span> limit what MQTT may write to a point, <span class="mono">"poll": false</span> makes a writable point write-only (never polled)') }}; {{ _('<span class="mono">"word_order"</span>: <span class="mono">"CDAB"</span> (low register first), <span class="mono">"BADC"</span> (bytes swapped) or <span class="mono">"DCBA"</span> for a device that does not send ABCD; <span class="mono">"bit": 0–15</span> with <span class="mono">"dtype": "bool"</span> reads one bit of a register; a <span class="mono">"string"</span> takes <span class="mono">"length"</span> registers') }}{% endif %}{% if 'point_safety' not in hide %}; {{ _('<span class="mono">"pulse_ms"</span> on a writable coil: a write of true is followed by false after that many milliseconds; <span class="mono">"safe_value"</span> with <span class="mono">"safe_after_s"</span> on a writable point: written once the broker (Sparkplug B with a primary host: that host) has been away for that many seconds') }}{% endif %}</span>
       {% if 'point_options' not in hide %}<input type="hidden" name="modbus_point_options_shown" value="1">{% endif %}
       {% if 'point_safety' not in hide %}<input type="hidden" name="modbus_point_safety_shown" value="1">{% endif %}
+      {% if 'ha_discovery' not in hide %}<input type="hidden" name="modbus_point_ha_shown" value="1">{% endif %}
       <textarea name="modbus_points" rows="5" spellcheck="false"
                 placeholder='[{"name":"temp","unit":1,"fn":4,"address":0,"dtype":"float32","scale":0.1}, {"name":"setpoint","unit":1,"fn":3,"address":10,"dtype":"int16","writable":true}]'>{{ modbus_points_json }}</textarea>
     </label>
@@ -698,6 +770,9 @@
       'pulse_ms': _('Pulse (ms)') if 'point_safety' not in hide else '',
       'safe_value': _('Safe value') if 'point_safety' not in hide else '',
       'safe_after_s': _('Safe after (s)') if 'point_safety' not in hide else '',
+      'unit_of_measurement': _('Unit of measurement') if 'ha_discovery' not in hide else '',
+      'device_class': _('Device class') if 'ha_discovery' not in hide else '',
+      'state_class': _('State class') if 'ha_discovery' not in hide else '',
     } | tojson | forceescape }}">
       <button type="button" class="btn sm" data-points-mode>{{ _("Edit the points as fields") }}</button>
       <div class="points-msg" data-points-msg hidden></div>

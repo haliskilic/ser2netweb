@@ -926,7 +926,8 @@ def main() -> int:
                 setup_changes(browser, base)
             for lang in args.lang:
                 ctx = browser.new_context(viewport={"width": 1280, "height": 900},
-                                          device_scale_factor=1)
+                                          device_scale_factor=1,
+                                          locale={"en": "en-GB", "tr": "tr-TR"}[lang])
                 capture(ctx.new_page(), base, lang,
                         args.out if lang == "en" else os.path.join(args.out, lang),
                         ui_b, console=bool(gps), pages=args.pages)

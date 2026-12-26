@@ -79,7 +79,8 @@ def test_roundtrip(original: dict) -> None:
         ("fleet-watch", "fleet-monitor"), ("fleet-hq", "fleet-update")]
     assert (cfg.updates.ring, cfg.updates.ring_wait_days) == ("early", 3)
     assert [(n.name, n.may_install) for n in cfg.fleet.nodes] == [("hall-b-gateway", False)]
-    assert "history" not in saved and saved["notifications"] == original["notifications"]
+    assert "history" not in saved and saved["notifications"] == \
+        with_later(original)["notifications"]
     assert "content_match" not in saved["notifications"]["events"]
     print("load + validate + save: every 3.5.0 value kept, nothing noted; the tokens with a "
           "scope keep \"scope\" and get \"scopes\"; no history section, the notification "
@@ -163,7 +164,7 @@ def run() -> None:
             token = saved["scoped_api_tokens"][0]
             assert (token["name"], token["scope"], token["scopes"]) == (
                 "fleet-watch", "fleet-monitor", ["fleet-monitor", "history-read"]), token
-            assert saved["notifications"] == boot["notifications"]
+            assert saved["notifications"] == with_later(boot)["notifications"]
             assert saved["fleet"] == boot["fleet"] and saved["updates"] == boot["updates"]
             store = ConfigStore(srv.config_path)
             assert dump(boot) in [store.read_backup(n) for n in store.backup_names()], \

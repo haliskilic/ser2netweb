@@ -302,7 +302,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   [Monitoring & Syslog](../MONITORING.md).
 - **Observability:** per-mapping traffic trace (hex/timestamp, rotated files, downloadable
   from the UI), Prometheus `/metrics`, an audit log page, live log viewer, an in-browser
-  **serial console** (xterm.js over WebSocket — watch traffic or type to the device) and a
+  **serial console** (xterm.js over WebSocket — watch traffic or type to the device; it opens with
+  the device's [last output](console.md#earlier-output)) and a
   timestamped **live hex view** of both directions. The dashboard's **In / Out** counters
   (also `bytes_in` / `bytes_out` in `/api/v1/status`, `ser2net_mapping_bytes_in_total` /
   `ser2net_mapping_bytes_out_total` in `/metrics`) are the bytes read from and written to
@@ -315,7 +316,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   where, what went to the device and came back, and what happened on the line, in a
   circular store of a size per line with a hash chain; a History tab with filters, follow
   mode and Modbus decoding, downloads as text, CSV, JSON Lines, pcapng, CAN log formats or
-  a raw archive ([Traffic history](traffic-history.md)); the history sent to a folder, SFTP,
+  a raw archive ([Traffic history](traffic-history.md)); [marks](traffic-history.md#marks)
+  (3.13.0) that name a moment, and downloads between two of them; the history sent to a folder, SFTP,
   FTPS, SMB, WebDAV or S3-compatible storage file after file, and encrypted configuration
   backups ([Archive destinations](archives.md)).
 - **Console commands and sequences** (3.6.0): saved commands (shared, per mapping, per
@@ -323,6 +325,14 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   parameters, run on the server on one mapping or many at once with their own values (a
   table or CSV), alone on the port while they run, with transcripts; XMODEM / YMODEM file
   sending; all of it in the REST API too ([more](console.md)).
+- **One REST call for a question and its answer** (3.13.0): bytes to the device and exactly what it
+  answered, ended by a delimiter, a length, a pattern or a pause ([REST API](rest-api.md)).
+- **BREAK length, repeat and SysRq** (3.13.0): a BREAK of a chosen length, one every second while
+  a device starts, and Linux SysRq keys, from the console and over REST
+  ([more](console.md#break-and-sysrq)).
+- **DTR and RTS by hand** (3.13.0): switched from the console, over REST and in sequences, with
+  named patterns per mapping such as a board's reset
+  ([more](console.md#dtr-rts-and-reset-patterns)).
 
 ## Notifications
 
@@ -380,13 +390,15 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   (any non-ASCII) letters: the credentials are sent UTF-8 encoded (SMTP AUTH PLAIN / LOGIN /
   CRAM-MD5), the URL IDNA- and percent-encoded. A user name and password in the webhook URL
   (`https://user:password@host/path`) are sent as HTTP Basic authentication.
-  **Microsoft 365** (`smtp.office365.com`, `smtp-mail.outlook.com`): ser2netweb signs in to a
-  mail server with a user name and password, and Microsoft turns that sign-in (SMTP AUTH with
+  **Microsoft 365** (`smtp.office365.com`, `smtp-mail.outlook.com`): Microsoft turns the sign-in
+  with a user name and password (SMTP AUTH with
   Basic authentication) off by default for existing organizations, step by step from the end of
   January 2027. Settings → *Notifications* and the start-up log say so when such a server is
-  set. An admin of the organization can
+  set. Since 3.13.0 e-mail can go through Microsoft 365 **without a password**, with an app
+  registration ([Alert mail through Microsoft 365](alert-mail.md)). Otherwise an admin of the
+  organization can
   [exempt up to 50 mailboxes](https://techcommunity.microsoft.com/blog/exchange/reminder-smtp-auth-basic-authentication-will-be-disabled-by-default-soon/4583078)
-  until 31 March 2027; for good, send through a mail relay of your own or another mail server,
+  until 31 March 2027, or you send through a mail relay of your own or another mail server,
   or use a webhook (Teams, for example).
 
 ## Security and accounts
@@ -409,7 +421,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   your own CA file). Setup for Active Directory and OpenLDAP: [`docs/SSO.md`](../SSO.md).
 - **OIDC single sign-on (optional):** authorization-code flow with PKCE, with Keycloak /
   Entra ID / Google / Okta; the id_token is validated (signature/iss/aud/exp/nonce) and a
-  claim maps to a role. Needs `authlib`. Keycloak, Entra ID and Google settings, and what
+  claim maps to a role; allowed domains and required claims (3.13.0) limit who may sign in. Needs
+  `authlib`. Keycloak, Entra ID and Google settings, and what
   to look for in `all.log`: [`docs/SSO.md`](../SSO.md).
 
 ## REST API and LAN cluster
@@ -418,6 +431,9 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   status and ports; **bearer-token** auth (with a role — `viewer` is read-only); OpenAPI
   3.0 (`/api/v1/openapi.json`). The token is generated in Settings. A change is live until it
   is saved as default (`/live-changes`, `.../save-default`, `.../revert`).
+- **AI assistants (MCP):** an assistant that speaks the Model Context Protocol lists the lines,
+  reads what the devices sent and searches the traffic history at `/mcp`, with a REST API token.
+  It only reads; off by default ([more](ai-assistants.md)).
 - **LAN cluster (fleet management):** nodes on the same network **auto-discover** each
   other (signed UDP broadcast — no mDNS) and one node shows **every node's mappings in a
   single table** (the dashboard's **LAN cluster** panel: it folds away, each browser

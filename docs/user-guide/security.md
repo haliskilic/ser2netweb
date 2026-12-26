@@ -143,6 +143,13 @@ characters, never HTML; `admin_ui.login_notice`, `admin_ui.login_notice_url`); w
 access, visitors who don't sign in find it under *Notice* in the top bar. Changes are
 audited (`login_notice_set`). None is set by default.
 
+**AI assistants (MCP):** `/mcp` is off by default (*Settings → AI assistants*, `admin_ui.mcp`;
+`mcp_set` in the audit log). It takes only REST API tokens, never a session, and refuses pages of
+other sites (`Origin`, `Sec-Fetch-Site`) and host names that aren't this machine's or the public
+URL's (DNS rebinding). Its tools only read, with the token's role. What a device sent is marked as
+data and cleaned of escape sequences and invisible characters, which lowers the risk of prompt
+injection but doesn't end it: [AI assistants](ai-assistants.md#before-you-use-it).
+
 **Requests from other sites:** a change (any POST, PUT, PATCH or DELETE of the web UI) is
 refused with 403 when the browser says a page of another site sent it: `Sec-Fetch-Site`
 other than `same-origin` (or `none`: typed into the address bar), or an `Origin` that isn't
@@ -263,7 +270,9 @@ its DN) gives no role: all.log names the setting and the group in a WARNING at t
 sign-in, and Settings shows it until you save that section. If your only admins came from
 such a group, sign in with a local admin created by `ser2netweb --set-password NAME` (see
 below) and correct the setting. When a directory user's groups give no role any more,
-their next sign-in also ends the sessions they still had. AD direct bind with
+their next sign-in also ends the sessions they still had. With SSO, *Allowed domains* and
+*Required claims* can limit who may sign in at all, before the groups and the default role count
+([Who may sign in](../SSO.md#who-may-sign-in)). AD direct bind with
 `{username}@corp.local` or `CORP\{username}` finds the account by userPrincipalName /
 sAMAccountName under the user search base (blank: its whole domain) to read its groups;
 *Also count nested groups* (AD only) adds the groups a user is in through other groups.

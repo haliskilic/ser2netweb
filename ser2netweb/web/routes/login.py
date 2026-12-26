@@ -56,7 +56,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     # refused tries don't save config.json (and push out a backup) each time; their next
     # successful sign-in takes them off again. An LDAP name in any letter case is one
     # person (AppConfig.external_accounts).
-    refused: set[tuple[str, str]] = set()
+    refused: set[tuple[str, ...]] = set()
 
     def _person(source: str, username: str) -> tuple[str, str]:
         return source, fold(username) if source == "ldap" else username
@@ -130,11 +130,41 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                   "unreadable": problem.unreadable,
                                   "time": time.strftime("%Y-%m-%d %H:%M")}
 
-    async def _end_refused_sessions(source: str, username: str) -> None:
+    class _SettingsChanged(Exception):
+        """The SSO settings were changed while a sign-in was under way."""
+
+    def _warn_no_admin(source: str, username: str, then: str = "") -> None:
+        """An admin's sign-in was refused: say so when no other admin can sign in. `then`: what
+        that local admin does next."""
+        accounts = [u for u in state.config.external_accounts(username, source)
+                    if u.role == "admin"]
+        key = ("no admin", *_person(source, username))
+        if not accounts or key in refused or state.config.admins_let_in(
+                [u.username for u in accounts]):
+            return
+        refused.add(key)
+        state.log(f"WARNING: {source.upper()} refused {username!r}, and no other admin account "
+                  f"can sign in. `ser2netweb --set-password NAME` with a new NAME creates a "
+                  f"local admin account, which can "
+                  f"{then or 'correct the settings'}.")
+
+    async def _end_refused_sessions(source: str, username: str,
+                                    why: str = "their groups give no role any more",
+                                    identity: tuple[str, str] | None = None) -> None:
         """The directory or identity provider confirmed who this is, but their groups
-        give no role any more: end the sessions their shadow account still has, which
+        give no role any more (or `why`): end the sessions their shadow account still has, which
         would otherwise keep the role saved with it until they expire, and suspend its access
-        tokens (User.no_role) until a sign-in gives it a role again."""
+        tokens (User.no_role) until a sign-in gives it a role again. With `identity`
+        (oidc_auth.identity) only an account noted as that very person's: anybody the
+        provider signs in may have the same user name."""
+        def theirs(u: User) -> bool:
+            return identity is None or (bool(u.oidc_sub)
+                                        and (u.oidc_from, u.oidc_sub) == identity)
+        found = state.config.external_accounts(username, source)
+        if found and not any(map(theirs, found)):
+            state.log(f"{source.upper()}: the account {username!r} keeps its sessions: it is "
+                      f"not known to be the refused person's")
+            return
         if _person(source, username) in refused and all(
                 u.no_role for u in state.config.external_accounts(username, source)):
             return   # (said already; not after a reload or a restore brought them back)
@@ -142,7 +172,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         changes.act_as(username)   # (the change history's author of what is saved)
         try:
             async with state.edit_config(keep_on_failure=True):  # ended in memory anyway
-                accounts = state.config.external_accounts(username, source)
+                accounts = [u for u in state.config.external_accounts(username, source)
+                            if theirs(u)]
                 for user in accounts:
                     user.pwd_version += 1
                     user.no_role = True
@@ -153,8 +184,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not accounts:
             return
         refused.add(_person(source, username))
-        state.log(f"{source.upper()}: {username!r} signed out everywhere: their groups give "
-                  f"no role any more"
+        state.log(f"{source.upper()}: {username!r} signed out everywhere: {why}"
                   + (f"; {tokens} access token(s) of theirs suspended until a sign-in gives "
                      "them a role again" if tokens else ""))
 
@@ -227,6 +257,27 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return _("Your user name from the directory or the identity provider can’t be used "
                  "here; an admin can see why in all.log.")
 
+    def _another_person(request: Request, username: str, identity: tuple[str, str]
+                        ) -> str | None:
+        """An SSO sign-in under the name of an account that is another person's at this
+        provider (User.oidc_sub) is refused, as _name_refused does it."""
+        if not state.config.other_oidc_person(username, identity):
+            return None
+        why = "the account is another person's at the identity provider (another sub)"
+        noted = next(u.oidc_sub for u in state.config.external_accounts(username, "oidc")
+                     if u.oidc_sub)
+        state.log(f"OIDC login denied for {username!r}: {why}: noted {oidc_auth.short_sub(noted)}, "
+                  f"offered {oidc_auth.short_sub(identity[1])}. Check at the provider whose they "
+                  f"are first. If it gave this person a new sub (it was set up anew, say), use "
+                  f"Settings → Users → Forget who signed in: the next sign-in is noted "
+                  f"again. If the name is somebody else's now, delete the account there. "
+                  f"Else set a Username claim that is one person's.")
+        _warn_no_admin("oidc", username, "use Settings → Users → Forget who signed in, if the "
+                       "provider was set up anew")
+        _record_failure(client_ip(request), username, "OIDC", why, "oidc_login_denied", why)
+        return _("The account named {0} here belongs to somebody else at your identity provider. "
+                 "Ask an admin; all.log has the details.").format(username)
+
     def _refusal_page(request: Request, source: str, message: str | None, username: str = "",
                       nxt: str = "") -> Response:
         if source == "oidc":
@@ -235,20 +286,27 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return render(request, "login.html", status_code=403, error=message,
                       oidc_enabled=state.config.oidc.enabled, username=username, next=nxt)
 
-    async def _save_external(source: str, username: str, role: str) -> User | None:
+    async def _save_external(request: Request, source: str, username: str, role: str,
+                             identity: tuple[str, str] = ("", ""),
+                             oidc: OidcSettings | None = None) -> User | None:
         """The saved shadow account of an LDAP/OIDC user who signed in; None when a local
         account got this name while the sign-in waited for the lock. The directory decides
         the role, also when it takes the last admin role away (refusing that would keep
-        a removed admin's rights): that is logged as a warning."""
-        before = state.config.usable_admin_count()
-        user = None
+        a removed admin's rights): that is logged as a warning. `oidc`: the settings the
+        sign-in was checked against; raises _SettingsChanged when they are others by now."""
+        before = state.config.admins_now()
+        user, dropped = None, []
         changes.act_as(username)   # (the change history's author of what is saved)
         try:
             # saved only when the account changed (a repeated sign-in writes nothing); used
             # even when it can't be saved: the sign-in goes on, and it is made again later
             async with state.edit_config(keep_on_failure=True):
-                before = state.config.usable_admin_count()
-                user = state.config.upsert_external_user(username, role, source)
+                if oidc is not None and state.config.oidc != oidc:
+                    raise _SettingsChanged
+                before = state.config.admins_now()
+                tokens = list(state.config.personal_tokens)
+                user = state.config.upsert_external_user(username, role, source, identity)
+                dropped = [t for t in tokens if t not in state.config.personal_tokens]
         except AccountNameError:
             return None
         except ConfigError as e:
@@ -257,7 +315,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       f"next sign-in after a restart")
         if user is None:  # (upsert_external_user returns the account or raises)
             return None
-        if before and not state.config.usable_admin_count():
+        for t in dropped:
+            state.api_token_used.pop(t.id, None)
+            state.log(f"access token {t.name!r} of {t.user!r} dropped: the account was noted at "
+                      f"another identity provider or client, so it may have been another person's")
+            ctx.audit(request, "access_token_revoke", t.audit_label, user=username)
+        if state.config.lost_admins(before):
             state.log(f"WARNING: {source.upper()} gives {user.username!r} the role {role}, so "
                       f"no admin account can sign in any more. `ser2netweb --set-password "
                       f"NAME` with a new NAME creates a local admin account.")
@@ -350,6 +413,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return render(request, "login.html", status_code=status, error=None, oidc_enabled=True,
                       oidc_error=message)
 
+    def _settings_changed(request: Request) -> Response:
+        state.log("OIDC sign-in not finished: the SSO settings were changed meanwhile")
+        return render(request, "login.html", status_code=503, error=None, oidc_enabled=True,
+                      oidc_error=_("The SSO settings were changed during this sign-in. Try "
+                                   "again."))
+
     async def oidc_callback(request: Request) -> Response:
         oidc = state.config.oidc
         if not oidc.enabled:
@@ -379,27 +448,51 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 return limited
             return render(request, "login.html", status_code=401, error=None, oidc_enabled=True,
                           oidc_error=_("SSO sign-in failed."))
+        # the settings may have been changed meanwhile: today's rules decide
+        asked, oidc = oidc, state.config.oidc
+        if not oidc.enabled:
+            return proxy.redirect(request, "/login")
+        if (oidc.issuer, oidc.client_id) != (asked.issuer, asked.client_id):
+            return _settings_changed(request)
         username = oidc_auth.username_from_claims(claims, oidc)
+        identity = oidc_auth.identity(claims, oidc)
         if not username:
             state.log(f"OIDC login denied: {oidc_auth.no_username_reason(claims, oidc)}")
             if limited := _oidc_failed(request, "no user name in the ID token (all.log says why)"):
                 return limited
-        elif refusal := _name_refused(request, "oidc", username):
+        elif why := oidc_auth.admission(claims, oidc):   # (before the groups: for every role)
+            state.log(f"OIDC login denied for {username!r}: {why} (Settings → Single sign-on "
+                      f"(OIDC) → Allowed domains, Required claims)")
+            limited = _oidc_failed(request, "not an allowed account (all.log says why)", username)
+            if not state.config.other_oidc_person(username, identity):
+                _warn_no_admin("oidc", username)
+            await _end_refused_sessions("oidc", username, "the allowed domains or required "
+                                        "claims don't let them in", identity)
+            return limited or _refusal_page(request, "oidc", _(
+                "Your account isn’t allowed to sign in here. An admin can see why in all.log."))
+        elif refusal := (_name_refused(request, "oidc", username)
+                         or _another_person(request, username, identity)):
             return _refusal_page(request, "oidc", refusal)
         role = username and _directory_role("oidc", username,
                                             oidc_auth.groups_from_claims(claims, oidc), oidc)
         if not username or not role:
             if username:
                 limited = _oidc_failed(request, "their groups give no role", username)
+                _warn_no_admin("oidc", username)
                 await _end_refused_sessions("oidc", username)
                 if limited:
                     return limited
             return render(request, "login.html", status_code=403, error=None, oidc_enabled=True,
                           oidc_error=_("Your account isn't mapped to a role."))
-        user = await _save_external("oidc", username, role)
-        if user is None:   # a local account got the name meanwhile
-            return _refusal_page(request, "oidc", _name_refused(request, "oidc", username))
+        try:
+            user = await _save_external(request, "oidc", username, role, identity, oidc)
+        except _SettingsChanged:
+            return _settings_changed(request)
+        if user is None:   # a local account, or another person, got the name meanwhile
+            return _refusal_page(request, "oidc", _name_refused(request, "oidc", username)
+                                 or _another_person(request, username, identity))
         refused.discard(_person("oidc", username))
+        refused.discard(("no admin", *_person("oidc", username)))
         sso_failures.reset(client_ip(request))
         state.log(f"login: {user.username} ({role}, oidc) from {client_ip(request)}")
         ctx.audit(request, "oidc_login", user.username, user=user.username)
@@ -530,7 +623,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                         unknown := _unknown_groups(request, username, role, nxt)):
                     return unknown
                 if role:
-                    authed = await _save_external("ldap", username, role)
+                    authed = await _save_external(request, "ldap", username, role)
                     if authed is None:   # a local account got the name meanwhile
                         return _refusal_page(request, "ldap",
                                              _name_refused(request, "ldap", username), typed,
