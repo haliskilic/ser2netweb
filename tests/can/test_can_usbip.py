@@ -159,13 +159,17 @@ def test_server():
     try:
         port = srv.port
 
+        def slots(free: int) -> None:
+            """Wait until so many handshake slots are free."""
+            end = time.monotonic() + 10
+            while srv._slots._value != free and time.monotonic() < end:  # type: ignore[attr-defined]
+                time.sleep(0.005)
+
         def ask(data: bytes, **kw) -> bytes:
             # (the server frees a connection's handshake slot just after closing it: a client
             # that saw the close can come back before that, and on a busy machine two such
             # slots made the next one "too many")
-            end = time.monotonic() + 10
-            while srv._slots._value < 2 and time.monotonic() < end:  # type: ignore[attr-defined]
-                time.sleep(0.005)
+            slots(2)
             return exchange(port, data, **kw)
 
         got = ask(struct.pack(">HHI", 0x0111, 0x8005, 0))
@@ -201,9 +205,10 @@ def test_server():
                      "the USB/IP handshake failed", "not an allowed client"):
             assert want in text, (want, lines)
         # at most max_handshakes at once: a third client is closed at once
+        slots(2)
         idle = [socket.create_connection(("127.0.0.1", port)) for _ in range(2)]
         try:
-            time.sleep(0.2)
+            slots(0)
             assert exchange(port, struct.pack(">HHI", 0x0111, 0x8005, 0)) == b""
             assert "too many USB/IP handshakes" in "\n".join(lines)
         finally:
