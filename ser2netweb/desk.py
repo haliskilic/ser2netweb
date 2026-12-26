@@ -797,10 +797,10 @@ class Desk:
         self._settle(ask, EXPIRED, at=ask.deadline)
         what = _plain(ask.action.what)
         self._note(ask.name, ask.label, ask.line, what, "expired", data=ask.action.data)
-        self.state.audit(ask.ip, "assistant_unanswered", f"{self._name_of(ask)}: {what}: nobody "
+        self.state.audit(ask.ip, "assistant_unanswered", f"{self.name_of(ask)}: {what}: nobody "
                          f"answered within {_span(ANSWER_S)}, so it was not done", user=ask.label)
 
-    def _name_of(self, ask: Approval) -> str:
+    def name_of(self, ask: Approval) -> str:
         """The name of a request's line now, or the last it had."""
         return self.line_name(ask.line) or ask.line_name
 
@@ -898,7 +898,7 @@ class Desk:
         self._note(ask.name, ask.label, ask.line, what,
                    "denied" if answer == NOT else "approved", by=who, data=ask.action.data)
         self.state.audit(ip, "assistant_deny" if answer == NOT else "assistant_approve",
-                         f"{self._name_of(ask)}: {what}, asked by {ask.label}"
+                         f"{self.name_of(ask)}: {what}, asked by {ask.label}"
                          + (f"; every “{right}” of it on this line for "
                             f"{_span(GRANT_S)}" if answer == WHILE else ""), user=who)
         return ""

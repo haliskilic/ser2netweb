@@ -1481,14 +1481,24 @@ var panelFocus = (function () {
 
 // 8b) (3.14.0) On the Assistants page and in a console's bar a button often goes with what it
 //     did: a request that is answered, a line taken over. The keyboard focus then goes to
-//     that part's [data-focus-back] (its heading: no button, so that Enter pressed once more
-//     never answers the next request), not to the top of the page.
+//     what became of the request (its card stays a moment), or else to that part's
+//     [data-focus-back] (its heading): no button, so that Enter pressed once more never answers
+//     the next request, nor to the top of the page. The same when a request goes by itself
+//     (somebody else answered it, its time was over) while the focus is in it.
 (function () {
   var used = null;
   function part(el) { return el && el.closest ? el.closest("#assistants, #ai-bar") : null; }
+  function left(el, box) {
+    var card = el.closest(".ai-request");
+    return { id: el.id, box: box.id, menu: el.closest("[data-menu]"), said: card ? card.id + "-said" : "" };
+  }
   document.addEventListener("htmx:beforeRequest", function (e) {
     var el = e.detail.elt, box = part(el);
-    if (box && box !== el && el.id) used = { id: el.id, box: box.id, menu: el.closest("[data-menu]") };
+    if (box && box !== el && el.id) used = left(el, box);
+  });
+  document.addEventListener("htmx:beforeSwap", function (e) {
+    var el = document.activeElement, box = part(el);
+    if (box && box === e.detail.target && el.id && el.closest(".ai-request")) used = left(el, box);
   });
   document.addEventListener("htmx:afterSettle", function (e) {
     var box = e.target;
@@ -1497,9 +1507,91 @@ var panelFocus = (function () {
     used = null;
     if (document.activeElement && document.activeElement !== document.body) return;
     if (el && was.menu) el = el.closest("[data-menu]").querySelector("[data-menu-toggle]");
-    el = el || box.querySelector("[data-focus-back]");
+    el = el || document.getElementById(was.said) || box.querySelector("[data-focus-back]");
     if (el) el.focus({ preventScroll: true });
   });
+})();
+
+// 8c) (3.14.0) What answers an assistant's request ([data-guard] on the Assistants page) does
+//     nothing until its request has stood in its place, unmoved, for a second: a double click,
+//     an Enter that repeats or a click that was meant for what stood there before would allow
+//     something nobody has read. Until then the buttons are dimmed (aria-disabled, which keeps
+//     them in the Tab order and says nothing by itself); one pressed too early says why. A
+//     request that moves (one above it goes), changes or comes while the page is hidden begins
+//     anew. The server draws every button as one that waits, so without this script nothing can
+//     be answered at all. Also: a refresh keeps how far the long texts of a request were
+//     scrolled.
+(function () {
+  var STAND_MS = 1000, stood = {}, timer = null, scrolls = {}, top = 0;
+  var box = document.getElementById("assistants");
+  if (!box) return;
+  function look(moved) {
+    var now = performance.now(), seen = {}, waits = false;
+    box.querySelectorAll("[data-guard]").forEach(function (g) {
+      var key = g.getAttribute("data-guard"), was = stood[key], r = g.getBoundingClientRect();
+      var x = r.left + window.scrollX, y = r.top + window.scrollY;
+      if (!was || (!was.asked && (moved || Math.abs(was.x - x) > 1 || Math.abs(was.y - y) > 1)))
+        was = { x: x, y: y, since: now, ready: false };
+      if (document.hidden && !was.ready) was.since = now;
+      if (now - was.since >= STAND_MS) was.ready = true;
+      seen[key] = was;
+      waits = waits || !was.ready;
+      g.querySelectorAll("button").forEach(function (b) {
+        var off = String(!was.ready || !!was.asked);
+        if (b.getAttribute("aria-disabled") !== off) b.setAttribute("aria-disabled", off);
+      });
+    });
+    stood = seen;
+    clearTimeout(timer);
+    timer = setTimeout(look, waits ? 100 : 500);
+  }
+  function guard(el) {
+    var g = el && el.closest ? el.closest("[data-guard]") : null;
+    return g && box.contains(g) ? g : null;
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest ? e.target.closest("button") : null, g = guard(b);
+    if (!g) return;
+    look();
+    var one = stood[g.getAttribute("data-guard")];
+    if (one && one.ready && !one.asked) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!one || !one.asked)
+      feedback.show("ai-early", "ok", tr("ai_early", "Not answered yet: a request can be answered once it has stood still for a second, so that no click meant for something else answers it."));
+  }, true);
+  // (one answer at a time: until what came of it is drawn, or it failed)
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var g = guard(e.detail.elt), one = g && stood[g.getAttribute("data-guard")];
+    if (!one) return;
+    one.asked = e.detail.xhr;
+    feedback.drop("ai-early");
+  });
+  document.addEventListener("htmx:afterRequest", function (e) {
+    if (e.detail.successful) return;
+    Object.keys(stood).forEach(function (key) {   // (its button may have been drawn anew)
+      if (stood[key].asked === e.detail.xhr) delete stood[key];
+    });
+    look();
+  });
+  document.addEventListener("htmx:beforeSwap", function (e) {
+    if (e.detail.target !== box) return;
+    top = window.scrollY;
+    scrolls = {};
+    box.querySelectorAll(".ai-bytes[id]").forEach(function (t) {
+      if (t.scrollTop || t.scrollLeft) scrolls[t.id] = [t.scrollTop, t.scrollLeft];
+    });
+  });
+  document.addEventListener("htmx:afterSwap", function (e) {
+    if (e.target !== box) return;
+    Object.keys(scrolls).forEach(function (id) {
+      var t = document.getElementById(id);
+      if (t) { t.scrollTop = scrolls[id][0]; t.scrollLeft = scrolls[id][1]; }
+    });
+    look(window.scrollY !== top);   // (a shorter page scrolls by itself: everything moved)
+  });
+  document.addEventListener("visibilitychange", function () { look(); });
+  look();
 })();
 
 // 9) (3.10.0) A row's "More ▾" menu ([data-menu]: a button and a list of items): the
