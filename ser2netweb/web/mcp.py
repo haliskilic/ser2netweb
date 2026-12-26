@@ -46,7 +46,7 @@ import re
 import secrets
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 from starlette.requests import Request
@@ -942,10 +942,20 @@ class Tools:
         self._audited[what] = now
         self.state.audit(who.ip, f"mcp_{tool.name}", on.strip(), user=who.label)
 
+    def _paused(self, token: devtokens.DeviceToken) -> str:
+        """What every call of a paused token is answered with: a refusal the model can read,
+        where an HTTP error looks like a broken server."""
+        stop = devtokens.stopped(self.state, token)
+        why = stop.text if stop is not None else "a person paused this device token"
+        return (f"paused: {why}. Nothing was read or done. Stop here and tell the person you work "
+                "for; don't call again before they say that you may go on")
+
     async def call(self, request: Request, who: Caller, tool: Tool, args: Any
                    ) -> dict[str, Any]:
         line, sent = "", False
         try:
+            if who.device is not None and who.device.paused:   # (devtokens.at_rest)
+                raise ToolError(self._paused(who.device))
             if who.device is not None:
                 if tool not in self.offered(who):
                     raise ToolError(f"{NOT_ALLOWED} on any of its lines. Don't look for another "
@@ -1213,10 +1223,19 @@ class Endpoint:
             self.state.log(f"MCP request failed: {type(e).__name__}: {e}")
             return _error_body(rid, RpcError(INTERNAL_ERROR, "Internal error")), 500
 
+    def _offered(self, who: Caller) -> list[Tool]:
+        """The tools to list. A paused token's are those it has when it isn't: it comes here
+        without its lines, and a client keeps the list. Its calls are refused (Tools.call)."""
+        token = who.device
+        if token is not None and token.paused:
+            who = replace(who, device=next((t for t in self.state.config.device_tokens
+                                            if t.id == token.id), token))
+        return self.tools.offered(who)
+
     def _instructions(self, who: Caller) -> str:
         acting = self.tools.acting
         return INSTRUCTIONS if who.device is None or acting is None else \
-            acting.instructions(self.tools.offered(who))
+            acting.instructions(self._offered(who))
 
     @staticmethod
     def _server() -> dict[str, str]:
@@ -1227,7 +1246,7 @@ class Endpoint:
         # (whose tools: the token's, so no shared cache may keep the list)
         caching = {"ttlMs": TTL_MS, "cacheScope": "private"} if modern else {}
         if method == "tools/list":
-            return {"tools": [t.view() for t in self.tools.offered(who)], **caching}
+            return {"tools": [t.view() for t in self._offered(who)], **caching}
         if method == "tools/call":
             name = params.get("name")
             tool = TOOLS.get(name) if isinstance(name, str) else None
@@ -1236,7 +1255,7 @@ class Endpoint:
                 tool = self.tools.acting.tools.get(name)
             if tool is None:
                 raise RpcError(INVALID_PARAMS, f"Unknown tool: {label(name, 80)}")
-            if name not in TOOLS and not alone:   # (they would wait for each other in one request)
+            if name not in TOOLS and not alone and not (who.device and who.device.paused):   # (they would wait for each other in one request)
                 return {"content": [{"type": "text", "text": f"nothing was done: {tool.name} "
                                      "takes a request of its own, not one in a batch"}],
                         "isError": True}

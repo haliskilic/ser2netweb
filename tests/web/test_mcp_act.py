@@ -48,6 +48,7 @@ from tests._uboot_sim import PtySim, UBootSim, device_sim
 from tests.history.test_history_modbus import Slave
 
 from ser2netweb.can.frame import CAN_EFF_FLAG
+from ser2netweb.can.hub import HubError
 from ser2netweb.can.sim import SimBus, SimNode
 from ser2netweb.engine import serial_io, serial_link
 from ser2netweb.web import auth, mcp, mcp_act, mcp_listen
@@ -298,6 +299,11 @@ class Lab:
         head, block = await self.use(name, who, **args)
         assert isinstance(head, dict), head
         return head, block
+
+    def audited(self, action: str) -> list[str]:
+        """What the audit log says of an action, the oldest first."""
+        with open(self.state.audit_path, encoding="utf-8") as f:
+            return [r[3] for r in (line.split("\t") for line in f) if r[2] == action]
 
     async def no(self, name, *parts, who="rig", **args) -> str:
         """A refused call; its text has the `parts`."""
@@ -732,29 +738,28 @@ async def test_asked(a):
         await a.no("send_and_read", "NOT DONE YET", text="version", **rig)   # (once was once)
         a.desk.answer(a.desk.waiting()[0].id, "no", "admin")
         await a.no("send_and_read", "denied: nothing was done", text="version", **rig)
-        # two rights in one call: each is asked for, and what was approved is not asked again
+        # a call that needs two rights asks once, for all it does; one yes is one to all of it
         act = {"action": "Reset", "reply_when": "Hit any key", "reply": "hunter2",
                "wait_for": "=> ", "timeout_s": 20}
-        for right in ("control", "send"):
-            await a.no("set_lines", "NOT DONE YET", **act, **rig)
-            [ask] = a.desk.waiting()
-            assert ask.action.right == right and "hunter2" not in ask.action.what, ask.action
-            assert "it gets: hunter2" in ask.action.detail and "dtr off" in ask.action.detail
-            a.desk.answer(ask.id, "once", "admin")
-        # (a no to the second question is one to the whole call: the first is asked again)
-        a.desk.token_changed(ask.token_id)
         await a.no("set_lines", "NOT DONE YET", **act, **rig)
-        a.desk.answer(a.desk.waiting()[0].id, "no", "admin")
-        await a.no("set_lines", "denied", **act, **rig)
-        assert not a.tools.acting.given, a.tools.acting.given
-        a.desk._lines.clear()
-        for right in ("control", "send"):
-            await a.no("set_lines", "NOT DONE YET", **act, **rig)
-            assert a.desk.waiting()[0].action.right == right, a.desk.waiting()
-            a.desk.answer(a.desk.waiting()[0].id, "once", "admin")
+        [ask] = a.desk.waiting()
+        assert (ask.right, ask.action.also, ask.action.data) == ("control", ("send",), b"hunter2")
+        assert ask.action.what == ("switch DTR / RTS: Reset, then send 7 bytes when it prints "
+                                   "“Hit any key”"), ask.action
+        assert "it gets: hunter2" in ask.action.detail and "dtr off" in ask.action.detail
+        a.desk.answer(ask.id, "once", "admin")
         boots = a.board.boots
         head, _ = await a.ok("set_lines", **act, **rig)
         assert a.board.boots == boots + 1 and a.board.state == "prompt", head
+        assert not a.desk.waiting(), a.desk.waiting()
+        # ... (once was once), and so is a no; a BREAK with a reply asks once too
+        await a.no("set_lines", "NOT DONE YET", **act, **rig)
+        a.desk.answer(a.desk.waiting()[0].id, "no", "admin")
+        await a.no("set_lines", "denied", **act, **rig)
+        await a.no("send_break", "NOT DONE YET", reply_when="Hit", reply=" ", **rig)
+        [ask] = a.desk.waiting()
+        assert ask.action.what.endswith("then send 1 byte when it prints “Hit”"), ask.action
+        a.desk.token_changed(ask.token_id)
         a.board.line = ""   # (the rest of the reply was typed at the prompt)
         # what a saved sequence sends is shown; one that was edited meanwhile is asked again
         await a.no("run_saved", "NOT DONE YET", item="aaaa000000000002",
@@ -779,6 +784,21 @@ async def test_asked(a):
     head, out = await call
     assert "U-Boot" in out, head
     await a.ok("send_and_read", text="printenv bootdelay", **rig)   # (15 minutes: not asked)
+    # 15 minutes for the resets are none for what is typed: that is asked for, by its own name
+    a.desk._lines.clear()
+    act = {"action": "Reset", "reply_when": "Hit any key", "reply": " ", "wait_for": "=> ",
+           "timeout_s": 20}
+    call = asyncio.ensure_future(a.ok("set_lines", **act, **rig))
+    await until(lambda: a.desk.waiting())
+    a.desk.answer(a.desk.waiting()[0].id, "15min", "admin")
+    await call
+    with mock.patch.object(mcp_act, "WAIT_MAX_S", 0.4):
+        await a.no("send_and_read", "NOT DONE YET", text="version", **rig)
+        assert [x.right for x in a.desk.waiting()] == ["send"], a.desk.waiting()
+        a.desk.answer(a.desk.waiting()[0].id, "no", "admin")
+        await a.no("set_lines", "NOT DONE YET", **act, **rig)
+        assert [x.right for x in a.desk.waiting()] == ["send"], a.desk.waiting()
+    await a.ok("set_lines", action="Reset", timeout_s=1, **rig)
     print("a person is asked once for one action, sees what it does, and what they said holds  OK")
 
 
@@ -843,10 +863,51 @@ async def test_person_wins(a):
     for c in (call, listening):
         head, _ = await c
         assert head["ended"] == "interrupted" and "paused all assistants" in head["hint"], head
-    st, body = await a.rpc("tools/call", {"name": "list_lines", "arguments": {}})
-    assert st == 403 and body["error"] == "paused", (st, body)
+    await a.no("list_lines", "paused: a person paused all device tokens", "Nothing was read")
     await a.desk.resume("admin")
     print("a person who types ends the assistant's turn; kept off, in use, paused  OK")
+
+
+@lab()
+async def test_paused(a):
+    """A paused token: the client works as ever, every call is refused in words, and nothing is
+    read or done."""
+    async def listed():
+        return [t["name"] for t in (await a.rpc("tools/list"))[1]["result"]["tools"]]
+    tools, (_st, was) = await listed(), await a.rpc("server/discover")
+    assert "send_and_read" in tools and "read_output" in tools, tools
+    [token] = [t for t in a.state.config.device_tokens if t.name == "rig"]
+    asked, a.board.heard[:] = len(a.desk.activity), b""
+
+    async def refused(why):
+        assert await listed() == tools, "a client keeps the list"
+        st, now = await a.rpc("server/discover")
+        assert st == 200 and now["result"]["instructions"] == was["result"]["instructions"], now
+        for name, args in (("list_lines", {}), ("server_status", {}), ("line_status", {"line": B}),
+                           ("read_output", {"line": B}), ("reserve_line", {"line": B}),
+                           ("send_and_read", {"line": B, "text": "x"}),
+                           ("set_lines", {"line": B, "action": "Reset"}),
+                           ("can_send", {"line": C, "frames": [{"id": "1"}]}),
+                           ("read_output", {"line": "no such line"}), ("send_and_read", {})):
+            said = await a.no(name, f"paused: {why}. Nothing was read or done",
+                              "tell the person", **args)
+            assert "Board" not in said and B not in said, said
+        batch = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {
+            "name": "send_and_read", "arguments": {"line": B, "text": "x"}}} for i in (1, 2)]
+        st, answers = await a.rpc("", batch=batch)
+        assert st == 200 and all(x["result"]["isError"] and "paused" in x["result"]["content"][0][
+            "text"] for x in answers), answers
+        assert not a.board.heard and len(a.desk.activity) == asked + 1, a.desk.activity
+    await a.desk.pause("admin")
+    await refused("a person paused all device tokens")
+    await a.desk.resume("admin")
+    asked += 1
+    token.paused = True
+    a.desk.token_changed(token.id)
+    await refused("a person paused this device token")
+    token.paused = False
+    assert (await a.ok("list_lines"))[0]["total"]
+    print("a paused token: refused in words, the tools still listed, nothing read or done  OK")
 
 
 # ---------------------------------------------------------------- saved commands
@@ -931,6 +992,16 @@ async def test_can(a):
     head, _ = await a.ok("can_send", line=C, frames=[{"id": "300"}], listen_s=0.1)
     assert head["sent"] == 0 and head["not_sent"] == [{"frame": 0, "why": mcp_act.UNSURE}], head
     assert "acknowledges" in head["hint"], head
+    # the records say what became of the frames, not what was asked for
+    log = a.audited("assistant_send")
+    assert "1 frame went out" in log[0] and "4 frames went out" in log[2], log
+    assert "0 of 1 frame went out (nobody acknowledged it" in log[-1], log
+    a.peer.set_online(True)
+    with mock.patch.object(a.state.can.hub(CAN), "submit",
+                           side_effect=HubError("tx_disabled", "sending is off")):
+        await a.no("can_send", "sending is off", line=C, frames=[{"id": "301"}])
+    [last] = a.audited("assistant_send")[len(log):]
+    assert "nothing went out" in last and a.desk.activity[-1].result == "not_done", last
     print("CAN: frames go out, replies by identifier, the limit over calls  OK")
 
 
