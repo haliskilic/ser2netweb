@@ -1444,7 +1444,7 @@ async def test_can(a):
                            reply_id="7E8", reply_mask="7F8", max_replies=1)
     assert (head["sent"], head["replies"]) == (1, 1) and "7E8 [5] 04 41 0c 1a f8" in out, (head,
                                                                                          out)
-    assert "123" not in out and a.peer.received[-1].can_id == 0x7DF, out
+    assert " 123 [" not in out and a.peer.received[-1].can_id == 0x7DF, out
     head, out = await a.ok("can_send", line="Bench", listen_s=0.4,
                            frames=[{"id": "18DB33F1x", "data": "01"}, {"id": "100"}], gap_ms=20)
     assert head["sent"] == 2 and "18DAF110x [3] 02 7e 00" in out, (head, out)
