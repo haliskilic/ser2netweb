@@ -339,6 +339,10 @@ sorulmadan, böyle bir kod olmadan, düz bir cümleyle reddedilir.
   insan hattı devralırsa ya da çağrı iptal edilirse komutun başı cihazın isteminde kalır, sonra gelen de
   onun ardına eklenirdi. Bu yüzden oraya bir şey gönderecek ilk çağrı bir kez `unfinished` ile
   reddedilir: istemde ne kaldığını ve onun Ctrl-C ya da Ctrl-U ile nasıl temizleneceğini söyler.
+- **Hatta başka bir program yazar.** Bir TCP istemcisinin baytları ve bir MQTT mesajı asistanı beklemez:
+  hemen gider, asistanın uzun komutu da orada biter. Portu bir iş, REST üzerinden bir gönder-oku çağrısı
+  ya da bir sıfırlama tutarken gelen MQTT mesajı ise her zamanki gibi `tx/result`'ta bir hatayla geri
+  çevrilir: durdurma komutu gönderen sistem buna bakmalı ve komutu yeniden göndermelidir.
 
 ## Sınırlar
 

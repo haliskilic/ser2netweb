@@ -341,6 +341,10 @@ is refused in plain words, without such a code and before anybody is asked.
   takes the line in that time, or the call is cancelled, its beginning stands at the device's prompt,
   and whatever comes next would be added to it. So the next call that would send something there is
   refused once, with `unfinished`: it says what stands there and how to clear it, with Ctrl-C or Ctrl-U.
+- **Another program writes to the line.** The bytes of a TCP client and an MQTT message don't wait for
+  the assistant: they go out at once, and its long command ends there. While a job, a REST exchange or a
+  reset holds the port, an MQTT message is refused with an error on `tx/result`, as always: whatever sends
+  a stop command should look at that and send it again.
 
 ## Limits
 
