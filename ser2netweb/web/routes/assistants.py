@@ -137,7 +137,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     async def page(request: Request) -> Response:
         if deny := ctx.require_role(request, "operator"):
             return deny
-        return ctx.render(request, "assistants.html")
+        return ctx.render(request, "assistants.html", on_assistants=True)
 
     async def panel(request: Request) -> Response:
         if deny := ctx.require_role(request, "operator"):
@@ -156,7 +156,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return deny
         asks = state.desk.waiting()
         return unchanged_or(request, ctx.render(
-            request, "_assistants_banner.html", n=len(asks),
+            request, "_assistants_banner.html", n=len(asks), here="here" in request.query_params,
             names=list(dict.fromkeys(a.name for a in asks))[:3]))
 
     def line_of(request: Request) -> str:
@@ -270,9 +270,10 @@ def _t(epoch: float) -> Optional[float]:
 
 
 def _approval_json(a: Approval) -> dict[str, Any]:
-    return {"id": a.id, "token": a.name, "account": a.user, "line": a.line, "line_name": a.line_name,
-            "right": a.action.right, "what": a.action.what, "detail": a.action.detail,
-            "data": a.action.data.hex(), "ip": a.ip, "asked": _t(a.asked), "until": _t(a.until)}
+    return {"id": a.id, "token": a.name, "account": a.user, "line": a.line,
+            "line_name": a.line_name, "right": a.action.right, "what": a.action.what,
+            "detail": a.action.detail, "data": a.action.data.hex(), "ip": a.ip,
+            "asked": _t(a.asked), "until": _t(a.until)}
 
 
 def _work_json(w: AtWork) -> dict[str, Any]:
@@ -396,7 +397,8 @@ def api_routes(state: AppState) -> list[Route]:
             state.desk.reserve(token, line, reason, minutes)
         except Refused as e:
             return device.refused(e)
-        return JSONResponse(next((_work_json(w) for w in state.desk.at_work() if w.line == line), {}))
+        return JSONResponse(next((_work_json(w) for w in state.desk.at_work()
+                                  if w.line == line), {}))
 
     async def end(request: Request) -> Response:
         """A device token gives its own reservation back; an operator takes the line over."""

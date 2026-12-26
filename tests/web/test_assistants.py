@@ -262,7 +262,8 @@ async def test_lines(lab: Lab) -> None:
     seen = (await lab.web("view", "GET", f"{UI}/lines/{A}/bar"))[1]
     assert "AI: free" in seen and "<button" not in seen and "Last sent" not in seen, seen
     assert (await lab.web("op", "GET", f"{UI}/lines/m-gone/bar"))[0] == 286
-    for path, line, with_bar in (("/api/mappings/aa11/console-view", A, True), ("/can/cc33", C, True),
+    for path, line, with_bar in (("/api/mappings/aa11/console-view", A, True),
+                                 ("/can/cc33", C, True),
                                  ("/api/mappings/bb22/console-view", B, False)):
         st, text, _h = await lab.web("op", "GET", path)
         assert st == 200 and (f"{UI}/lines/{line}/bar" in text) == with_bar, (path, st)

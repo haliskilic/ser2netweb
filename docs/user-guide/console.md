@@ -198,6 +198,32 @@ at most 256, `0` turns it off and the console opens empty as before. Limits:
   only, and a Modbus gateway keeps none. On a serial-to-serial bridge it holds what both
   ports sent, as that console shows live.
 
+## An AI assistant on the line
+
+Since 3.14.0 a console (and a CAN bus's page) says above the terminal which AI assistant or test
+rig works on the line with a [device token](ai-assistants.md), why, and, for operators, what it
+sent last. People come first:
+
+- **Type, or act on the line in any other way** (a command, DTR / RTS, BREAK, a restart, a frame
+  on the bus), and the line is yours: the assistant's reservation and its running jobs end, what
+  still waits for an answer is withdrawn, and no assistant acts there until a minute after your
+  last action. What the terminal answers to the device by itself is not typing.
+- **Take over** does the same without sending anything.
+- **Keep assistants off** closes the line to all of them for 1 hour, for 8 hours, or until someone
+  lets them on again. Only the last one outlasts a restart of ser2netweb.
+
+Whoever opens the web pages without signing in, where that is allowed, counts as a person too. A
+call with a REST API token doesn't: on a serial line it is another client, and an assistant only
+waits until 5 seconds after what a client wrote.
+
+The page **Assistants** (operators and admins; its link is there once a device token exists)
+shows all of it at a glance: the actions that wait for a person's answer with every byte of them,
+the lines assistants have or are kept off, their last 200 actions, and **Pause all assistants**,
+which stops them at once and lasts until someone lets them act again, also after a restart. Every
+other page says when an action waits. *Allow once* is for that one action; *Allow for 15 minutes*
+covers everything of the same kind from that token on that line. No answer within 2 minutes means
+no. The audit log keeps the answers as `assistant_approve` and `assistant_deny`.
+
 ## BREAK and SysRq
 
 **Send BREAK** above an operator's console holds the serial line in the break condition, for

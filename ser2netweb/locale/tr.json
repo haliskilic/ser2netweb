@@ -1972,7 +1972,7 @@
   "Nothing waits for an answer.": "Yanıt bekleyen bir şey yok.",
   "Pause all assistants": "Tüm asistanları duraklat",
   "Reason": "Neden",
-  "Reason: %(reason)s": "Neden: %(reason)s",
+  "Reason: “%(reason)s”.": "Neden: “%(reason)s”.",
   "Refused: nothing is done.": "Reddedildi: hiçbir şey yapılmıyor.",
   "Since": "Başlangıç",
   "Somebody else has answered this request already.": "Bu isteği başka biri çoktan yanıtladı.",

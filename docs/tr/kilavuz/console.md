@@ -197,6 +197,33 @@ Ne kadarının tutulacağını eşleme formunda *Trace ve konsol* altındaki *Ko
   canlı veriyi alır, Modbus gateway hiç tutmaz. Seri↔seri köprüde, o konsolun canlı
   gösterdiği gibi, iki portun da gönderdiklerini tutar.
 
+## Hatta bir yapay zekâ asistanı varken
+
+3.14.0'dan beri konsol (ve CAN hattının sayfası), terminalin üstünde o hatta hangi yapay zekâ
+asistanının ya da test düzeneğinin [cihaz token'ıyla](ai-assistants.md) çalıştığını, nedenini ve
+operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:
+
+- **Bir şey yazdığında ya da hatta başka bir işlem yaptığında** (komut, DTR / RTS, BREAK, yeniden
+  başlatma, CAN hattına bir çerçeve) hat senin olur: asistanın ayırması ve çalışan işleri biter,
+  yanıt bekleyen istekleri geri çekilir ve son işleminden bir dakika sonrasına kadar hiçbir
+  asistan orada iş yapmaz. Terminalin cihaza kendiliğinden verdiği yanıtlar yazmak sayılmaz.
+- **Devral** hiçbir şey göndermeden aynısını yapar.
+- **Asistanlara kapat** hattı hepsine kapatır: 1 saatliğine, 8 saatliğine ya da biri yeniden açana
+  kadar. Yalnızca sonuncusu ser2netweb yeniden başladığında da sürer.
+
+Oturum açmadan girişe izin verilen yerde, web sayfalarını öyle açan biri de insan sayılır. REST
+API token'ıyla yapılan bir çağrı sayılmaz: seri hatta o da bir istemcidir ve asistan yalnızca bir
+istemcinin yazdığı son bayttan 5 saniye sonrasına kadar bekler.
+
+**Asistanlar** sayfası (operatörler ve yöneticiler için; bağlantısı bir cihaz token'ı olunca
+görünür) hepsini bir arada gösterir: bir kişinin yanıtını bekleyen işlemler bütün baytlarıyla,
+asistanların çalıştığı ve asistanlara kapalı hatlar, son 200 işlem ve **Tüm asistanları
+duraklat**. Bu düğme hepsini anında durdurur ve ser2netweb yeniden başlasa bile, biri yeniden izin
+verene kadar sürer. Öteki sayfaların hepsi, bekleyen bir işlem olduğunu söyler. *Bir kez izin ver*
+yalnızca o işlem içindir; *15 dakika izin ver* o token'ın o hattaki aynı türden her işlemini
+kapsar. 2 dakika içinde yanıt gelmezse hayır sayılır. Denetim kaydı yanıtları `assistant_approve`
+ve `assistant_deny` olarak tutar.
+
 ## BREAK ve SysRq
 
 Operatör konsolunun üstündeki **BREAK gönder**, seri hattı break durumunda tutar: eşlemenin

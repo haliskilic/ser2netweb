@@ -3,6 +3,8 @@
 {% block main %}
 {#- The desk (routes/assistants.py): AI assistants and test rigs with a device token, on the
     lines of this node; all of it polled #}
+{#- the banner of the other pages is this page's first part; read out here too #}
+<div id="ai-ask" class="ai-said" role="status" hx-get="{{ base }}/api/assistants/banner?here=1" hx-trigger="load, every 3s, refreshAssistants from:body" hx-swap="innerHTML"></div>
 <div id="assistants" hx-get="{{ base }}/api/assistants/panel" hx-trigger="load, every 2s, refreshAssistants from:body" hx-swap="innerHTML">
   <section class="panel"><p class="muted">{{ _("Loading…") }}</p></section>
 </div>
