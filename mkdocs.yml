@@ -135,6 +135,7 @@ nav:
               - Modbus gateway with MQTT: use-cases/modbus-gateway-mqtt.md
               - Modbus and serial lines in Home Assistant: use-cases/home-assistant.md
               - Console server: use-cases/console-server.md
+              - Lab boards and AI assistants: use-cases/lab-boards-ai.md
               - CAN bus over Ethernet: use-cases/can-over-ethernet.md
           - Troubleshooting: user-guide/troubleshooting.md
       - Install and platforms:
@@ -160,6 +161,7 @@ nav:
       - Integrate:
           - REST API: user-guide/rest-api.md
           - AI assistants (MCP): user-guide/ai-assistants.md
+          - AI assistants in a lab: user-guide/ai-lab.md
           - "Modbus and MQTT: overview": user-guide/modbus-mqtt.md
           - "MQTT, Modbus, Sparkplug B: reference": MODBUS-MQTT.md
           - Virtual COM ports: VIRTUAL-COM.md
@@ -193,6 +195,7 @@ nav:
               - MQTT ile Modbus ağ geçidi: tr/use-cases/modbus-gateway-mqtt.md
               - Home Assistant'ta Modbus ve seri hatlar: tr/use-cases/home-assistant.md
               - Konsol sunucusu: tr/use-cases/console-server.md
+              - Laboratuvar kartları ve asistanlar: tr/use-cases/lab-boards-ai.md
               - Ethernet üzerinden CAN: tr/use-cases/can-over-ethernet.md
           - Sorun giderme: tr/kilavuz/troubleshooting.md
       - Kurulum ve platformlar:
@@ -218,6 +221,7 @@ nav:
       - Entegrasyon:
           - REST API: tr/kilavuz/rest-api.md
           - Yapay zekâ asistanları (MCP): tr/kilavuz/ai-assistants.md
+          - Laboratuvarda yapay zekâ asistanları: tr/kilavuz/ai-lab.md
           - "Modbus ve MQTT: genel bakış": tr/kilavuz/modbus-mqtt.md
           - "MQTT, Modbus, Sparkplug B: başvuru": tr/MODBUS-MQTT.md
           - Sanal COM portları: tr/VIRTUAL-COM.md

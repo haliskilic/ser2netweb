@@ -48,6 +48,7 @@ TIMEOUTS = {
     "can/test_can_client_package.py": 420,   # all of the client's own tests in one file
     "web/test_ui_layout.py": 600,   # where Playwright is installed: ~4.5 min (CI: its own job)
     "web/test_ui_scripts.py": 600,   # the same: ~4 min on a busy machine
+    "web/test_ui_assistants.py": 600,   # the same: ~2 min
 }
 _SKIP_LINE = re.compile(r"^\s*SKIP\b")
 # on the stderr of a passing test: an error its checks did not notice (or one it provokes)
@@ -89,7 +90,16 @@ PORTABLE = [
     "web/test_rest_patch.py",     # PATCH /api/v1/mappings/{id} (JSON merge patch)
     "web/test_rest_import.py",    # POST /api/v1/import (dry run), /api/v1/metrics
     "web/test_api_tokens.py",     # named REST API tokens (role, expiry, audit name)
+    "web/test_assistant_tokens.py",  # API tokens limited to lines and rights
+    "web/test_device_calls.py",   # ... acting on a line: the desk first, runs, jobs
+    "web/test_assistants.py",     # the Assistants page, its REST calls; people win on the pages
+    "web/test_became.py",         # what the page says became of an allowed action: a part of it, cut off, doesn't run
+    "web/test_people_first.py",   # what a person does on every page and route ends an assistant's turn first
+    "web/test_assistant_token_admin.py",  # ... made, changed, paused and revoked: UI and REST
+    "ops/test_desk.py",           # the gate of assistant tokens: refusals, approvals, reservations, jobs
     "web/test_mcp.py",            # POST /mcp: both protocol forms, who gets in, tools, marked output
+    "web/test_mcp_act.py",        # ... the tools that act, for assistant tokens: boards, CAN, Modbus, approvals
+    "web/test_mcp_act2.py",       # ... their calls that end early: cancelled, hung up, cut in the middle
     "modbus/test_modbus_frame.py",
     "modbus/test_modbus_gateway.py",
     "modbus/test_modbus_runner_edges.py",  # listener, observe-only console, monitors, wake_serial, retrace
@@ -169,6 +179,7 @@ PORTABLE = [
     "web/test_ui_layout.py",      # browser layout check; skips without Playwright (CI 'ui' job runs it)
     "web/test_ui_controls.py",    # 3.10.0 controls in a browser (menu, summary, form sections); skips without Playwright
     "web/test_ui_pages.py",       # the pages' scripts with late, failed and missing answers; skips without Playwright
+    "web/test_ui_assistants.py",  # the Assistants page in a browser: no answer by mistake, nothing moves; skips without Playwright
     "web/test_ui_scripts.py",     # the console's, bootloader's and CAN bus's scripts in a browser, the app in process; skips without Playwright
     "web/test_ui_controls_markup.py",  # ... their markup: summary counts, row menu, form defaults, notification areas
     "web/test_ui_feedback.py",    # what the dashboard's htmx requests answer (notices, 286, next=)
@@ -570,6 +581,7 @@ SERIAL = [
 # listed counts as short (they keep the lists' order). Rough values are enough; correct
 # one that changed much.
 DURATIONS = {
+    "web/test_mcp_act.py": 115, "web/test_mcp_act2.py": 65,
     "bootenv/test_bootenv_resetq.py": 144, "bootenv/test_bootenv_sim.py": 134,
     "bootenv/test_bootenv_sim2.py": 133, "bootenv/test_bootenv_resetq2.py": 79,
     "bootenv/test_bootenv_review.py": 75, "bootenv/test_bootenv_console2.py": 30,
@@ -582,7 +594,7 @@ DURATIONS = {
     "modbus/test_modbus_mqtt_broker.py": 36, "web/test_account_recovery.py": 34,
     "web/test_ui_markup.py": 34, "config/test_config_reload.py": 32,
     "web/test_ui_controls.py": 100, "web/test_ui_pages.py": 90,
-    "web/test_ui_scripts.py": 200,
+    "web/test_ui_scripts.py": 200, "web/test_ui_assistants.py": 110,
     "web/test_external_accounts.py": 31, "serial/test_serial_compat.py": 29,
     "can/test_can_pythoncan.py": 29, "updates/test_fleet_tokens.py": 27,
     "web/test_session_revocation.py": 27, "config/test_change_history.py": 26,

@@ -1,6 +1,6 @@
 ---
 title: "Use cases: complete set-ups step by step"
-description: "Step-by-step ser2netweb set-ups: share a USB serial device, RFC 2217, a Modbus gateway with MQTT, Home Assistant, a console server, CAN over Ethernet."
+description: "Step-by-step ser2netweb set-ups: share a USB serial device, RFC 2217, a Modbus gateway with MQTT, Home Assistant, consoles, lab boards with AI, CAN."
 ---
 
 **🌐 [Türkçe](../tr/use-cases/index.md) · [English](index.md)**
@@ -21,5 +21,7 @@ links into the [guide](../user-guide/index.md).
 - [Console server for network gear and boards](console-server.md): serial consoles of
   switches, routers and boards over telnet and in the browser, with the last output, a
   board's reset, BREAK and a history.
+- [Lab boards for people, AI assistants and test rigs](lab-boards-ai.md): an assistant works on the
+  boards you choose for it, a rig repeats a saved test, and a person can take over at any time.
 - [CAN bus over Ethernet](can-over-ethernet.md): a USB-CAN adapter shared with developers'
   PCs through the browser, a client, python-can or socketcand.

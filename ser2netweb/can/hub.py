@@ -780,12 +780,13 @@ class CanHub:
             hist.session_open(s)
         return s
 
-    def close_session(self, s: Session, reason: str = "") -> None:
+    def close_session(self, s: Session, reason: str = "") -> list[int]:
         """Ends a session: its queue and periodic jobs go; with a `reason`, its sink gets
-        a `closed` event."""
+        a `closed` event. Returns the refs of the frames that were still queued: these never go
+        out (what is in the adapter may)."""
         with self._lock:
             if s.closed or self._sessions.get(s.id) is not s:
-                return
+                return []
             s.closed = True
             del self._sessions[s.id]
             self._subscribers = tuple(x for x in self._sessions.values() if x.sink is not None)
@@ -807,6 +808,7 @@ class CanHub:
             hist.session_close(s, reason, in_flight=in_flight)
         if reason and s.sink is not None:
             self._call_event(s, "closed", {"reason": reason})
+        return [p.ref for p in dropped]
 
     def subscribe(self, s: Session, *, filters: Optional[tuple[tuple[int, int], ...]] = None,
                   want_errors: Optional[bool] = None, want_own: Optional[bool] = None) -> None:

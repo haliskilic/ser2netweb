@@ -1133,9 +1133,9 @@ def test_rest_and_pages():
                 "install"]["properties"]["auto"]["properties"]
             assert set(auto_props["ring"]["properties"]) == set(r), auto_props["ring"]
             assert "waiting-ring" in auto_props["state"]["enum"]
-            assert spec["info"]["version"] == "1.14.0"
+            assert spec["info"]["version"] == "1.15.0"
             st, out = _api(a, "GET", "viewer", path="/api/v1/info")
-            assert out["api"] == "1.14.0" and "update-rings" in out["features"], out
+            assert out["api"] == "1.15.0" and "update-rings" in out["features"], out
             # the pages: the notice and the fields
             cookie = _sign_in(a)
             st, _h, page = a.call("GET", "/settings", headers={"Cookie": cookie})

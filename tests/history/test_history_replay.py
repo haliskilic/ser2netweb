@@ -509,7 +509,9 @@ def run_review(a: App) -> None:
         r, w = await asyncio.open_connection("127.0.0.1", port)
         end, got = time.monotonic() + 1.0, 0
         while time.monotonic() < end:
-            got += len(await asyncio.wait_for(r.read(1 << 16), 5))
+            data = await asyncio.wait_for(r.read(1 << 16), 5)
+            assert data, got   # (closed: it would read nothing for ever)
+            got += len(data)
         w.close()
         stop.set()
         return await probe, got
@@ -734,7 +736,9 @@ def run_rereview(a: App, tls: bool) -> None:
             r, w = await asyncio.open_connection("127.0.0.1", job.port)
             got, end = 0, time.monotonic() + 1.0
             while time.monotonic() < end:
-                got += len(await asyncio.wait_for(r.read(1 << 16), 5))
+                data = await asyncio.wait_for(r.read(1 << 16), 5)
+                assert data, got   # (closed: it would read nothing for ever)
+                got += len(data)
             w.close()
             return got
         got = await asyncio.gather(*(client() for _ in range(4)))
@@ -771,7 +775,9 @@ def run_rereview(a: App, tls: bool) -> None:
         base = tracemalloc.get_traced_memory()[0]
         got = 0
         while got < 8 * n:
-            got += len(await asyncio.wait_for(r.read(1 << 16), 30))
+            data = await asyncio.wait_for(r.read(1 << 16), 30)
+            assert data, got   # (closed: it would read nothing for ever)
+            got += len(data)
         held = tracemalloc.get_traced_memory()[0] - base
         tracemalloc.stop()
         w.close()
@@ -800,7 +806,9 @@ def run_rereview(a: App, tls: bool) -> None:
         r, w = await asyncio.open_connection("127.0.0.1", job.port)
         got = 0
         while got < 8 * n:
-            got += len(await asyncio.wait_for(r.read(1 << 16), 30))
+            data = await asyncio.wait_for(r.read(1 << 16), 30)
+            assert data, got   # (closed: it would read nothing for ever)
+            got += len(data)
         w.close()
         await replays.stop(job.id)
     with mock.patch.object(replay_mod.ReplayJob, "_write", counted):
@@ -1245,7 +1253,9 @@ def run_round4(a: App, tls: bool) -> None:
         r, w = await asyncio.open_connection("127.0.0.1", job.port)
         got = 0
         while got < 8 * 20_000:
-            got += len(await asyncio.wait_for(r.read(1 << 16), 30))
+            data = await asyncio.wait_for(r.read(1 << 16), 30)
+            assert data, got   # (closed: it would read nothing for ever)
+            got += len(data)
         for _ in range(250):               # (the pass's last read: the end of the range)
             if job.source.complete:
                 break

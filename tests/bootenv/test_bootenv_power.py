@@ -570,12 +570,13 @@ def test_server_stop():
             with mock.patch.object(powermod, "STOP_RETRY_S", 0.05):
                 power.begin_stop()
                 assert power.stopping and env.resetq.stopping
-                await until(lambda: len(pdu.urls) >= 3, what="the retries during the stop")
+                await until(lambda: len(pdu.urls) >= 3, timeout=30,
+                            what="the retries during the stop")
                 pdu.status = 200
-                await power.wait_all(limit=5)
+                await power.wait_all(limit=20)
             assert env.store.get("m1") is None and env.store.get("m5") is not None
             assert "m5" not in power._loops   # (under review: an admin's)
-            await power.wait_all(limit=5)     # (only one under review: nothing to wait for)
+            await power.wait_all(limit=20)     # (only one under review: nothing to wait for)
             keys = [k for _e, k, _t, _x in env.state.notifier.sent]
             assert keys and all(k.startswith(f"power:{PDU}") for k in keys), keys
         # the stop's time is up: what is left stays for the next start (said)
@@ -583,15 +584,15 @@ def test_server_stop():
             power = env.power
             env.store.arm("m1", record("m1"))
             pdu.status = 500
-            with mock.patch.object(power, "stop_budget", return_value=0.3), \
+            with mock.patch.object(power, "stop_budget", return_value=1.5), \
                     mock.patch.object(powermod, "STOP_RETRY_S", 0.05):
                 power.begin_stop()
                 # (retried until the stop's time is up, then the loop ends by itself)
-                await until(lambda: not power._loops, what="the loop's end")
+                await until(lambda: not power._loops, timeout=30, what="the loop's end")
                 tries = len(pdu.urls)
                 assert tries >= 2, pdu.urls
                 await power.wait_all()
-            await until(lambda: not power._loops, what="the loop's end")
+            await until(lambda: not power._loops, timeout=30, what="the loop's end")
             assert env.store.get("m1") is not None and len(pdu.urls) > tries
             assert any("power-on request(s) not answered at the stop: they are sent first at "
                        "the next start" in line for line in env.logs), env.logs

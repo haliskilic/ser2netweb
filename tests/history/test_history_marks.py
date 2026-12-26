@@ -113,6 +113,19 @@ def test_a_clock_in_steps(a):
     print("marks: a clock that moves in steps: the traffic between two marks, nothing else  OK")
 
 
+def test_a_clock_set_back(a):
+    """The marks follow a clock that was set back at once: they do not wait at the last mark's
+    time until the clock has caught up."""
+    real, back = time.time_ns, 600 * 10**9
+    mark(a, "before", "set-back-0")
+    with mock.patch.object(time, "time_ns", lambda: real() - back):
+        for n in (1, 2):
+            now = time.time_ns()
+            m = mark(a, "after", f"set-back-{n}")
+            assert now <= m["time"] <= time.time_ns() + 1, (n, (m["time"] - now) / 1e9)
+    print("marks: a clock that was set back is followed at once  OK")
+
+
 def test_ranges(a):
     feed(a, b"before;")
     s = mark(a, "start", "ci-1-start")
@@ -251,6 +264,7 @@ def main():
         test_replay(a)
         test_command_line(a)
         test_a_clock_in_steps(a)
+        test_a_clock_set_back(a)
         test_limit_and_off(a, op, view)
         a.loop.run_until_complete(a.state.history.close())
     print("\nPASS: marks in the traffic history")

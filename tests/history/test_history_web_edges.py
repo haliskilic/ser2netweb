@@ -474,12 +474,12 @@ def test_endpoint_wrappers():
         got.append(who)
         return hroutes._error(200, "ok")
 
-    resp = asyncio.run(hroutes._api_endpoint(handler, "viewer")(_request()))
+    resp = asyncio.run(hroutes._api_endpoint(None, handler, "viewer")(_request()))
     assert resp.status_code == 200 and got[-1].user == "api-token", got
     assert got[-1].role == "viewer" and got[-1].rest and got[-1].ip == "192.0.2.4"
     viewer = types.SimpleNamespace(role="viewer", audit_label="api-token:v", scope="",
                                    scopes=())
-    resp = asyncio.run(hroutes._api_endpoint(handler, "operator")(_request(token=viewer)))
+    resp = asyncio.run(hroutes._api_endpoint(None, handler, "operator")(_request(token=viewer)))
     assert resp.status_code == 403, resp.status_code
     assert json.loads(resp.body) == {"error": "forbidden",
                                      "detail": "an operator or admin token is needed"}

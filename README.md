@@ -21,7 +21,8 @@ reopens the port after an unplug, and runs as a service you set up in a browser,
   output, with a hex view, saved commands, DTR / RTS (a board's reset) and BREAK.
 - **Traffic history:** each line's sessions and bytes, searchable, exported (pcapng, CSV), replayable.
 - **AI assistants (MCP):** [Claude Code, Cursor or VS Code](docs/user-guide/ai-assistants.md) can read device
-  output and search the history. They only read, and it is off by default.
+  output and, with a token for chosen lines and actions, [work on lab boards](docs/user-guide/ai-lab.md). A
+  person can be asked first, or take over at any time. Off by default.
 - **Secure defaults:** 127.0.0.1 until you choose; roles, two-factor sign-in, LDAP / AD, OIDC with rules
   for who may sign in, TLS.
 - **Automation:** REST API with OpenAPI, Prometheus metrics, Syslog; notifications by webhook or e-mail,

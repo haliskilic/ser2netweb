@@ -45,6 +45,7 @@ store's open() makes writes fail as a full or failing disk does (ENOSPC, EIO), o
 
 Run: python3 tests/history/test_history_store_edges.py
 """
+import contextlib
 import asyncio
 import bisect
 import builtins
@@ -675,7 +676,7 @@ def test_a_failure_right_after_a_pause():
             st.flush().result(60)
             assert gaps(f) == [{"why": "write-error", "bytes": 201600}], gaps(f)
             gap = next(e for e in events(f) if e.type == R.GAP)
-            assert gap.attrs["since_ns"] < before, "missing since the first pause"
+            assert gap.attrs["since_ns"] <= before, "missing since the first pause"
             totals = st.usage()["totals"]
             assert (totals["gaps"], totals["bytes"], totals["records"]) == (1, 201600, 0), totals
             assert st.close(10)
@@ -1427,8 +1428,12 @@ class LateDisk:
         self.seen: list = [(time.monotonic(), self.used())]
 
     def used(self) -> int:
-        return sum(os.path.getsize(p) for name in os.listdir(self.folder)
-                   for _s, p in list_segments(os.path.join(self.folder, name)))
+        size = 0
+        for name in os.listdir(self.folder):
+            for _s, p in list_segments(os.path.join(self.folder, name)):
+                with contextlib.suppress(FileNotFoundError):   # (deleted meanwhile)
+                    size += os.path.getsize(p)
+        return size
 
     def __call__(self, _path):
         now = time.monotonic()

@@ -150,7 +150,8 @@ class ClockWatch:
 class Reporter:
     """What an AppState does about a step (ClockWatch's on_step): the log line and the
     audit record, at most once per REPORT_EVERY_S; the "!!" note in the running traces and
-    the clock_step notification for every one (the notifier has its own repeat limit)."""
+    the clock_step notification for every one (the notifier has its own repeat limit); the
+    desk's times on the clock (desk.clock_stepped)."""
 
     def __init__(self, state) -> None:
         self.state = state
@@ -159,6 +160,8 @@ class Reporter:
 
     def __call__(self, step: float, now: float) -> None:
         text = describe(step, now)
+        if (desk := getattr(self.state, "desk", None)) is not None:
+            desk.clock_stepped()
         self.state.supervisor.annotate_traces(f"the system clock was {text}")
         notifier = getattr(self.state, "notifier", None)
         if notifier is not None:

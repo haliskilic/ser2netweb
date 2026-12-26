@@ -76,6 +76,11 @@ and by source in the hold); what a client's leaving puts back on the line and th
 mapping's own close and open strings wait for the hold to end (unless_held: in the order
 they came, once the job's last bytes have left the port); a port pool hands no client to
 a held mapping; everyone keeps receiving the device's output.
+
+An assistant token's write that takes long on the line goes out in pieces without holding the port
+(sequences/pieces.py; undivided): a client's bytes and an MQTT write still come in between, and
+stop it, but nothing that ser2netweb sends by itself does: the poll string skips its turn, and
+what waits for a hold (unless_held) waits for the write to end.
 """
 from __future__ import annotations
 
@@ -98,7 +103,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterator, Optional
 
 # asyncio.TaskGroup and exception groups are native on Python 3.11+. On 3.10 we
 # use the pure-Python backports (bundled in vendor/wheels: taskgroup +
@@ -1577,11 +1582,13 @@ class MappingRunner:
         # a command sequence or file transfer that alone writes now (hold_writers), and what
         # waits for it to end (unless_held)
         self._hold: Optional[WriterHold] = None
+        self._undivided = 0   # the writes that go out in pieces now (undivided)
         # who wrote to the device last (source -> time.monotonic(), newest last, at most
         # INPUTS_KEPT; not the poll string): a feature that might reset the board asks how
         # long it has been idle, leaving out its own writes (bootenv: no reset while
         # someone may have a command running)
         self.inputs: dict[str, float] = {}
+        self.lines_moved = 0.0   # (monotonic) when DTR / RTS were last switched from here
         # the bytes_out up to which a setting change or a BREAK has waited for the port to
         # send them (settle)
         self._settled_out = 0
@@ -1760,9 +1767,30 @@ class MappingRunner:
             log(f"{hold.label} released the serial port"
                       + (f" ({hold.total} bytes from other writers were discarded)"
                          if hold.total else ""))
+        self._do_deferred(hold.written)
+
+    @contextlib.contextmanager
+    def undivided(self) -> Iterator[None]:
+        """While a write goes out in pieces, without a hold: nothing that ser2netweb sends or
+        sets by itself comes between them (module docstring)."""
+        self._undivided += 1
+        before = self.status.bytes_out
+        try:
+            yield
+        finally:
+            self._undivided -= 1
+            if not self._taken:   # (else once that ends)
+                self._do_deferred(self.status.bytes_out - before)
+
+    @property
+    def _taken(self) -> bool:
+        """Is somebody's data under way that nothing of ser2netweb's own may cross?"""
+        return self._hold is not None or self._undivided > 0
+
+    def _do_deferred(self, written: int) -> None:
         deferred, self._deferred = list(self._deferred.items()), {}
         if deferred:
-            self._later(self._run_deferred(hold, deferred))
+            self._later(self._run_deferred(written, deferred))
 
     async def deferred_done(self) -> None:
         """Wait until what the last hold left to do (_run_deferred: its last bytes out of
@@ -1778,15 +1806,16 @@ class MappingRunner:
         self._after_hold.add(task)
         task.add_done_callback(self._after_hold.discard)
 
-    async def _run_deferred(self, hold: WriterHold, deferred: list) -> None:
-        # the job's last bytes leave the port first: a setting changed under them (an
+    async def _run_deferred(self, written: int, deferred: list) -> None:
+        # the job's last bytes (`written` in all) leave the port first: a setting changed under them (an
         # RFC 2217 client's baud rate put back) would garble them
         with contextlib.suppress(Exception):
-            await self.serial_settled(hold.written)
+            await self.serial_settled(written)
         for fn, what in deferred:
             if self._stop.is_set():
                 return
-            if self._hold is not None:   # another job took the port meanwhile: after it
+            # another job took the port meanwhile, or another write began: after it
+            if self._taken:
                 self.unless_held(fn, what)
                 continue
             try:
@@ -1801,15 +1830,17 @@ class MappingRunner:
         """What a client's leaving or a port's opening does to the line (an RFC 2217
         client's settings put back, a BREAK it left on turned off, the close and open
         strings: `fn`, which may return an awaitable): at once, or — while a job holds the
-        port, whose data must not cross it — once the hold ends. (Once per `fn`.)"""
-        if self._hold is None:
+        port or a write goes out in pieces, whose data must not cross it — once that ends.
+        (Once per `fn`.)"""
+        if not self._taken:
             done = fn()
             if inspect.isawaitable(done):
                 self._later(done)
             return
         if fn not in self._deferred:
             self._deferred[fn] = what
-            self._log(f"{self._hold.label} holds the serial port: {what} once it ends")
+            self._log((f"{self._hold.label} holds the serial port" if self._hold is not None else
+                       "an assistant token's write is under way") + f": {what} once it ends")
 
     def other_writers(self) -> list[dict]:
         """Who else may write to the device now (what a hold would discard): connected
@@ -2137,7 +2168,7 @@ class MappingRunner:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._stop.wait(), timeout=interval)
                 return
-            if not self._link.is_open:
+            if not self._link.is_open or self._undivided:
                 continue
             if not with_clients and any(isinstance(c, _ClientConn) for c in self._clients):
                 continue
@@ -2243,15 +2274,17 @@ class MappingRunner:
 
     async def send_break(self, who: str, sid: int = 0, user: str = "", *,
                          hold: Optional[WriterHold] = None, ms: Optional[int] = None,
-                         on_begin: Callable[[], None] = lambda: None) -> bool:
+                         on_begin: Callable[[], None] = lambda: None,
+                         before: Callable[[], None] = lambda: None) -> bool:
         """Send a serial BREAK (a telnet client's IAC BRK, the web console; ``who`` for the
         log): the line is held in the break condition for ``ms`` milliseconds (None:
         options.break_ms), on the event loop's timer. One at a time; False when none was
         sent (a read-only mapping, the port not open, a port that can't, another writer's
         hold: hold_writers) or the port closed or the mapping stopped during it.
         ``on_begin`` is called once it is on the line (an audit record: whatever happens
-        after, the device saw a BREAK). Logged at most once a minute, with a count; one sent is a
-        LINE_EVENT "break" by the session ``sid`` / ``user``."""
+        after, the device saw a BREAK), ``before`` right before that, with nothing awaited
+        between: what it raises ends the call with none sent. Logged at most once a minute,
+        with a count; one sent is a LINE_EVENT "break" by the session ``sid`` / ``user``."""
         if self.mapping.network.read_only:
             self._break_log(f"serial BREAK from {who} not sent: the mapping is read-only")
             return False
@@ -2276,6 +2309,7 @@ class MappingRunner:
                 self._break_log(f"serial BREAK from {who} not sent: the serial port is not "
                                 "open")
                 return False
+            before()
             try:
                 ser.break_condition = True
             except Exception as e:  # (a stand-in or a port without break control)
@@ -2355,14 +2389,16 @@ class MappingRunner:
     async def play_lines(self, steps: list[LineStep] | Pulse, who: str, sid: int = 0,
                          user: str = "", *, hold: Optional[WriterHold] = None,
                          action: str = "",
-                         on_switched: Callable[[], None] = lambda: None) -> None:
+                         on_switched: Callable[[], None] = lambda: None,
+                         before: Callable[[], None] = lambda: None) -> None:
         """Play a pattern on the port's DTR, RTS and break condition (linesteps.parse;
         ``action``: its name), one at a time with the BREAKs. However it ends — cancelled, a
         port that fails — the lines are left as its last steps leave them, never held in a
         reset. Raises LineRefused. Each change is a LINE_EVENT by the session ``sid`` /
         ``user``. ``on_switched`` is called once the first change is made (an audit record:
-        whatever happens after, something was switched). The times are the event loop's:
-        right to a few ms, more on a busy machine."""
+        whatever happens after, something was switched). ``before`` is called right before
+        that, with nothing awaited between: what it raises ends the call with nothing switched.
+        The times are the event loop's: right to a few ms, more on a busy machine."""
         moves = steps.steps(None) if isinstance(steps, Pulse) else steps
         try:
             self._check_lines(moves, who, sid, user, hold)
@@ -2370,6 +2406,7 @@ class MappingRunner:
                 ser = self._check_lines(moves, who, sid, user, hold)
                 if isinstance(steps, Pulse):
                     moves = steps.steps(read_lines(ser)[steps.line])
+                before()
                 await self._play(ser, moves, sid, user, action, on_switched)
         except LineRefused as e:
             self._lines_log(f"DTR / RTS not switched for {who}: {e}")
@@ -2384,6 +2421,7 @@ class MappingRunner:
 
         def changed() -> None:
             nonlocal told
+            self.lines_moved = time.monotonic()
             if not told:
                 told = True
                 on_switched()
@@ -2525,16 +2563,16 @@ class MappingRunner:
 
     async def _restore_when_sent(self) -> None:
         def give_up() -> bool:
-            return (self._hold is not None or not self._to_restore()
+            return (self._taken or not self._to_restore()
                     or (self._restore_by is not None and time.monotonic() >= self._restore_by))
         try:
             await self._port_sent_out(give_up)
-            if self._hold is None and self._to_restore():
+            if not self._taken and self._to_restore():
                 self._restore_now()
         finally:
             self._restore_by = None
             self._restored.set()
-        if self._hold is not None:  # (a job took the port meanwhile: after it)
+        if self._taken:  # (a job took the port meanwhile, or a write began: after it)
             self.unless_held(self._restore_port_settings)
 
     def _hurry_restore(self) -> None:
@@ -2950,10 +2988,11 @@ class MappingRunner:
         # closestr to device when the last client leaves (not into a job's data: while a
         # job holds the port it goes once the hold ends, if no client came back then)
         if not self._clients and self.mapping.options.closestr and self._link.writer:
-            if self._hold is not None:
+            if not self._taken:
+                await self._restored.wait()  # (it goes at the mapping's settings)
+            if self._taken:   # (maybe since that wait)
                 self.unless_held(self._send_close_string, "the close string goes")
             else:
-                await self._restored.wait()  # (it goes at the mapping's settings)
                 await self._send_close_string()
 
     def _end_session(self, client: _ClientConn) -> None:

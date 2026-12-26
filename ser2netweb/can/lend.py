@@ -53,6 +53,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from .. import clockwatch
 from ..config import ROLE_RANK, canonical_ip, client_networks, host_port
+from ..aitokens import owner_rests
 from ..engine.netguard import RefusalLog
 from . import helperclient
 from .config import LEND_PORT, CanBusConfig
@@ -60,6 +61,7 @@ from .usbip import ST_DEV_BUSY, ST_NA, ST_NODEV, ST_OK, UsbipServer
 
 if TYPE_CHECKING:
     from ..config import AppConfig, PersonalToken
+    from ..state import AppState
     from .manager import CanManager
 
 TICK_S = 1.0           # how often leases are looked at
@@ -137,12 +139,13 @@ def usb_behind(iface: str, sysfs: str = "/sys") -> Optional[bool]:
     return False
 
 
-def holder_problem(cfg: AppConfig, lease: Lease, now: float) -> str:
+def holder_problem(cfg: AppConfig, lease: Lease, now: float,
+                   state: Optional[AppState] = None) -> str:
     """Why the holder of `lease` may not hold it any more ("" while it may), for the end's
     reason: a lease taken with a personal access token ends once the REST API refuses that
-    token (web/auth.acting_token) or it acts below operator; one taken in the web UI (or
-    taken over after a restart by an account) once its account is gone, can't sign in or is
-    below operator. A named API token's lease and an open-access visitor's have no check."""
+    token (web/auth.acting_token; with `state` also while its account rests) or it acts below
+    operator; one taken in the web UI (or taken over after a restart by an account) once its
+    account is gone, can't sign in or is below operator. A named API token's lease and an open-access visitor's have no check."""
     operator = ROLE_RANK["operator"]
     if lease.token:
         if cfg.personal_tokens_enabled is not True:
@@ -157,6 +160,9 @@ def holder_problem(cfg: AppConfig, lease: Lease, now: float) -> str:
             why = "the token's account is gone or can't sign in"
         elif min(ROLE_RANK.get(owner.role, 0), ROLE_RANK.get(token.role, 0)) < operator:
             why = "the token acts below operator now"
+        elif state is not None and owner_rests(state, owner, token.created,
+                                               cfg.personal_token_idle_days):
+            why = f"its account has not signed in for {cfg.personal_token_idle_days} days"
         else:
             return ""
         return f"{lease.token_label or lease.user}: {why}"
@@ -697,7 +703,8 @@ class LendService:
         now = self.now()
         if not self._editing():  # (first: a token's expiry is also its lease's end)
             cfg = self.manager.state.config
-            for lease in [x for x in self.leases.values() if holder_problem(cfg, x, now)]:
+            for lease in [x for x in self.leases.values()
+                          if holder_problem(cfg, x, now, self.manager.state)]:
                 await self._end_for_holder(lease)
         for lease in list(self.leases.values()):
             if now >= lease.until:
@@ -751,7 +758,8 @@ class LendService:
         async with self._ops_lock():
             if self.leases.get(lease.bus) is not lease or self._editing():
                 return
-            if why := holder_problem(self.manager.state.config, lease, self.now()):
+            if why := holder_problem(self.manager.state.config, lease, self.now(),
+                                     self.manager.state):
                 await self._end(lease, why)
 
     async def _seen(self, status: dict[str, Any], now: float, ids: set[str]) -> None:

@@ -24,6 +24,16 @@
 </div>
 {%- endmacro %}
 
+{#- (3.14.0) what assistant tokens (AI assistants, test rigs) have to do with a mapping's or a CAN
+    bus's row: Desk.marks' entry of the line; for operators a link to the Assistants page #}
+{% macro ai_marks(rid, mark, base, link) -%}
+{%- if mark.name %}
+  {%- set text = _("AI: %(name)s asks", name=mark.name) if mark.asks else _("AI: %(name)s", name=mark.name) %}
+  {%- set why = _("an assistant waits for a person’s answer") if mark.asks else _("an assistant works on this line now") %} {% if link %}<a class="tag tag-ai{% if mark.asks %} tag-warn{% endif %}" id="{{ rid }}-ai" href="{{ base }}/assistants" title="{{ why }}">{{ text }}</a>{% else %}<span class="tag tag-ai{% if mark.asks %} tag-warn{% endif %}" id="{{ rid }}-ai" title="{{ why }}">{{ text }}</span>{% endif %}
+{%- endif %}
+{%- if mark.off %} <span class="tag" id="{{ rid }}-ai-off" title="{{ _('a person keeps assistants off this line') }}">{{ _("AI kept off") }}</span>{% endif %}
+{%- endmacro %}
+
 {% macro lang_switch(request, lang, here=none) -%}
 {#- back to this page: its path (without the base path) and query (the sign-in page's
     ?next=, the audit log's filters) - or `here`, the address that a page sent as the

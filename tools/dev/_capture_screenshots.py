@@ -2,7 +2,7 @@
 
     pip install playwright && python -m playwright install chromium
     python tools/dev/_capture_screenshots.py [--lang en tr] [--out docs/screenshots]
-                                             [--pages main can history bootenv console changes]
+                                             [--pages main can history bootenv console changes lab]
                                              [--as-version X.Y.Z]
 
 Starts TWO ser2netweb nodes that share a cluster key, so the dashboard's LAN cluster panel
@@ -21,8 +21,10 @@ bootloader pane with the board's snapshots compared (opened with the row's Bootl
 button), the Bootloader part of the board's mapping form, and Settings → Bootloader
 profiles, after a simulated U-Boot board (tests/_uboot_sim.py on a PTY) was read and given a
 profile; --pages console: that board's console with its Commands panel and a sequence
-run; --pages changes: the change history after two accounts saved a change each. The
-default is every page. --as-version shows that version in
+run; --pages changes: the change history after two accounts saved a change each; --pages lab:
+an assistant token's form and the list of them, the Assistants page while an assistant (this
+script, over MCP) waits for a yes, that board's console and its row meanwhile. The default is
+every page. --as-version shows that version in
 the UI (screenshots taken before the release commit bumps ser2netweb/__init__.py). Needs
 socat on PATH for the console (else that one is skipped). Run it where nothing else uses
 the network, e.g. a throwaway network namespace. Not part of the app or the test suite.
@@ -51,6 +53,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from typing import Callable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -109,7 +112,9 @@ def demo_mappings(gps_device: str, mapping_port: int, board_device: str = "",
         {"id": BOARD, "name": "Board-07", "enabled": bool(board_device),
          "serial": {"port": board_device or "/dev/ttyUSB4", "baudrate": 115200},
          "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1",
-                     "port": board_port or 4007}},
+                     "port": board_port or 4007},
+         "options": {"line_actions": [
+             {"name": "Reset", "steps": "dtr on, rts off, 100 ms, dtr off"}]}},
     ]
 
 
@@ -466,7 +471,7 @@ def start_gps(tmp: str):
 
 
 def capture(page, base: str, lang: str, out: str, cluster_port: int, console: bool,
-            pages: list[str]) -> None:
+            pages: list[str], tokens: dict[str, str]) -> None:
     os.makedirs(out, exist_ok=True)
 
     def shot(name: str, element: str | None = None, hide: str = "", css: str = "") -> None:
@@ -504,6 +509,8 @@ def capture(page, base: str, lang: str, out: str, cluster_port: int, console: bo
         capture_console(page, base, shot)
     if "changes" in pages:
         capture_changes(page, base, shot)
+    if "lab" in pages:
+        capture_lab(page, base, shot, tokens)
     page.click("form[action$='/logout'] button")
     page.wait_for_url(f"{base}/login")
 
@@ -760,6 +767,88 @@ def capture_changes(page, base: str, shot) -> None:
     shot("14-change-history.png", "#change-history")
 
 
+def setup_lab(page, base: str) -> dict[str, str]:
+    """Three assistant tokens made in the form, by the admin: {name: the token}."""
+    made = {}
+    for name, preset, lines in (("claude-bench", 1, ["Board-07"]),
+                                ("night-tests", 2, ["Board-07", "GPS-roof", "Modbus-GW"]),
+                                ("log-reader", 0, [])):
+        page.goto(f"{base}/settings/assistant-tokens/new")
+        lab_form(page, name, preset, lines)
+        page.locator("[data-assistant-token] button[type=submit]").click()
+        made[name] = page.locator("#assistant-tokens .token-box").first.inner_text().strip()
+    return made
+
+
+def lab_form(page, name: str, preset: int, lines: list[str]) -> None:
+    page.fill("[data-assistant-token] input[name=name]", name)
+    for line in lines:
+        page.locator("[data-line-choice]", has_text=line).locator("input").check()
+    if not lines:
+        page.check("input[name=all_lines]")
+    page.locator("[data-presets] button").nth(preset).click()
+
+
+def mcp_tool(base: str, token: str, name: str, **args) -> str:
+    """A tool call as an assistant makes it: the answer's texts."""
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": args}}
+    req = urllib.request.Request(  # noqa: S310  (this script's own node)
+        f"{base}/mcp", json.dumps(body).encode(), {
+            "Authorization": f"Bearer {token}", "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2025-11-25"})
+    with urllib.request.urlopen(req, timeout=120) as r:  # noqa: S310
+        return "\n".join(c["text"] for c in json.load(r)["result"]["content"])
+
+
+def capture_lab(page, base: str, shot, tokens: dict[str, str]) -> None:
+    """An assistant token's form and the list; then an assistant works on Board-07 and asks for its
+    reset: the Assistants page, the board's console and its row meanwhile. The answer is No (a
+    PTY has no reset line)."""
+    page.goto(f"{base}/settings/assistant-tokens/new")
+    lab_form(page, "claude-bench", 1, ["Board-07"])
+    page.evaluate("document.activeElement.blur()")
+    shot("15-assistant-token-form.png", "section.panel")
+    page.goto(f"{base}/settings")
+    shot("16-assistant-tokens.png", "#assistant-tokens")
+    bench = tokens["claude-bench"]
+    print("   ", mcp_tool(base, bench, "reserve_line", line="Board-07", minutes=30,
+                          reason="Why the board starts the old system")[:120])
+    for text in ("version", "printenv bootcmd"):
+        print("   ", mcp_tool(base, bench, "send_and_read", line="Board-07", text=text,
+                              wait_for="=> ")[:120])
+    said: list[str] = []
+    ask = threading.Thread(target=lambda: said.append(mcp_tool(
+        base, bench, "set_lines", line="Board-07", action="Reset", reply_when="Hit any key",
+        reply=" ", wait_for="=> ", timeout_s=20)), daemon=True)
+    ask.start()
+    page.goto(f"{base}/assistants")
+    # (its buttons take a click once the request has stood there for a second)
+    page.wait_for_selector(".ai-request button[aria-disabled='false']")
+    page.wait_for_timeout(300)
+    shot("17-assistants.png", "main")
+    page.goto(f"{base}/")
+    row = page.locator("tr", has_text="Board-07")
+    row.locator(".tag-ai").wait_for()
+    shot("18-assistant-mark.png", "section.panel:has(table.grid)")
+    page.add_style_tag(content=".term { height: 300px !important; }")
+    row.locator("button[hx-get$='/console-view']").click()
+    page.wait_for_selector("#term .xterm")
+    page.wait_for_selector(".ai-bar-row")
+    page.wait_for_timeout(1500)
+    shot("19-console-assistant.png", "#form-panel")
+    page.click("#console-close")
+    page.goto(f"{base}/assistants")
+    page.locator(".ai-request button[id$='-no'][aria-disabled='false']").click()
+    ask.join(60)
+    # for the next language: the token may ask again, and the answered request has gone
+    page.locator("button[id^='ai-q-']").click()
+    page.wait_for_selector(".ai-request", state="detached", timeout=90_000)
+    print("   ", (said or ["no answer"])[0][:160])
+    mcp_tool(base, bench, "release_line", line="Board-07")
+
+
 def ui_call(page, method: str, path: str, body: dict | None = None) -> int:
     """A call of the web UI's JSON API as the signed-in user (the page's CSRF token, the
     session cookie); its HTTP status."""
@@ -875,7 +964,8 @@ PAGES = {"main": "the sign-in, dashboard, cluster, console, mapping form, Settin
                     "Settings → Bootloader profiles (a simulated U-Boot board read and "
                     "written first)",
          "console": "a console's Commands panel (the simulated board)",
-         "changes": "the change history (versions written by two accounts first)"}
+         "changes": "the change history (versions written by two accounts first)",
+         "lab": "assistant tokens, the Assistants page, an assistant's marks (the simulated board)"}
 
 
 def main() -> int:
@@ -895,12 +985,13 @@ def main() -> int:
     # the archive's folder destination: a folder of its own that reads like one
     archive = tempfile.mkdtemp(prefix="nas-archive-", dir="/var/tmp") if history else ""
     socat, stop, gps = start_gps(tmp) if "main" in args.pages else (None, None, "")
-    stop_board, board = (start_board(tmp) if {"main", "bootenv", "console"} & set(args.pages)
+    stop_board, board = (start_board(tmp) if {"main", "bootenv", "console", "lab"} & set(args.pages)
                          else (None, ""))
     nodes = []
     try:
         nodes.append(start_node(tmp, "a", {
-            "admin_ui": {"bind_ip": "0.0.0.0", "port": ui_a, "node_name": "gateway-a"},
+            "admin_ui": {"bind_ip": "0.0.0.0", "port": ui_a, "node_name": "gateway-a",
+                         "mcp": "lab" in args.pages},
             "users": users(),
             "cluster": cluster, "mappings": demo_mappings(gps, mapping_port, board, board_port),
             "can_buses": demo_can_buses() if can else [],
@@ -924,13 +1015,18 @@ def main() -> int:
                 ctx.close()
             if "changes" in args.pages:
                 setup_changes(browser, base)
+            tokens = {}
+            if "lab" in args.pages:
+                ctx, page = signed_in(browser, base, "admin")
+                tokens = setup_lab(page, base)
+                ctx.close()
             for lang in args.lang:
                 ctx = browser.new_context(viewport={"width": 1280, "height": 900},
                                           device_scale_factor=1,
                                           locale={"en": "en-GB", "tr": "tr-TR"}[lang])
                 capture(ctx.new_page(), base, lang,
                         args.out if lang == "en" else os.path.join(args.out, lang),
-                        ui_b, console=bool(gps), pages=args.pages)
+                        ui_b, console=bool(gps), pages=args.pages, tokens=tokens)
                 ctx.close()
             browser.close()
     except BaseException:
@@ -938,7 +1034,7 @@ def main() -> int:
             with contextlib.suppress(OSError), \
                     open(os.path.join(tmp, name, "out.log"), encoding="utf-8",
                          errors="replace") as fh:
-                print(f"--- node {name}:\n" + "".join(fh.readlines()[-30:]), file=sys.stderr)
+                print(f"--- node {name}:\n" + "".join(fh.readlines()[-60:]), file=sys.stderr)
         raise
     finally:
         for proc in nodes + ([socat] if socat else []):

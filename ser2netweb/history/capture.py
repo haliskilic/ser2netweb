@@ -285,14 +285,17 @@ class Actor(str):
     """A user as the history records it: the name (the str itself, as it is shown) and how
     it acts, recorded next to it as `auth` (local, ldap, oidc, anonymous, token, cluster)
     and, for a cluster peer's call, `via` (the node). So an account whose name reads like a
-    cluster call ("ali (via hub)") is told apart from one by its auth."""
+    cluster call ("ali (via hub)") is told apart from one by its auth. `assistant` (3.14.0): the
+    name of the assistant token that acts, for an AI assistant or a test rig (auth: token, as a
+    reader before 3.14.0 knows it)."""
 
     auth: str
     via: str
+    assistant: str
 
-    def __new__(cls, name: str, auth: str = "", via: str = "") -> "Actor":
+    def __new__(cls, name: str, auth: str = "", via: str = "", assistant: str = "") -> "Actor":
         actor = super().__new__(cls, name)
-        actor.auth, actor.via = auth, via
+        actor.auth, actor.via, actor.assistant = auth, via, assistant
         return actor
 
 
@@ -300,7 +303,20 @@ def actor_fields(user: Any) -> dict[str, str]:
     """The structured fields of a user that is an Actor ({} for a plain name)."""
     if not isinstance(user, Actor) or not user.auth:
         return {}
-    return {"auth": user.auth, **({"via": user.via} if user.via else {})}
+    return {"auth": user.auth, **({"via": user.via} if user.via else {}),
+            **({"assistant": user.assistant} if user.assistant else {})}
+
+
+_TOKEN_LABEL = re.compile(r"(?:[^()]+ \()?assistant-token:([^()]{1,64})\)?")
+
+
+def token_actor(user: str) -> str:
+    """`user` as an Actor when it is the audit label of an assistant token
+    (AssistantToken.audit_label: no account's name reads like one), else as it is: for the CAN
+    buses, whose sessions are named by text."""
+    if not isinstance(user, Actor) and (m := _TOKEN_LABEL.fullmatch(user or "")):
+        return Actor(user, "token", assistant=m.group(1))
+    return user
 
 
 _PEER_ACTOR = re.compile(r"cluster-peer:([^/]*)/(.+)", re.S)

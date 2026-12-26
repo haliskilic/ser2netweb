@@ -27,7 +27,8 @@ düzenlemeye gerek yok.
 - Bir sunucuya bağlı 10+ USB-serial cihazı ağdaki uygulamalara açmak
 - SCADA / Modbus-RTU cihazlarını uzak istemcilere ulaştırmak (raw veya RFC2217)
 - Cihaz konsollarına (switch, router, gömülü kart) ağdan erişim
-- Bir yapay zekâ asistanının, cihazların gönderdiklerini MCP ile okuması
+- Bir yapay zekâ asistanının MCP ile cihazların gönderdiklerini okuması ya da seçtiğiniz
+  laboratuvar kartlarında çalışması
 - Uzak baud/parite değişimi gereken cihazlar için RFC2217
 - İki seri portu birbirine köprüleme (serial↔serial)
 - Laboratuvardaki bir CAN hattını (Kvaser Leaf v3 gibi bir USB-CAN adaptörünü)
@@ -67,6 +68,7 @@ derinleştirdiği sayfanın ardından gelir.
     - [MQTT ile Modbus RTU↔TCP ağ geçidi](../use-cases/modbus-gateway-mqtt.md)
     - [Home Assistant'ta Modbus ve seri hatlar](../use-cases/home-assistant.md)
     - [Konsol sunucusu](../use-cases/console-server.md)
+    - [Laboratuvar kartları: insanlar, yapay zekâ asistanları ve test düzenekleri](../use-cases/lab-boards-ai.md)
     - [Ethernet üzerinden CAN hattı](../use-cases/can-over-ethernet.md)
 - [Sorun giderme](troubleshooting.md): sık sorunlara kısa yanıtlar — portlar, izinler, web
   arayüzü, giriş, CAN adaptörleri, güncellemeler, günlükler
@@ -99,6 +101,8 @@ derinleştirdiği sayfanın ardından gelir.
 
 - [REST API](rest-api.md): /api/v1'de JSON, token'lar, örnekler
 - [Yapay zekâ asistanları (MCP)](ai-assistants.md): bir asistan cihaz çıktısını okur, geçmişte arar
+- [Laboratuvarda yapay zekâ asistanları](ai-lab.md): bir asistan, asistan token'ının haklarıyla
+  seçilen hatlarda çalışır; kurulum, onay, devralma
 - [Modbus ve MQTT: genel bakış](modbus-mqtt.md): ağ geçidi, Modbus noktaları, MQTT, Sparkplug B,
   Home Assistant;
   nokta nokta: [MQTT, Modbus, Sparkplug B: başvuru](../MODBUS-MQTT.md)

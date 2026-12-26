@@ -536,7 +536,7 @@ def check_settings_index(browser, page, base, bad):
         bad.append("settings index: not open beside the sections at 1280 px")
         return
     st = state()
-    if st["links"] != st["sections"] or len(st["sections"]) != 23:
+    if st["links"] != st["sections"] or len(st["sections"]) != 24:
         bad.append(f"settings index: links {st['links']} for the sections {st['sections']}")
     if not marked("account"):
         bad.append(f"settings index: at the top, {state()['current']} marked, not account")
@@ -658,8 +658,13 @@ def check_settings_index(browser, page, base, bad):
         bad.append(f"settings index at 1280x780, page at the top: its last link can't be reached {end}")
     box = page.locator(nav).bounding_box()
     page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-    page.mouse.wheel(0, 300)
-    if not until(page, "() => window.scrollY > 0", 5000):
+    # (set by the script above, its end can be a part of a pixel past the one the wheel knows:
+    # the first turn goes into that)
+    for _ in range(2):
+        page.mouse.wheel(0, 300)
+        if until(page, "() => window.scrollY > 0", 2500):
+            break
+    else:
         bad.append("settings index: the wheel over it, at its end, does not scroll the page")
     # a narrow window: folded above the sections; opened, a link leads to its section
     page.set_viewport_size({"width": 390, "height": 900})

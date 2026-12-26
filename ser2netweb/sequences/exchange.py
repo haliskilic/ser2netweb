@@ -16,6 +16,9 @@ many bytes), regex (found in what came, decoded in the mapping's console encodin
 device was quiet that long after its last byte), max (max_bytes came), timeout (`timeout`
 seconds after the bytes were handed over). Bytes that came in the same read after a delimiter,
 a length or max are counted (`more`), not given.
+
+An assistant token's bytes are handed over in pieces when they take long on the line, so that it can
+be stopped in between (`out`: pieces.py); its `timeout` counts from the last of them.
 """
 from __future__ import annotations
 
@@ -29,6 +32,7 @@ from typing import Any, Optional
 from .. import asyncwait
 from ..engine.bridge import MappingRunner
 from .engine import Inbox, LinkError
+from .pieces import Pieces
 from .port import PORT_OPEN_WAIT_S, attach
 from .regexwork import POOL
 
@@ -68,11 +72,15 @@ class NoTurn(Exception):
 
 async def exchange(runner: MappingRunner, data: bytes, until: Until, timeout: float,
                    max_bytes: int, who: Any, encoding: str,
-                   on_sent: Callable[[], None] = lambda: None) -> Reply:
+                   on_sent: Callable[[], None] = lambda: None,
+                   before: Callable[[], None] = lambda: None,
+                   out: Optional[Pieces] = None) -> Reply:
     """See the module docstring. Raises port.Busy (a job holds the port), port.Gone, LinkError
     ("port": not open, or not sending for `timeout`; "mapping_stopped"), NoTurn and the
     regex worker's errors (regexwork.RegexTimeout ...). `on_sent` is called once the bytes
-    were handed to the port, whatever comes after."""
+    were handed to the port, whatever comes after; `before` just before they are, once the
+    port is this call's: what it raises ends the call with nothing sent. `out`: `data` in
+    pieces, `before` comes before each; on_sent() then finds in it how much went out."""
     turn = _turns.setdefault(runner, asyncio.Lock())
     mine, until_s = False, time.monotonic() + timeout
 
@@ -93,21 +101,23 @@ async def exchange(runner: MappingRunner, data: bytes, until: Until, timeout: fl
                           quiet=True, wait_s=max(0.0, until_s - time.monotonic())) as port:
             if runner.on_demand:   # (open on connect: opened for this call)
                 await port.link.wait_open(PORT_OPEN_WAIT_S)
-            return await _exchange(port.link, port.inbox, data, until, timeout, max_bytes,
-                                   encoding, on_sent)
+            return await _exchange(port.link, port.inbox, out or Pieces(data), until, timeout,
+                                   max_bytes, encoding, on_sent, before)
     finally:
         turn.release()
 
 
-async def _exchange(link: Any, inbox: Inbox, data: bytes, until: Until, timeout: float,
-                    max_bytes: int, encoding: str, on_sent: Callable[[], None]) -> Reply:
+async def _exchange(link: Any, inbox: Inbox, out: Pieces, until: Until, timeout: float,
+                    max_bytes: int, encoding: str, on_sent: Callable[[], None],
+                    before: Callable[[], None]) -> Reply:
     came = inbox.subscribe()
     try:
         inbox.take_raw()   # (what came before is no answer)
         inbox.lost = False
         start = time.monotonic()
+
         try:
-            await asyncwait.wait_for(link.write(data), timeout)
+            await out.send(link, before, timeout)
         except asyncio.TimeoutError:
             raise LinkError("port", "the bytes were handed to the port, which is not sending "
                                     f"(for {timeout:g} s; flow control?)") from None

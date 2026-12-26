@@ -1,0 +1,3 @@
+{#- how many requests wait (`n`): for a screen reader (_nav_assistants.html #ai-ask), and beside
+    the link for everybody else -#}
+{% if n %}{{ ngettext("%(num)s action of an assistant waits for your answer", "%(num)s actions of assistants wait for your answer", n) }}{% endif %}<span class="nav-count{% if n %} on{% endif %}" id="ai-count" aria-hidden="true" hx-swap-oob="true">{{ n }}</span>

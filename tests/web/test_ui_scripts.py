@@ -19,7 +19,8 @@ this process (tests/_app_page.py: no server, any answer can be changed or held b
   * can-signals.js: value names that repeat or name a few values only, a start value outside
     the range, big whole numbers, the simulation's emptied and refused fields, the messages of
     a bus started later;
-  * can-trace.js: the list after its oldest frames went, the table of identifiers bounded.
+  * can-trace.js: the list after its oldest frames went, the table of identifiers bounded;
+  * aitokens.js: "Read" stays on "Yes" while an assistant token has any other right.
 
 Opt-in: needs `pip install playwright && python -m playwright install chromium`. Skipped when
 Playwright or its browser is missing, unless SER2NETWEB_UI_TESTS=1.
@@ -1117,7 +1118,28 @@ async def can_trace(w):
     assert after - before < 12, f"300000 identifiers: heap {before:.0f} -> {after:.0f} MB"
 
 
+async def assistant_token_rights(w):
+    page = w.page
+    await page.goto(BASE + "/settings/assistant-tokens/new")
+
+    async def radio(right, value):
+        return await page.evaluate(
+            """([r, v]) => { const i = document.querySelector(`input[name=right_${r}][value=${v}]`);
+            return [i.checked, i.disabled]; }""", [right, value])
+    assert await radio("read", "free") == [True, False]
+    await page.check("input[name=right_read][value=no]")
+    assert await radio("read", "no") == [True, False]      # (nothing else is chosen: it may)
+    await page.check("input[name=right_send][value=ask]")
+    assert await radio("read", "free") == [True, False] and await radio("read", "no") == [False, True]
+    await page.check("input[name=right_send][value=no]")
+    assert await radio("read", "no") == [False, False]
+    for preset in await page.query_selector_all("[data-preset]"):
+        await preset.click()
+        assert (await radio("read", "free"))[0]
+
+
 CHECKS = [
+    (assistant_token_rights, BOARDS, {}),
     (console_editor, BOARDS, {}), (console_bulk, BOARDS, {}), (console_jobs, BOARDS, {}),
     (console_replay, BOARDS, {}), (console_lines, BOARDS, {}),
     (history_marks, BOARDS, {}),
@@ -1130,7 +1152,7 @@ CHECKS = [
 ]
 
 
-async def checks(only: str) -> list[str]:
+async def checks(what: list, only: str) -> list[str]:
     from playwright.async_api import async_playwright
     bad = []
     async with async_playwright() as pw:
@@ -1138,7 +1160,7 @@ async def checks(only: str) -> list[str]:
             browser = await pw.chromium.launch()
         except Exception as e:   # (its browser was not downloaded)
             return [f"SKIP Playwright's Chromium is not available ({type(e).__name__})"]
-        for check, config, how in CHECKS:
+        for check, config, how in what:
             if only not in check.__name__:
                 continue
             t0, name = time.monotonic(), check.__name__
@@ -1163,10 +1185,11 @@ def _frames(e):
         tb = tb.tb_next
 
 
-def main():
+def run_checks(what: list, about: str) -> None:
+    """`what`: (check, its page's configuration, app_page's other arguments)."""
     try:
         import playwright.async_api  # noqa: F401
-        bad = asyncio.run(checks(sys.argv[1] if len(sys.argv) > 1 else ""))
+        bad = asyncio.run(checks(what, sys.argv[1] if len(sys.argv) > 1 else ""))
     except ImportError:
         bad = ["SKIP Playwright is not installed"]
     if bad and bad[0].startswith("SKIP"):
@@ -1175,8 +1198,8 @@ def main():
               "(pip install playwright && python -m playwright install chromium)")
         return
     assert not bad, "UI scripts:\n  " + "\n  ".join(bad)
-    print("\nPASS: UI scripts (the console's commands, the bootloader pages, a CAN bus's page)")
+    print(f"\nPASS: UI scripts ({about})")
 
 
 if __name__ == "__main__":
-    main()
+    run_checks(CHECKS, "the console's commands, the bootloader pages, a CAN bus's page")

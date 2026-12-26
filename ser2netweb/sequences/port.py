@@ -135,7 +135,8 @@ class RunnerLink:
         if self.session is not None:
             self.session.bytes_in += len(data)
 
-    async def send_break(self, ms: Optional[int] = None) -> None:
+    async def send_break(self, ms: Optional[int] = None,
+                         before: Callable[[], None] = lambda: None) -> None:
         self._check()
         begun = False
 
@@ -146,7 +147,7 @@ class RunnerLink:
         if not await self.runner.send_break(
                 self.label, self._sid(),
                 self.session.user if self.session is not None else "", hold=self.hold, ms=ms,
-                on_begin=on_begin):
+                on_begin=on_begin, before=before):
             if begun:
                 self._check()
                 raise LinkError("port", "the serial BREAK was cut short: the serial port closed")
@@ -172,6 +173,7 @@ class RunnerLink:
             set_lines(ser, dtr, rts)
         except Exception:
             return False
+        self.runner.lines_moved = time.monotonic()
         # (in the line's history as an RFC 2217 client's line change is: a board's reset)
         for name, value in (("dtr", dtr), ("rts", rts)):
             if value is not None:

@@ -1,0 +1,9 @@
+{% extends "_shell.html" %}
+{% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("Assistants") }} — ser2netweb{% endblock %}
+{% block main %}
+{#- The desk (routes/assistants.py): AI assistants and test rigs with an assistant token, on the
+    lines of this node; all of it polled #}
+<div id="assistants" hx-get="{{ base }}/api/assistants/panel" hx-trigger="load, every 2s, refreshAssistants from:body" hx-swap="innerHTML">
+  <section class="panel"><p class="muted">{{ _("Loading…") }}</p></section>
+</div>
+{% endblock %}

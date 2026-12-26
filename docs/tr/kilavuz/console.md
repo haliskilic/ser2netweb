@@ -58,8 +58,11 @@ birkaç saniye sonra durur. Komut her istemci gibi yazar: portu tutmaz.
 - **parametreler**: bir gönderme, bekleme ya da doğrulamadaki `{ipaddr}` dizi çalışırken
   sorulur (metin, tam sayı, IPv4 ya da MAC adresi, hex rakamlar ya da bir listeden biri;
   değerin uyması gereken isteğe bağlı bir desen; bir varsayılan). Bir değer kontrol
-  karakteri içeremez (böylece ikinci bir komut ekleyemez) ve düzenli ifadede harfiyen
-  eşleşir. *Önizleme* her adımı değerler yerleştirilmiş olarak, gönderileceği gibi gösterir.
+  karakteri içeremez (böylece ikinci bir satır ekleyemez) ve düzenli ifadede harfiyen
+  eşleşir. Bir metin yine de kendi satırına bir komut ekleyebilir (`1; setenv bootcmd …`):
+  bunun önemli olduğu ya da diziyi bir [yapay zekâ asistanının](ai-lab.md) çalıştırabileceği
+  yerde bir liste, başka bir tür ya da değerin tamamının uyması gereken bir desen kullanın.
+  *Önizleme* her adımı değerler yerleştirilmiş olarak, gönderileceği gibi gösterir.
   `{ipaddr}` metninin kendisi için `{{ipaddr}}` yazın; diğer her süslü parantez, komutlarda
   da, yazıldığı gibi gönderilir (`{"cmd":{"led":1}}`); `{{{ipaddr}}}` süslü parantez içinde
   değerdir. 3.12.0'a kadar her `{{` ve `}}` tek parantez olarak gönderilirdi: o zaman çift
@@ -190,12 +193,66 @@ Ne kadarının tutulacağını eşleme formunda *Trace ve konsol* altındaki *Ko
   ser2netweb'in yeniden başlaması ve eşlemede kaydedilen bir değişiklik onu sıfırlar. Daha
   eskisi için [trafik geçmişini](traffic-history.md) kullanın.
 - Yalnızca cihazın gönderdiklerini tutar. Yazılanı geri yansıtan bir cihaz onu da gönderir;
-  konsolu sonra açan kişi, viewer'lar da, son komutları görür. Bunun istenmediği yerde `0` yap.
+  konsolu sonra açan kişi, viewer'lar da, son komutları görür. Bunu istemediğiniz yerde `0` yapın.
 - Tutulandan fazlası geldiyse bir sonraki satırın başından, satır sonu olmayan bir çıktıda bir
   sonraki satır başı karakterinden (CR) ya da kaçış dizisinden başlar.
 - Yalnızca web konsolunun metin görünümü gösterir: ağ istemcileri ve hex görünümü yalnızca
   canlı veriyi alır, Modbus gateway hiç tutmaz. Seri↔seri köprüde, o konsolun canlı
   gösterdiği gibi, iki portun da gönderdiklerini tutar.
+
+## Hatta bir yapay zekâ asistanı varken
+
+![Bir asistanın çalıştığı hattın konsolu: adı, neden çalıştığı ve son gönderdiği; Devral ve Asistanlara kapat düğmeleri](../../screenshots/tr/19-console-assistant.png)
+
+3.14.0'dan beri konsol (ve CAN hattının sayfası), terminalin üstünde o hatta hangi yapay zekâ
+asistanının ya da test düzeneğinin [asistan token'ıyla](ai-lab.md) çalıştığını, nedenini ve
+operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:
+
+- **Bir şey yazdığınızda ya da hatta başka bir işlem yaptığınızda** (komut, DTR / RTS, BREAK, yeniden
+  başlatma, CAN hattına bir çerçeve) hat sizin olur: asistanın ayırması, çalışan işleri ve o an
+  yaptığı işlem hemen biter, yanıt bekleyen istekleri geri çekilir ve son işleminizden bir dakika
+  sonrasına kadar hiçbir asistan orada iş yapmaz. Yarıda kesilen bir DTR / RTS dizisi hatları son
+  adımlarının bırakacağı durumda bırakır, BREAK kapatılır, porta çoktan verilmiş baytlar da
+  sizinkilerden önce gider. Terminalin cihaza kendiliğinden verdiği yanıtlar yazmak sayılmaz.
+- **Devral** hiçbir şey göndermeden aynısını yapar.
+- **Sizin başlattığınız iş sonuna kadar sürer**: hatta bir konsol işi, bir CAN gönderimi, önyükleyici
+  üzerinden bir yazma ya da benzeri bir iş çalışırken asistanın işlemi, en başta da yeniden
+  başlatma, geri çevrilir. Asistana neyin çalıştığı ve kimin başlattığı söylenir. Onay vermek de
+  bunu değiştirmez.
+- **Asistanlara kapat** hattı hepsine kapatır: 1 saatliğine, 8 saatliğine ya da biri yeniden açana
+  kadar. ser2netweb'in yeniden başlaması bunu değiştirmez: süre işlemeye devam eder.
+
+Oturum açmadan girişe izin verilen yerde, web sayfalarını öyle açan biri de insan sayılır, asistanın
+kendi bilgisayarından açan da: önce soran bir token varsa [girişi zorunlu tutun](security.md). REST
+API token'ıyla yapılan bir çağrı sayılmaz: seri hatta o da bir istemcidir ve asistan yalnızca bir
+istemcinin yazdığı son bayttan 5 saniye sonrasına kadar bekler.
+
+**Asistanlar** sayfası (operatörler ve yöneticiler için; bağlantısı bir asistan token'ı olunca
+görünür) hepsini bir arada gösterir: bir kişinin yanıtını bekleyen işlemler bütün baytlarıyla,
+asistanların çalıştığı ve asistanlara kapalı hatlar, son 200 işlem, onlardan ayrı olarak geri
+çevrilen son 100 işlem ve **Tüm asistanları duraklat**. Bu düğme hepsini anında durdurur ve
+ser2netweb yeniden başlasa bile, biri yeniden izin verene kadar sürer. Her sayfanın üst
+çubuğunda, bağlantının yanındaki sayı kaç işlemin beklediğini gösterir.
+
+- *Bir kez izin ver* yalnızca o işlem içindir; *15 dakika izin ver* o token'ın o hattaki, istekte
+  adı geçen türden her işlemini kapsar. İki türden bir işlem (önyükleme istemini de yanıtlayan bir
+  sıfırlama) bunu söyleyen tek bir istektir.
+- **Hayır** yanıtından sonra token o hatta bir dakika, üst üste üçüncüsünden sonra 10 dakika
+  boyunca yeni istek gönderemez. Bunun ne zaman biteceği sayfada ve konsolda yazar; **Şimdi
+  sorabilsin** ve *Asistanlara yeniden aç* bunu hemen bitirir. Birlikte bekleyen isteklere verilen
+  hayırlar tek sayılır, üstünden bir saat geçen bir hayır artık sayılmaz. 2 dakika içinde yanıt
+  gelmezse o da hayır sayılır.
+- Bir istek, yeri bir saniye boyunca değişmeden kalınca yanıtlanabilir; o ana kadar düğmeleri
+  soluk durur. Böylece çift tıklama ya da başka bir şey için yaptığınız tıklama sıradaki isteğe izin
+  vermez. Yanıtlanan istek kısa bir süre yerinde kalır; kimin, ne zaman yanıtladığı ve sonucu
+  üstünde yazar: örneğin yalnızca bir bölümünün gönderildiği ya da hattın yeniden başlatıldıktan
+  sonra çalışmadığı. Biri sizden önce davrandıysa aynı bilgiyi, yanında
+  **Devral** ile görürsünüz.
+- Yanıt o an bağlı olan cihaz içindir: hattın portu, seri ayarları, ağda bağlandığı adres ya da CAN
+  hattının adaptörü veya bit hızı değişince o hattaki ayırmalar, istekler ve izinler biter.
+
+Denetim kaydı yanıtları `assistant_approve` ve `assistant_deny`, kimsenin yanıtlamadığı bir isteği
+de `assistant_unanswered` olarak tutar.
 
 ## BREAK ve SysRq
 
@@ -249,7 +306,7 @@ API'de `options.line_actions`). Her birinin bir adı ve virgülle ayrılmış ad
 
 *on*, hattın etkin olmasıdır. TTL adaptörlerinin çoğunda bu, pinde **düşük** seviyedir: RTS bir
 reset girişine bağlıysa `rts on` kartı sıfırlamada tutar. Formda başlangıç için örnekler var;
-kendi kartının bağlantısıyla karşılaştır:
+kendi kartınızın bağlantısıyla karşılaştırın:
 
 | Örnek | Nerede |
 |---|---|

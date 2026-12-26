@@ -22,20 +22,23 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
-from .. import __version__, capture, config, importer, live
+from .. import __version__, capture, config, aitokens, importer, live
 from ..config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, MappingConfig,
                       mapping_revision, valid_mapping_id)
+from ..desk import Action, Refused
 from . import auth, can_openapi, proxy
 from .starlette_compat import Route
 from .routes import can as can_routes
-from .routes import can_lend, ops
+from .routes import can_lend, device, ops
 from .routes import bootenv as bootenv_routes
 from .routes import console_seq as console_routes
 from .routes import changes as changes_routes
+from .routes import assistant_tokens as assistant_token_routes
 from .routes import fleet as fleet_routes
 from .routes import line_calls
 from .routes import replay as replay_routes
 from .routes import archive as archive_routes
+from .routes import assistants as assistants_routes
 from .routes import history as history_routes
 from .routes import history_nodes as history_nodes_routes
 from .routes import rollout as rollout_routes
@@ -63,7 +66,7 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.14.0"
+API_VERSION = "1.15.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
@@ -74,7 +77,9 @@ API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools",
                 # (1.14.0)
                 "exchange", "lines", "break", "console-replay", "history-marks", "mcp",
                 "mqtt-ha-discovery", "local-echo", "modbus-holdoff", "modbus-urgent",
-                "modbus-rtu-clients", "modbus-cache", "modbus-stats")
+                "modbus-rtu-clients", "modbus-cache", "modbus-stats",
+                # (1.15.0)
+                "assistant-tokens", "assistants", "mcp-act")
 # (features that are a preview: they work and are tested, and may still change)
 API_PREVIEW = ("bootloader-env", "bootloader-board")
 
@@ -669,11 +674,28 @@ def build_api_routes(state: AppState) -> list[Route]:
         return await _all_live(request, save=False)
 
     async def mapping_action(request: Request) -> Response:
+        return await device.recorded(request, act_on_mapping(request))
+
+    async def act_on_mapping(request: Request) -> Response:
         mid = request.path_params["mid"]
         action = request.path_params["action"]
         if action not in ("start", "stop", "restart"):
             return JSONResponse({"error": "unknown_action"}, status_code=400)
-        res = await ops.apply_action(state, mid, action, acting_user(request))
+        token = aitokens.of_request(request)
+        if token is not None and action == "restart" \
+                and (m := state.config.get_mapping(mid)) is not None:
+            if not m.enabled:
+                return JSONResponse({"error": "stopped", "detail": "this mapping is stopped: a "
+                                     "person has to start it"}, status_code=409)
+            if no := await device.permit(request, state, f"m-{mid}", Action(
+                    aitokens.RESTART, "restart the mapping (its clients are disconnected)")):
+                return no
+        try:
+            res = await ops.apply_action(state, mid, action, acting_user(request),
+                                         switched_on=token is not None,
+                                         before=device.still(request))
+        except Refused as e:   # (while it waited for its turn: the mapping runs on as it did)
+            return device.ended(request, e)
         if not res.found:
             return JSONResponse({"error": "not_found"}, status_code=404)
         if res.error is not None:  # nothing changed
@@ -927,6 +949,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         # scope - which another node's Fleet updates page shows; 1.10.0: "scopes", all of
         # them, where "scope" stays the one a release before 3.6.0 goes by)
         token = getattr(request.state, "api_token", None)
+        device = aitokens.of_request(request)   # (3.14.0: its lines and rights, by name)
         return JSONResponse({"version": __version__, "api": API_VERSION,
                              "features": list(API_FEATURES),
                              "preview": list(API_PREVIEW),
@@ -934,7 +957,10 @@ def build_api_routes(state: AppState) -> list[Route]:
                              "id": state.config.instance_id,
                              "caller": {"role": _token_role(request, state),
                                         "scope": auth.token_scope(token),
-                                        "scopes": list(auth.token_scopes(token))}})
+                                        "scopes": list(auth.token_scopes(token))
+                                        if device is None else [],
+                                        **({"assistant_token": aitokens.view(state.config, device)}
+                                           if device is not None else {})}})
 
     specs: dict[str, bytes] = {}   # openapi.json's bytes by the base path it was asked under
     making_spec = asyncio.Lock()
@@ -988,6 +1014,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         Route(f"{API_PREFIX}/mappings/{{mid}}/save-default", mapping_save_default,
               methods=["POST"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/revert", mapping_revert, methods=["POST"]),
+        # the desk: what assistant tokens do, and a person's answers (routes/assistants.py)
+        *assistants_routes.api_routes(state),
         # the serial line's calls: DTR / RTS, ... (routes/line_calls.py)
         *line_calls.api_routes(state),
         Route(f"{API_PREFIX}/mappings/{{mid}}/{{action}}", mapping_action, methods=["POST"]),
@@ -1001,6 +1029,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         *rollout_routes.api_routes(state),
         # the Fleet updates page's REST API, and the enrolment of another node's page
         *fleet_routes.api_routes(state),
+        # assistant tokens: made and looked after
+        *assistant_token_routes.api_routes(state),
         # a mapping's traffic history replayed as a virtual device, /replays (routes/replay.py)
         *replay_routes.api_routes(state),
         # the traffic history's archive destinations (routes/archive.py; before the
@@ -1380,10 +1410,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(updates_routes.openapi_schemas())
     schemas.update(rollout_routes.openapi_schemas())
     schemas.update(fleet_routes.openapi_schemas())
+    schemas.update(assistant_token_routes.openapi_schemas())
     schemas.update(replay_routes.openapi_schemas())
     schemas.update(history_routes.openapi_schemas())
     schemas.update(archive_routes.openapi_schemas())
     schemas.update(console_routes.openapi_schemas())
+    schemas.update(assistants_routes.openapi_schemas())
     schemas.update(line_calls.openapi_schemas())
     schemas.update(changes_routes.openapi_schemas())
     schemas.update(bootenv_routes.openapi_schemas())
@@ -1556,7 +1588,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "caller": {"type": "object", "description": "the calling token (1.9.0): its "
                                                         "role and scope (\"\" for none)",
                        "properties": {"role": {"type": "string"},
-                                      "scope": {"type": "string"}}}}},
+                                      "scope": {"type": "string"},
+                                      "assistant_token": {
+                                          "type": "object", "additionalProperties": True,
+                                          "description": "only for an assistant token (3.14.0): "
+                                                         "its name, lines, rights and end "
+                                                         "times"}}}}},
         "Deleted": {"type": "object", "properties": {
             "deleted": {"type": "string"}, "saved": SAVED_FIELD,
             "live_change": {**LIVE_CHANGE_FIELD, "enum": ["removed", None],
@@ -1656,7 +1693,16 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "one, a list or a value replaces it, null resets the field to its default.")},
         "Error": {"type": "object", "required": ["error"], "properties": {
             "error": {"type": "string", "description": "a machine-readable code"},
-            "detail": {"type": "string", "description": "what is wrong (English)"}}},
+            "detail": {"type": "string", "description": "what is wrong (English)"},
+            "holder": {"type": "string", "description": "an assistant token's call (3.14.0): who "
+                                                        "has the line"},
+            "retry_s": {"type": "number", "description": "... when to try again"},
+            "approval": {"type": "string", "description": "... the id of what a person is "
+                                                          "asked (waiting)"},
+            "left_s": {"type": "number", "description": "... how long they still have to "
+                                                        "answer"},
+            "sent": {"type": "boolean", "description": "true: something went out before the "
+                                                       "call failed or was ended"}}},
     })
     responses = {
         "BadRequest": _json("Error", "The request is not valid: a body that is not a JSON "
@@ -1669,19 +1715,37 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                      "(validation), "
                                      "an unknown action "
                                      "(unknown_action) or query value (invalid_parameter), a "
-                                     "body that is nothing importable (invalid_import)."),
+                                     "body that is nothing importable (invalid_import). An "
+                                     "assistant token's action (3.14.0) that a person has to look "
+                                     "at first and that is too long for that (too_long)."),
         "Unauthorized": _json("Error", "No token, a wrong or expired one (unauthorized), or no API "
                                        "token configured (api_token_not_configured)."),
         "Forbidden": _json("Error", "The token's role may only read (forbidden); trace files "
                                     "and the CAN timelines are for operator and admin tokens "
                                     "only; a CAN job, capture, replay or timeline is changed "
-                                    "by its owner's or an admin token."),
+                                    "by its owner's or an admin token. An assistant token "
+                                    "(3.14.0): a line or call that isn't its own (forbidden), "
+                                    "paused, no_right, act_ended, denied (a person said no) or "
+                                    "revoked."),
         "Conflict": _json("Error", "Not possible as things are (conflict): a timed capture "
                                    "of a mapping that is traced already; a trace file that "
                                    "can't be deleted now; a CAN bus that is not running, "
                                    "a lock somebody else holds, an adapter that can't do "
                                    "it (`reason`: the CAN code); a CAN bus's adapter that "
-                                   "is lent to someone else or can't be lent now."),
+                                   "is lent to someone else or can't be lent now. A device "
+                                   "token's action (3.14.0): a person is asked and hasn't "
+                                   "answered yet (waiting: the same call again goes on "
+                                   "waiting), a person took the line over (taken_over), "
+                                   "keeps the assistants off it (kept_off), somebody else "
+                                   "has it (reserved, in_use) or it is connected to "
+                                   "something else now (changed), or half a command that was "
+                                   "cut off stands at the device's prompt (unfinished: said "
+                                   "once, `detail` has how to clear it). A call under way that is "
+                                   "ended for one of these, or because its token may no "
+                                   "longer (403), is answered the same way: `sent` is true "
+                                   "when something went out before (`sent_bytes`: how much, "
+                                   "when an exchange was cut off in the middle), and what the "
+                                   "device said is left out."),
         "NotFound": _json("Error", "No mapping (or CAN bus, or periodic frame) has this id "
                                    "(not_found)."),
         "UnsupportedMediaType": _json("Error", "The body is not application/json "
@@ -1710,7 +1774,8 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
         "SetupIncomplete": _json("Error", "The first-run setup is not done yet "
                                           "(setup_incomplete)."),
         "PreconditionFailed": _json("Error", "If-Match names another revision of the mapping "
-                                             "(precondition_failed): GET it again."),
+                                             "or assistant token (precondition_failed): GET it "
+                                             "again."),
         "RegexTooSlow": _json("Error", "The regex took too long on the device's answer "
                                        "(regex); the bytes were sent (`sent`)."),
         "NoReply": _json("Error", "The device sent nothing in time (no_reply)."),
@@ -1772,6 +1837,13 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                            "Authenticate with `Authorization: Bearer <token>` "
                            "(generate the token in Settings). A token with the viewer role "
                            "may only read; operator and admin tokens may also change. "
+                           "An assistant token (3.14.0) reaches only its own lines, and there "
+                           "only what its rights allow: the lines' configuration (secrets "
+                           "masked) and status, their traffic history, sending "
+                           "(exchange, CAN frames), DTR / RTS and BREAK, the saved commands "
+                           "and sequences with the jobs it started, restart; and POST /mcp. "
+                           "GET /info says which (`caller.assistant_token`). Everything else "
+                           "answers 403. "
                            "Messages are in English.",
         },
         "servers": [{"url": base + API_PREFIX}],
@@ -2095,10 +2167,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **updates_routes.openapi_paths(op),
             **rollout_routes.openapi_paths(op),
             **fleet_routes.openapi_paths(op),
+            **assistant_token_routes.openapi_paths(op),
             **replay_routes.openapi_paths(op),
             **history_routes.openapi_paths(op),
             **archive_routes.openapi_paths(op),
             **console_routes.openapi_paths(op),
+            **assistants_routes.openapi_paths(op),
             **line_calls.openapi_paths(op),
             **changes_routes.openapi_paths(op),
             **bootenv_routes.openapi_paths(op),

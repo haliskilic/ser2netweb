@@ -49,7 +49,8 @@ from tests._server import Browser, Server, ui_cookie
 
 import ser2netweb.state as st
 from ser2netweb.config import AppConfig, ConfigStore, LdapSettings
-from ser2netweb.state import AppState, FailedLoginRecords, LineLimiter, ViewRecords
+from ser2netweb.state import (AppState, FailedLoginRecords, LineLimiter, TokenRecords,
+                              ViewRecords)
 from ser2netweb.web import auth, ldap_auth
 from ser2netweb.web.server import MAX_BODY_BYTES, build_app
 
@@ -415,6 +416,99 @@ def test_view_records():
           "keys bounded  OK")
 
 
+def test_token_records():
+    """What assistant tokens do: at most so many records of each in a minute, the rest in one."""
+    got = []
+
+    def write(ip, action, detail="", user=""):
+        got.append((ip, action, detail, user))
+
+    names = {"m-1": "CON", "CON": "CON", "CON: b (x)": "CON: b (x)", "c-1": "CAN 1", "CAN 1": "CAN 1"}
+    rig, eve = "assistant-token:rig", "eve (assistant-token:rig)"
+    rec = TokenRecords(write, lambda: names, limit=3, window_s=0.4)
+    assert [rec.add("10.0.0.1", "api_console_run", f"CON: “{n}” (job 1)", rig)
+            for n in range(5)] == [True] * 3 + [False] * 2
+    assert rec.add("10.0.0.9", "assistant_send", "CON: send 2 bytes", eve), "another token's own"
+    for ip, action, detail in (("10.0.0.1", "api_console_run_end", "CON: “x” done"),
+                               ("10.0.0.1", "assistant_send", "CON: b (x): send “CON: ”"),
+                               ("10.0.0.1", "mapping_break", "CON: b (x) (250 ms)"),
+                               ("10.0.0.1", "can_send", "CAN 1"),
+                               ("10.0.0.1", "mcp_read_output", "m-1 (with what was sent to it)"),
+                               ("10.0.0.1", "api_auth_failed", "GET /api/v1/users: not its line")):
+        assert not rec.add(ip, action, detail, rig)
+    assert len(got) == 4, got
+    time.sleep(0.45)   # (no event loop here: with the next one, before it)
+    assert rec.add("10.0.0.1", "assistant_send", "CON: send", rig)
+    ip, action, detail, user = got[4]
+    assert (ip, action, user) == ("10.0.0.1", "assistant_actions", rig) and len(got) == 6, got
+    assert detail.startswith("8 more since ") and detail.endswith(
+        ", not recorded one by one: CON: 2 api_console_run, 1 api_console_run_end, 1 mcp_read_output"
+        "; CON: b (x): 1 assistant_send, 1 mapping_break; 1 api_auth_failed; CAN 1: 1 can_send"
+        ), detail
+    rec.flush()
+    rec.flush()
+    assert len(got) == 6, "nothing more to write"
+
+    # more lines than one record has room for: what they come to, all of them counted
+    got.clear()
+    many = {f"board {n:04d}": f"board {n:04d}" for n in range(1500)}
+    rec = TokenRecords(write, lambda: many, limit=0, window_s=60)
+    rec.MAX_COUNTS = 1000
+    for name in many:
+        rec.add("10.0.0.1", "assistant_send", f"{name}: send 1 byte", rig)
+    rec.add("10.0.0.2", "assistant_restart", "board 0007: restart", rig)
+    assert len(rec._minutes[rig].counts) == 1002 and not got
+    rec.flush()
+    (ip, _action, detail, _user), = got
+    assert ip == "" and len(detail) <= 500 and detail.startswith("1501 more since "), detail
+    assert "; on " in detail and "1 assistant_restart" in detail, detail
+    # tokens without end (their names change): bounded
+    rec.MAX_TOKENS = 20
+    for n in range(100):
+        rec.add("10.0.0.1", "assistant_send", "x", f"assistant-token:{n}")
+    assert len(rec._minutes) <= 20 and len(got) >= 81, (len(rec._minutes), len(got))
+
+    # nothing else happens: the record comes when the minute is over, also what a thread added
+    async def timed(thread):
+        got.clear()
+        rec = TokenRecords(write, lambda: names, limit=1, window_s=0.3)
+        rec.loop = asyncio.get_running_loop()
+        for _n in range(3):
+            if thread:
+                await asyncio.to_thread(rec.add, "local", "can_send", "CAN 1: 1 frame", rig)
+            else:
+                rec.add("local", "can_send", "CAN 1: 1 frame", rig)
+        assert len(got) == 1
+        await asyncio.sleep(0.5)
+        assert len(got) == 2 and got[1][2].endswith(": CAN 1: 2 can_send"), got
+        assert not rec._minutes
+    asyncio.run(timed(False))
+    asyncio.run(timed(True))
+
+    # the one place all of them pass: AppState.audit. A person's are never only counted
+    d = tempfile.mkdtemp(prefix="s2n_limits_")
+    try:
+        state = _state(d, {})
+        for n in range(st.TOKEN_RECORDS + 500):
+            state.audit("10.0.0.1", "assistant_send", f"x: {n}", user=rig)
+            if n < 100:
+                state.audit("10.0.0.1", "mapping_update", f"x: {n}", user="ali")
+        state.audit("", "assistant_actions", "7 more actions of assistant tokens ...", user=rig)
+        rows = _audit_rows(state)
+        assert len(rows) == st.TOKEN_RECORDS + 101 and rows[-1][3].startswith("7 more"), len(rows)
+        asyncio.run(state.stop_engine())
+        rows = _audit_rows(state)
+        assert len(rows) == st.TOKEN_RECORDS + 102 and rows[-1][2:] == [
+            "assistant_actions", rows[-1][3], rig], rows[-1]
+        assert rows[-1][3].startswith("500 more since ") and rows[-1][3].endswith(
+            "one by one: 500 assistant_send"), rows[-1]
+    finally:
+        _close_loggers()
+        shutil.rmtree(d, ignore_errors=True)
+    print("assistant tokens: 60 records a minute of each one by one, the rest in one with the "
+          "count per line and action; written when the minute is over and at the stop; bounded  OK")
+
+
 def test_line_limiter():
     lim = LineLimiter(every_s=0.3)
     assert lim.line(("1.2.3.4", 401), "A") == "A"
@@ -674,6 +768,7 @@ def main():
     test_failed_login_records()
     test_directory_refusals_bounded()
     test_view_records()
+    test_token_records()
     test_line_limiter()
     test_api_refusals()
     test_revocation_list_full()

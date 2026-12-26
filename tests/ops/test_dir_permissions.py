@@ -182,19 +182,20 @@ def test_windows_admin_owned_folders():
 
 def test_own_names():
     """The names ser2netweb puts in its data directory are the ones the code uses."""
-    from ser2netweb import state, watchdog
+    from ser2netweb import signins, state, watchdog
     from ser2netweb.engine import sparkplug_node
 
     for name in (datalock.LOCK_NAME, accounts.REQUEST_DIR, state.SETUP_CODE_FILE,
                  sparkplug_node.BDSEQ_FILE, watchdog.HANG_LOG, winservice.SERVICE_LOG,
-                 "backups", "logs", "traces", "tls"):
+                 signins.FILE, "backups", "logs", "traces", "tls"):
         assert name in OWN_NAMES, name
     with tempfile.TemporaryDirectory() as d:
         # with the older copies and temporary files they leave (a log trim's <log>.tmp)
         touch(d, "config.json", "all.log", "all.log.1", "all.log.5", "audit.log",
               "audit.log.1", "all.log.tmp", "audit.log.tmp", ".cfg.x1y2.tmp",
               "setup-code.txt.tmp", watchdog.HANG_LOG + ".1", winservice.SERVICE_LOG + ".1",
-              sparkplug_node.BDSEQ_FILE + ".tmp", *sorted(OWN_NAMES))
+              sparkplug_node.BDSEQ_FILE + ".tmp", signins.FILE + ".tmp",
+              *sorted(OWN_NAMES))
         assert foreign_entries(d) == [], foreign_entries(d)
         touch(d, "all.log.bak", "config.json.old", "passwd", "my.json")
         assert foreign_entries(d) == ["all.log.bak", "config.json.old", "my.json", "passwd"]

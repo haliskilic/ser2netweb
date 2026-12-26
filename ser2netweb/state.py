@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import copy
 import dataclasses
+import functools
 import hmac
 import logging
 import os
@@ -33,16 +34,19 @@ import stat
 import sys
 import threading
 import time
+import traceback
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress as _suppress
 from logging.handlers import RotatingFileHandler
 from typing import Any, Optional
 
-from . import accounts, changes, clock, clockwatch, envvars, logsetup, storage, tlsreload
+from . import (accounts, changes, clock, clockwatch, aitokens, envvars, logsetup, signins,
+               storage, tlsreload)
 from .can.manager import CanManager
 from .capture import Captures
 from .certwatch import CertWatch
 from .config import (
-    AppConfig, ConfigError, ConfigStore, ConfigWriteError, User, lock_down_dir,
+    ApiToken, AppConfig, ConfigError, ConfigStore, ConfigWriteError, PersonalToken, User, lock_down_dir,
     mapping_file, node_name as configured_name, unstorable_text, valid_mapping_id,
 )
 from .contentwatch import ContentWatch
@@ -51,6 +55,7 @@ from .history.archive.manager import ArchiveManager
 from .history.capture import ContentRecorder, MappingLines
 from .history.manager import HistoryManager
 from .i18n import _
+from .desk import Desk
 from .live import LiveChanges, SavedLayer, live_changes, note_dropped
 from .engine.bridge import remove_files
 from .engine.cluster import ClusterDiscovery
@@ -88,6 +93,7 @@ AUDIT_LOG_MAX_BYTES = 5 * 1024 * 1024  # rotate audit.log past 5 MB (one backup 
 # hourly retention deletes an older file once its first record is past the limit. audit.log
 # then keeps up to AUDIT_FILES_KEPT older files (audit.log.1 ...), so the period fits.
 AUDIT_FILES_KEPT = 5
+SIGN_INS_EVERY_S = 5.0   # sign-ins.json is written at most this often
 # all.log could not be renamed for its rotation (Windows: another program has it open):
 # written on, and rotated at the first record after this many seconds
 ROLL_RETRY_S = 60.0
@@ -116,6 +122,13 @@ VIEW_RECORDS = 50
 # FAILED_LOGIN_RECORDS in FAILED_LOGIN_WINDOW_S (its all.log line: REFUSED_LOG_S).
 EXCHANGE_REPEAT_S = 600  # POST .../exchange: one record per token and mapping in this long
 API_AUTH_REPEAT_S = 60
+# What an assistant token does is recorded where it happens, by the desk, the console's jobs, the
+# routes ...: of each token at most TOKEN_RECORDS in TOKEN_RECORDS_S seconds one by one, the
+# rest of them as one record with how often it did what on which line (TokenRecords). One that
+# runs a saved sequence again and again would push everybody's records out of audit.log.
+TOKEN_RECORDS = 60
+TOKEN_RECORDS_S = 60.0
+ACTIONS_SUMMED = "assistant_actions"
 # A request refused before it reached a handler (CSRF, no session, a bad API token, a
 # console WebSocket without a session or from another site): one all.log line per
 # address and kind in REFUSED_LOG_S seconds, the next one says how many there were.
@@ -372,8 +385,10 @@ class BoundedRecords:
 
     MAX_ADDRESSES = 1000  # addresses counted one by one past the limit (others: in total)
 
-    def __init__(self, audit, limit: int, window_s: float, summary: str, what: str) -> None:
+    def __init__(self, audit, limit: int, window_s: float, summary: str, what: str,
+                 summed=None) -> None:
         self._audit = audit  # AppState.audit
+        self._summed = summed or audit   # what the summary goes to
         self.limit, self.window_s = limit, window_s
         self._summary, self._what = summary, what
         self._start: float | None = None  # time.monotonic() when the window began
@@ -420,9 +435,9 @@ class BoundedRecords:
         if rest:
             parts.append(f"{rest} from other addresses")
         ip = top[0][0] if len(parts) == 1 and not rest else ""  # one address: its column
-        self._audit(ip, self._summary, f"{self._more} more {self._what} since "
-                    f"{self._since}, not recorded one by one: {', '.join(parts)}",
-                    user=self._user or "")
+        self._summed(ip, self._summary, f"{self._more} more {self._what} since "
+                     f"{self._since}, not recorded one by one: {', '.join(parts)}",
+                     user=self._user or "")
         self._more, self._by_ip, self._user = 0, {}, None
 
 
@@ -445,8 +460,8 @@ class RepeatRecords(BoundedRecords):
     MAX_KEYS = 4096  # keys remembered (past that, one is recorded within the limit)
 
     def __init__(self, audit, limit: int, window_s: float, repeat_s: float, summary: str,
-                 what: str, again: str = "{n} more after {at}") -> None:
-        super().__init__(audit, limit, window_s, summary, what)
+                 what: str, again: str = "{n} more after {at}", summed=None) -> None:
+        super().__init__(audit, limit, window_s, summary, what, summed)
         self.repeat_s, self._again = repeat_s, again
         self._seen: dict[tuple, list] = {}  # key -> [recorded (monotonic), counted since, at]
 
@@ -481,6 +496,131 @@ class ViewRecords(RepeatRecords):
     def open(self, ip: str, user: str, action: str, detail: str, key: tuple) -> bool:
         """A console or hex view opened: True if it got its own record."""
         return self.note(ip, user, action, detail, key)
+
+
+@dataclasses.dataclass
+class _TokenMinute:
+    """What one assistant token did since `start` (time.monotonic())."""
+    start: float
+    written: int = 0     # recorded one by one
+    since: str = ""      # when the first of those only counted came (wall clock)
+    ip: str = ""         # the address all of those came from ("": several)
+    counts: dict[tuple[str, str], int] = dataclasses.field(default_factory=dict)
+    #                      (line, action) -> how often: those only counted
+    names: Optional[dict[str, str]] = None   # the lines' names, by name and by key
+
+
+class TokenRecords:
+    """The audit records of what assistant tokens do (AppState.audit, which all of them pass): of
+    each token up to `limit` one by one in `window_s` seconds, then only counted until that
+    time is over, when one ACTIONS_SUMMED record says how often it did what on which line.
+    Refusals count as anything else. `write`: AppState.write_audit; `names`: the lines' names, by
+    name and by key."""
+
+    MAX_TOKENS = 1000       # labels kept (past that, those whose time is over go first)
+    MAX_COUNTS = 5000       # (line, action) of one token counted apart, the rest by action
+    REST_ROOM = 160         # characters of the record for the lines that have no room in it
+
+    def __init__(self, write: Callable[..., None], names: Callable[[], dict[str, str]],
+                 limit: int = TOKEN_RECORDS, window_s: float = TOKEN_RECORDS_S) -> None:
+        self._write, self._names = write, names
+        self.limit, self.window_s = limit, window_s
+        self._minutes: dict[str, _TokenMinute] = {}   # the token's label in the audit log ->
+        self._lock = threading.Lock()   # (a CAN bus's records come from its threads)
+        self.loop: Optional[asyncio.AbstractEventLoop] = None   # its timers' (start_engine)
+
+    def add(self, ip: str, action: str, detail: str, user: str) -> bool:
+        """One more record of the token `user`: True if it is written, False if only counted."""
+        now = time.monotonic()
+        with self._lock:
+            minute = self._minutes.get(user)
+            over = [user] if minute is not None and now - minute.start >= self.window_s else []
+            if minute is None and len(self._minutes) >= self.MAX_TOKENS:
+                over = [u for u, m in self._minutes.items() if now - m.start >= self.window_s] \
+                    or [next(iter(self._minutes))]
+            ended = [(u, self._minutes.pop(u)) for u in over]
+            minute = self._minutes.setdefault(user, _TokenMinute(now))
+            one = minute.written < self.limit
+            if one:
+                minute.written += 1
+            else:
+                self._count(minute, ip, action, detail, user, now)
+        for u, m in ended:
+            self._sum_up(u, m)
+        if one:
+            self._write(ip, action, detail, user=user)
+        return one
+
+    def _count(self, minute: _TokenMinute, ip: str, action: str, detail: str, user: str,
+               now: float) -> None:
+        if not minute.counts:
+            minute.since, minute.ip = time.strftime("%H:%M:%S"), ip
+            minute.names = self._names()
+            with _suppress(RuntimeError):   # (in a thread: the one known already)
+                self.loop = asyncio.get_running_loop()
+            if self.loop is not None:
+                with _suppress(RuntimeError):   # (it is closed: flush() was the last)
+                    self.loop.call_soon_threadsafe(
+                        self.loop.call_later, minute.start + self.window_s - now, self._end,
+                        user, minute)
+        elif ip != minute.ip:
+            minute.ip = ""
+        key = (self._line(detail, minute.names or {}), action)
+        if key not in minute.counts and len(minute.counts) >= self.MAX_COUNTS:
+            key = ("", action)
+        minute.counts[key] = minute.counts.get(key, 0) + 1
+
+    @staticmethod
+    def _line(detail: str, names: dict[str, str]) -> str:
+        """The line a record is about, which its detail begins with ("NAME: ...", "NAME (...)" or
+        nothing else); "" for a record about none."""
+        detail = detail[:AUDIT_FIELD_MAX[2]]
+        ends = [len(detail)] + [i for i, c in enumerate(detail)
+                                if c in ": " and detail.startswith((": ", " ("), i)]
+        return next((names[detail[:i]] for i in sorted(ends, reverse=True)
+                     if detail[:i] in names), "")
+
+    def _end(self, user: str, minute: _TokenMinute) -> None:
+        """Its time is over (the timer)."""
+        with self._lock:
+            if self._minutes.get(user) is minute:
+                del self._minutes[user]
+        self._sum_up(user, minute)
+
+    def flush(self) -> None:
+        """Write the records of what was only counted so far (the stop)."""
+        with self._lock:
+            ended, self._minutes = self._minutes, {}
+        for user, minute in ended.items():
+            self._sum_up(user, minute)
+
+    def _sum_up(self, user: str, minute: _TokenMinute) -> None:
+        counts, minute.counts = minute.counts, {}
+        if not counts:
+            return
+
+        def shown(some: dict[str, int]) -> str:
+            return ", ".join(f"{n} {action}" for action, n in
+                             sorted(some.items(), key=lambda e: (-e[1], e[0])))
+        lines: dict[str, dict[str, int]] = {}
+        for (line, action), n in counts.items():
+            lines.setdefault(line, {})[action] = n
+        text = (f"{sum(counts.values())} more since {minute.since}, not recorded one by one: ")
+        parts: list[str] = []
+        rest: dict[str, int] = {}   # what the lines that have no room come to, by action
+        more, room = 0, AUDIT_FIELD_MAX[2] - self.REST_ROOM - len(text)
+        for line, done in sorted(lines.items(), key=lambda e: (-sum(e[1].values()), e[0])):
+            part = f"{line}: {shown(done)}" if line else shown(done)
+            if len(part) + 2 > room:
+                more += 1
+                for action, n in done.items():
+                    rest[action] = rest.get(action, 0) + n
+                continue
+            room -= len(part) + 2
+            parts.append(part)
+        if more:
+            parts.append(f"on {more} more: {shown(rest)}")
+        self._write(minute.ip, ACTIONS_SUMMED, text + "; ".join(parts), user=user)
 
 
 class LineLimiter:
@@ -788,6 +928,7 @@ class AppState:
         # step and the Fleet updates enrolment share them (web/routes/totp.py, fleet.py)
         self.totp_limiter = LoginRateLimiter(max_attempts=5, window_s=300)
         self.totp_steps: dict[str, int] = {}
+        self.token_records = TokenRecords(self.write_audit, self._line_names)
         self.failed_logins = FailedLoginRecords(self.audit)  # their audit records
         self.view_records = ViewRecords(self.audit)          # console / hex view opens
         self.console_writes = BoundedRecords(self.audit, VIEW_RECORDS, FAILED_LOGIN_WINDOW_S,
@@ -796,17 +937,22 @@ class AppState:
         # questions a script asks a device over REST, one a second say (api_exchange)
         self.exchange_records = RepeatRecords(
             self.audit, VIEW_RECORDS, FAILED_LOGIN_WINDOW_S, EXCHANGE_REPEAT_S,
-            "api_exchange", "REST exchanges with devices")
+            "api_exchange", "REST exchanges with devices", summed=self.write_audit)
         self.api_auth_failures = RepeatRecords(
             self.audit, FAILED_LOGIN_RECORDS, FAILED_LOGIN_WINDOW_S, API_AUTH_REPEAT_S,
-            "api_auth_failed", "refused REST API requests")
+            "api_auth_failed", "refused REST API requests", summed=self.write_audit)
         self.refused_lines = LineLimiter()  # requests refused before reaching a handler
         self.revoked_sessions = RevokedSessions()  # sessions ended by a logout
         # when each REST API token was last used: token id ('' for api_token_hash's) ->
         # epoch seconds; in memory only (a save on every request would push out backups)
         self.api_token_used: dict[str, float] = {}
-        # when each account last signed in (from audit.log, then every session issued)
+        # when each account last signed in (from its file and audit.log, then every session
+        # issued); the file as it was read or written last, the task that writes it
         self.signins = SignIns()
+        self._signins_kept, self._signins_due = "", False
+        self._signins_failed = False
+        self._signins_task: Optional[asyncio.Task[None]] = None
+        self._signins_stop = asyncio.Event()
         # sessions issued per account (Ctx.set_session), and that count with the account's
         # pwd_version right after its "Sign out my other sessions": the same again means no
         # other session was made since, so the next click has nothing to end (and doesn't
@@ -851,6 +997,8 @@ class AppState:
         self.sequences = Jobs(self)
         # a board's bootloader environment, on those jobs (ser2netweb/bootenv/)
         self.bootenv = BootEnv(self)
+        # who works on a line when assistant tokens (AI assistants) and people share it
+        self.desk = Desk(self)
         self.config_lock = asyncio.Lock()
         self.started_at = time.time()        # when this process started (wall clock)
         self.started_mono = time.monotonic()  # the same for how long it runs (uptime)
@@ -985,6 +1133,19 @@ class AppState:
         return os.path.join(self.data_dir, "audit.log")
 
     def audit(self, actor_ip: str, action: str, detail: str = "", user: str = "") -> None:
+        """An audit record; an assistant token's (`user`: its audit_label) past TOKEN_RECORDS a
+        minute is only counted (TokenRecords; what sums such records up already is written)."""
+        if "assistant-token:" in user and action != ACTIONS_SUMMED:
+            self.token_records.add(actor_ip, action, detail, user)
+        else:
+            self.write_audit(actor_ip, action, detail, user)
+
+    def _line_names(self) -> dict[str, str]:
+        """The names of the lines as audit records begin with them, by name and by key."""
+        names = aitokens.line_names(self.config)
+        return {**names, **{name: name for name in names.values()}}
+
+    def write_audit(self, actor_ip: str, action: str, detail: str = "", user: str = "") -> None:
         """Append a config-change audit record (write_audit_record), separate from
         all.log, and note it in all.log."""
         _time, ip, action, detail, user = write_audit_record(
@@ -1336,35 +1497,89 @@ class AppState:
         return len(logs) + len(backups)
 
     async def _log_maintenance_loop(self) -> None:
-        await self.load_sign_ins()
+        await self._maintain("reading the sign-ins on record", self.load_sign_ins)
         while True:
-            await self.run_log_maintenance()
-            try:
-                await self.run_retention()
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"retention failed: {e}")
-            try:
-                await self.run_trace_maintenance()
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"trace maintenance failed: {e}")
-            try:
-                await self.can.run_trace_maintenance()
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"CAN trace maintenance failed: {e}")
-            try:
-                await self.expire_external_accounts()
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"removing unused LDAP/OIDC accounts failed: {e}")
+            for what, step in (
+                    ("log maintenance", self.run_log_maintenance),
+                    ("retention", self.run_retention),
+                    ("trace maintenance", self.run_trace_maintenance),
+                    ("CAN trace maintenance", self.can.run_trace_maintenance),
+                    ("removing unused LDAP/OIDC accounts", self.expire_external_accounts),
+                    ("removing assistant tokens of expired access tokens",
+                     self.revoke_outlived_tokens),
+                    # (without the accounts that are gone; until when they are all on record)
+                    ("keeping the sign-ins on record", self._refresh_sign_ins)):
+                await self._maintain(what, step)
             await asyncio.sleep(LOG_MAINTENANCE_INTERVAL)
+
+    async def _maintain(self, what: str, step: Callable[[], Awaitable[Any]]) -> None:
+        """One step of the maintenance: what it raises ends neither the others nor the loop."""
+        try:
+            await step()
+        except Exception as e:
+            self.log(f"{what} failed: {e or type(e).__name__}")
 
     # ---------------- sign-ins: last sign-in, unused LDAP/OIDC accounts ----------------
     async def load_sign_ins(self) -> None:
-        """Read the sign-ins on record in the audit log (ser2netweb/signins.py)."""
+        """Read the sign-ins on record: their own file, and the audit log (ser2netweb/signins.py)."""
+        self._signins_stop.clear()
+        try:
+            self.signins.restore(await asyncio.to_thread(signins.read_file, self.signins_path))
+        except Exception as e:   # (whatever is wrong with it: as if there were none)
+            self.log(f"{signins.FILE} could not be read, the sign-ins come from the audit log "
+                     f"alone: {e or type(e).__name__}")
         try:
             await asyncio.to_thread(lambda: self.signins.load(self.read_audit()))
-        except Exception as e:  # still usable: sign-ins from now on count
-            self.signins.loaded = True
-            self.log(f"could not read the sign-ins in the audit log: {e}")
+        except Exception as e:  # still usable: the file's, and sign-ins from now on
+            self.signins.load(())
+            self.log(f"could not read the sign-ins in the audit log: {e or type(e).__name__}")
+        self.keep_sign_ins()
+
+    async def _refresh_sign_ins(self) -> None:
+        self.keep_sign_ins(refresh=True)
+
+    @property
+    def signins_path(self) -> str:
+        return os.path.join(self.data_dir, signins.FILE)
+
+    def signed_in(self, user: User) -> None:
+        """A session was issued for this account."""
+        self.signins.note(user.username, user.source)
+        self.keep_sign_ins()
+
+    def keep_sign_ins(self, refresh: bool = False) -> None:
+        """Have the sign-ins' file say what is known now: written in a thread, at most once per
+        SIGN_INS_EVERY_S. (Not before it has been read.) `refresh`: also when that hasn't
+        changed: it says until when sign-ins were recorded."""
+        self._signins_due |= refresh
+        if self.signins.loaded and (self._signins_task is None or self._signins_task.done()):
+            self._signins_task = asyncio.ensure_future(self._write_sign_ins())
+
+    async def _stop_sign_ins(self) -> None:
+        """The last ones, that still waited to be written."""
+        self._signins_stop.set()
+        self.keep_sign_ins(refresh=True)
+        if self._signins_task is not None:
+            await asyncio.wait({self._signins_task}, timeout=SIGN_INS_EVERY_S)
+
+    async def _write_sign_ins(self) -> None:
+        while True:
+            now, users = time.time(), self.config.users
+            text = self.signins.text(users, 0)
+            if text == self._signins_kept and not self._signins_due:
+                return
+            self._signins_due = False
+            try:
+                await asyncio.to_thread(signins.write_file, self.signins_path,
+                                        self.signins.text(users, now))
+            except Exception as e:   # (tried again with the next sign-in, and hourly)
+                if not self._signins_failed:   # (said once, until it works again)
+                    self.log(f"{signins.FILE} could not be written: {e or type(e).__name__}")
+                self._signins_failed = True
+                return
+            self._signins_kept, self._signins_failed = text, False
+            with _suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._signins_stop.wait(), SIGN_INS_EVERY_S)
 
     async def expire_external_accounts(self) -> list[User]:
         """Remove the LDAP/OIDC accounts not signed in for external_users_expire_days
@@ -1377,18 +1592,23 @@ class AppState:
             gone = self.signins.expired(self.config.users, days, storage.now())
             if not gone:
                 return []
-            before, tokens = self.config.users, self.config.personal_tokens
+            before = self.config.users
+            tokens, devices = self.config.personal_tokens, self.config.assistant_tokens
+            makers, at = aitokens.makers(self.config), storage.now()
             library = copy.deepcopy(self.config.console_library)
             self.config.users = [u for u in before if not any(u is g for g in gone)]
-            self.config.prune_personal_tokens()  # (their access tokens go with them,
-            self._prune_library()                # and their saved console commands)
+            pruned = self.config.prune_personal_tokens(at)  # (their access tokens go with them,
+            self._prune_library()                           # and their saved console commands)
             try:  # removing accounts can't make a valid config invalid: like the CLI's
                 await self.write_config(validate=False)
             except Exception as e:   # (whatever the save raised: nothing is half removed)
                 self.config.users, self.config.personal_tokens = before, tokens
+                self.config.assistant_tokens = devices
                 self.config.console_library = library
                 self.log(f"could not save the removal of unused LDAP/OIDC accounts: {e}")
                 return []
+            self._tell_outlived(pruned, makers, at)
+            self.tell_desk(devices)
         for u in gone:
             last = self.signins.last(u)
             seen = time.strftime("%Y-%m-%d", time.localtime(last)) if last else "none on record"
@@ -1399,6 +1619,36 @@ class AppState:
                        f"{u.username}: {u.source}, no sign-in for {days} days (last: {seen})",
                        user="(maintenance)")
         return gone
+
+    async def revoke_outlived_tokens(self) -> None:
+        """Assistant tokens made with a REST token that has expired since: they were refused from
+        that moment (aitokens.stopped); now they go."""
+        now, there = storage.now(), aitokens.makers(self.config)
+        if any(aitokens.outlived(t, there, now) for t in self.config.assistant_tokens):
+            async with self.edit_config():
+                pass   # (it drops them)
+
+    def _tell_outlived(self, pruned: Sequence[object], makers: dict[str, ApiToken],
+                       now: float) -> None:
+        """Logs and audits the assistant tokens among `pruned` that went with the REST token they
+        were made with (`makers`: those there were). Those of a deleted account went with it."""
+        for t in pruned:
+            if not isinstance(t, aitokens.AssistantToken) or not t.made_by or (
+                    t.user and self.config.get_user(t.user) is None):
+                continue
+            self.api_token_used.pop(t.id, None)
+            maker = makers.get(t.made_by)
+            person = isinstance(maker, PersonalToken)
+            why = "a token that is gone" if maker is None else \
+                f"the {'access token' if person else 'API token'} {maker.audit_label}, " + (
+                    "which has expired" if maker.expired(now) else
+                    "whose account was deleted" if isinstance(maker, PersonalToken)
+                    and self.config.get_user(maker.user) is None
+                    else "which was revoked" if maker.id else "which was replaced or revoked")
+            text = f"{aitokens.described(self.config, t)}: made with {why}"
+            self.log(f"assistant token revoked: {text}")
+            self.audit("local", "assistant_token_revoke", (f"{t.user}'s " if t.user else "") + text,
+                       user="(with its access token)" if person else "(with its API token)")
 
     # ---------------- first-run setup ----------------
     @property
@@ -1601,6 +1851,43 @@ class AppState:
     def _mapping_ids(self) -> set[str]:
         return {m.id for m in self.config.mappings} | {m.id for m in self.saved.mappings}
 
+    def line_keys(self) -> set[str]:
+        """The keys of the lines there are, live or saved."""
+        return {*aitokens.line_keys(self.config), *aitokens.line_keys(self.saved)}
+
+    def forget_gone_lines(self, was: set[str], tokens: list[aitokens.AssistantToken]) -> None:
+        """The lines that are gone since `was` (line_keys) leave the assistant tokens; so do those
+        that weren't there then either, from the tokens the change left alone (`tokens`: all
+        there were)."""
+        gone = was - self.line_keys()
+        kept = {id(t) for t in tokens}
+        self.config.assistant_tokens = [
+            t for one in self.config.assistant_tokens for t in aitokens.forget_lines(
+                [one], gone | ({k for k in one.lines if k != aitokens.ALL_LINES} - was
+                               if id(one) in kept else set()))]
+
+    def tell_desk(self, before: list[aitokens.AssistantToken]) -> None:
+        """What an assistant token that was changed, revoked or stopped by a change of the settings
+        (`before`: the tokens there were) still does on the lines ends now, and what any does on
+        a line that is connected to something else since."""
+        def changed(token: aitokens.AssistantToken) -> None:
+            if aitokens.live(self, token.id) != token:
+                self.desk.token_changed(token.id)
+        todo: list[Callable[[], None]] = [functools.partial(changed, t) for t in before]
+        for tell in (*todo, self.desk.lines_changed):
+            try:
+                tell()
+            except Exception as e:   # (the change is made: it is not the desk's to undo)
+                self.desk_failed(e)
+
+    def desk_failed(self, e: Exception) -> None:
+        """The desk raised where a person's action needed nothing of it but to be told: they are
+        not held up by that; one line in the log for each place in a while."""
+        at = traceback.extract_tb(e.__traceback__)[-1:]
+        where = f" ({os.path.basename(at[0].filename)}:{at[0].lineno})" if at else ""
+        self.log_refused(("desk", where), "assistant tokens: the desk failed, what a person did "
+                         f"went on without it: {type(e).__name__}: {e}{where}")
+
     def _layers(self) -> tuple[list[dict], list[dict]]:
         return ([m.to_dict() for m in self.config.mappings],
                 [b.to_dict() for b in self.config.can_buses])
@@ -1630,6 +1917,8 @@ class AppState:
             snapshot = _snapshot(self.config)
             saved_snapshot = _snapshot(self.saved)
             layers = self._layers()
+            lines, tokens = self.line_keys(), list(self.config.assistant_tokens)
+            makers, now = aitokens.makers(self.config), storage.now()
             before = self.disk_config().to_dict()
             edit = ConfigEdit()
 
@@ -1641,11 +1930,15 @@ class AppState:
                 yield edit
                 # an account deleted (or given another sign-in method): its access tokens go
                 # with it, in the same save; so do its saved console commands, and those of
-                # a mapping that is gone from the live and the saved configuration
-                self.config.prune_personal_tokens()
+                # a mapping that is gone from the live and the saved configuration (and the
+                # assistant tokens made with a REST token that is gone or has expired)
+                pruned = self.config.prune_personal_tokens(now)
                 self._prune_library()
                 # (and a gone mapping's default bootloader environment and board)
                 bootenv_section.prune(self.config.bootenv, self._mapping_ids())
+                # (and a gone line in the assistant tokens: one that comes back under its id is
+                # theirs again only when a person says so)
+                self.forget_gone_lines(lines, tokens)
             except UnicodeEncodeError as e:   # (the block measured or wrote such a text)
                 refusal = self._unstorable()
                 undo()
@@ -1671,6 +1964,7 @@ class AppState:
             edit.live = live
             if not written:
                 self.still_accepted(live_still)
+                self.tell_desk(tokens)
                 return
             save = asyncio.ensure_future(self.asave(backup=backup))
             cancelled = await _to_its_end(save)
@@ -1680,6 +1974,8 @@ class AppState:
                     undo()
                 raise error
             edit.saved, edit.backed_up = True, save.result()
+            self.tell_desk(tokens)
+            self._tell_outlived(pruned, makers, now)
             # (write_config left what config.json still has in tolerated)
             self.still_accepted(live_still, dict(self.config.tolerated))
             if cancelled:
@@ -1702,6 +1998,8 @@ class AppState:
     async def start_engine(self) -> None:
         # a pip update's way back comes before anything runs (UpdateChecker.before_start)
         await self.updates.before_start()
+        self.desk.open()
+        self.token_records.loop = asyncio.get_running_loop()
         # drop the logs and traces of mappings (and the files of CAN buses) that no longer exist
         self.prune_mapping_logs()
         self.prune_orphan_traces()
@@ -1729,6 +2027,7 @@ class AppState:
                                                   name="account-requests")
 
     async def stop_engine(self) -> None:
+        self.desk.close()  # (the calls of assistants that wait for a person get their answer)
         note_dropped(self)  # (the live changes this stop drops: a log line, an audit record)
         changes.halt_background(self)  # (the change history's summaries: stop at once)
         # (the power-on requests of two-step resets go first, beside all that follows:
@@ -1740,6 +2039,7 @@ class AppState:
                 with _suppress(asyncio.CancelledError):
                     await task
         self._maint_task = self._requests_task = None
+        await self._stop_sign_ins()
         self.failed_logins.flush()  # failed sign-ins counted but not recorded yet
         for records in (self.view_records, self.console_writes, self.exchange_records,
                         self.api_auth_failures):
@@ -1762,6 +2062,7 @@ class AppState:
         await self.replays.close()  # (their ends are recorded in the lines' histories)
         await self.history.close()  # (after the lines: what they closed is recorded)
         await self.ports.stop()
+        self.token_records.flush()  # (after the last job's end)
         await asyncio.to_thread(self.syslog.stop)  # drain queued Syslog records cleanly
         await changes.stop_background(self)   # (halted above: its thread is done by now)
         # (last: the power-on requests not answered yet get their tail — scaled to how many

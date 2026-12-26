@@ -59,9 +59,11 @@ that mapping closed. A command writes like any client: it doesn't hold the port.
 - **parameters**: `{ipaddr}` in a send, a wait or a verify is asked for when the sequence
   runs (text, a whole number, an IPv4 or MAC address, hex digits or one of a list; an
   optional pattern the value must match; a default). A value can't hold control
-  characters (so it can't add a second command), and in a regular expression it is matched
-  literally. *Preview* shows every step with the values filled in, as it will be sent. For
-  the text `{ipaddr}` itself write `{{ipaddr}}`; every other brace, in a command too, is
+  characters (so it can't add a second line), and in a regular expression it is matched
+  literally. A text can still add a command to its own line (`1; setenv bootcmd …`): where
+  that matters, or an [AI assistant](ai-lab.md) may run the sequence, use a list, another kind
+  or a pattern, which the whole value has to match. *Preview* shows every step with the
+  values filled in, as it will be sent. For the text `{ipaddr}` itself write `{{ipaddr}}`; every other brace, in a command too, is
   sent as it is typed (`{"cmd":{"led":1}}`), and `{{{ipaddr}}}` is the value in braces.
   Up to 3.12.0 every `{{` and `}}` was sent as one brace: a command or sequence saved then
   with doubled braces (`{{"led":1}}`, `\d{{2}}`) sends them doubled since 3.12.1. It is not
@@ -197,6 +199,58 @@ at most 256, `0` turns it off and the console opens empty as before. Limits:
 - Only the web console's text view shows it: network clients and the hex view get live data
   only, and a Modbus gateway keeps none. On a serial-to-serial bridge it holds what both
   ports sent, as that console shows live.
+
+## An AI assistant on the line
+
+![A console with an assistant at work: its name, why it works there and what it sent last, with Take over and Keep assistants off](../screenshots/19-console-assistant.png)
+
+Since 3.14.0 a console (and a CAN bus's page) says above the terminal which AI assistant or test
+rig works on the line with a [assistant token](ai-lab.md), why, and, for operators, what it
+sent last. People come first:
+
+- **Type, or act on the line in any other way** (a command, DTR / RTS, BREAK, a restart, a frame
+  on the bus), and the line is yours: the assistant's reservation, its running jobs and whatever
+  it is in the middle of end at once, what still waits for an answer is withdrawn, and no
+  assistant acts there until a minute after your last action. A DTR / RTS pattern that is cut off
+  leaves the lines as its last steps would, a BREAK is switched off, and bytes the port already
+  has still go out before yours. What the terminal answers to the device by itself is not typing.
+- **Take over** does the same without sending anything.
+- **What you started runs to its end**: while a console job of yours, a CAN transmission, a flash
+  through the bootloader or the like runs on the line, an assistant's action is refused, a restart
+  above all, with what runs and who started it. Not even an approval lets it through.
+- **Keep assistants off** closes the line to all of them for 1 hour, for 8 hours, or until someone
+  lets them on again. A restart of ser2netweb changes nothing about it: the hours go on.
+
+Whoever opens the web pages without signing in, where that is allowed, counts as a person too, also
+from the assistant's own computer: [require a login](security.md) where a token asks first. A
+call with a REST API token doesn't: on a serial line it is another client, and an assistant only
+waits until 5 seconds after what a client wrote.
+
+The page **Assistants** (operators and admins; its link is there once an assistant token exists)
+shows all of it at a glance: the actions that wait for a person's answer with every byte of them,
+the lines assistants have or are kept off, their last 200 actions and, apart from those, the last
+100 that were refused, and **Pause all assistants**, which stops them at once and lasts until
+someone lets them act again, also after a restart. On every page, the number beside the link in
+the top bar says how many actions wait.
+
+- *Allow once* is for that one action; *Allow for 15 minutes* covers everything of the kind the
+  request names from that token on that line. An action of two kinds (a reset that also answers
+  the boot prompt) is one request that says so.
+- After a **No** the token can't ask on that line for a minute, after the third in a row for 10
+  minutes. The page and the console say until when; **Ask again now** ends it, and so does *Let
+  assistants on again*. Noes to requests that waited together count as one, and one from more than
+  an hour ago doesn't count any more. No answer within 2 minutes means no too.
+- A request can be answered once it has stood in its place for a second; until then its buttons
+  are dimmed. So a double click, or a click meant for something else, never allows the next one.
+  What has its answer stays there for a moment with who gave it, when, and what became of it: a
+  part of it went out, say, or the line doesn't run after its restart. If somebody was faster than
+  you, you see the same, with **Take over** beside it.
+- An answer is for the device that is connected now: when the line's port, its serial settings,
+  where it connects to on the network or the CAN bus's adapter or bit rate change, reservations,
+  requests and permissions for it end.
+
+The audit log keeps the answers as `assistant_approve` and `assistant_deny`, and a request that
+nobody answered as `assistant_unanswered`.
 
 ## BREAK and SysRq
 

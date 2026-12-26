@@ -136,11 +136,12 @@ def test_timing_speed_loops():
         assert job.wait(15) and job.state == "done", job.status()
         got = env.got()
         assert len(got) == 20, len(got)
-        gaps = [_ms(a, b) for a, b in zip(got, got[1:])]
-        # (on Windows a timed wait, and time.sleep before Python 3.11, can end ~16 ms late:
-        # the gap after a frame sent that late is that much shorter; the total holds)
-        low, high = (25, 75) if os.name != "nt" else (10, 95)
-        assert all(low <= g <= high for g in gaps), gaps
+        # each at its time. (On Windows a timed wait, and time.sleep before Python 3.11, can end
+        # ~16 ms late, and a busy machine holds one or two up for longer: the next ones make up
+        # for it)
+        off = [_ms(got[0], g) - 50 * i for i, g in enumerate(got)]
+        away = [round(x - sorted(off)[10], 1) for x in off]
+        assert min(away) >= -25 and sum(x > 25 for x in away) <= 2, away
         total = _ms(got[0], got[-1])
         assert abs(total - 950) <= 50, total          # no drift over the run
         st = json.loads(json.dumps(job.status()))

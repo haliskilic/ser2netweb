@@ -378,7 +378,7 @@ sonunda da böyle yanıtların sayısı bulunur (`unsent`). Master'ın zaman aş
 süresinden uzun tutun ve diğer master'ları bekleyeceği süreyi de ekleyin. Yanıtları beklemeden istek
 gönderen bir master bu yüzden yalnızca sonuncunun yanıtını alır: her yanıtı beklemeli ya da
 Modbus/TCP kullanmalıdır. Uzunluğu bilinmeyen bir fonksiyon kodunun isteği, master
-50 ms durunca biter: hemen arkasından başka istek gönderme. **İkisi de** seçiliyken,
+50 ms durunca biter: hemen arkasından başka istek göndermeyin. **İkisi de** seçiliyken,
 RTU isteğine dönüşebilecek bir ilk isteğin devamı beklenir ve istek 3 sn içinde tamamlanmazsa
 bağlantı kapatılır; ilk baytları bir RTU isteği gibi (yaklaşık 65.536'da bir) ya da onun başı gibi
 okunan (örneğin transaction id 16, unit 12) bir Modbus/TCP bağlantısı böylece bir kez yanlış

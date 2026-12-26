@@ -59,7 +59,7 @@ page of another site sends is refused (`Origin` or `Sec-Fetch-Site`).
 
 **Public URL** — `http://` or `https://`, a host name or IP address, optionally a port and a
 path; no user name, query or fragment, and a path may not start like one of the UI's own
-pages (`/api`, `/settings`, `/static`, …). It is used:
+pages (`/api`, `/settings`, `/static`, since 3.14.0 `/assistants`, …). It is used:
 
 - as an address of this UI's own pages: a form or the console sent by a page at it is
   accepted whatever `Host` the proxy passes on;
