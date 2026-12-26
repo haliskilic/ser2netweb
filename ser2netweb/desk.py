@@ -111,16 +111,23 @@ class Action:
     """What is about to happen, for the approval, the audit log and the last actions. `what`:
     a short English sentence without secrets of ours ("send 12 bytes"); `data`: the exact bytes
     ("": none), shown to who approves; `detail`: anything else that makes it another action (all
-    of it is part of digest())."""
+    of it is part of digest()). `also`: further rights it needs (a reset that answers the boot
+    prompt also sends): `what` says all of it, and one yes is one to all of it."""
     right: str
     what: str
     data: bytes = b""
     detail: str = ""
+    also: tuple[str, ...] = ()
+
+    @property
+    def rights(self) -> tuple[str, ...]:
+        return (self.right, *self.also)
 
     def digest(self) -> str:
         h = hashlib.sha256()
         for part in (self.right.encode(), self.what.encode("utf-8", "backslashreplace"),
-                     self.data, self.detail.encode("utf-8", "backslashreplace")):
+                     self.data, self.detail.encode("utf-8", "backslashreplace"),
+                     *(right.encode() for right in self.also)):
             h.update(len(part).to_bytes(8, "big") + part)
         return h.hexdigest()
 
@@ -145,7 +152,9 @@ WAITING, APPROVED, USED, DENIED, EXPIRED, WITHDRAWN = (
 @dataclass(eq=False)
 class Approval:
     """A request for a person's yes: `what`, `data` and `detail` are what the caller will do,
-    and nothing else is done with the answer. Times: epoch seconds (`asked`, `until`)."""
+    and nothing else is done with the answer. `right`: the kind it is shown as, and the only one
+    "for 15 minutes" allows from then on (of an action that needs more than one: the first that
+    has no yes yet). Times: epoch seconds (`asked`, `until`)."""
     id: str
     token_id: str
     name: str            # the token's name
@@ -159,6 +168,7 @@ class Approval:
     until: float
     deadline: float      # (the desk's clock)
     digest: str
+    right: str
     state: str = WAITING
     by: str = ""         # who answered
     answered: float = 0.0   # (the desk's clock)
@@ -172,7 +182,7 @@ class Approval:
 
 @dataclass
 class Activity:
-    """One of the last actions (the page, GET /api/v1/assistants). `result`: done, asked,
+    """One of the last actions (the page, GET /api/v1/assistants). `result`: done, not_done, asked,
     approved, denied, expired, refused:<code>, reserved, released, taken_over, paused, resumed,
     kept_off, let_on, ended; `count`: that many in a row, `at`: the last of them."""
     at: float
@@ -315,14 +325,16 @@ class Desk:
 
     # ---------------------------------------------------------------- the gate
     async def permit(self, token: DeviceToken, line: str, action: Action, *, ip: str = "",
-                     wait_s: float = 0.0) -> None:
+                     wait_s: float = 0.0, record: bool = True) -> None:
         """Returns when the action may go on now (audited, the line reserved for a moment);
         raises Refused. Waits up to `wait_s` for a person where the right is "ask". The caller
-        acts at once after it; what holds the port meanwhile is the caller's to handle."""
+        acts at once after it; what holds the port meanwhile is the caller's to handle.
+        `record` False: the caller tells what became of it (done()), and that is recorded."""
         ends = self._now() + min(max(0.0, wait_s), WAIT_MAX_S)
         try:
             while True:
-                live = self._may(token, line, action.right)
+                for right in action.rights:
+                    live = self._may(token, line, right)
                 ask = self._consent(live, line, action, ip)
                 if ask is None:
                     break
@@ -332,11 +344,21 @@ class Desk:
             raise
         # (nothing is awaited from the last look on: the caller goes on with what is so now)
         self._hold(live, line)
-        what = _plain(action.what)
-        self._note(live.name, live.audit_label, line, what, "done", data=action.data)
-        self.records.note(ip, live.audit_label, f"assistant_{action.right}",
-                          f"{self.line_name(line) or line}: {what}",
-                          key=(live.id, line, action.digest()))
+        if record:
+            self.done(live, line, action, ip=ip)
+
+    def done(self, token: DeviceToken, line: str, action: Action, outcome: str = "", *,
+             went: bool = True, right: str = "", ip: str = "") -> None:
+        """Writes down an action permit() let go, in the audit log and the last actions.
+        `outcome`: what became of it, `went` False: nothing of it was done; `right`: the one
+        this part of it used ("": each it needed)."""
+        what = _plain(action.what) + (f": {_plain(outcome)}" if outcome else "")
+        self._note(token.name, token.audit_label, line, what, "done" if went else "not_done",
+                   data=action.data)
+        for used in (right,) if right else action.rights:
+            self.records.note(ip, token.audit_label, f"assistant_{used}",
+                              f"{self.line_name(line) or line}: {what}",
+                              key=(token.id, line, action.digest(), used, outcome))
 
     def _token(self, token_id: str) -> Optional[DeviceToken]:
         """The token as config.json has it now."""
@@ -445,18 +467,23 @@ class Desk:
         return None
 
     # ---------------------------------------------------------------- a person's yes
+    def _needs(self, token: DeviceToken, line: str, action: Action) -> list[str]:
+        """The rights of an action a person has to say yes to (and has not, for 15 minutes)."""
+        at, now = self._lines.get(line), self._now()
+        return [r for r in action.rights if token.may(line, r) == ASK
+                and (at is None or at.grants.get((token.id, r), 0.0) <= now)]
+
     def _consent(self, token: DeviceToken, line: str, action: Action,
                  ip: str) -> Optional[Approval]:
         """None: the action needs no yes, or has one (used up here); else the request to wait
         for. Raises Refused: denied, limit."""
-        if token.may(line, action.right) != ASK:
+        needs = self._needs(token, line, action)
+        if not needs:
             return None
         now = self._now()
         at = self._lines.get(line)
         key = (token.id, action.digest())
         if at is not None:
-            if at.grants.get((token.id, action.right), 0.0) > now:
-                return None
             ask = at.asks.get(key)
             if ask is not None:
                 self._age(ask, now)
@@ -485,7 +512,7 @@ class Desk:
         wall = time.time()
         ask = Approval(secrets.token_hex(8), token.id, token.name, token.audit_label, token.user,
                        line, self.line_name(line), action, ip, wall, wall + ANSWER_S,
-                       now + ANSWER_S, key[1])
+                       now + ANSWER_S, key[1], needs[0])
         self._at(line).asks[key] = ask
         self._note(token.name, token.audit_label, line, _plain(action.what), "asked",
                    data=action.data)
@@ -522,7 +549,8 @@ class Desk:
         if ask.state == WITHDRAWN:
             token = self._token(ask.token_id)
             if token is not None:   # (why, when the state of things says it)
-                self._open_to(token, ask.line, ask.action.right)
+                for right in ask.action.rights:
+                    self._open_to(token, ask.line, right)
             raise Refused("revoked", "The request for a person's approval was withdrawn: the "
                                      "token was changed, or somebody else took the line. Look "
                                      "again at what you may do, then ask again.", retry_s=1.0)
@@ -554,14 +582,20 @@ class Desk:
             return "gone"
         if ask.state != WAITING:
             return "answered"
-        at = self._lines[ask.line]
+        at, right = self._lines[ask.line], ask.right
         what = _plain(ask.action.what)
         ask.settle(DENIED if answer == NOT else APPROVED, now, who)
         if answer == WHILE:
-            at.grants[(ask.token_id, ask.action.right)] = now + GRANT_S
-            for key, other in list(at.asks.items()):   # (it covers these too)
-                if (other.token_id, other.action.right) == (ask.token_id, ask.action.right) \
-                        and other.state in (WAITING, APPROVED):
+            at.grants[(ask.token_id, ask.right)] = now + GRANT_S
+            token = self._token(ask.token_id)
+            for key, other in list(at.asks.items()):
+                if token is None or (other.token_id, other.right) != (ask.token_id, ask.right) \
+                        or other.state not in (WAITING, APPROVED):
+                    continue
+                if needs := self._needs(token, ask.line, other.action):
+                    # (it needs a yes to something else too: `ask` has it, for this once)
+                    other.right = needs[0]
+                else:   # (it covers these too)
                     del at.asks[key]
                     if other is not ask:
                         other.settle(APPROVED, now, who)
@@ -569,7 +603,7 @@ class Desk:
                    "denied" if answer == NOT else "approved", by=who, data=ask.action.data)
         self.state.audit(ip, "assistant_deny" if answer == NOT else "assistant_approve",
                          f"{ask.line_name}: {what}, asked by {ask.label}"
-                         + (f"; every “{ask.action.right}” of it on this line for "
+                         + (f"; every “{right}” of it on this line for "
                             f"{_span(GRANT_S)}" if answer == WHILE else ""), user=who)
         return ""
 

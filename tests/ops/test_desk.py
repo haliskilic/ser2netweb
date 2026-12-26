@@ -6,6 +6,8 @@ limit is waited for whole:
     the time to act over, a person at the line, another token's reservation or job, a client that
     wrote (not the poll string, not a device token); a token without the line can't tell it
     from one that doesn't exist;
+  * an action that needs several rights: one question, one yes; 15 minutes for the kind shown;
+    what became of an action, recorded by who did it;
   * a person's yes: waiting and joining (the newest call gets the answer), once is one action,
     15 minutes are this token, this line, this right; no; no answer; the bounds; what ends a
     request meanwhile: a pause, a takeover, an edit, a revocation, a stop of ser2netweb;
@@ -411,6 +413,37 @@ def test_approvals() -> None:
         await asyncio.sleep(D.PERSON_S + 0.1)
         assert await w.code(rig) == "waiting"
     run(quarter, ask_token(lines=(A, B)), ask_token("other"))
+
+    async def more_rights(w: World) -> None:
+        """An action that needs more than one right: one question, and a yes is one to all of it;
+        15 minutes are only the kind it was shown as."""
+        d = w.desk
+        rig, resets, looks = w.config.device_tokens
+        both = Action("control", "reset, then send 1 byte", b" ", also=("send",))
+        assert both.digest() != Action("control", "reset, then send 1 byte", b" ").digest()
+        assert (await w.refused(looks, action=both)).code == "no_right"
+        assert await w.code(rig, action=both) == "waiting"
+        [ask] = d.waiting()
+        assert ask.right == "control" and d.answer(ask.id, "once", "ali") == ""
+        n = len(w.audits)
+        assert await w.code(rig, action=both) == "ok" and not d.waiting()
+        assert [a[0] for a in w.audits[n:]] == ["assistant_control", "assistant_send"], w.audits[n:]
+        assert await w.code(rig, action=both) == "waiting"
+        d.answer(d.waiting()[0].id, "15min", "ali")
+        assert await w.code(rig, action=both) == "ok", "the one that was answered"
+        assert await w.code(rig, action=Action("control", "reset")) == "ok"
+        assert await w.code(rig) == "waiting", "nobody allowed typing"
+        d.answer(d.waiting()[0].id, "no", "ali")
+        assert await w.code(rig, action=both) == "waiting", "15 minutes for resets, not for typing"
+        [ask] = d.waiting()
+        assert ask.right == "send" and d.answer(ask.id, "15min", "ali") == ""
+        assert await w.code(rig, action=both) == "ok" and await w.code(rig, action=both) == "ok"
+        d.release(rig, A)
+        # only the right that asks is asked for; an answer to another question covers its part
+        assert await w.code(resets, action=both) == "waiting"
+        assert [a.right for a in d.waiting()] == ["send"]
+    run(more_rights, ask_token(), token("other", rights={"control": "free", "send": "ask"}),
+        token("looks", rights={"control": "ask"}))
 
     async def bounds(w: World) -> None:
         d = w.desk
