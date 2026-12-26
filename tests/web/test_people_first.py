@@ -274,7 +274,7 @@ async def test_desk_fails(lab: People) -> None:
         async with lab.state.edit_config():
             lab.state.config.get_mapping(MINE).notes = "saved while it is broken"
         await lab.change("second", paused=True)
-        assert lab.state.config.device_tokens[-1].paused
+        assert next(t for t in lab.state.config.device_tokens if t.name == "second").paused
     said = [x for x in logged if "the desk failed" in x]
     assert said and "RuntimeError: the desk is broken" in said[0], logged[-5:]
     assert len(said) <= 6, ("a line for every key", said)
@@ -332,9 +332,9 @@ def main() -> None:
         "username": "look", "password_hash": "x", "role": "viewer"}],
         "cluster": {"enabled": True, "key": KEY}}
     with App(config) as app:
-        assert len(app.state.config.device_tokens) == 5, app.state.config.load_notes
+        assert len(app.state.config.device_tokens) == len(CONFIG["device_tokens"]), app.state.config.load_notes
         app.loop.run_until_complete(scenario(app))
-    print("ALL OK")
+    print("PASS: people first, on every way to a line")
 
 
 if __name__ == "__main__":

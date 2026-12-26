@@ -1617,9 +1617,10 @@ async def _lab():
         # the assistant looks, reserves, resets the board and stops it in the boot prompt
         head, _ = await use("reserve_line", line=B, reason="Read the board's boot settings")
         assert "reserved_until" in head, head
+        # (once it has booted: a line sent during the countdown would stop it in the boot prompt)
+        await until(lambda: board.state == "login", 30)
         head, out = await use("send_and_read", line=B, text="", wait_for="login: ")
-        if "login: " not in out:   # (it was still booting)
-            head, out = await use("send_and_read", line=B, wait_for="login: ", timeout_s=20)
+        assert "login: " in out, (head, out)
         for text in ("root", "secret"):
             head, out = await use("send_and_read", line=B, text=text)
         assert head["device_waits_at"] == "prompt", (head, out)
