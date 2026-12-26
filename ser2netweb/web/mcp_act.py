@@ -321,12 +321,13 @@ class Call:
             return Refused("cancelled", "This call has ended.")
         return self.desk.lost(self.turn) if self.turn is not None else None
 
-    def check(self) -> None:
+    def check(self, right: str = "") -> None:
         """Right before something goes out, in one step with it: nothing may be awaited between
         the two (on Python 3.10 and 3.11 asyncwait.wait_for starts a task of its own, so this
         belongs inside what it waits for). Raises Refused: the line is no longer the token's, or
-        somebody else wrote to it meanwhile."""
-        if (why := self.lost() or self.desk.in_use(self.line)) is not None:
+        somebody else wrote to it or works on it meanwhile (`right`: RESTART, which would end a
+        recording too)."""
+        if (why := self.lost() or self.desk.in_use(self.line, right)) is not None:
             raise why
         if not self.started:
             self.started, self.sent_at = True, time.time()
@@ -1687,7 +1688,7 @@ class Acting:
         from .routes.ops import apply_action
 
         def before() -> None:
-            call.check()
+            call.check(RESTART)
             call.out(f"a restart of the {'CAN bus' if kind == 'c' else 'mapping'}", known=False)
         if kind == "c":
             return await self.state.can.restart(ident, before)

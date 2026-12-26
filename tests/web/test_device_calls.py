@@ -39,7 +39,7 @@ from tests._asgi import App, header
 from tests._device import FakeDevice
 from tests._server import free_port
 
-from ser2netweb import devtokens
+from ser2netweb import desk, devtokens
 from ser2netweb.desk import DETAIL_MAX
 from ser2netweb.engine import serial_io, serial_link
 from ser2netweb.sequences import exchange
@@ -905,9 +905,12 @@ async def test_reading_ends(lab: Lab) -> None:
     look = asyncio.ensure_future(lab.call("run", "GET", path))
     await asyncio.sleep(0.1)
     assert not look.done()
-    await lab.change("run", paused=True)
-    st, got, _h = await asyncio.wait_for(look, 2)
-    assert (st, got["error"]) == (403, "paused") and set(got) == {"error", "detail"}, (st, got)
+    # (the pause stops the job too: its end may be there before the call is told of the pause)
+    with mock.patch.object(lab.desk, "_end_reading", lambda: None), \
+            mock.patch.object(desk, "CALL_LOOK_S", 30.0):
+        await lab.change("run", paused=True)
+        st, got, _h = await asyncio.wait_for(look, 5)
+    assert (st, got.get("error")) == (403, "paused") and set(got) == {"error", "detail"}, (st, got)
     await lab.change("run", paused=False)
     st, got, _h = await lab.call("run", "POST", "/api/v1/console/run",
                                  {"item": WHO, "mapping": MINE})

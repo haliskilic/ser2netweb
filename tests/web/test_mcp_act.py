@@ -56,6 +56,7 @@ from tests._server import Server, free_port
 from tests._uboot_sim import PtySim, UBootSim, device_sim
 from tests.history.test_history_modbus import Slave
 
+from ser2netweb import desk
 from ser2netweb.can.frame import CAN_EFF_FLAG
 from ser2netweb.can.hub import HubError
 from ser2netweb.can.sim import SimBus, SimNode
@@ -925,8 +926,20 @@ async def test_asked(a):
         assert "U-Boot" in out and bytes(a.board.heard) == b"version\r", (out, a.board.heard)
         await a.no("send_and_read", "NOT DONE YET", text="version", **rig)   # (once was once)
         a.desk.answer(a.desk.waiting()[0].id, "no", "admin")
+        # a person's no: the model is told to stop, and no time after which it could try again
+        for code, text in (("denied", "version"), ("limit", "printenv")):
+            said = await a.no("send_and_read", f"{code}: nothing was done. A person said no", text=text,
+                              **rig)
+            assert said.endswith("tell the person you work for.") and "ossible" not in said, said
         a.desk._noes.clear()   # (it may ask for something else at once)
-        await a.no("send_and_read", "denied: nothing was done", text="version", **rig)
+        # ... nobody's answer: it tells the person, and may ask again later
+        await a.no("send_and_read", "NOT DONE YET", text="help", **rig)
+        [ask] = [x for x in a.desk._lines[B].asks.values() if x.state == desk.WAITING]
+        ask.deadline = time.monotonic()
+        said = await a.no("send_and_read", "denied: nothing was done. Nobody answered", text="help",
+                          **rig)
+        assert "Tell the person that this waits for an answer, and don't try it another way. " \
+            "Possible again in " in said, said
         # a call that needs two rights asks once, for all it does; one yes is one to all of it
         act = {"action": "Reset", "reply_when": "Hit any key", "reply": "hunter2",
                "wait_for": "=> ", "timeout_s": 20}

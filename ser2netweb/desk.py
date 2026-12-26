@@ -1261,6 +1261,8 @@ class Desk:
                 await asyncio.wait({task}, timeout=STOP_WAIT_S)
         if call.told and turn.ended is not None:
             raise turn.ended
+        if turn.reads and (why := self.lost(turn)) is not None:
+            raise why   # (what it read came just when its token may not have it any more)
         return task.result()
 
     def running(self, turn: Turn, over: asyncio.Future[Any], stop: Callable[[], object]

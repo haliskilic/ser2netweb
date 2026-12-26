@@ -511,6 +511,25 @@ async def test_restart_waits(a):
             a.desk._pause_now = False
             a.desk._acted.clear()
             a.desk._lines.clear()
+        # ... nor while somebody's work runs there that the restart would end: a job, and on a bus
+        # also what other actions leave alone (frames sent again and again)
+        was, job = running(), mock.Mock(kind="sequence", title="Flash")
+        job.who.label, job.who.rest = "op", False
+        with contextlib.ExitStack() as theirs:
+            async with wait():
+                call = a.begin("restart_line", 6, line=line)
+                await until(lambda: any(c.turn for c in a.tools.acting.calls))
+                await asyncio.sleep(0.1)
+                assert not call.done(), call.result()
+                theirs.enter_context(mock.patch.object(a.state.can, "senders", lambda *_: ["op"])
+                                     if line == C else
+                                     mock.patch.object(a.state.sequences, "running_on",
+                                                       lambda *_: [job]))
+            st, body = await asyncio.wait_for(call, 4)
+        said = body["result"]["content"][0]["text"]
+        assert said.startswith("in_use: nothing was done. ") and "(started by op)" in said, said
+        assert "Leave the line alone until that has ended" in said and " again in " not in said
+        assert running() is was, (line, "restarted all the same")
         async with wait():
             call = a.begin("restart_line", 6, line=line)
             await asyncio.sleep(0.2)
