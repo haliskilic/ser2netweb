@@ -393,6 +393,7 @@ class Talk:
     limit: int
     as_hex: bool
     data: bytes = b""
+    binary: bool = False      # data was given as hex
     echo: str = ""            # the command line whose echo is no answer
     delay_s: float = 0.0      # between two characters
     write_s: float = 0.0      # what sending all of it takes (Acting._fits)
@@ -712,10 +713,10 @@ class Acting:
         return label(self.reading.own_text(str(e), call.who), 300).rstrip(".")
 
     async def _write(self, call: Call, port: Attached, data: bytes, line_s: float,
-                     delay_s: float = 0.0, right: str = "") -> None:
+                     delay_s: float = 0.0, right: str = "", binary: bool = False) -> None:
         """`data` to the device, in pieces of what the line sends in a moment or a byte every
         `delay_s`, each after a look whether it may still go out (Call.check: Refused); `line_s`:
-        what one byte takes on the line; `right`: Call.note."""
+        what one byte takes on the line; `right`: Call.note; `binary`: it was given as hex."""
         out = Pieces(data, line_s, delay_s)
         try:
             await out.send(port.link, call.check, HOLD_WAIT_S, call.left())
@@ -729,7 +730,7 @@ class Acting:
                 call.out(out.said(), right)
                 if not out.whole:
                     self.state.desk.unfinished.left(call.line, call.token.audit_label,
-                                                    data[:out.sent], out.at)
+                                                    data[:out.sent], out.at, binary)
 
     async def _talk(self, args: dict[str, Any], encoding: str, *, sends: bool = False) -> Talk:
         """The arguments the talking tools have in common, checked."""
@@ -746,7 +747,7 @@ class Acting:
             except RegexUnavailable:
                 raise ToolError("regular expressions can't be used now: give wait_for") from None
         out = Talk(ends, args.get("timeout_s", TIMEOUT_DEFAULT_S),
-                   args.get("max_chars", OUTPUT_DEFAULT), "hex" in args,
+                   args.get("max_chars", OUTPUT_DEFAULT), "hex" in args, binary="hex" in args,
                    delay_s=args.get("char_delay_ms", 0) / 1000)
         if "format" in args:
             out.as_hex = args["format"] == "hex"
@@ -974,7 +975,8 @@ class Acting:
             async with self._port(call, mapping, runner, alone) as port:
                 await call.go()
                 ear.clear()
-                await self._write(call, port, talk.data, line_s, talk.delay_s)
+                await self._write(call, port, talk.data, line_s, talk.delay_s,
+                                  binary=talk.binary)
         action = Action(
             SEND, (f"send {_count(talk.data)} and read the answer" if talk.data else "listen")
             + self._reply_text(talk), talk.data or talk.reply, _detail(talk))

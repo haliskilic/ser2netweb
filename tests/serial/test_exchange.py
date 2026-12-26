@@ -16,6 +16,7 @@ Run: python3 tests/serial/test_exchange.py
 """
 import asyncio
 import base64
+import copy
 import json
 import os
 import select
@@ -354,6 +355,19 @@ def test_in_pieces():
             async with attach(runner, "t", exclusive=False) as held:
                 await slow.send(held.link, lambda: None, 1.0)
             assert slow.whole and len(slow.parts) == 30 and time.monotonic() - began > 0.3
+            # ... the port is closed and opened again between two of them: it ends there
+            slow, opens = Pieces(b"x" * 30, byte_s, 0.01), []
+
+            def reopen():
+                if slow.sent == 5 and not opens:
+                    opens.append(1)
+                    runner._link.serial = copy.copy(runner._link.serial)
+            async with attach(runner, "t", exclusive=False) as held:
+                try:
+                    await slow.send(held.link, reopen, 1.0)
+                    raise AssertionError("it went on in what was just opened")
+                except LinkError as e:
+                    assert e.reason == "port" and "opened again" in str(e) and slow.sent == 5, e
             # anybody else's: all of it at once
             writes.clear()
             await ask(runner, ex.Until(gap_ms=50), data, timeout=0.1)

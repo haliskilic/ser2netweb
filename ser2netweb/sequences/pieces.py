@@ -5,7 +5,8 @@ A port takes thousands of bytes at once, and then sends them for as long as its 
 take: 4000 bytes at 1200 baud are 33 s in which nobody could stop them. So a write that takes
 longer than PIECE_S on the line goes in pieces of about that much, each after a look whether it
 may still go out, and each LEAD_S before the one before has left the port: the bytes stay
-together on the line. Other writers' bytes are handed over whole, as ever.
+together on the line. Other writers' bytes are handed over whole, as ever. A client's can come
+between two pieces, what ser2netweb sends by itself can't (MappingRunner.undivided).
 
     out = Pieces(data, byte_s)              # byte_s 0: all of it at once
     await out.send(port.link, look, 5.0)    # look() raises when no more may go out
@@ -15,6 +16,7 @@ What was cut off in the middle stays at the device's prompt: unfinished.py."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import Callable
 from typing import Any, Optional
@@ -59,11 +61,22 @@ class Pieces:
         each piece, with nothing awaited between. Raises what it raises, the port's errors, and
         asyncio.TimeoutError when the port took nothing more for `stall_s` or all of it took
         longer than `within_s`; `sent` says what had gone out."""
-        begun = time.monotonic()
+        with link.runner.undivided() if len(self.parts) > 1 else contextlib.nullcontext():
+            await self._send(link, look, stall_s, within_s)
+
+    async def _send(self, link: Any, look: Callable[[], None], stall_s: float,
+                    within_s: Optional[float]) -> None:
+        begun, port = time.monotonic(), None
         end = begun + within_s if within_s is not None else float("inf")
 
         async def one(part: bytes) -> None:
+            nonlocal port
             look()   # (from here to the port nothing is awaited)
+            now = link.runner.serial_instance
+            if self.sent and now is not None and now is not port:
+                # (the device may have started anew, and got the mapping's open string)
+                raise LinkError("port", "the serial port was closed and opened again")
+            port = now
             self.sent += len(part)
             try:
                 await link.write(part)
