@@ -96,7 +96,7 @@ izin verdikleri:
 | `modbus_read` | bir Modbus ağ geçidinin adlandırılmış noktaları, son sorgulanan değerleriyle; cihaza o anda sormak için *Gönder* gerekir | Oku |
 | `modbus_write` | yazılabilir bir noktaya, sınırları içinde bir değer yazar ve geri okur | Gönder |
 | `reserve_line`, `release_line` | laboratuvardakilere nedenini yazarak bir hattı bir süreliğine diğer asistanlara kapatır | Oku dışında herhangi biri |
-| `restart_line` | eşlemeyi ya da CAN hattını yeniden başlatır, cihazı değil | Yeniden başlat |
+| `restart_line` | orada başka birinin başlattığı bir şey çalışmıyorsa eşlemeyi ya da CAN hattını yeniden başlatır, cihazı değil | Yeniden başlat |
 
 `set_lines` ve `send_break` bir geri sayıma yanıt verecekse *Gönder* hakkı da gerekir. Bir şey
 reddedilince yanıt nedenini söyler: [her ret ne demek](ai-lab.md#bir-çağrı-reddedilince). Bağlantı

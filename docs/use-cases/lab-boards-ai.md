@@ -57,8 +57,8 @@ test rig repeats a saved sequence every night. A person can take any board over 
 ## Check that it works
 
 - Ask the assistant which lines it can use: it names `lab-1` alone.
-- Let it reset the board. A line at the top of the web UI says that an action waits for your answer;
-  after **Allow once** the board boots, and the console of `lab-1` shows it live.
+- Let it reset the board. The number beside **Assistants** in the top bar says that an action waits for
+  your answer; after **Allow once** the board boots, and the console of `lab-1` shows it live.
 - Type something in that console while the assistant works. Its next call is refused, and it says that
   you are at the board.
 - **Assistants** lists who works where and the last actions. The *Traffic history* marks what an

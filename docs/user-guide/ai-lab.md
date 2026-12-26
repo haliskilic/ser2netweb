@@ -72,13 +72,18 @@ change every row afterwards:
 
 ## What people see, and how they step in
 
-**Ask first.** When an assistant wants something that needs a person's yes, every operator sees a
-line at the top of the page, and **Assistants** shows the request: which token, which line, and the
-exact bytes as text and in hexadecimal; for a saved command or sequence, its steps with the values
+**Ask first.** When an assistant wants something that needs a person's yes, the number beside
+**Assistants** in the top bar tells every operator, and that page shows the request: which token, which
+line, and the exact bytes as text and in hexadecimal; for a saved command or sequence, its steps with the values
 filled in, also when it comes from somebody's personal library. **Allow once** lets this one action
 through. **Allow for 15 minutes** covers everything of the kind the question's heading names (switching
 the control lines, for example) from this token on this line, whatever it is; another kind asks again.
-No answer within two minutes counts as **No**, and nothing is sent.
+No answer within two minutes counts as **No**, and nothing is sent. Once a person has said **No**, the
+token can't ask for anything on that line for a minute, after the third in a row for 10 minutes.
+
+You can answer a request once it has stood in its place for a second, so that a click meant for something
+else allows nothing. It then stays there for some seconds and says who answered, when, and whether
+anything went out.
 
 An action of two kinds, such as a reset that also answers the boot prompt, is one question that says
 so, and **Allow once** covers all of it. Every yes is for the device that is connected now: it ends when
@@ -107,10 +112,15 @@ or when a person takes over. A program that is connected to the line's TCP port 
 a script with an ordinary REST API token: if one of them wrote to the device in the last 5 seconds, the
 assistant has to wait.
 
+**What others have started** runs to its end. While a console job, a file transfer or a CAN replay of
+somebody else is on the line, or its adapter is lent out, an assistant's actions are refused there, also
+the approved ones. A restart is refused for a recording and for frames somebody sends periodically too.
+
 **Afterwards.** The [traffic history](traffic-history.md) marks what an assistant sent with
 *AI: name*. The audit log names the token, with its account (`alice (device-token:claude-bench)`):
 `assistant_send`, `assistant_control`, `assistant_run`, `assistant_restart`, who approved or refused
-(`assistant_approve`, `assistant_deny`) and who took over (`assistant_takeover`). Of one token it
+(`assistant_approve`, `assistant_deny`), what nobody answered (`assistant_unanswered`) and who took over
+(`assistant_takeover`). Of one token it
 writes up to 60 records a minute one by one and sums the rest up in one (`assistant_actions`).
 
 ## What stays a matter of trust
@@ -305,14 +315,14 @@ API has them in `error`.
 | `denied` | a person said no, or two minutes passed without an answer | tell the assistant what to do instead. The same action can be asked for again a minute later |
 | `taken_over` | a person works on the line | nothing: a minute after the last action the line is free again |
 | `reserved` | another assistant has the line; the answer names it | wait, or **Take over** under *Assistants* |
-| `in_use` | another program or script wrote to the line in the last seconds | end that program, or wait until it is quiet |
+| `in_use` | another program or script wrote to the line in the last seconds, or somebody's job runs there; the answer names it | end it, or wait until it is over |
 | `changed` | the line is connected to something else now, or with other settings | nothing: the assistant looks at the line again and asks anew |
 | `kept_off` | a person keeps assistants off this line | **Let assistants on again** in the console's bar or under *Assistants* |
 | `no_right` (REST: `forbidden`) | the token may not do this here | change its rights under *Settings → Device tokens*, if you want it |
 | `act_ended` | the hours in which it may act are over; it still reads | give it more hours there |
 | `revoked`, or HTTP `401` | the token was revoked, was changed just now or has expired, or its account or the token it was made with doesn't work any more | look at the token under *Settings → Device tokens*, or make a new one. After a change the assistant may ask again |
 | `unfinished` | half a command that was cut off stands at the device's prompt; nothing was sent | nothing: the answer tells the assistant [how to clear it](#when-a-call-is-cut-off) |
-| `limit` | too much at once: three requests wait for an answer already, or 32 lines are reserved | answer what waits under *Assistants*, or let it release lines |
+| `limit` | too much at once: three requests wait for an answer already, or 32 lines are reserved. Or a person said no on this line shortly before | answer what waits under *Assistants*, or let it release lines. After a no, tell the assistant what to do instead |
 | `paused` | a person paused all assistants or this token | let them act again under *Assistants* or *Settings → Device tokens* |
 
 *No line has this key or name* means a line the token doesn't have. The answer is the same whether

@@ -58,8 +58,9 @@ devralabilir.
 ## Çalıştığını denetleyin
 
 - Asistana hangi hatları kullanabildiğini sorun: yalnızca `lab-1` der.
-- Kartı sıfırlamasını isteyin. Web arayüzünün üstünde bir işlemin yanıtınızı beklediği yazar; **Bir kez
-  izin ver** deyince kart açılır, `lab-1`'in konsolu bunu canlı gösterir.
+- Kartı sıfırlamasını isteyin. Üst çubuktaki **Asistanlar** bağlantısının yanındaki sayı bir işlemin
+  yanıtınızı beklediğini gösterir; **Bir kez izin ver** deyince kart açılır, `lab-1`'in konsolu bunu
+  canlı gösterir.
 - Asistan çalışırken o konsola bir şey yazın. Sonraki çağrısı reddedilir ve asistan kartın başında
   sizin olduğunuzu söyler.
 - **Asistanlar** sayfası kimin nerede çalıştığını ve son işlemleri listeler. *Trafik geçmişi* asistanın
