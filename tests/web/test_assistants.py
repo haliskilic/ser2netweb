@@ -324,7 +324,7 @@ async def test_lines(lab: Lab) -> None:
         assert st == status, (hours, st)
     assert await lab.code("free") == "kept_off"
     saved = AppConfig.from_dict(json.load(open(lab.state.store.path, encoding="utf-8")))
-    assert saved.assistants_kept_off == [A], saved.assistants_kept_off
+    assert saved.assistants_kept_off == {A: 0}, saved.assistants_kept_off
     page = (await lab.web("op", "GET", f"{UI}/panel"))[1]
     assert f'id="ai-o-{A}-on"' in page and "until someone lets them on again" in page
     assert "AI kept off" in (await lab.web("view", "GET", "/api/status"))[1]

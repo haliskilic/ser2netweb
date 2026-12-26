@@ -211,7 +211,7 @@ operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:
   seninkilerden önce gider. Terminalin cihaza kendiliğinden verdiği yanıtlar yazmak sayılmaz.
 - **Devral** hiçbir şey göndermeden aynısını yapar.
 - **Asistanlara kapat** hattı hepsine kapatır: 1 saatliğine, 8 saatliğine ya da biri yeniden açana
-  kadar. Yalnızca sonuncusu ser2netweb yeniden başladığında da sürer.
+  kadar. ser2netweb'in yeniden başlaması bunu değiştirmez: süre işlemeye devam eder.
 
 Oturum açmadan girişe izin verilen yerde, web sayfalarını öyle açan biri de insan sayılır. REST
 API token'ıyla yapılan bir çağrı sayılmaz: seri hatta o da bir istemcidir ve asistan yalnızca bir

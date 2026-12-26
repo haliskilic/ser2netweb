@@ -111,8 +111,10 @@ class World:
         self.sequences = SimpleNamespace(get=self.serial.get, stop=self.stop)
         self.can = SimpleNamespace(jobs=SimpleNamespace(get=self.can_jobs.get))
         self.signins = SignIns()
-        self.signins.loaded = True
+        self.signins.restore({"since": {"ldap": 1}, "recorded": {"from": 1, "until": time.time()}})
+        self.signins.load([])   # (on record since 1970)
         self.fail = ""
+        self.saved_lines: set[str] = set()   # (in config.json, deleted live)
         self.desk = Desk(self, loop.time)
 
     def stop(self, job_id, who):
@@ -127,12 +129,15 @@ class World:
 
     @contextlib.asynccontextmanager
     async def edit_config(self):
-        was = self.config.assistants_paused, list(self.config.assistants_kept_off)
+        was = self.config.assistants_paused, dict(self.config.assistants_kept_off)
         yield
         await asyncio.sleep(0.01)
         if self.fail:
             self.config.assistants_paused, self.config.assistants_kept_off = was
             raise ConfigError(self.fail)
+
+    def line_keys(self):
+        return set(D.devtokens.line_keys(self.config)) | self.saved_lines
 
     async def refused(self, tok, line=A, action=SEND, **kw) -> Refused:
         try:
@@ -810,7 +815,7 @@ def test_sweep() -> None:
         for i, change in enumerate((
                 gone_account, lambda: setattr(rig, "expires", time.time() - 1),
                 lambda: setattr(rig, "lines", (B,)), paused,
-                lambda: w.config.assistants_kept_off.append(A), line_gone)):
+                lambda: w.config.assistants_kept_off.update({A: 0}), line_gone)):
             d.reserve(rig, A, "", 60)
             await w.code(rig, A, Action("run", "x"))
             jid = f"j{i}"
@@ -835,6 +840,41 @@ def test_sweep() -> None:
 
 
 # ---------------------------------------------------------------------------- the settings
+def test_kept_off_and_the_clock() -> None:
+    async def go(w: World) -> None:
+        d, rig = w.desk, w.config.device_tokens[0]
+        real = time.time
+        await d.keep_off(A, 1, "ali")
+        until = d.kept_off(A).until
+        for step in (12 * 3600, -12 * 3600):   # (set while it runs: an hour stays an hour)
+            with mock.patch.object(time, "time", lambda step=step: real() + step):
+                assert await w.code(rig) == "kept_off"
+                w.fail = "disk full"
+                d.clock_stepped()
+                await asyncio.gather(*d._tasks)
+                assert w.config.assistants_kept_off == {A: until}
+                assert await w.code(rig) == "kept_off"
+                w.fail = ""
+                d.clock_stepped()
+                await asyncio.gather(*d._tasks)
+                assert w.config.assistants_kept_off == {A: d.kept_off(A).until}
+                until = d.kept_off(A).until
+                assert abs(until - real() - step - 3600) < 10, until
+        await asyncio.sleep(3601)
+        assert await w.code(rig) == "ok" and d.kept_off(A) is None
+        # config.json was edited meanwhile: what it says then
+        w.config.assistants_kept_off = {A: 0}
+        assert await w.code(rig) == "kept_off" and await d.let_on(A, "ali")
+        # said before the start: by the computer's clock
+        w.config.assistants_kept_off = {A: int(real()) + 60}
+        assert await w.code(rig) == "kept_off" and d.kept_off(A).by == ""
+        with mock.patch.object(time, "time", lambda: real() + 61):
+            assert await w.code(rig) == "ok"
+        d.clock_stepped()
+        assert not d._tasks, "nothing was said since the start: nothing to write"
+    run(go, token())
+
+
 def test_settings() -> None:
     async def go(w: World) -> None:
         d, rig = w.desk, w.config.device_tokens[0]
@@ -876,16 +916,34 @@ def test_settings() -> None:
         await d.keep_off(A, 8, "ali")
         v = d.line_view(A)
         assert v["kept_off"] and abs(v["kept_off_until"] - time.time() - 8 * 3600) < 5, v
-        assert w.config.assistants_kept_off == [] and list(d.kept_off_lines()) == [A]
+        assert w.config.assistants_kept_off == {A: v["kept_off_until"]}
+        assert list(d.kept_off_lines()) == [A]
         await asyncio.sleep(8 * 3600 + 1)
         assert not d.line_view(A)["kept_off"] and await w.code(rig) == "ok"
         await d.keep_off(A, 0, "ali")
-        assert w.config.assistants_kept_off == [A] and d.line_view(A)["kept_off_until"] == 0
+        assert w.config.assistants_kept_off == {A: 0} and d.line_view(A)["kept_off_until"] == 0
         assert await w.code(rig) == "kept_off"
-        w.config.assistants_kept_off.append("m-longgone")
+        w.saved_lines = {"m-back"}   # (deleted live only: a restart brings it back)
+        w.config.assistants_kept_off.update({"m-longgone": 0, "m-back": 0, B: 1, BUS: 2 ** 32})
         assert await d.let_on(A, "ali") and not await d.let_on(A, "ali")
-        assert w.config.assistants_kept_off == [], "a line that is gone goes with the next change"
+        assert w.config.assistants_kept_off == {"m-back": 0, BUS: 2 ** 32}, \
+            "a line that is gone, and a time that is over, go with the next change"
+        assert await d.let_on(BUS, "ali") and w.config.assistants_kept_off == {"m-back": 0}
+        w.config.assistants_kept_off = {}
         assert await w.code(rig) == "ok"
+        # the last click counts, also while the one before is being saved
+        off, on = asyncio.ensure_future(d.keep_off(A, 1, "ali")), None
+        await ticks(2)
+        off2 = asyncio.ensure_future(d.keep_off(A, 8, "eve"))
+        await asyncio.gather(off, off2)
+        assert w.config.assistants_kept_off[A] == d.line_view(A)["kept_off_until"] \
+            > time.time() + 7 * 3600
+        on = asyncio.ensure_future(d.let_on(A, "ali"))
+        await ticks(2)
+        await d.keep_off(A, 0, "eve")
+        await on
+        assert await w.code(rig) == "kept_off" and w.config.assistants_kept_off == {A: 0}
+        await d.let_on(A, "ali")
         w.fail = "disk full"
         try:
             await d.keep_off(A, 0, "ali")
@@ -893,20 +951,36 @@ def test_settings() -> None:
         except NotSaved:
             assert await w.code(rig) == "kept_off"   # (off all the same)
     run(go, token())
+    test_kept_off_and_the_clock()
 
     # config.json: written only when set, kept by a restart, dropped by an older release
     plain = AppConfig.from_dict({})
     assert "assistants_paused" not in plain.to_dict() and \
         "assistants_kept_off" not in plain.to_dict()
+    soon = int(time.time()) + 600
     cfg = AppConfig.from_dict({"assistants_paused": True,
-                               "assistants_kept_off": [A, A, "../x", 5, None, BUS, "m-"]})
-    assert cfg.assistants_paused is True and cfg.assistants_kept_off == [A, BUS], cfg
-    assert AppConfig.from_dict(cfg.to_dict()).to_dict()["assistants_kept_off"] == [A, BUS]
+                               "assistants_kept_off": {A: soon, BUS: 0}})
+    assert cfg.assistants_paused is True and not cfg.load_notes, cfg.load_notes
+    assert AppConfig.from_dict(cfg.to_dict()).to_dict()["assistants_kept_off"] == {A: soon, BUS: 0}
     # a hand-edited value never lets them on by mistake
     for value, on in (("true", True), ("yes", True), (1, True), (0, False), (None, False)):
         got = AppConfig.from_dict({"assistants_paused": value}).assistants_paused
         assert bool(got) is on, (value, got)
-    assert AppConfig.from_dict({"assistants_kept_off": "m-a"}).assistants_kept_off == []
+    lines = {"mappings": [{"id": A[2:], "name": "Board"}, {"id": B[2:], "name": "Twin"},
+                          {"id": "cc", "name": "Twin"}]}
+    for value, kept, notes in (
+            ({A: "soon"}, {A: 0}, 1), ({A: "2026-12-27T08:00"}, {A: 0}, 1), ({A: -5}, {A: 0}, 1),
+            ({A: None, B: True}, {A: 0, B: 0}, 2), ({A: float("nan"), B: 1e300}, {A: 0, B: 0}, 2),
+            ({A: soon * 1000}, {A: 0}, 1), ({A: [soon]}, {A: 0}, 1), ({A: soon + 0.5}, {A: soon + 1}, 1),
+            ([A, B, A], {A: 0, B: 0}, 3), (A, {A: 0}, 1), ([A, 7, None, "../x", "m-"], {A: 0}, 5),
+            ({"Board": soon}, {A: soon}, 1), ({A[2:]: soon}, {A: soon}, 1),
+            ({"Twin": soon}, {B: soon, "m-cc": soon}, 1), ({A: soon, "Board": 0}, {A: 0}, 1),
+            ({"m-deleted": soon}, {"m-deleted": soon}, 0), (5, {}, 1), (True, {}, 1), (None, {}, 0),
+            ({"Nobody": 0, "": 0}, {}, 2)):
+        got = AppConfig.from_dict({**lines, "assistants_kept_off": value})
+        assert got.assistants_kept_off == kept, (value, got.assistants_kept_off)
+        said = [n for n in got.load_notes if n.startswith("assistants_kept_off")]
+        assert len(said) == notes, (value, said)
 
     folder = tempfile.mkdtemp(prefix="s2n-desk-")
     try:
@@ -917,10 +991,25 @@ def test_settings() -> None:
                 {"mappings": [{"id": A[2:], "name": "board-a", "serial": {"port": "/dev/ttyS2N"},
                                "network": {"port": 45901}}]}))
             await state.desk.pause("root", "10.0.0.1")
-            await state.desk.keep_off(A, 0, "root")
+            for hours in (0, 8):
+                await state.desk.keep_off(A, hours, "root")
+                until = state.desk.kept_off(A).until
+                again = AppState(ConfigStore(path), ConfigStore(path).load())
+                assert again.desk.paused and list(again.desk.kept_off_lines()) == [A]
+                assert again.desk.kept_off(A).until == until and bool(until) is bool(hours)
             state.desk.close()
-            again = AppState(ConfigStore(path), ConfigStore(path).load())
-            assert again.desk.paused and list(again.desk.kept_off_lines()) == [A]
+            with mock.patch.object(time, "time", return_value=until + 1.0):
+                assert again.desk.kept_off(A) is None and state.desk.kept_off(A) is not None
+            # the clock was behind when it was said, and is set right: so is what is saved
+            real, step = time.time, 12 * 3600
+            state.clockwatch.look()
+            with mock.patch.object(time, "time", lambda: real() + step):
+                state.clockwatch._wall = time.time
+                state.clockwatch.look()
+                await asyncio.gather(*state.desk._tasks)
+                assert abs(state.desk.kept_off(A).until - until - step) <= 2
+                again = AppState(ConfigStore(path), ConfigStore(path).load())
+                assert again.desk.kept_off(A).until == state.desk.kept_off(A).until
             await again.desk.resume("root")
             assert ConfigStore(path).load().assistants_paused is False
             audit = open(again.audit_path, encoding="utf-8").read()

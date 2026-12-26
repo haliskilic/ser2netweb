@@ -642,10 +642,10 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             "put": op("Keep device tokens off a line",
                       ("200", "AssistantsKeptOff", "kept off"), "BadRequest", "NotFound",
                       write=True, body=body(hours={
-                          "type": "number", "description": "0 (the default): until let on again, "
-                                                           "also after a restart"}),
-                      description="Whatever one has there ends. For some hours it is kept in "
-                                  "memory: a restart of ser2netweb ends it."),
+                          "type": "number", "description": "0 (the default): until let on again. "
+                                                           "A restart changes nothing"}),
+                      description="Whatever one has there ends. 500 save_failed: kept off until "
+                                  "`until`, or a restart of ser2netweb."),
             "delete": op("Let device tokens on a line again",
                          ("200", "AssistantsKeptOff", "not kept off any more"), "NotFound",
                          write=True)},
