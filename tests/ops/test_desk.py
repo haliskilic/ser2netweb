@@ -1259,11 +1259,13 @@ def test_let_on_together() -> None:
         await asyncio.gather(*d._tasks)
         assert set(w.config.assistants_kept_off) == {BUS} and d.kept_off(B) is None
         # the request is gone before its save has ended: the line is open all the same
+        w.audits.clear()
         on = asyncio.ensure_future(d.let_on(BUS, "eve"))
         await asyncio.sleep(0.005)
         on.cancel()
         await asyncio.gather(*d._tasks)
         assert w.config.assistants_kept_off == {} and d.kept_off(BUS) is None
+        assert w.audits == [("assistant_let_on", "car", "eve")], w.audits
         # not saved: it stays off
         await d.keep_off(A, 0, "ali")
         w.fail = "disk full"

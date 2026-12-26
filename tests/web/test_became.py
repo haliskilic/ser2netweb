@@ -167,6 +167,21 @@ async def test_cut_short(a):
 
 
 @lab()
+async def test_reply_that_never_went(a):
+    """What the reply waits for never comes: the card doesn't say that all of it went out."""
+    for tool, what in (("set_lines", {"action": "Reset"}), ("send_and_read", {"text": "help"})):
+        fresh(a)
+        call = a.begin(tool, 7, "asks", Client(OLD), line=B, timeout_s=0.6, reply_when="never",
+                       reply="x", **what)
+        ask = await allowed(a, call)
+        answer = (await call)[1]["result"]["content"][0]["text"]
+        assert json.loads(answer)["reply_sent"] is False, answer
+        assert said(ask) == "Done, but the reply was not sent: what it waits for did not come."
+        assert said(ask, "tr") == "Yapıldı, ama yanıt gönderilmedi: beklediği çıktı gelmedi."
+    print("a reply that never went: the card says so  OK")
+
+
+@lab()
 async def test_restart_that_fails(a):
     mapping = a.state.config.get_mapping(ODD)
     was = mapping.network.port

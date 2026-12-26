@@ -532,6 +532,8 @@ async def test_saved(lab: Lab) -> None:
             (want,) = await lab.asked(call)
             st, page = await lab.page("eve", "/api/assistants/panel")
             assert "wants to switch control lines of" in page and "also runs something saved" in page
+            card = page.split(f'id="ask-{want.id}"')[1].split("</article>")[0]
+            assert "is asked again" not in card, "(it may run what is saved unasked)"
             assert (want.right, want.action.kinds) == ("control", ("run", "control")), want
             assert not lab.mine.heard
             lab.desk.answer(want.id, "no", "eve")

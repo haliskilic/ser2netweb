@@ -1989,6 +1989,7 @@
   "A part of it went out: {0} of {1} frames.": "Bir bölümü gönderildi: {0} / {1} çerçeve.",
   "A part of it went out: {0} of {1} ms.": "Bir bölümü gönderildi: {0} / {1} ms.",
   "It went out, but was cut off before its end.": "Gönderildi ama sonuna gelmeden kesildi.",
+  "Done, but the reply was not sent: what it waits for did not come.": "Yapıldı, ama yanıt gönderilmedi: beklediği çıktı gelmedi.",
   "It is not known whether anything went out.": "Bir şey gönderilip gönderilmediği bilinmiyor.",
   "It was restarted, but does not run: {0}": "Yeniden başlatıldı ama çalışmıyor: {0}",
   "It was started.": "Başlatıldı.",

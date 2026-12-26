@@ -253,12 +253,13 @@ class Approval:
 class Fate:
     """What became of an action that went out, where "it went out" would say too much: `sent` of
     `of` `unit`s ("byte", "frame", "ms") did; `unsure`: nobody knows whether any did; `cut`: it
-    was ended before its end."""
+    was ended before its end; `no_reply`: all but the reply, as what that waits for never came."""
     sent: int = 0
     of: int = 0
     unit: str = ""
     unsure: bool = False
     cut: bool = False
+    no_reply: bool = False
 
 
 @dataclass(frozen=True)
@@ -593,13 +594,14 @@ class Desk:
                     and (a.token_id, a.line, a.digest) == key), None)
         return ask if ask is not None and (ask.took is None or ask.took is action) else None
 
-    def cut(self, token: DeviceToken, line: str, action: Action) -> None:
-        """What done() was told went out was ended before its end."""
+    def cut(self, token: DeviceToken, line: str, action: Action, fate: Fate = Fate(cut=True)
+            ) -> None:
+        """What done() was told went out was ended before its end (or as `fate` says)."""
         ask = self._asked_for(token.id, line, action)
         if ask is not None and ask.went and ask.fate is None:
-            ask.fate = Fate(cut=True)
+            ask.fate = fate
 
-    def _token(self, token_id: str) -> Optional[DeviceToken]:
+    def token(self, token_id: str) -> Optional[DeviceToken]:
         """The token as config.json has it now."""
         return next((t for t in self.state.config.device_tokens if t.id == token_id), None)
 
@@ -612,7 +614,7 @@ class Desk:
         if self.paused:
             return Refused("paused", "A person paused all assistants. Do not try again: tell "
                                      "the person you work for.")
-        token = self._token(token_id)
+        token = self.token(token_id)
         if token is None:
             return Refused("revoked", "This device token was revoked.")
         stop = devtokens.stopped(self.state, token)
@@ -631,7 +633,7 @@ class Desk:
         self._look_at(line)
         if (problem := self.token_problem(token_id)) is not None:
             raise problem
-        live = self._token(token_id)
+        live = self.token(token_id)
         if live is None:   # (token_problem said it already)
             raise Refused("revoked", "This device token was revoked.")
         if not live.has_line(line) or not self.line_name(line):
@@ -690,7 +692,7 @@ class Desk:
         at = self._lines.get(line)
         for owner in self._at_it(at) if at is not None else ():
             if owner != token_id:
-                other = self._token(owner)
+                other = self.token(owner)
                 return (other.audit_label if other is not None else "Another assistant"), SHORT_S
         return None
 
@@ -949,7 +951,7 @@ class Desk:
         self._count_no(ask, answer == NOT)
         if answer == WHILE:
             at.grants[(ask.token_id, ask.right)] = now + GRANT_S
-            token = self._token(ask.token_id)
+            token = self.token(ask.token_id)
             for key, other in list(at.asks.items()):
                 if token is None or (other.token_id, other.right) != (ask.token_id, ask.right) \
                         or other.state not in (WAITING, APPROVED):
@@ -992,7 +994,7 @@ class Desk:
         """The tokens that ask for nothing now after a person's no, on `line` or on every one."""
         now, out = self._now(), []
         for (token_id, there), x in self._noes.items():
-            token = self._token(token_id) if x.until > now and line in ("", there) else None
+            token = self.token(token_id) if x.until > now and line in ("", there) else None
             if token is not None and self.line_name(there):
                 out.append(AskPause(token_id, token.name, there, self.line_name(there), x.again,
                                     x.n))
@@ -1228,18 +1230,19 @@ class Desk:
         """Ends keep_off(), and the pause after a person's no; False when there was neither."""
         if self.kept_off(line) is None:
             return self.ask_again(line, who, ip)
-        was = self._off.get(line)
-        await self._save_kept_off(line)   # (not saved: they stay off)
-        if self._off.get(line) not in (None, was):   # (kept off again meanwhile)
-            return True
-        self._forget_noes(line)
-        self._note("", "", line, "", "let_on", by=who)
-        self.state.audit(ip, "assistant_let_on", self.line_name(line) or line, user=who)
+
+        def opened() -> None:
+            self._forget_noes(line)
+            self._note("", "", line, "", "let_on", by=who)
+            self.state.audit(ip, "assistant_let_on", self.line_name(line) or line, user=who)
+        await self._save_kept_off(line, opened)   # (not saved: they stay off)
         return True
 
-    async def _save_kept_off(self, let_on: str = "") -> None:
+    async def _save_kept_off(self, let_on: str = "", opened: Callable[[], None] = lambda: None
+                             ) -> None:
         """config.json has what is kept off now, but for the line `let_on`; not what is over, nor
-        a line that is gone."""
+        a line that is gone. `opened` is called once that line is open: also when the request
+        that asked for it is gone, not when it was kept off again meanwhile."""
         cfg, was = self.state.config, self._off.get(let_on)
 
         async def save() -> None:
@@ -1258,6 +1261,7 @@ class Desk:
             # find the line here and write it back)
             if let_on and self._off.get(let_on) is was:
                 self._off.pop(let_on, None)
+                opened()
         await self._saved(save())
 
     def clock_stepped(self) -> None:
@@ -1337,7 +1341,7 @@ class Desk:
     def may_go_on(self, token_id: str) -> bool:
         """May what a device token started go on (Jobs.may_still_write)? What is about one line
         (a person, a change of the token) stops its jobs itself."""
-        token = self._token(token_id)
+        token = self.token(token_id)
         return token is not None and not token.act_ended() \
             and self.token_problem(token_id) is None
 
@@ -1416,7 +1420,7 @@ class Desk:
             elif (problem := self.token_problem(turn.token.id)) is not None:
                 return problem
             elif line:
-                live = self._token(turn.token.id)
+                live = self.token(turn.token.id)
                 if live is None or not live.has_line(line) or not self.line_name(line):
                     return Refused("no_right", "This token has no such line.")
                 if not all(live.may(line, right) for right in turn.rights):
@@ -1568,7 +1572,7 @@ class Desk:
             owners = self._at_it(at) if at is not None else []
             if r is not None:
                 out.append(AtWork(line, self.line_name(line), r.name, r.label, r, jobs))
-            elif owners and (token := self._token(owners[0])) is not None:
+            elif owners and (token := self.token(owners[0])) is not None:
                 out.append(AtWork(line, self.line_name(line), token.name, token.audit_label,
                                   None, jobs))
         return sorted(out, key=lambda w: w.reservation.since if w.reservation else 0.0)
@@ -1638,7 +1642,7 @@ class Desk:
             return
         tokens = {at.held.label: at.held.name} if at.held else {a.label: a.name for a in live}
         for owner in [owner for _job, owner in running] + [call.turn.token.id for call in calls]:
-            token = self._token(owner)
+            token = self.token(owner)
             if token is not None:
                 tokens.setdefault(token.audit_label, token.name)
         for label, name in tokens.items():
@@ -1716,7 +1720,7 @@ class Desk:
             if at is None:
                 continue
             for token_id in set(self._tokens_at(at)):
-                token = self._token(token_id)
+                token = self.token(token_id)
                 if token is None or not self.may_go_on(token_id) or not token.acts_on(line) \
                         or any(not token.may(line, right) for right in self._rights_at(at, token)):
                     self._end_token(line, token_id, "the desk (its token may not act any more)")

@@ -365,10 +365,10 @@ class Call:
         if known:
             self.note(f"{what} went out", right=right, fate=fate)
 
-    def cut_short(self) -> None:
+    def cut_short(self, fate: Fate = Fate(cut=True)) -> None:
         """What went out was ended before its end (for the Assistants page)."""
         if self.action is not None:
-            self.desk.cut(self.token, self.line, self.action)
+            self.desk.cut(self.token, self.line, self.action, fate)
 
     def told(self, why: str) -> str:
         """A failure, with what went out before it."""
@@ -932,6 +932,7 @@ class Acting:
             head["reply_sent"] = False
         elif replied is False:
             head["reply_sent"] = False
+            call.cut_short(Fate(no_reply=True))
             hints.append("reply_when did not come, so reply was not sent.")
         if not ear.count:
             hints.append("The device sent nothing. It may be off, busy, at another speed, or "
