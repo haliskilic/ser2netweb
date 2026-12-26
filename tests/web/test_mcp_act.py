@@ -61,6 +61,7 @@ from tests.history.test_history_modbus import Slave
 from ser2netweb.can.frame import CAN_EFF_FLAG
 from ser2netweb.can.hub import HubError
 from ser2netweb.can.sim import SimBus, SimNode
+from ser2netweb.desk import Refused
 from ser2netweb.engine import serial_io, serial_link
 from ser2netweb.web import auth, mcp, mcp_act, mcp_listen
 from ser2netweb.web.mcp_listen import Ear, Echo, standing
@@ -1654,6 +1655,8 @@ async def test_others_write(a):
                     "output before you go on."), head
     await asyncio.sleep(0.3)
     assert odd.heard.count(b"x") == count < 20, odd.heard
+    # (what stands at the prompt is no longer the cut command alone: nothing is said of it)
+    assert O in a.desk.unfinished._lines and not a.desk.unfinished.look(O, "")
     # before the reply
     runner.inputs.clear()
     odd.heard.clear()
@@ -1665,8 +1668,25 @@ async def test_others_write(a):
     odd.say(b"Hit any key\r\n")
     head, out = await asyncio.wait_for(call, 2)
     assert (head["ended"], head["reply_sent"], head["sent"]) == ("in_use", False, "5 bytes"), head
-    assert "reply was not sent" in head["hint"] and "Hit" in out and odd.heard.endswith(b"mine")
+    assert head["hint"].startswith("Another client wrote to this line meanwhile, so reply was "
+                                   "not sent. ") and "Hit" in out and odd.heard.endswith(b"mine")
     w.close()
+    # what else the desk finds on the line is told in its own words
+    runner.inputs.clear()
+    said = Refused("in_use", "The sequence “Flash” of op runs on this line.")
+    call = asyncio.ensure_future(a.ok("send_and_read", line=O, text="boot", reply_when="Hit",
+                                      reply="stop", timeout_s=20))
+    await until(lambda: odd.heard.endswith(b"boot\r"))
+    with mock.patch.object(a.desk, "in_use", lambda *args: said):
+        odd.say(b"Hit any key\r\n")
+        head, _out = await asyncio.wait_for(call, 2)
+        assert head["hint"].startswith(said.text[:-1] + ", so reply was not sent. "), head
+    call = a.begin("send_and_read", 5, line=O, text="x" * 60, char_delay_ms=50)
+    await until(lambda: odd.heard.count(b"x") > count + 2)
+    with mock.patch.object(a.desk, "in_use", lambda *args: said):
+        st, body = await asyncio.wait_for(call, 1)
+    assert f" of 61 bytes. {said.text} Look at the line's latest output" in \
+        body["result"]["content"][0]["text"], body
     print("another client writes in between: its bytes arrive, the assistant stops  OK")
 
 
