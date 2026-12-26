@@ -747,7 +747,7 @@ class Acting:
                          fate=None if out.whole else Fate(out.sent, len(data), "byte"))
                 if not out.whole:
                     self.state.desk.unfinished.left(call.line, call.token.audit_label,
-                                                    data[:out.sent], out.at, binary)
+                                                    data[:out.sent], out.at, binary, out.writer)
 
     async def _talk(self, args: dict[str, Any], encoding: str, *, sends: bool = False) -> Talk:
         """The arguments the talking tools have in common, checked."""
