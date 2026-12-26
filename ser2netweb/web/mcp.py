@@ -504,7 +504,8 @@ class Tools:
         lines.update((history.bus_key(b.id), b.name) for b in cfg.can_buses)
         if who.device is None:
             return lines
-        return {key: name for key, name in lines.items() if who.device.has_line(key)}
+        return {key: devtokens.line_name(cfg, key)
+                for key in devtokens.lines_of(cfg, who.device)}
 
     def _key(self, wanted: str, who: Caller) -> str:
         """The key of the line `wanted` names: its key, else its name when only one has it. For
@@ -530,8 +531,10 @@ class Tools:
         others += [(b.id, b.name) for b in cfg.can_buses
                    if not who.device.has_line(history.bus_key(b.id))]
         for word in sorted({w for pair in others for w in pair if w}, key=len, reverse=True):
-            if word in out:
-                out = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", "another line", out)
+            if word in out:   # (a very short name is one only between quotes)
+                before, after = (r"(?<!\w)", r"(?!\w)") if len(word) > 2 else \
+                    (r"(?<=['\"“‘«])", r"(?=['\"”’»])")
+                out = re.sub(before + re.escape(word) + after, "another line", out)
         return out
 
     # ---- a device token's lines
@@ -550,7 +553,7 @@ class Tools:
         """The token's rights on a line that do something there: right -> free or ask."""
         kind, ident = self.kind_of(key), key.partition("-")[2]
         m = self.state.config.get_mapping(ident) if kind != "can" else None
-        rights = {"can": (devtokens.READ, devtokens.SEND),
+        rights = {"can": (devtokens.READ, devtokens.SEND, devtokens.RESTART),
                   "serial": devtokens.RIGHTS,
                   "modbus": (devtokens.READ, devtokens.SEND, devtokens.RESTART)}.get(
             kind, (devtokens.READ, devtokens.RESTART))
@@ -583,15 +586,15 @@ class Tools:
         """What list_lines adds for a device token: what it may do, and who works there."""
         out: dict[str, Any] = {"may": self.usable(key, token)}
         now = self.state.desk.line_view(key)
-        if (held := now.get("reserved")) is not None:
+        if (held := now["reserved"]) is not None:
             out["reserved"] = {"by": "this token" if held.token_id == token.id
                                else label(held.label), "reason": label(held.reason, 200),
                                "until": hx.iso_utc(int(held.until * 1e9))}
-        if now.get("kept_off"):
-            until = now.get("kept_off_until") or 0
+        if now["kept_off"]:
+            until = now["kept_off_until"]
             out["kept_off_until"] = hx.iso_utc(int(until * 1e9)) if until else \
                 "a person lets assistants in again"
-        if (left := now.get("taken_over_s") or 0) > 0:
+        if (left := now["taken_over_s"]) > 0:
             out["a_person_works_here_for_s"] = int(left) + 1
         if self.acting is not None and (more := self.acting.about(key, out["may"])):
             out.update(more)
@@ -627,7 +630,19 @@ class Tools:
             out.append(row)
         end = start + len(out)
         return [_json({"lines": out, "total": len(rows),
-                       "next_offset": end if end < len(rows) else None})]
+                       "next_offset": end if end < len(rows) else None,
+                       **self._time_to_act(who)})]
+
+    @staticmethod
+    def _time_to_act(who: Caller) -> dict[str, Any]:
+        """Until when a device token may do more than read, when that has an end."""
+        token = who.device
+        if token is None or not token.act_until or not set(token.rights) - {devtokens.READ}:
+            return {}
+        if token.act_ended():
+            return {"note": "This token's time to act is over: it only reads now. A person can "
+                            "give it more time."}
+        return {"may_act_until": hx.iso_utc(int(token.act_until * 1e9))}
 
     def _state(self, key: str) -> dict[str, Any]:
         kind, ident = history.history_key_kind(key) or ("", "")
@@ -1218,7 +1233,7 @@ class Endpoint:
                 tool = self.tools.acting.tools.get(name)
             if tool is None:
                 raise RpcError(INVALID_PARAMS, f"Unknown tool: {label(name, 80)}")
-            if tool.acts and not alone:   # (they would wait for each other in one request)
+            if name not in TOOLS and not alone:   # (they would wait for each other in one request)
                 return {"content": [{"type": "text", "text": f"nothing was done: {tool.name} "
                                      "takes a request of its own, not one in a batch"}],
                         "isError": True}

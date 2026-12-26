@@ -69,7 +69,7 @@ _UNFINISHED = re.compile(r"\x1b(?:\[[0-?]*[ -/]*|[\]PX^_][^\x07\x1b\x9c\n]*|[ -/
 class Spot(NamedTuple):
     """A place in what an Ear gets: characters and bytes before it."""
     pos: int
-    count: int
+    raw: int
 
 
 class Ear:
@@ -293,7 +293,7 @@ async def listen(ear: Ear, ends: Ends, spot: Spot, echo: Optional[Echo], until: 
                     looked = upto
         if ear.gone:
             return ear.gone
-        if ear.count > spot.count:   # (it said something)
+        if ear.count > spot.raw:   # (it said something)
             silent, said = now - ear.last, ear.since(begin)
             if ends.prompt and settled:
                 if silent < PROMPT_QUIET_S:

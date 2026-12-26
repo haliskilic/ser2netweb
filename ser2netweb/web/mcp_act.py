@@ -13,7 +13,8 @@ Every action goes through these, in this order (Call):
      token's. A client that hung up gets nothing sent;
   4. from then on the call ends whatever the client does. If it hung up, the answer is kept
      LOST_KEEP_S: a client that lost its connection makes the same call again as a new
-     request, and gets this answer instead of a second action, told so (Acting.run).
+     request, and gets this answer instead of a second action, told so. The same while the
+     first call is still under way (Acting.run).
 
 A call lasts at most CALL_MAX_S: clients and proxies give up after 60 s. A token has at most
 WAITING_MAX calls that wait at a time (for a device, a person, a job), all tokens together
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import json
 import math
@@ -37,7 +39,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from .. import asyncwait, linesteps
 from ..config import BREAK_RANGE_MS, MappingConfig, console_encoding, line_action
-from ..desk import Action, Refused
+from ..desk import DETAIL_MAX, Action, Refused, shown_bytes, source_label
 from ..devtokens import ASK, CONTROL, READ, RESTART, RUN, SEND, DeviceToken
 from ..engine.bridge import LineRefused, MappingRunner
 from ..history import export as hx
@@ -62,11 +64,11 @@ if TYPE_CHECKING:
     from starlette.requests import Request
 
     from ..desk import Desk
-    from ..state import AppState
     from .mcp import Tools
 
 WAIT_MAX_S = 50.0         # what a call waits for a person or a device, at most
 CALL_MAX_S = 55.0         # ... and lasts in all
+LINES = "(?m)"            # wait_regex: ^ and $ match at the ends of a line
 AFTER_WAIT_S = 5.0        # what is left for the answer when a person took nearly all of it
 WAITING_MAX = 2           # calls of one token that wait at a time
 ALL_WAITING = 32          # ... of all tokens
@@ -83,7 +85,11 @@ REPEAT_MAX_S = 3600.0
 FRAMES_MAX, REPLIES_MAX, LISTEN_MAX_S = 64, 200, 10.0
 FRAMES_PER_S = 100        # of a token on a bus, over its calls, unless the bus allows fewer
 POINTS_MAX = 32
+SAVED_SHOWN = DETAIL_MAX - 200   # characters of a saved item a person is shown
+BUS_WAIT_S = 20.0         # for a Modbus write's turn on a busy bus
 RESTART_WAIT_S = 10.0
+# what became of a CAN frame that had no result in time
+UNSURE = "nobody acknowledged it in time; it may still go out"
 
 INSTRUCTIONS_ACT = (
     "ser2netweb shares the serial ports and CAN buses of real devices on the network. This token "
@@ -105,36 +111,33 @@ INSTRUCTIONS_ACT = (
     "\n6. Never guess a password. Ask the person before anything that erases, flashes or can't "
     "be undone.")
 
-# what to do after a refusal of the desk (desk.Refused.code)
+# what to do after a refusal of the desk (desk.Refused.code), beside what its text says
 _ADVICE = {
-    "paused": "Stop here and tell the person; reading works again when the assistants do.",
     "kept_off": "Stop here and tell the person. Don't work on another line instead.",
     "no_right": "Don't look for another way: tell the person what you need.",
-    "act_ended": "Tell the person: only they can give the token more time.",
-    "taken_over": "Stop here: tell the person where you were, and go on only when they say so.",
-    "reserved": "Nothing was done. Try again later, or ask the person.",
-    "in_use": "Nothing was done. Look at read_output to see what goes on, then try again.",
-    "waiting": "NOT DONE YET. Make exactly the same call again to go on waiting for the person's "
-               "answer; it is not asked twice.",
-    "denied": "Nothing was done. Don't try it again: ask the person what to do instead.",
-    "revoked": "Nothing was done. Stop here and tell the person.",
-    "limit": "Nothing was done. Try again later.",
+    "act_ended": "Stop here and tell the person.",
+    "revoked": "Stop here and tell the person.",
 }
 
 
 def refusal(e: Refused) -> ToolError:
     """What the desk's refusal says to a model: why, and what to do next."""
-    text = label(e.text, 400).rstrip(".") + "."
-    if e.holder and e.holder not in e.text:
-        text += f" ({label(e.holder)})"
-    if e.retry_s > 0:
-        text += f" {math.ceil(e.retry_s)} s are left." if e.code == "waiting" else \
-            f" Possible again in {math.ceil(e.retry_s)} s."
-    return ToolError(f"{e.code}: {text} {_ADVICE.get(e.code, '')}".rstrip())
+    if e.code == "waiting":
+        return ToolError(f"waiting: NOT DONE YET. {label(e.text, 400)} Exactly the same call "
+                         "joins the same question: nobody is asked twice, and nothing is done "
+                         "twice.")
+    text = f"{e.code}: nothing was done. {label(e.text, 400)}"
+    if e.retry_s > 0 and e.code in ("in_use", "denied", "limit"):   # (the others' texts say it)
+        text += f" Possible again in {math.ceil(e.retry_s)} s."
+    return ToolError(f"{text} {_ADVICE.get(e.code, '')}".rstrip())
 
 
 class Hung(Exception):
     """The client went away: nobody reads the answer."""
+
+
+class Superseded(Exception):
+    """The same call was made again: the newer request gets the answer."""
 
 
 @dataclass
@@ -160,7 +163,7 @@ class Call:
     line: str
     began: float = field(default_factory=time.monotonic)
     sent: list[str] = field(default_factory=list)   # what went out: from then on it isn't undone
-    sent_at: float = 0.0      # epoch seconds
+    sent_at: float = field(default_factory=time.time)   # when that began (epoch seconds)
     ended: float = 0.0
     task: Optional[asyncio.Task[Answer]] = None
 
@@ -171,7 +174,7 @@ class Call:
     @property
     def source(self) -> str:
         """Who writes, for the port (runner.inputs: the desk knows its own by it)."""
-        return self.desk.source_label(self.token)
+        return source_label(self.token)
 
     async def permit(self, *actions: Action) -> None:
         """Ask the desk for each of the actions one call is made of; ToolError when refused.
@@ -181,7 +184,7 @@ class Call:
         asks = [a for a in actions if self.token.may(self.line, a.right) == ASK]
         given = self.acting.given
         for action in [*asks, *(a for a in actions if a not in asks)]:
-            key = (self.token.id, self.line, _digest(action))
+            key = (self.token.id, self.line, action.digest())
             if len(asks) > 1 and action is not asks[-1] and given.get(key, 0.0) > time.monotonic():
                 continue
             left = self.began + CALL_MAX_S - AFTER_WAIT_S - time.monotonic()
@@ -193,21 +196,21 @@ class Call:
             if len(asks) > 1 and action is not asks[-1]:
                 given[key] = time.monotonic() + LOST_KEEP_S
         for action in asks[:-1]:
-            given.pop((self.token.id, self.line, _digest(action)), None)
+            given.pop((self.token.id, self.line, action.digest()), None)
 
     def lost(self) -> str:
         """Why the token may not go on with the line now, "" while it may."""
         desk = self.desk
         if desk.still_mine(self.token.id, self.line):
             return ""
+        if (problem := desk.token_problem(self.token.id)) is not None:
+            return label(problem.text, 300).rstrip(".")
         view = desk.line_view(self.line)
-        if desk.paused:
-            return "assistants were paused"
-        if view.get("kept_off"):
-            return "a person keeps assistants off this line"
-        if (view.get("taken_over_s") or 0) > 0:
-            return "a person took the line over"
-        return "the token was changed, or the line went to somebody else"
+        if view["kept_off"]:
+            return "a person keeps assistants off this line now"
+        if view["taken_over_s"] > 0:
+            return f"{label(view['taken_over_by'], 64) or 'a person'} took the line over"
+        return "this token's turn on the line has ended"
 
     async def go(self) -> None:
         """Right before something goes out: may it? (Nothing else runs between this and the
@@ -216,10 +219,10 @@ class Call:
             raise ToolError(self.told("the client hung up"))
         if why := self.lost():
             raise ToolError(self.told(why) + ". Stop here and tell the person")
-
-    def out(self, what: str) -> None:
         if not self.sent:
             self.sent_at = time.time()
+
+    def out(self, what: str) -> None:
         self.sent.append(what)
 
     def told(self, why: str) -> str:
@@ -231,11 +234,6 @@ class Call:
         """The monotonic time `seconds` from now, within what is left of the call."""
         now = time.monotonic()
         return min(now + seconds, max(self.began + CALL_MAX_S, now + min(seconds, AFTER_WAIT_S)))
-
-
-def _digest(action: Action) -> str:
-    return hashlib.sha256(json.dumps(
-        [action.right, action.what, action.data.hex(), action.detail]).encode()).hexdigest()
 
 
 @dataclass
@@ -263,7 +261,9 @@ class Acting:
         self.tools = ACT_TOOLS
         self.given: dict[tuple[str, str, str], float] = {}   # (Call.permit)
         self._waiting: dict[str, int] = {}                   # token id -> its calls that wait
-        self._lost: dict[tuple[str, str, str], Call] = {}    # calls whose client hung up
+        # the calls under way, and those whose answer nobody took: (token, tool, arguments)
+        self._calls: dict[tuple[str, str, str], Call] = {}
+        self._talks: dict[str, Call] = {}    # line -> the call that talks on it (_talking)
         self._frames: dict[tuple[str, str], tuple[float, float]] = {}   # (_frames_left)
 
     def instructions(self, offered: list[Tool]) -> str:
@@ -274,6 +274,11 @@ class Acting:
         kind, mid = self.reading.kind_of(key), key.partition("-")[2]
         mapping = self.state.config.get_mapping(mid)
         out: dict[str, Any] = {}
+        if kind == "can" and SEND in may:
+            bus = self.state.config.get_can_bus(mid)
+            if bus is not None and (why := _silent(bus)):
+                out["nothing_can_be_sent"] = why
+            return out
         if kind != "serial" or mapping is None or not set(may) - {READ, RESTART}:
             return out
         if CONTROL in may and mapping.options.line_actions:
@@ -301,56 +306,86 @@ class Acting:
             if not self._waiting[token_id]:
                 del self._waiting[token_id]
 
+    @contextlib.asynccontextmanager
+    async def _talking(self, call: Call) -> AsyncIterator[None]:
+        """One command at a time on a serial line: a model that makes two calls at once would
+        get both answers mixed. A call whose client is gone doesn't keep the next one out."""
+        other = self._talks.get(call.line)
+        if other is not None and other.token.id == call.token.id \
+                and not await other.request.is_disconnected():
+            raise ToolError("nothing was done: another call of this token is under way on this "
+                            "line. One command at a time: wait for its answer")
+        self._talks[call.line] = call
+        try:
+            yield
+        finally:
+            if self._talks.get(call.line) is call:
+                del self._talks[call.line]
+
     def _tidy(self) -> None:
         now = time.monotonic()
-        for key, call in list(self._lost.items()):
-            if call.ended and now - call.ended > LOST_KEEP_S:
-                del self._lost[key]
-        while len(self._lost) > LOST_MAX:
-            del self._lost[next(iter(self._lost))]
+        kept = [key for key, call in self._calls.items() if call.ended]
+        for i, key in enumerate(kept):
+            if now - self._calls[key].ended > LOST_KEEP_S or i < len(kept) - LOST_MAX:
+                del self._calls[key]
         self.given = {k: at for k, at in self.given.items() if at > now}
 
     async def run(self, request: Request, who: Caller, name: str, args: dict[str, Any],
                   work: Work) -> list[str]:
         """Runs an acting call in a task of its own, while its client is there or once something
-        went out; a lost call's answer goes to the same call made again (module docstring)."""
-        assert who.device is not None
+        went out. The same call made again, while that one is under way or its answer was not
+        taken, gets its answer and does nothing itself: a client that lost its connection asks
+        again at once, maybe before the loss is seen here (module docstring)."""
+        token = _device(who)
         self._tidy()
-        key = (who.device.id, name, hashlib.sha256(
+        key = (token.id, name, hashlib.sha256(
             json.dumps(args, sort_keys=True).encode()).hexdigest())
-        call = self._lost.pop(key, None)
-        again = call is not None
+        call = self._calls.get(key)
+        again = call is not None and bool(call.sent)
         if call is None:
-            call = Call(self, request, who, who.device, args.get("line", ""))
+            call = self._calls[key] = Call(self, request, who, token, args.get("line", ""))
             call.task = asyncio.ensure_future(self._work(call, args, work))
-        else:
-            call.request = request
-        task = call.task
-        assert task is not None
+        call.request = request   # (whoever waited for it so far is told)
         try:
-            while not task.done():
-                await asyncio.wait({task}, timeout=GONE_POLL_S)
-                if not task.done() and await request.is_disconnected():
-                    raise Hung
-        except BaseException as e:   # (Hung, or this request's own task was cancelled)
-            if call.sent and not task.done():
-                self._lost[key] = call
-            else:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await task
+            await self._wait(call, request)
+        except BaseException as e:   # (Hung, Superseded, or this request's task was cancelled)
+            if call.request is request and not call.sent:
+                self._calls.pop(key, None)
+                if call.task is not None:
+                    call.task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await call.task
             if isinstance(e, Hung):
                 raise ToolError(call.told("the client hung up")) from None
+            if isinstance(e, Superseded):
+                raise ToolError("the same call was made again meanwhile: that one gets the "
+                                "answer. Nothing was done twice") from None
             raise
+        self._calls.pop(key, None)
         note = ("this is the answer to the same call made before, whose connection was lost: "
                 "nothing was sent again")
         try:
-            answer = task.result()
+            answer = call.task.result() if call.task is not None else Answer({})
         except ToolError as e:
             raise (ToolError(f"{note}. {e}") if again else e) from None
         if again:
             answer.head = {"repeated": note, **answer.head}
         return answer.texts()
+
+    @staticmethod
+    async def _wait(call: Call, request: Request) -> None:
+        """Until the call has ended and `request` can take its answer; Hung: its client went
+        away, Superseded: another request waits for the answer now."""
+        while call.task is not None:
+            await asyncio.wait({call.task}, timeout=GONE_POLL_S)
+            if call.request is not request:
+                raise Superseded
+            if (not call.task.done() or call.sent) and await request.is_disconnected():
+                raise Hung
+            if call.request is not request:
+                raise Superseded
+            if call.task.done():
+                return
 
     async def _work(self, call: Call, args: dict[str, Any], work: Work) -> Answer:
         try:
@@ -396,18 +431,24 @@ class Acting:
             raise ToolError(call.told(f"{label(e)} holds the serial port")
                             + ". Try again when it has ended") from None
         except (Gone, LinkError) as e:
-            raise ToolError(call.told(label(e, 300))) from None
+            raise ToolError(call.told(self._said(call, e))) from None
 
-    async def _write(self, call: Call, port: Attached, data: bytes, delay_s: float = 0.0) -> None:
-        """`data` to the device, in one go or a byte every `delay_s`."""
-        n, hold = 0, port.hold
+    def _said(self, call: Call, e: object) -> str:
+        """An error of the engine's, for the caller."""
+        return label(self.reading.own_text(str(e), call.who), 300).rstrip(".")
+
+    async def _write(self, call: Call, port: Attached, data: bytes, line_s: float,
+                     delay_s: float = 0.0) -> None:
+        """`data` to the device, in one go or a byte every `delay_s`; `line_s`: what one byte
+        takes on the line."""
+        n, hold, limit = 0, port.hold, HOLD_WAIT_S + 1.5 * line_s * len(data)
         before = hold.written if hold is not None else 0
         try:
             for i in range(0, len(data), 1 if delay_s else len(data)):
                 if i and (why := call.lost()):
                     raise LinkError("stopped", f"{why} after {i} of {len(data)} bytes")
                 await asyncwait.wait_for(port.link.write(data[i:i + 1] if delay_s else data),
-                                         HOLD_WAIT_S)
+                                         limit)
                 if delay_s:
                     await asyncio.sleep(delay_s)
         except asyncio.TimeoutError:
@@ -422,13 +463,14 @@ class Acting:
 
     async def _talk(self, args: dict[str, Any], encoding: str, *, sends: bool = False) -> Talk:
         """The arguments the talking tools have in common, checked."""
-        ends = Ends(clean(args.get("wait_for", "")), args.get("wait_regex", ""),
+        ends = Ends(clean(args.get("wait_for", "")), LINES + args["wait_regex"]
+                    if "wait_regex" in args else "",
                     args.get("quiet_ms", 0) / 1000)
         if args.get("wait_for") and not ends.text:
             raise ToolError("wait_for has nothing to see in it: give a text the device prints")
         if ends.regex:
             try:
-                await POOL.compile(ends.regex)
+                await POOL.compile(args["wait_regex"])
             except (RegexInvalid, RegexTimeout) as e:
                 raise ToolError(f"wait_regex: {label(e, 300)}") from None
             except RegexUnavailable:
@@ -483,8 +525,9 @@ class Acting:
 
     @staticmethod
     def _reply_text(talk: Talk) -> str:
-        """The reply, for who approves."""
-        return (f", then {talk.reply!r} when the device prints {talk.reply_when!r}"
+        """The reply in one sentence with what else the call does. (Not its bytes: this text
+        goes to the audit log, and they may be a password.)"""
+        return (f", then {_count(talk.reply)} when it prints “{label(talk.reply_when, 60)}”"
                 if talk.reply_when else "")
 
     async def _converse(self, call: Call, mapping: MappingConfig, runner: MappingRunner,
@@ -499,12 +542,10 @@ class Acting:
                 await runner.port_open(PORT_OPEN_WAIT_S)
             if act is not None:
                 await act(ear)
-            began, spot = time.monotonic(), ear.spot()._replace(pos=0, count=0)
-            if act is None:
-                call.sent_at = time.time()
+            began, spot = time.monotonic(), ear.spot()._replace(pos=0, raw=0)
             until, stop = call.until(talk.timeout_s), call.lost if act is not None else \
                 self._listener_stop(call)
-            line_s = frame_seconds(runner.serial_instance, mapping.serial)
+            line_s = _line_s(runner, mapping)
             echo = Echo(talk.echo, spot, ECHO_WAIT_S + line_s * len(talk.data)) \
                 if talk.echo else None
             replied: Optional[bool] = None
@@ -517,7 +558,7 @@ class Acting:
                     async with self._port(call, mapping, runner) as port:
                         await call.go()
                         spot = ear.spot()
-                        await self._write(call, port, talk.reply)
+                        await self._write(call, port, talk.reply, line_s)
                     said = talk.reply.decode(console_encoding(mapping.options), "replace")
                     why = await listen(ear, talk.ends, spot, Echo(said, spot), until, stop)
             else:
@@ -536,7 +577,10 @@ class Acting:
 
     def _listener_stop(self, call: Call) -> Callable[[], str]:
         """A call that only listens goes on while others work, but not for a token that ended."""
-        return lambda: "paused" if self.state.desk.paused else ""
+        def stop() -> str:
+            problem = self.state.desk.token_problem(call.token.id)
+            return label(problem.text, 300).rstrip(".") if problem is not None else ""
+        return stop
 
     def _heard(self, call: Call, mapping: MappingConfig, talk: Talk, ear: Ear, why: str,
                replied: Optional[bool], echo: Optional[Echo], seconds: float) -> Answer:
@@ -551,10 +595,14 @@ class Acting:
         known = ("wait_for", "wait_regex", "prompt", "quiet", "timeout", "port_lost", "stopped")
         head.update(ended=why if why in known else "interrupted", seconds=round(seconds, 1))
         hints = []
-        if why == "timeout" and ear.last and time.monotonic() - ear.last < 1.0:
-            hints.append("The device is still sending: go on with read_output, `from` this "
-                         "answer's `from`, or by listening (send_and_read without anything to "
-                         "send).")
+        if why == "timeout" and not (ear.count and standing(ear.since(0))):
+            if call.sent:
+                hints.append("The device may not be done: don't send it again. Go on listening "
+                             "(send_and_read without anything to send), or stop it with key "
+                             "ctrl-c. read_output with `from` this answer's `from` has "
+                             "everything since.")
+            elif ear.last and time.monotonic() - ear.last < 1.0:
+                hints.append("The device is still sending: listen again, or use read_output.")
         elif why == "stopped":
             hints.append("The mapping stopped or was restarted.")
         elif why == "port_lost":
@@ -608,21 +656,23 @@ class Acting:
         mapping, runner = self._serial(call, listens=not sends and "reply" not in args)
         talk = await self._talk(args, console_encoding(mapping.options), sends=True)
         if not talk.data and not talk.reply:
+            self.state.desk.touch(call.token, call.line)
             return await self._converse(call, mapping, runner, talk, None)
         if not call.token.may(call.line, SEND):
             raise ToolError("this token has no right to send on this line")
-        await call.permit(Action(
-            SEND, (_count(talk.data) if talk.data else "send") + self._reply_text(talk),
-            talk.data or talk.reply, _detail(talk)))
-        mapping, runner = self._serial(call)   # (as it is after the wait)
 
         async def send(ear: Ear) -> None:
             async with self._port(call, mapping, runner) as port:
                 await call.go()
                 ear.clear()
-                await self._write(call, port, talk.data, talk.delay_s)
-        return await self._converse(call, mapping, runner, talk,
-                                    send if talk.data else self._nothing)
+                await self._write(call, port, talk.data, _line_s(runner, mapping), talk.delay_s)
+        async with self._talking(call):
+            await call.permit(Action(
+                SEND, (f"send {_count(talk.data)}" if talk.data else "listen")
+                + self._reply_text(talk), talk.data or talk.reply, _detail(talk)))
+            mapping, runner = self._serial(call)   # (as it is after the wait)
+            return await self._converse(call, mapping, runner, talk,
+                                        send if talk.data else self._nothing)
 
     @staticmethod
     async def _nothing(ear: Ear) -> None:
@@ -636,11 +686,6 @@ class Acting:
             f"pulse {steps.line} for {steps.ms} ms" if isinstance(steps, linesteps.Pulse)
             else f"set {linesteps.to_text(steps)}")
         pattern = "" if isinstance(steps, linesteps.Pulse) else linesteps.to_text(steps)
-        await call.permit(*self._with_reply(CONTROL, shown, pattern, talk, call))
-        mapping, runner = self._serial(call)
-        if name and self._steps(mapping, args)[0] != steps:
-            raise ToolError("nothing was done: the line action was changed meanwhile. Look at "
-                            "line_status and call again")
 
         async def play(ear: Ear) -> None:
             if not await runner.lines_idle(HOLD_WAIT_S):
@@ -651,10 +696,16 @@ class Acting:
                 await runner.play_lines(steps, call.source, user=acting_user(call.request),
                                         action=name, on_switched=lambda: call.out(shown))
             except LineRefused as e:
-                raise ToolError(call.told(label(e, 300)) + (
+                raise ToolError(call.told(self._said(call, e)) + (
                     ". This port has no such lines: the board can't be reset this way"
                     if e.code == "no_lines" else "")) from None
-        answer = await self._converse(call, mapping, runner, talk, play)
+        async with self._talking(call):
+            await call.permit(*self._with_reply(CONTROL, shown, pattern, talk, call))
+            mapping, runner = self._serial(call)
+            if name and self._steps(mapping, args)[0] != steps:
+                raise ToolError("nothing was done: the line action was changed meanwhile. Look "
+                                "at line_status and call again")
+            answer = await self._converse(call, mapping, runner, talk, play)
         answer.head.update(runner.lines())
         return answer
 
@@ -662,7 +713,7 @@ class Acting:
     def _steps(mapping: MappingConfig, args: dict[str, Any]
                ) -> tuple[list[linesteps.LineStep] | linesteps.Pulse, str]:
         """What set_lines is asked to do: (the steps, the action's name or "")."""
-        ways = [k for k in ("action", "pulse") if k in args]
+        ways: list[str] = [k for k in ("action", "pulse") if k in args]
         if "dtr" in args or "rts" in args:
             ways.append("dtr / rts")
         if len(ways) != 1:
@@ -688,12 +739,13 @@ class Acting:
                     ) -> list[Action]:
         """The actions of a call that does `shown` by one right and may send a reply by another."""
         what = shown + self._reply_text(talk)
-        actions = [Action(right, what, talk.reply, f"{detail}\n{_detail(talk)}")]
+        detail = "\n".join(x for x in (detail, _detail(talk)) if x)
+        actions = [Action(right, what, talk.reply, detail)]
         if talk.reply:
             if not call.token.may(call.line, SEND):
                 raise ToolError("nothing was done: reply needs the right to send, which this "
                                 "token doesn't have on this line")
-            actions.append(Action(SEND, what, talk.reply, f"{detail}\n{_detail(talk)}"))
+            actions.append(Action(SEND, what, talk.reply, detail))
         return actions
 
     async def send_break(self, call: Call, args: dict[str, Any]) -> Answer:
@@ -704,8 +756,6 @@ class Acting:
             raise ToolError("sysrq is one lower-case letter or digit")
         ms = args.get("ms") or mapping.options.break_ms
         shown = f"serial BREAK of {ms} ms" + (f" and the SysRq key {key}" if key else "")
-        await call.permit(*self._with_reply(CONTROL, shown, "", talk, call))
-        mapping, runner = self._serial(call)
 
         async def send(ear: Ear) -> None:
             async with self._port(call, mapping, runner) as port:
@@ -715,8 +765,12 @@ class Acting:
                 await port.link.send_break(ms)
                 if key:
                     await asyncio.sleep(SYSRQ_PAUSE_S)
-                    await self._write(call, port, key.encode("ascii"))
-        return await self._converse(call, mapping, runner, talk, send)
+                    await self._write(call, port, key.encode("ascii"),
+                                      _line_s(runner, mapping))
+        async with self._talking(call):
+            await call.permit(*self._with_reply(CONTROL, shown, "", talk, call))
+            mapping, runner = self._serial(call)
+            return await self._converse(call, mapping, runner, talk, send)
 
     # ------------------------------------------------------------ saved commands and sequences
     def _items(self, call_line: str, account: str) -> list[tuple[str, dict[str, Any]]]:
@@ -758,7 +812,8 @@ class Acting:
 
     async def run_saved(self, call: Call, args: dict[str, Any]) -> Answer:
         mapping, _runner = self._serial(call)
-        starter = who_of_token(call.request)
+        # (as what it is for this call: MCP's own route needs no more than reading)
+        starter = dataclasses.replace(who_of_token(call.request), role="operator")
 
         def look() -> tuple[str, dict[str, Any]]:
             found = next(((level, i) for level, i in self._items(call.line, starter.account)
@@ -789,10 +844,9 @@ class Acting:
         for_s = args.get("repeat_for_s", 60)
         kind = "command" if isinstance(parsed, Command) else "sequence"
         what = f"run the saved {kind} “{label(parsed.name)}”" + (
-            f" for {for_s} s" if repeats else "") + (
-            " with " + label(", ".join(f"{k}={v}" for k, v in values.items()), 300)
-            if values else "")
-        await call.permit(Action(RUN, what, b"", _json([item, values, for_s if repeats else 0])))
+            f" for {for_s} s" if repeats else "")
+        await call.permit(Action(RUN, what, b"",
+                                 _saved_text(item, values, for_s if repeats else 0)))
         if look()[1] != item:
             raise ToolError("nothing was started: it was changed meanwhile. Look at list_saved, "
                             "and call again if it is still what you want")
@@ -811,7 +865,7 @@ class Acting:
                 if isinstance(e, JobRefused) and e.code == "busy" else "")) from None
         call.out(f"job {job.id}")
         self.state.desk.note_job(call.token.id, call.line, job.id, "serial")
-        await jobs.wait(job, args.get("wait_s", 10))
+        await jobs.wait(job, call.until(args.get("wait_s", 10)) - time.monotonic())
         return await self._job(job.id, None, OUTPUT_DEFAULT)
 
     async def _job(self, jid: str, after: Optional[int], limit: int) -> Answer:
@@ -857,19 +911,17 @@ class Acting:
         return Answer(head, "\n".join(parts), nonce)
 
     def _own_job(self, who: Caller, jid: str) -> None:
-        assert who.device is not None
-        if not self.state.desk.owns_job(who.device.id, jid, "serial"):
+        if not self.state.desk.owns_job(_device(who).id, jid, "serial"):
             raise ToolError("no job that this token started has this id")
 
     async def job_status(self, request: Request, who: Caller, args: dict[str, Any]) -> list[str]:
-        assert who.device is not None
-        jid, jobs = args["job"], self.state.sequences
+        token, jid, jobs = _device(who), args["job"], self.state.sequences
         self._own_job(who, jid)
         job, until = jobs.get(jid), time.monotonic() + args.get("wait_s", 0)
         if job is not None:
-            self.state.desk.touch(who.device, mapping_key(job.mapping_id))
+            self.state.desk.touch(token, mapping_key(job.mapping_id))
         if job is not None and job.running and "wait_s" in args:
-            with self._place(who.device.id):
+            with self._place(token.id):
                 while job.running and (left := until - time.monotonic()) > 0:
                     await jobs.wait(job, min(left, 0.5))
                     if await request.is_disconnected():
@@ -910,6 +962,8 @@ class Acting:
         bus = self.state.config.get_can_bus(call.line.partition("-")[2])
         if bus is None:
             raise ToolError("the line is gone: list_lines gives the lines there are")
+        if why := _silent(bus):
+            raise ToolError(f"nothing was sent: {why}. A person can change that")
         gap_us, reqs, shown = args.get("gap_ms", 0) * 1000, [], []
         for i, frame in enumerate(args["frames"]):
             try:
@@ -963,13 +1017,12 @@ class Acting:
             await call.go()
             hub.submit(session, reqs)
             call.out(f"{len(reqs)} frame{'s' if len(reqs) > 1 else ''}")
-            began = time.monotonic()
             # the frames are out (or refused) first; the listening counts from then on
-            out_by, end = began + gap_us * len(reqs) / 1e6 + 2.0, 0.0
+            out_by, end = call.until(gap_us * len(reqs) / 1e6 + 2.0), 0.0
             while len(replies) < enough:
                 now = time.monotonic()
                 if not end and (results.complete or now >= out_by):
-                    end = now + listen_s
+                    end = call.until(listen_s)
                 if end and now >= end:
                     break
                 try:
@@ -984,8 +1037,8 @@ class Acting:
         except HubError as e:
             raise ToolError(call.told(label(e.detail, 300))) from None
         finally:
-            hub.close_session(session)     # (what is still queued never goes)
-            results.close("failed", "session-closed")
+            hub.close_session(session)     # (what is queued never goes; what is in the adapter may)
+            results.close("failed", UNSURE)
         rows = [_tx_result(dict(zip(("result", "error", "seq", "ts", "hw"), row, strict=True)), 0)
                 if row is not None else {"result": "failed"} for row in results.rows()]
         sent = sum(r["result"] == "sent" for r in rows)
@@ -995,8 +1048,8 @@ class Acting:
         if sent < len(rows):
             head["not_sent"] = [{"frame": i, "why": label(r.get("error") or r["result"], 200)}
                                 for i, r in enumerate(rows) if r["result"] != "sent"][:10]
-            head["hint"] = ("Not every frame went out. Without another node on the bus that "
-                            "acknowledges, none does; line_status shows the bus's state.")
+            head["hint"] = ("Not every frame went out (not_sent: why). None does while no other "
+                            "node on the bus acknowledges; line_status shows the bus's state.")
         nonce = secrets.token_hex(8)
         lines = [f"[{nonce} {hx.iso_utc(f.ts)} "
                  f"{'sent-by-another-client' if f.flags & F_TX else 'from-device'}] "
@@ -1056,8 +1109,8 @@ class Acting:
         if not call.token.may(call.line, SEND):
             raise ToolError("reading the device now puts requests on its bus, which needs the "
                             "right to send; without now you get the last polled values")
-        await call.permit(Action(SEND, "read the Modbus points " + label(", ".join(
-            p.name for p in points), 300), b"", _json([p.name for p in points])))
+        await call.permit(Action(SEND, f"read {len(points)} Modbus points now", b"",
+                                 "\n".join(_point_text(p) for p in points)))
         mapping, runner = self._gateway(call.line)
         await call.go()
         call.out(f"Modbus requests for {len(points)} points")
@@ -1068,7 +1121,7 @@ class Acting:
         return Answer({**head, "points": rows})
 
     async def modbus_write(self, call: Call, args: dict[str, Any]) -> Answer:
-        from ..engine.modbus_gateway import check_limits
+        from ..engine.modbus_gateway import NotWritten, check_limits
         mapping, runner = self._gateway(call.line)
         value = args["value"]
 
@@ -1093,7 +1146,7 @@ class Acting:
             raise ToolError(f"nothing was written: {label(e, 300)}") from None
         await call.permit(Action(
             SEND, f"write {_json(value)} to the Modbus point “{label(point.name)}”", b"",
-            _json([point.name, point.unit, point.fn, point.address, value])))
+            f"{_point_text(point)} = {_json(value)}"))
         mapping, runner = self._gateway(call.line)
         if look(mapping) != point:
             raise ToolError("nothing was written: the point was changed meanwhile. Look at it "
@@ -1102,10 +1155,15 @@ class Acting:
         call.out(f"{_json(value)} to {label(point.name)}")
         head: dict[str, Any] = {"line": call.line, "name": label(mapping.name),
                                 **self._point_row(point), "written": value}
+        by = call.until(BUS_WAIT_S)
         async with self._modbus_session(call, "modbus-write") as session:
             try:
-                back = await runner.write_now(point, value, session=session, source=call.source,
-                                              wanted=lambda: not call.lost())
+                back = await runner.write_now(
+                    point, value, session=session, source=call.source,
+                    wanted=lambda: not call.lost() and time.monotonic() < by)
+            except NotWritten as e:
+                why = call.lost() or label(e, 300)
+                raise ToolError(f"nothing was written: {why}") from None
             except Exception as e:
                 raise ToolError(f"the write failed: {label(e, 300)}. It may have reached the "
                                 "device all the same: read the point before you try again"
@@ -1133,12 +1191,11 @@ class Acting:
     # ------------------------------------------------------------ the line itself
     async def reserve_line(self, request: Request, who: Caller, args: dict[str, Any]
                            ) -> list[str]:
-        assert who.device is not None
         reason = label(args["reason"], 200)
         if not reason:
             raise ToolError("the reason has nothing to read in it")
         try:
-            got = self.state.desk.reserve(who.device, args["line"], reason,
+            got = self.state.desk.reserve(_device(who), args["line"], reason,
                                           args.get("minutes", 30))
         except Refused as e:
             raise refusal(e) from None
@@ -1149,42 +1206,58 @@ class Acting:
 
     async def release_line(self, request: Request, who: Caller, args: dict[str, Any]
                            ) -> list[str]:
-        assert who.device is not None
-        released = self.state.desk.release(who.device, args["line"])
+        released = self.state.desk.release(_device(who), args["line"])
         return [_json({"line": args["line"], "released": released, **(
             {} if released else {"note": "this token had not reserved it"})})]
 
     async def restart_line(self, call: Call, args: dict[str, Any]) -> Answer:
-        from .routes.ops import apply_action
-        mid = call.line.partition("-")[2]
-        mapping = self.state.config.get_mapping(mid)
+        kind, _dash, ident = call.line.partition("-")
+        cfg, what = self.state.config, "CAN bus" if kind == "c" else "mapping"
 
-        def stopped() -> bool:
-            m = self.state.config.get_mapping(mid)
-            return m is None or m.enabled is not True
-        if mapping is None or stopped():   # (a restart would start what a person stopped)
-            raise ToolError("nothing was done: the mapping is stopped. A person has to start it")
-        await call.permit(Action(RESTART, "restart the mapping (its clients are disconnected)"))
-        if stopped():
-            raise ToolError("nothing was done: the mapping was stopped meanwhile")
+        def there() -> Any:
+            """The line as it is now; it must be on: a restart would start what a person
+            stopped."""
+            found = cfg.get_can_bus(ident) if kind == "c" else cfg.get_mapping(ident)
+            if found is None or found.enabled is not True:
+                raise ToolError(f"nothing was done: the {what} is stopped. A person has to start "
+                                "it")
+            return found
+        there()
+        await call.permit(Action(RESTART, f"restart the {what} (its clients are disconnected)"))
+        name = label(there().name)
         await call.go()
-        call.out("a restart of the mapping")
-        done = await apply_action(self.state, mid, "restart", user=acting_user(call.request))
-        if done.error is not None or not done.found:
-            why = self.reading.own_text(str(done.error or "it is gone"), call.who)
-            raise ToolError(f"the mapping could not be restarted: {label(why, 300)}")
-        until, st = time.monotonic() + RESTART_WAIT_S, {}
-        while time.monotonic() < until:
-            st, runner = self.reading._state(call.line), self.state.supervisor.get_runner(mid)
-            opened = getattr(runner, "serial_instance", None) is not None \
-                or getattr(runner, "on_demand", False) or not isinstance(runner, MappingRunner)
-            if st.get("state") in ("error", "stopped") or st.get("state") == "running" and opened:
-                break
+        call.out(f"a restart of the {what}")
+        why = await self._restart(call, kind, ident)
+        if why:
+            raise ToolError(f"the {what} could not be restarted: "
+                            f"{label(self.reading.own_text(why, call.who), 300)}. line_status "
+                            "tells how it is now")
+        until, st = call.until(RESTART_WAIT_S), self.reading._state(call.line)
+        while time.monotonic() < until and not self._up(kind, ident, st):
             await asyncio.sleep(0.1)
-        error = self.reading.own_text(st.get("last_error"), call.who)
-        return Answer({"line": call.line, "name": label(mapping.name), "restarted": True,
+            st = self.reading._state(call.line)
+        error = self.reading.own_text(st.get("last_error") or st.get("error"), call.who)
+        return Answer({"line": call.line, "name": name, "restarted": True,
                        "state": st.get("state", "stopped"),
                        **({"last_error": label(error, 300)} if error else {})})
+
+    async def _restart(self, call: Call, kind: str, ident: str) -> str:
+        """Restarts a mapping or a CAN bus: "" or why it could not."""
+        from .routes.ops import apply_action
+        if kind == "c":
+            return await self.state.can.restart(ident)
+        done = await apply_action(self.state, ident, "restart", user=acting_user(call.request))
+        return "" if done.found and done.error is None else str(done.error or "it is gone")
+
+    def _up(self, kind: str, ident: str, st: dict[str, Any]) -> bool:
+        """Has a restarted line come to an end of its start: it runs, with its port open, or
+        it failed?"""
+        if st.get("state") in ("error", "stopped"):
+            return True
+        runner = self.state.supervisor.get_runner(ident) if kind == "m" else None
+        return st.get("state") == "running" and (
+            not isinstance(runner, MappingRunner) or runner.on_demand
+            or runner.serial_instance is not None)
 
 
 # ---------------------------------------------------------------------------- small helpers
@@ -1196,14 +1269,56 @@ def _encoded(text: str, encoding: str, name: str) -> bytes:
         raise ToolError(f"{name}: {shown} can't be sent in the line's encoding {encoding}") from None
 
 
+def _line_s(runner: MappingRunner, mapping: MappingConfig) -> float:
+    """How long one byte takes on the line."""
+    return frame_seconds(runner.serial_instance, mapping.serial)
+
+
 def _count(data: bytes) -> str:
-    return f"send {len(data)} byte{'s' if len(data) > 1 else ''}"
+    return f"{len(data)} byte{'s' if len(data) > 1 else ''}"
 
 
 def _detail(talk: Talk) -> str:
-    """What else makes a talk another action: not how long its answer is waited for."""
-    return _json([talk.reply_when, talk.reply.hex(), talk.delay_s]) if talk.reply_when \
-        or talk.delay_s else ""
+    """What else makes a talk another action, for the person who is asked. (Not how long its
+    answer is waited for.)"""
+    out = []
+    if talk.reply_when:
+        out.append(f"when the device prints {talk.reply_when!r}, it gets: "
+                   f"{shown_bytes(talk.reply)}")
+    if talk.delay_s:
+        out.append(f"{talk.delay_s * 1000:g} ms between two characters")
+    return "\n".join(out)
+
+
+def _saved_text(item: dict[str, Any], values: dict[str, str], for_s: int) -> str:
+    """A saved command or sequence as the person who is asked reads it: its parameters and its
+    steps. Of a very long one the beginning, and a mark that changes with the rest."""
+    out = [f"{name} = {value}" for name, value in values.items()]
+    if for_s:
+        out.append(f"again every {item.get('repeat_s')} s for {for_s} s")
+    steps = item.get("steps")
+    for i, step in enumerate(steps if isinstance(steps, list) else [item], 1):
+        what = {k: v for k, v in step.items() if k not in ("id", "kind", "name", "description",
+                                                           "type", "repeat_s")}
+        out.append(f"{i}. {step.get('type', 'send')} "
+                   + ", ".join(f"{k} {v!r}" for k, v in what.items()))
+    rest = {k: v for k, v in item.items() if k not in ("steps", "id", "kind", "name",
+                                                       "description", "params")}
+    if steps is not None and rest:
+        out.append("; ".join(f"{k} {v}" for k, v in rest.items()))
+    text = "\n".join(out)
+    if len(text) <= SAVED_SHOWN:
+        return text
+    mark = hashlib.sha256(_json([item, values]).encode()).hexdigest()[:12]
+    return (f"{text[:SAVED_SHOWN]}\n… {len(text) - SAVED_SHOWN} characters more: the whole of it "
+            f"is among the saved commands (version {mark})")
+
+
+def _silent(bus: Any) -> str:
+    """Why nothing can be sent on a CAN bus, by its settings ("": it can)."""
+    if bus.bus.listen_only:
+        return "the adapter only listens on this bus"
+    return "" if bus.tx.enabled else "transmission is switched off for this bus"
 
 
 def _frame_text(can_id: int, flags: int, length: int, data: bytes) -> str:
@@ -1211,6 +1326,11 @@ def _frame_text(can_id: int, flags: int, length: int, data: bytes) -> str:
     kind = "remote " if is_remote(can_id) else ""
     fd = (" FD" + (" BRS" if flags & F_BRS else "")) if flags & F_FD else ""
     return f"{kind}{fmt_id(can_id)} [{length}]{fd} {bytes(data[:length]).hex(' ')}".rstrip()
+
+
+def _point_text(p: Any) -> str:
+    """A Modbus point, for the person who is asked."""
+    return f"{p.name} (unit {p.unit}, function {p.fn}, address {p.address})"
 
 
 def _plain(value: Any) -> Any:
@@ -1224,17 +1344,28 @@ def _ms(ts: Any) -> Optional[str]:
     return hx.iso_utc(int(ts) * 1_000_000) or None if ts else None
 
 
+def _device(who: Caller) -> DeviceToken:
+    if who.device is None:   # (Tools.call lists and runs these for device tokens alone)
+        raise ToolError("this tool is for device tokens")
+    return who.device
+
+
+def _acting(tools: Tools) -> Acting:
+    if tools.acting is None:
+        raise ToolError("this tool is for device tokens")
+    return tools.acting
+
+
 # ---------------------------------------------------------------------------- the tools
 def _acts(work: Work, name: str) -> Any:
     async def run(tools: Tools, request: Request, who: Caller, args: dict[str, Any]) -> list[str]:
-        assert tools.acting is not None
-        return await tools.acting.run(request, who, name, args, work)
+        return await _acting(tools).run(request, who, name, args, work)
     return run
 
 
 def _looks(work: Any) -> Any:
     async def run(tools: Tools, request: Request, who: Caller, args: dict[str, Any]) -> list[str]:
-        return await work(tools.acting, request, who, args)
+        return await work(_acting(tools), request, who, args)
     return run
 
 
@@ -1247,7 +1378,8 @@ _WAITS: dict[str, dict[str, Any]] = {
                  "description": "Stop reading when this text comes, e.g. the prompt \"=> \". Case "
                                 "matters. The echo of what you sent doesn't count."},
     "wait_regex": {"type": "string", "minLength": 1, "maxLength": 500,
-                   "description": "Or when this regular expression (Python) matches."},
+                   "description": "Or when this regular expression (Python; ^ and $ are the "
+                                  "ends of a line) matches."},
     "quiet_ms": {"type": "integer", "minimum": 20, "maximum": 30_000,
                  "description": "Or when the device was silent this long after it said something."},
     "timeout_s": _seconds(0.1, WAIT_MAX_S, "Read at most this long. Default 10."),
@@ -1434,10 +1566,9 @@ ACT_TOOLS: dict[str, Tool] = {t.name: t for t in (
          "", False, {"line": _LINE}, ("line",), _looks(Acting.release_line),
          rights=(SEND, CONTROL, RUN, RESTART), acts=True),
     Tool("restart_line", "Restart a mapping",
-         "Restarts the mapping (the bridge in ser2netweb, not the device): its network clients are "
-         "disconnected and the serial port is opened anew. For a port that hangs; to restart the "
-         "device use set_lines or send_and_read.",
+         "Restarts the mapping or CAN bus in ser2netweb, not the device: its network clients are "
+         "disconnected and the port is opened anew. For a port that hangs; to restart the device "
+         "use set_lines or send_and_read.",
          "", False, {"line": _LINE}, ("line",), _acts(Acting.restart_line, "restart_line"),
-         rights=(RESTART,), kinds=("serial", "modbus", "pair"), acts=True, destructive=True,
-         idempotent=False),
+         rights=(RESTART,), acts=True, destructive=True, idempotent=False),
 )}

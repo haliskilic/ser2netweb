@@ -92,6 +92,7 @@ PORTABLE = [
     "web/test_device_tokens.py",  # API tokens limited to lines and rights
     "ops/test_desk.py",           # the gate of device tokens: refusals, approvals, reservations, jobs
     "web/test_mcp.py",            # POST /mcp: both protocol forms, who gets in, tools, marked output
+    "web/test_mcp_act.py",        # ... the tools that act, for device tokens: boards, CAN, Modbus, approvals
     "modbus/test_modbus_frame.py",
     "modbus/test_modbus_gateway.py",
     "modbus/test_modbus_runner_edges.py",  # listener, observe-only console, monitors, wake_serial, retrace

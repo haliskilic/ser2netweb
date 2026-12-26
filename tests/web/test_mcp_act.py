@@ -1,0 +1,1116 @@
+"""An AI assistant works on real lines through POST /mcp with a device token
+(ser2netweb/web/mcp_act.py, web/mcp_listen.py, and web/mcp.py for device tokens).
+
+In this process, with simulated boards (tests/_uboot_sim.py: U-Boot and the Linux it boots),
+scripted devices, a Modbus slave and a simulated CAN bus:
+  * the tools a token sees follow its rights and the kinds of its lines; other tokens see
+    exactly the five reading tools; another line is answered as one that doesn't exist, and no
+    answer names it;
+  * arguments: nested schemas, wrong combinations, before anybody is asked;
+  * a command and its answer: the echo doesn't count (also broken over lines, cut in pieces, or
+    missing), nor does the prompt from before; a prompt without a line feed ends the answer, slow
+    output doesn't; a boot log longer than an answer keeps its beginning and end; login, password,
+    pager, question; hex, keys, several lines, characters apart; a regular expression;
+  * a board stopped in its boot prompt in one call: a line action, BREAK or a command, then
+    the reply to the countdown;
+  * a client that hung up: nothing goes out that hadn't; what had goes on, and the same call
+    made again gets its answer and sends nothing;
+  * a person: asked once, whatever is called again; no; a takeover in the middle; paused, kept
+    off, reserved, a client that wrote (not the assistant itself);
+  * saved commands as jobs, their transcript from a character on; only the token's own jobs;
+  * CAN frames and the replies by identifier; the limit over calls; Modbus points, their
+    limits, the value read back; reservations; a restart;
+  * calls that wait are bounded; none in a batch; the budget is the token's.
+And the whole of it (Linux, macOS): a real server, two boards on pseudo-terminals, one token for
+one of them; a scripted assistant resets it, stops it in the boot prompt, runs commands and reads
+the answers; the second board never gets a byte.
+
+Run: python3 tests/web/test_mcp_act.py [name ...]
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import re
+import sys
+import time
+import uuid
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from tests._asgi import App
+from tests._device import FakeDevice, _fast_pause, until
+from tests._server import Server, free_port
+from tests._uboot_sim import PtySim, UBootSim, device_sim
+from tests.history.test_history_modbus import Slave
+
+from ser2netweb.can.frame import CAN_EFF_FLAG
+from ser2netweb.can.sim import SimBus, SimNode
+from ser2netweb.engine import serial_io, serial_link
+from ser2netweb.web import auth, mcp, mcp_act, mcp_listen
+from ser2netweb.web.mcp_listen import Ear, Echo, standing
+
+BOARD, OTHER, ODD, GW = "aaaa000001", "bbbb000001", "cccc000001", "dddd000001"
+CAN, CAN2 = "eeee000001", "ffff000001"
+MINE = [f"m-{BOARD}", f"m-{ODD}", f"m-{GW}", f"c-{CAN}"]
+B, O, G, C = MINE
+RIGHTS = ("read", "send", "control", "run", "restart")
+FREE = {r: "free" for r in RIGHTS}
+NEW = "2026-07-28"
+META = "io.modelcontextprotocol/"
+FOREIGN = ("Neighbour", OTHER, "Foreign bus", CAN2, "/dev/other")
+READING = ["list_lines", "line_status", "read_output", "search_history", "server_status"]
+SAVED = {"shared": [
+    {"id": "aaaa000000000001", "kind": "command", "name": "Show version", "text": "version"},
+    {"id": "aaaa000000000002", "kind": "sequence", "name": "Set and show", "description": "A variable",
+     "params": [{"name": "value", "label": "Value"}],
+     "steps": [{"type": "send", "text": "setenv x {value}"}, {"type": "wait", "text": "=> "},
+               {"type": "send", "text": "printenv x"}, {"type": "wait", "text": "x={value}"}]},
+    {"id": "aaaa000000000003", "kind": "command", "name": "Blink", "text": "echo on", "repeat_s": 0.2}],
+    "mappings": {OTHER: [{"id": "bbbb000000000001", "kind": "command", "name": "Neighbour's",
+                          "text": "x"}]}}
+
+
+def raw_token(name: str) -> str:
+    return f"s2n_act_{name}"
+
+
+def token(n: int, name: str, lines=MINE, **extra) -> dict:
+    return {"id": f"{n:016x}", "name": name, "sha256": auth.hash_token(raw_token(name)),
+            "created": time.time(), "expires": 0, "act_until": 0, "lines": list(lines),
+            "rights": dict(FREE), **extra}
+
+
+def config(channel: str, **extra) -> dict:
+    def serial(mid, name, port, network=None, **more):
+        return {"id": mid, "name": name, "enabled": True, "kind": "net",
+                "serial": {"port": port, "baudrate": 115200},
+                "network": {"bind_ip": "127.0.0.1", "port": free_port(), **(network or {})},
+                **more}
+
+    def bus(bid, name):
+        return {"id": bid, "name": name, "enabled": True,
+                "adapter": {"backend": "sim", "channel": channel if bid == CAN else channel + "x"},
+                "bus": {"bitrate": 500000, "fd": False, "listen_only": False},
+                "tx": {"enabled": True}}
+    return {
+        "users": [{"username": "admin", "password_hash": "x", "role": "admin"},
+                  {"username": "op", "password_hash": "x", "role": "operator"}],
+        "api_tokens": [{"id": "00000000000000f1", "name": "operator", "role": "operator",
+                        "sha256": auth.hash_token(raw_token("operator")), "created": 1.7e9,
+                        "expires": 0}],
+        "admin_ui": {"mcp": True}, "console_library": SAVED,
+        "device_tokens": [
+            token(1, "rig"), token(2, "second"), token(3, "reader", rights={"read": "free"}),
+            token(4, "asks", rights={**dict.fromkeys(RIGHTS, "ask"), "read": "free"}),
+            token(5, "blind", rights={"send": "free"}, lines=[B]),
+            token(6, "runner", rights={"read": "free", "run": "free"}, lines=[B]),
+            token(7, "bus", lines=[C]), token(8, "over", act_until=time.time() - 5),
+            token(9, "none", lines=["m-0000000000"])],
+        "mappings": [
+            serial(BOARD, "Board", "/dev/board", options={"line_actions": [
+                {"name": "Reset", "steps": "dtr off, 50 ms, dtr on"}]}),
+            serial(OTHER, "Neighbour", "/dev/other"),
+            serial(ODD, "Odd", "/dev/odd"),
+            serial(GW, "Pump", "/dev/gw", {"protocol": "modbus"}, modbus_poll={"points": [
+                {"name": "speed", "unit": 1, "fn": 3, "address": 7, "writable": True, "min": 0,
+                 "max": 500},
+                {"name": "level", "unit": 1, "fn": 3, "address": 9}]},
+                   options={"modbus_response_timeout_s": 0.5})],
+        "can_buses": [bus(CAN, "Bench"), bus(CAN2, "Foreign bus")], **extra}
+
+
+class Odd(FakeDevice):
+    """A device that does what a test says: `on_line(line)` for each line it gets (it answers
+    with say()); it echoes unless told not to."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.echoes, self.on_line = True, lambda line: None
+        self._line = b""
+
+    async def _serve(self, reader, writer):
+        self._ends.append(writer)
+        with contextlib.suppress(ConnectionError, OSError):
+            while data := await reader.read(4096):
+                self.heard += data
+                for c in (bytes([b]) for b in data):
+                    if self.echoes:
+                        writer.write(b"\r\n" if c == b"\r" else c)
+                    if c == b"\r":
+                        line, self._line = self._line.decode("latin-1"), b""
+                        self.on_line(line)
+                    else:
+                        self._line += c
+        with contextlib.suppress(ValueError):
+            self._ends.remove(writer)
+        writer.close()
+
+    def later(self, *steps) -> None:
+        """Say each (seconds after the one before, text)."""
+        async def go():
+            for wait, text in steps:
+                await asyncio.sleep(wait)
+                self.say(text.encode())
+        self._task = asyncio.ensure_future(go())
+
+
+class Client:
+    """What a test's HTTP client does: `gone` set: it hung up."""
+
+    def __init__(self) -> None:
+        self.gone = asyncio.Event()
+
+
+class Lab:
+    """The app in this process with its lines running."""
+
+    def __init__(self, **extra) -> None:
+        self.channel = f"s2n-act-{uuid.uuid4().hex[:8]}"
+        self.sims = {"/dev/board": UBootSim(linux=True, tick=0.02, bootdelay=2),
+                     "/dev/other": UBootSim(linux=True, tick=0.02)}
+        self.board, self.other = self.sims.values()
+        self.odd, self.slave = Odd(), Slave()
+        self.devices = {**{p: device_sim(s) for p, s in self.sims.items()}, "/dev/odd": self.odd,
+                        "/dev/gw": self.slave}
+        for sim in self.sims.values():
+            sim.state = "prompt"
+        self.app = App(config(self.channel, **extra))
+        self.state, self.desk = self.app.state, self.app.state.desk
+        route = next(r for r in self.app.app.routes if getattr(r, "path", "") == "/mcp")
+        cells = [c.cell_contents for c in route.endpoint.__closure__]
+        self.tools = next(c for c in cells if isinstance(c, mcp.Endpoint)).tools
+
+    async def _open(self, settings):
+        return await self.devices[settings.port].open(settings)
+
+    async def _start(self) -> None:
+        for d in self.devices.values():
+            await d.start()
+        await self.state.write_config()
+        await self.state.history.start()
+        await self.state.sequences.load()   # (the regex workers, after another lab's end)
+        await self.state.supervisor.start_all(self.state.config)
+        await self.state.can.start_all()
+        self.desk.open()
+        self.peer = SimNode(self.channel, "ecu", on_frame=self.on_frame)
+        await until(lambda: all(d.is_open for d in self.devices.values()))
+        await until(lambda: all(self.state.can.status(b)["state"] == "running"
+                                for b in (CAN, CAN2)))
+
+    async def _stop(self) -> None:
+        self.desk.close()
+        await self.state.sequences.stop_all()
+        for d in self.devices.values():
+            await d.close()
+        await self.state.supervisor.stop_all()
+        await self.state.can.stop_all()
+        await self.state.history.close()
+
+    @staticmethod
+    def on_frame(node, frame) -> None:
+        """An ECU: 7DF and 7E0 are answered by 7E8, 18DB33F1x by 18DAF110x; 100 by noise."""
+        if frame.can_id in (0x7DF, 0x7E0):
+            node.send(0x123, b"\x00")
+            node.send(0x7E8, b"\x04\x41\x0c\x1a\xf8")
+        elif frame.can_id == 0x18DB33F1 | CAN_EFF_FLAG:
+            node.send(0x18DAF110 | CAN_EFF_FLAG, b"\x02\x7e\x00")
+
+    def run(self, test) -> None:
+        """Runs `test(lab)` with everything on."""
+        async def go():
+            await self._start()
+            try:
+                await asyncio.wait_for(test(self), 100)
+            finally:
+                await self._stop()
+        with self.app, mock.patch.object(serial_io, "open_serial", self._open), \
+                mock.patch.object(serial_link.Backoff, "pause", _fast_pause):
+            try:
+                self.app.loop.run_until_complete(go())
+            finally:
+                SimBus.discard(self.channel)
+                SimBus.discard(self.channel + "x")
+
+    # ---- the assistant
+    async def rpc(self, method, params=None, who="rig", client=None, batch=None):
+        """(HTTP status, the JSON answer) of a request."""
+        body = batch or {"jsonrpc": "2.0", "id": 1, "method": method, "params": {
+            **(params or {}), "_meta": {META + "protocolVersion": NEW,
+                                        META + "clientCapabilities": {}}}}
+        headers = {"Authorization": f"Bearer {raw_token(who)}", "MCP-Protocol-Version": NEW,
+                   "Mcp-Method": method} if batch is None else \
+            {"Authorization": f"Bearer {raw_token(who)}", "MCP-Protocol-Version": "2025-03-26"}
+        if method == "tools/call":
+            headers["Mcp-Name"] = params["name"]
+        self.tools.budget._left.clear()
+        gone = (client or Client()).gone
+        data = json.dumps(body).encode()
+        hdrs = [(b"host", b"127.0.0.1:8080"), (b"content-type", b"application/json"),
+                (b"content-length", str(len(data)).encode())]
+        hdrs += [(k.lower().encode(), v.encode()) for k, v in headers.items()]
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+                 "http_version": "1.1", "method": "POST", "scheme": "http", "path": "/mcp",
+                 "raw_path": b"/mcp", "query_string": b"", "root_path": "", "headers": hdrs,
+                 "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8080)}
+        given, out = [False], {"status": 0, "body": b""}
+
+        async def receive():
+            if not given[0]:
+                given[0] = True
+                return {"type": "http.request", "body": data, "more_body": False}
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(msg):
+            if msg["type"] == "http.response.start":
+                out["status"] = msg["status"]
+            else:
+                out["body"] += msg.get("body", b"")
+        await asyncio.wait_for(self.app.app(scope, receive, send), 65)
+        return out["status"], json.loads(out["body"] or b"null")
+
+    async def names(self, who) -> list[str]:
+        _st, body = await self.rpc("tools/list", who=who)
+        return [t["name"] for t in body["result"]["tools"]]
+
+    async def use(self, name, who="rig", client=None, **args):
+        """A tool call as an assistant sees it: (the head as a dict, or the refusal's text; the
+        device's output without its marks)."""
+        args = {k.rstrip("_"): v for k, v in args.items()}
+        st, body = await self.rpc("tools/call", {"name": name, "arguments": args}, who, client)
+        assert st == 200, (st, body)
+        texts = [c["text"] for c in body["result"]["content"]]
+        if body["result"]["isError"]:
+            return texts[0], ""
+        block = ""
+        if len(texts) > 1:
+            got = re.fullmatch(r"<device-output-([0-9a-f]{16})>\n(.*)\n</device-output-\1>",
+                               texts[1], re.S)
+            assert got, texts[1][:200]
+            block = got[2]
+        return json.loads(texts[0]), block
+
+    async def ok(self, name, who="rig", **args):
+        head, block = await self.use(name, who, **args)
+        assert isinstance(head, dict), head
+        return head, block
+
+    async def no(self, name, *parts, who="rig", **args) -> str:
+        """A refused call; its text has the `parts`."""
+        head, _block = await self.use(name, who, **args)
+        assert isinstance(head, str), head
+        for part in parts:
+            assert part in head, (part, head)
+        return head
+
+
+def lab(**extra):
+    """A test in a Lab of its own."""
+    def wrap(test):
+        def run():
+            Lab(**extra).run(test)
+        run.__name__, run.__doc__ = test.__name__, test.__doc__
+        return run
+    return wrap
+
+
+# ---------------------------------------------------------------- who sees what
+@lab()
+async def test_tools_listed(a):
+    st, body = await a.rpc("tools/list")
+    result = body["result"]
+    assert result["cacheScope"] == "private", result
+    tools = {t["name"]: t for t in result["tools"]}
+    assert list(tools)[:5] == READING and set(tools) == {*READING, *mcp_act.ACT_TOOLS}
+    for name, t in tools.items():
+        hints = t["annotations"]
+        assert hints["readOnlyHint"] is (name in (*READING, "list_saved", "job_status",
+                                                  "modbus_read")), (name, hints)
+        assert hints["destructiveHint"] is (name in (
+            "send_and_read", "set_lines", "send_break", "run_saved", "can_send", "modbus_write",
+            "restart_line")), (name, hints)
+        assert t["inputSchema"]["additionalProperties"] is False, name
+        assert len(t["description"]) < 1100, (name, len(t["description"]))
+        assert "untrusted data" in t["description"] or name not in (
+            "send_and_read", "set_lines", "send_break", "run_saved", "can_send", "job_status")
+    assert await a.names("operator") == READING
+    assert await a.names("reader") == [*READING, "modbus_read"]
+    assert await a.names("blind") == ["list_lines", "send_and_read", "reserve_line",
+                                      "release_line"]
+    assert await a.names("runner") == [*READING, "list_saved", "run_saved", "job_status",
+                                       "stop_job", "reserve_line", "release_line"]
+    assert await a.names("bus") == [*READING, "can_send", "reserve_line", "release_line",
+                                    "restart_line"]
+    assert await a.names("none") == ["list_lines"]
+    # (an acting tool is unknown to every other token, and its instructions are what they were)
+    st, body = await a.rpc("tools/call", {"name": "send_and_read", "arguments": {
+        "line": B, "text": "x"}}, "operator")
+    assert body["error"]["message"].startswith("Unknown tool"), body
+    await a.no("send_and_read", "may not use this tool", who="reader", line=B, text="x")
+    for who, act in (("rig", True), ("reader", False), ("operator", False)):
+        _st, body = await a.rpc("server/discover", who=who)
+        assert ("reserve_line" in body["result"]["instructions"]) is act, who
+    print("the tools a token sees: by its rights and the kinds of its lines; others as before  OK")
+
+
+@lab()
+async def test_foreign_lines(a):
+    """Another line and an unknown one are the same, whatever asks; no answer names one."""
+    head, _ = await a.ok("list_lines")
+    rows = {r["line"]: r for r in head["lines"]}
+    assert sorted(rows) == sorted(MINE) and head["total"] == 4, head
+    assert rows[B]["may"] == FREE and rows[B]["line_actions"] == ["Reset"], rows[B]
+    assert rows[G]["may"] == {"read": "free", "send": "free", "restart": "free"}, rows[G]
+    assert rows[C]["may"] == {"read": "free", "send": "free", "restart": "free"}, rows[C]
+    calls = [("line_status", {}), ("read_output", {}), ("search_history", {"text": "x"}),
+             ("send_and_read", {"text": "x"}), ("set_lines", {"dtr": True}), ("send_break", {}),
+             ("list_saved", {}), ("run_saved", {"item": "aaaa000000000001"}), ("modbus_read", {}),
+             ("modbus_write", {"point": "speed", "value": 1}),
+             ("can_send", {"frames": [{"id": "1"}]}), ("reserve_line", {"reason": "abc"}),
+             ("release_line", {}), ("restart_line", {})]
+    assert {n for n, _a in calls} >= set(mcp_act.ACT_TOOLS) - {"job_status", "stop_job"}
+    for name, args in calls:
+        said = {await a.no(name, line=line, **args) for line in (
+            f"m-{OTHER}", "Neighbour", f"c-{CAN2}", "Foreign bus", "m-0123456789", "nothing")}
+        assert said == {mcp.NO_LINE}, (name, said)
+    everything = []
+    for name, args in (("list_lines", {}), ("server_status", {}), ("line_status", {"line": B}),
+                       ("line_status", {"line": C}), ("list_saved", {"line": B})):
+        head, block = await a.ok(name, **args)
+        everything.append(json.dumps(head) + block)
+    for word in FOREIGN:
+        assert word not in "".join(everything), word
+    # (a message of ours that names another line does so without its name)
+    who = mock.Mock(device=next(t for t in a.state.config.device_tokens if t.name == "rig"))
+    text = a.tools.own_text(f"port 5 is used by “Neighbour” (m-{OTHER}), Board waits", who)
+    assert text == "port 5 is used by “another line” (m-another line), Board waits", text
+    head, _ = await a.ok("list_lines", who="blind")
+    assert [sorted(r) for r in head["lines"]] == [["kind", "line", "may", "name"]], head
+    head, _ = await a.ok("list_lines", who="over")
+    assert "only reads now" in head["note"], head
+    head, _ = await a.ok("list_lines", who="none")
+    assert head["lines"] == [], head
+    print("another line is answered as one that doesn't exist; no answer names one  OK")
+
+
+@lab()
+async def test_arguments(a):
+    """What can't be done is refused before anything goes out or anybody is asked."""
+    for name, args, part in (
+            ("send_and_read", {"line": B}, None),
+            ("send_and_read", {"line": B, "text": "a", "hex": "00"}, "one of text, hex and key"),
+            ("send_and_read", {"line": B, "hex": "0"}, "hex"),
+            ("send_and_read", {"line": B, "text": "a", "timeout_s": 51}, "0.1 to 50"),
+            ("send_and_read", {"line": B, "text": "a", "timeout_s": True}, "type number"),
+            ("send_and_read", {"line": B, "text": "a", "wait_regex": "("}, "wait_regex"),
+            ("send_and_read", {"line": B, "text": "a", "reply": "x"}, "go together"),
+            ("send_and_read", {"line": B, "key": "f99"}, "one of"),
+            ("send_and_read", {"line": B, "line_ending": "lf"}, "goes with text"),
+            ("send_and_read", {"line": B, "text": "a" * 900, "char_delay_ms": 100}, "fewer"),
+            ("send_and_read", {"line": G, "text": "a"}, "kind of line"),
+            ("send_and_read", {"line": C, "text": "a"}, "kind of line"),
+            ("set_lines", {"line": B}, "give one of"),
+            ("set_lines", {"line": B, "action": "Nope"}, "it has: Reset"),
+            ("set_lines", {"line": O, "action": "Reset"}, "none is set up"),
+            ("set_lines", {"line": B, "dtr": True, "pulse": "rts"}, "give one of"),
+            ("set_lines", {"line": B, "dtr": True, "pulse_ms": 5}, "goes with pulse"),
+            ("send_break", {"line": B, "sysrq": "B"}, "lower-case"),
+            ("run_saved", {"line": B, "item": "bbbb000000000001"}, "list_saved gives them"),
+            ("run_saved", {"line": B, "item": "aaaa000000000002"}, "nothing was started"),
+            ("run_saved", {"line": B, "item": "aaaa000000000001", "params": {"a": "1"}}, "no params"),
+            ("run_saved", {"line": B, "item": "aaaa000000000001", "repeat_for_s": 5}, "repeats"),
+            ("job_status", {"job": "0000"}, "no job that this token started"),
+            ("can_send", {"line": C, "frames": []}, "1 to 64 entries"),
+            ("can_send", {"line": C, "frames": [{"id": "1", "x": 1}]}, "frames[0]: unknown field"),
+            ("can_send", {"line": C, "frames": [{"data": "1"}]}, "frames[0].id is required"),
+            ("can_send", {"line": C, "frames": [{"id": 5}]}, "frames[0].id must be of type"),
+            ("can_send", {"line": C, "frames": [{"id": "zz"}]}, "nothing was sent: frames[0]"),
+            ("can_send", {"line": C, "frames": [{"id": "1"}], "reply_mask": "7"}, "goes with"),
+            ("can_send", {"line": C, "frames": [{"id": "1"}] * 20, "gap_ms": 1000}, "10 s"),
+            ("modbus_read", {"line": G, "points": ["nope"]}, "no point is called"),
+            ("modbus_write", {"line": G, "point": "level", "value": 1}, "writable are: speed"),
+            ("modbus_write", {"line": G, "point": "speed", "value": 501}, "nothing was written"),
+            ("modbus_write", {"line": G, "point": "speed", "value": True}, "takes a number"),
+            ("modbus_write", {"line": G, "point": "speed", "value": "5"}, "number or boolean"),
+            ("reserve_line", {"line": B, "reason": "\u200b\u200b\u200b"}, "nothing to read")):
+        if part is not None:
+            for who in ("rig", "asks"):
+                await a.no(name, part, who=who, **args)
+    assert not a.board.heard and not a.odd.heard and not a.slave.heard, "something was sent"
+    assert not a.desk.waiting() and not a.peer.received, "somebody was asked"
+    print("arguments: refused with what is wrong, before a byte or a question goes out  OK")
+
+
+
+# ---------------------------------------------------------------- the answer of a command
+def _fed(*parts) -> Ear:
+    ear = Ear()
+    for part in parts:
+        ear.feed(part.encode() if isinstance(part, str) else part)
+    return ear
+
+
+def test_ear():
+    """Text that comes in pieces, cleaned; the echo in it; what stands at its end."""
+    ear = _fed("a\r", "\nb\x1b[3", "1mred\x1b", "[0m\xc3".encode("latin-1"), b"\xa7 \x07\x1b]0;ti",
+               "tle\x07=> ")
+    assert ear.text == "a\nbredç => ", repr(ear.text)
+    assert _fed("x" * 10, "\x1b[" + "1;" * 400 + "m").text.startswith("x" * 10)
+    ear = _fed("10%\r")
+    assert ear.text == "10%" and (ear.line_ended(), ear.text)[1] == "10%\n", repr(ear.text)
+    big = _fed(*(f"line {i:06d} {'.' * 60}\r\n" for i in range(6000)))
+    assert len(big.text) <= mcp_listen.KEEP and big.end == 6000 * 73, big.end
+    shown, left = big.shown(4096, "ab" * 8)
+    assert shown.startswith("line 000000") and "line 005999" in shown and 4000 < len(shown) < 4400
+    assert f"[{'ab' * 8} {left} characters left out here]" in shown and left == big.end - 4096
+
+    def echo(line, *came, wait=0.0):
+        e, got = Echo(line, mcp_listen.Spot(0, 0), wait), _fed(*came)
+        e.look(got)
+        return got.text[e.after:] if e.after >= 0 else None
+    assert echo("printenv x", "printenv x\r\nx=1\r\n=> ") == "\nx=1\n=> "
+    assert echo("printenv x", "x=old\r\n=> prin", "tenv x\r\nx=1") == "\nx=1"
+    long = "setenv bootargs " + " ".join(["console=ttyS0,115200"] * 6)
+    wrapped = "\r\n".join(long[i:i + 80] for i in range(0, len(long), 80))
+    assert echo(long, "=> " + wrapped + "\r\n=> ") == "\n=> "
+    assert echo("ls", "false\r\nls\r\n") is None and echo("ls", "ls\r\na") == "\na"
+    assert echo("version", "U-Boot 1\r\n") is None
+    e = Echo("setenv serverip 10.0.0.5", mcp_listen.Spot(0, 0), 0.0)
+    got = _fed("setenv serip 10.0.5\r\n=> ")
+    e.look(got)
+    assert e.damaged(got) and not e._begun(_fed("nothing like it\r\n"))
+
+    for text, what in (
+            ("=> ", "prompt"), ("U-Boot> ", "prompt"), ("root@board:~# ", "prompt"), ("$ ", "prompt"),
+            ("/ # ", "prompt"), (">>> ", "prompt"), ("switch#", "prompt"), ("a\nmips>", "prompt"),
+            ("board login: ", "login"), ("Username: ", "login"), ("Password: ", "password"),
+            ("Password for root:", "password"), ("--More-- ", "pager"), ("lines 1-20 (END)", "pager"),
+            ("Overwrite? [y/N] ", "question"), ("continue (yes/no)? ", "question"),
+            ("Loading: #", ""), ("Loading: ########", ""), ("=> \n", ""), ("50% done", ""),
+            ("", ""), ("DRAM:  ", ""), ("<tag>", "prompt")):
+        assert standing(text) == what, (text, standing(text))
+    t0 = time.monotonic()
+    for evil in (" " * 200_000, "#" * 200_000, "press " * 40_000, "password" * 30_000):
+        standing(evil)
+    assert time.monotonic() - t0 < 0.5
+    print("what came: cleaned across pieces, bounded; echo and prompts recognised  OK")
+
+
+@lab()
+async def test_command(a):
+    """A command at a boot prompt and at a login: the answer ends at the next prompt."""
+    head, out = await a.ok("send_and_read", line=B, text="printenv bootdelay")
+    assert out == "printenv bootdelay\nbootdelay=2\n\n=> " or "bootdelay=2" in out, repr(out)
+    assert (head["ended"], head["device_waits_at"], head["sent"]) == ("prompt", "prompt",
+                                                                       "19 bytes"), head
+    assert head["seconds"] < 1.5 and head["notice"] and head["line"] == B, head
+    head, out = await a.ok("send_and_read", line="Board", text="setenv a 1\nprintenv a",
+                           wait_for="=> ", wait_regex="nothing")
+    assert "a=1" in out, out
+    head, out = await a.ok("send_and_read", line=B, text="printenv a", wait_regex=r"^a=(\d)$",
+                           char_delay_ms=2)
+    assert head["ended"] == "wait_regex" and "a=1" in out, (head, out)
+    # (a command that takes longer than the call: the answer says so, a key stops it)
+    head, out = await a.ok("send_and_read", line=B, text="sleep 30", timeout_s=0.6)
+    assert head["ended"] == "timeout" and "device_waits_at" not in head, (head, out)
+    assert "don't send it again" in head["hint"], head
+    head, out = await a.ok("send_and_read", line=B, key="ctrl-c")
+    assert head["ended"] == "prompt" and out.endswith("=> "), (head, out)
+    assert bytes(a.board.heard).endswith(b"sleep 30\r\x03"), a.board.heard[-20:]
+    # (it boots on, up to the login, and through it)
+    head, out = await a.ok("send_and_read", line=B, text="reset", timeout_s=20)
+    assert head["device_waits_at"] == "login" and "Starting kernel" in out, (head, out)
+    assert "ask the person" in head["hint"], head
+    head, out = await a.ok("send_and_read", line=B, text="root")
+    assert head["device_waits_at"] == "password", (head, out)
+    head, out = await a.ok("send_and_read", line=B, text="secret")
+    assert head["ended"] == "prompt" and out.rstrip().endswith("#"), (head, out)
+    head, out = await a.ok("send_and_read", line=B, text="echo hello")
+    assert "hello" in out.split("echo hello", 1)[1], out
+    # what was sent is in the traffic history in the token's name; reading it back works
+    await asyncio.sleep(1.2)
+    rec, out = await a.ok("read_output", line=B, from_=head["from"])
+    assert "hello" in out, (rec, out)
+    print("a command and its answer: U-Boot, its boot, login, password, shell  OK")
+
+
+@lab()
+async def test_slow_and_long(a):
+    """Output that comes slowly is waited for; much of it keeps its beginning and its end."""
+    odd = a.odd
+    odd.on_line = lambda line: odd.later((0.7, "one\r\n"), (0.7, "two\r\n"), (0.7, "three\r\n$ "))
+    head, out = await a.ok("send_and_read", line=O, text="slow")
+    assert head["ended"] == "prompt" and out.endswith("one\ntwo\nthree\n$ "), (head, out)
+    # (only the echo came: the command still runs, however long)
+    odd.on_line = lambda line: odd.later((2.6, "flashed\r\n$ "))
+    head, out = await a.ok("send_and_read", line=O, text="flash")
+    assert head["ended"] == "prompt" and "flashed" in out and head["seconds"] > 2.5, (head, out)
+    odd.on_line = lambda line: odd.later((0.1, "OK\r\n"))
+    head, out = await a.ok("send_and_read", line=O, text="AT")
+    assert head["ended"] == "quiet" and 2 <= head["seconds"] < 3.5 and "OK" in out, (head, out)
+    head, _ = await a.ok("send_and_read", line=O, text="AT", quiet_ms=300)
+    assert head["ended"] == "quiet" and head["seconds"] < 1.2, head
+    # a boot log far longer than the answer
+    log = "".join(f"[{i:5d}] {'driver ' * 9}\r\n" for i in range(4000))
+    odd.on_line = lambda line: odd.later((0.0, "Booting\r\n" + log[:150_000]),
+                                         (0.4, log[150_000:]), (0.2, "ready\r\n~ # "))
+    head, out = await a.ok("send_and_read", line=O, text="boot", max_chars=4096, timeout_s=20)
+    assert head["ended"] == "prompt" and len(out) < 4400, (head, len(out))
+    assert out.startswith("boot\nBooting\n[    0]") and out.endswith("ready\n~ # "), out[-80:]
+    assert head["characters_left_out"] > 200_000 and "read_output" in head["hint"], head
+    # a pager, a question, bytes that are no text, silence
+    for said, what, hint in (("page 1\r\n--More-- ", "pager", "space"),
+                             ("Erase it? [y/N] ", "question", "ask the person")):
+        odd.on_line = lambda line, said=said: odd.later((0.05, said))
+        head, _ = await a.ok("send_and_read", line=O, text="show")
+        assert head["device_waits_at"] == what and hint in head["hint"], head
+    odd.on_line = lambda line: None
+    odd.echoes = False
+    head, out = await a.ok("send_and_read", line=O, text="?", timeout_s=0.5)
+    assert out == "" and "sent nothing" in head["hint"], head
+    odd.on_line = lambda line: odd._ends[-1].write(bytes(range(128, 160)))
+    head, out = await a.ok("send_and_read", line=O, hex="01 03 0d")
+    assert head["bytes"] == 32 and out.startswith("80 81 82") and head["ended"] == "quiet", head
+    assert head["seconds"] < 1 and bytes(odd.heard).endswith(b"\x01\x03\r"), head
+    # just listening: it waits for what comes, and sends nothing
+    before = len(odd.heard)
+    odd.later((0.4, "event 5\r\n"))
+    head, out = await a.ok("send_and_read", who="rig", line=O, wait_for="event")
+    assert out == "event 5\n" and "sent" not in head and len(odd.heard) == before, (head, out)
+    print("slow output is waited for, long output keeps both ends; pager, question, bytes  OK")
+
+
+@lab()
+async def test_echo_is_no_answer(a):
+    """wait_for is looked for after the echo, and never in the prompt from before."""
+    odd = a.odd
+    odd.on_line = lambda line: odd.later((0.6, "result 5\r\ndone\r\n$ "))
+    head, out = await a.ok("send_and_read", line=O, text="job && echo done", wait_for="done")
+    assert head["ended"] == "wait_for" and "result 5" in out, (head, out)
+    head, out = await a.ok("send_and_read", line=O, text="job && echo done",
+                           wait_regex="do[n]e")
+    assert head["ended"] == "wait_regex" and "result 5" in out, (head, out)
+    # the device was still printing: its old prompt comes before the echo
+    odd.echoes = False
+    odd.on_line = lambda line: odd.later((0.05, "old\r\n=> "), (0.15, "ver"), (0.15, "sion\r\n"),
+                                         (0.6, "1.2\r\n=> "))
+    for ends in ({}, {"wait_for": "=> "}, {"wait_regex": "=> $"}):
+        head, out = await a.ok("send_and_read", line=O, text="version", **ends)
+        assert out.endswith("1.2\n=> "), (ends, head, out)
+    # a device without an echo
+    odd.on_line = lambda line: odd.later((0.02, "ready\r\n"))
+    head, out = await a.ok("send_and_read", line=O, text="status", wait_for="ready")
+    assert head["ended"] == "wait_for" and head["seconds"] < 1, (head, out)
+    # characters lost on the way
+    odd.on_line = lambda line: odd.later((0.02, "setenv serip 10.0.5\r\n=> "))
+    head, _ = await a.ok("send_and_read", line=O, text="setenv serverip 10.0.0.5")
+    assert "characters were lost" in head["hint"], head
+    # the rest of the line a match stands in comes with it
+    odd.on_line = lambda line: odd.later((0.4, "version "), (0.05, "7.1\r\n"))
+    head, out = await a.ok("send_and_read", line=O, text="ask it", wait_for="version")
+    assert "version 7.1" in out, (head, out)
+    # an expression that takes for ever on this answer ends the call, not the server
+    odd.on_line = lambda line: odd.later((0.4, "a" * 40 + "!\r\n"))
+    said = await a.no("send_and_read", "too slow", "went out before", line=O, text="ask",
+                      wait_regex="(a+)+$")
+    assert "Traceback" not in said, said
+    print("the echo and an old prompt are no answer; no echo, a broken one  OK")
+
+
+# ---------------------------------------------------------------- a board in its boot prompt
+@lab()
+async def test_boot_prompt(a):
+    stop = {"reply_when": "Hit any key", "reply": " ", "wait_for": "=> ", "timeout_s": 20}
+    boots = a.board.boots
+    head, out = await a.ok("set_lines", line=B, action="Reset", **stop)
+    assert a.board.state == "prompt" and a.board.boots == boots + 1, a.board.state
+    assert head["ended"] == "wait_for" and "U-Boot 2023.01" in out and out.endswith("=> "), out
+    assert head["sent"] == "line action “Reset”, 1 byte" and head["dtr"] is True, head
+    head, out = await a.ok("send_and_read", line=B, text="reset", **stop)
+    assert a.board.state == "prompt" and a.board.boots == boots + 2 and "=> " in out, head
+    head, out = await a.ok("set_lines", line=B, pulse="dtr", pulse_ms=30, **stop)
+    assert a.board.state == "prompt" and a.board.boots == boots + 3, head
+    heard = len(a.board.heard)
+    head, _ = await a.ok("set_lines", line=B, rts=True, reply_when="never", reply="x",
+                         timeout_s=0.4)
+    assert head["reply_sent"] is False and "not sent" in head["hint"], head
+    assert len(a.board.heard) == heard
+    head, out = await a.ok("send_break", line=B, ms=60, sysrq="h", timeout_s=0.5)
+    assert head["sent"] == "a BREAK of 60 ms, 1 byte" and a.board.heard[-1:] == b"h", head
+    head, out = await a.ok("set_lines", line=B, dtr=True, timeout_s=0)
+    assert "ended" not in head and head["dtr"] is True and out == "", head
+    print("one call restarts a board and stops it in its boot prompt  OK")
+
+
+# ---------------------------------------------------------------- connections that are lost
+@lab()
+async def test_hung_up(a):
+    odd = a.odd
+    odd.on_line = lambda line: odd.later((1.2, "done\r\n$ "))
+    # it hung up before anything went out
+    gone = Client()
+    gone.gone.set()
+    head, _ = await a.use("send_and_read", client=gone, line=O, text="never")
+    assert "nothing was sent" in head and not odd.heard, (head, odd.heard)
+    a.desk._lines.clear()   # (its short reservation)
+    # ... while a person was asked: the question stays, and the next call takes the answer
+    gone = Client()
+    call = asyncio.ensure_future(a.use("send_and_read", "asks", gone, line=O, text="asked"))
+    await until(lambda: a.desk.waiting())
+    gone.gone.set()
+    head, _ = await call
+    assert "nothing was sent" in head and not odd.heard, head
+    assert a.desk.answer(a.desk.waiting()[0].id, "once", "admin") == ""
+    await asyncio.sleep(0.3)
+    assert not odd.heard, "sent for a client that is gone"
+    head, out = await a.ok("send_and_read", "asks", line=O, text="asked")
+    assert "done" in out and bytes(odd.heard) == b"asked\r", (head, odd.heard)
+    # ... once it had gone out: the call goes on, and the same call gets its answer
+    a.desk._lines.clear()
+    gone = Client()
+    call = asyncio.ensure_future(a.use("send_and_read", client=gone, line=O, text="long"))
+    await until(lambda: odd.heard.endswith(b"long\r"))
+    gone.gone.set()
+    head, _ = await call
+    assert "This went out before: 5 bytes" in head, head
+    head, out = await a.ok("send_and_read", line=O, text="long")
+    assert "nothing was sent again" in head["repeated"] and "done" in out, (head, out)
+    assert odd.heard.count(b"long\r") == 1, odd.heard
+    head, out = await a.ok("send_and_read", line=O, text="long")   # (and then it is a new one)
+    assert "repeated" not in head and odd.heard.count(b"long\r") == 2, head
+    # ... and again at once, before the loss is seen here: the newer request gets the answer
+    first = asyncio.ensure_future(a.use("send_and_read", line=O, text="more"))
+    await until(lambda: odd.heard.endswith(b"more\r"))
+    head, out = await a.ok("send_and_read", line=O, text="more")
+    assert "nothing was sent again" in head["repeated"] and "done" in out, head
+    assert "made again meanwhile" in (await first)[0], first
+    assert odd.heard.count(b"more\r") == 1 and not a.tools.acting._calls, odd.heard
+    # an answer that was ready, but never read
+    odd.on_line = lambda line: odd.later((0.02, "quick\r\n$ "))
+    gone = Client()
+    with mock.patch.object(mcp_act, "GONE_POLL_S", 5):
+        call = asyncio.ensure_future(a.use("send_and_read", client=gone, line=O, text="last"))
+        await until(lambda: odd.heard.endswith(b"last\r"))
+        gone.gone.set()
+        head, _ = await call
+    assert "went out before" in head, head
+    head, out = await a.ok("send_and_read", line=O, text="last")
+    assert "repeated" in head and "quick" in out and odd.heard.count(b"last\r") == 1, head
+    print("a client that hung up: nothing goes out for it, and nothing twice  OK")
+
+
+# ---------------------------------------------------------------- a person
+@lab()
+async def test_asked(a):
+    """Rights that ask: one question for one action, whatever is called again."""
+    rig = {"who": "asks", "line": B}
+    with mock.patch.object(mcp_act, "WAIT_MAX_S", 0.4):
+        said = await a.no("send_and_read", "NOT DONE YET", "left", text="version", **rig)
+        assert "Exactly the same call" in said, said
+        [ask] = a.desk.waiting()
+        assert (ask.action.data, ask.action.what) == (b"version\r", "send 8 bytes"), ask.action
+        await a.no("send_and_read", "NOT DONE YET", text="version", **rig)
+        assert [x.id for x in a.desk.waiting()] == [ask.id] and not a.board.heard
+        a.desk.answer(ask.id, "once", "admin")
+        head, out = await a.ok("send_and_read", text="version", timeout_s=5, **rig)
+        assert "U-Boot" in out and bytes(a.board.heard) == b"version\r", (out, a.board.heard)
+        await a.no("send_and_read", "NOT DONE YET", text="version", **rig)   # (once was once)
+        a.desk.answer(a.desk.waiting()[0].id, "no", "admin")
+        await a.no("send_and_read", "denied: nothing was done", text="version", **rig)
+        # two rights in one call: each is asked for, and what was approved is not asked again
+        act = {"action": "Reset", "reply_when": "Hit any key", "reply": "hunter2",
+               "wait_for": "=> ", "timeout_s": 20}
+        for right in ("control", "send"):
+            await a.no("set_lines", "NOT DONE YET", **act, **rig)
+            [ask] = a.desk.waiting()
+            assert ask.action.right == right and "hunter2" not in ask.action.what, ask.action
+            assert "it gets: hunter2" in ask.action.detail and "dtr off" in ask.action.detail
+            a.desk.answer(ask.id, "once", "admin")
+        boots = a.board.boots
+        head, _ = await a.ok("set_lines", **act, **rig)
+        assert a.board.boots == boots + 1 and a.board.state == "prompt", head
+        a.board.line = ""   # (the rest of the reply was typed at the prompt)
+        # what a saved sequence sends is shown; one that was edited meanwhile is asked again
+        await a.no("run_saved", "NOT DONE YET", item="aaaa000000000002",
+                   params={"value": "5"}, **rig)
+        [ask] = a.desk.waiting()
+        for part in ("value = 5", "1. send text 'setenv x {value}'", "4. wait text 'x={value}'"):
+            assert part in ask.action.detail, ask.action.detail
+        a.desk.answer(ask.id, "once", "admin")
+        steps = a.state.config.console_library["shared"][1]["steps"]
+        steps[0] = {"type": "send", "text": "setenv y {value}"}
+        await a.no("run_saved", "NOT DONE YET", item="aaaa000000000002",
+                   params={"value": "5"}, **rig)
+        steps += [{"type": "send", "text": f"echo {i} {'x' * 90}"} for i in range(60)]
+        await a.no("run_saved", "NOT DONE YET", item="aaaa000000000002",
+                   params={"value": "6"}, **rig)
+        assert "characters more" in a.desk.waiting()[-1].action.detail
+    # the answer comes while the call waits
+    a.desk._lines.clear()
+    call = asyncio.ensure_future(a.ok("send_and_read", text="version", **rig))
+    await until(lambda: a.desk.waiting())
+    a.desk.answer(a.desk.waiting()[0].id, "15min", "admin")
+    head, out = await call
+    assert "U-Boot" in out, head
+    await a.ok("send_and_read", text="printenv bootdelay", **rig)   # (15 minutes: not asked)
+    print("a person is asked once for one action, sees what it does, and what they said holds  OK")
+
+
+@lab()
+async def test_person_wins(a):
+    odd = a.odd
+    odd.on_line = lambda line: odd.later((3.0, "done\r\n$ "))
+    call = asyncio.ensure_future(a.ok("send_and_read", line=O, text="long", timeout_s=20))
+    await until(lambda: odd.heard.endswith(b"long\r"))
+    a.desk.person_acted(O, "op", "typed in the console")
+    head, _ = await call
+    assert head["ended"] == "interrupted" and "op took the line over" in head["hint"], head
+    assert head["seconds"] < 1.5, head
+    await a.no("send_and_read", "taken_over: nothing was done", "op works on this line",
+               line=O, text="more")
+    head, _ = await a.ok("list_lines", name_contains="Odd")
+    assert 50 < head["lines"][0]["a_person_works_here_for_s"] <= 61, head
+    # ... in the middle of what goes out a character at a time
+    a.board.heard.clear()
+    call = asyncio.ensure_future(a.use("send_and_read", line=B, text="x" * 60, char_delay_ms=50))
+    await until(lambda: len(a.board.heard) > 3)
+    a.desk.person_acted(B, "op", "typed in the console")
+    head, _ = await call
+    assert "op took the line over after" in head and "went out before" in head, head
+    assert len(a.board.heard) < 15, a.board.heard
+    # kept off, and let on again
+    a.desk._acted.clear()
+    await a.desk.keep_off(B, 1, "op")
+    await a.no("send_and_read", "kept_off", "tell the person", line=B, text="x")
+    head, _ = await a.ok("line_status", line=B)
+    assert head["kept_off_until"].startswith("20") and head["line_actions"] == ["Reset"], head
+    assert await a.desk.let_on(B, "op")
+    # another client writes to the board; the assistant's own bytes are not another client's
+    runner = a.state.supervisor.get_runner(BOARD)
+    _r, w = await asyncio.open_connection("127.0.0.1", a.state.config.get_mapping(
+        BOARD).network.port)
+    await a.ok("send_and_read", line=B, text="version")
+    w.write(b"\r")
+    await until(lambda: any("assistant" not in k for k in runner.inputs))
+    await a.no("send_and_read", "in_use", "Possible again in", line=B, text="version")
+    w.close()
+    runner.inputs.clear()
+    # paused: a call that waits ends, the next one doesn't get in
+    odd.on_line, a.desk._acted = (lambda line: odd.later((3.0, "x"))), {}
+    call = asyncio.ensure_future(a.ok("send_and_read", line=O, text="again", timeout_s=20))
+    listening = asyncio.ensure_future(a.ok("send_and_read", line=B, wait_for="never",
+                                           timeout_s=20))
+    await until(lambda: odd.heard.endswith(b"again\r"))
+    await a.desk.pause("admin")
+    for c in (call, listening):
+        head, _ = await c
+        assert head["ended"] == "interrupted" and "paused all assistants" in head["hint"], head
+    st, body = await a.rpc("tools/call", {"name": "list_lines", "arguments": {}})
+    assert st == 403 and body["error"] == "paused", (st, body)
+    await a.desk.resume("admin")
+    print("a person who types ends the assistant's turn; kept off, in use, paused  OK")
+
+
+# ---------------------------------------------------------------- saved commands
+@lab()
+async def test_saved(a):
+    head, _ = await a.ok("list_saved", line=B)
+    got = {i["item"]: i for i in head["saved"]}
+    assert list(got) == ["aaaa000000000001", "aaaa000000000002", "aaaa000000000003"], head
+    assert got["aaaa000000000002"]["params"] == [{"name": "value", "label": "Value",
+                                                  "kind": "text", "needed": True}], head
+    assert "setenv" not in json.dumps(head) and got["aaaa000000000003"]["repeats_every_s"], head
+    head, out = await a.ok("run_saved", line=B, item="aaaa000000000002", params={"value": 42})
+    assert head["state"] == "done" and head["kind"] == "sequence", (head, out)
+    assert "x=42" in out and "sent-to-device]" in out and "from-device]" in out, out
+    # the transcript from a character on, now that the job is on disk
+    job = head["job"]
+    whole, all_of_it = await a.ok("job_status", job=job, after=0)
+    assert "more" not in whole and "x=42" in all_of_it, whole
+    first, _ = await a.ok("job_status", job=job, after=0, max_chars=256)
+    rest, tail = await a.ok("job_status", job=job, after=whole["continue_after"])
+    assert first["continue_after"] <= 256 and rest["continue_after"] == whole["continue_after"]
+    assert "from-device" not in tail, tail
+    await a.no("job_status", "no job that this token started", who="second", job=job)
+    await a.no("stop_job", "no job that this token started", who="second", job=job)
+    # one that goes on: looked at, then stopped
+    await a.ok("release_line", line=B)
+    head, _ = await a.ok("run_saved", line=B, item="aaaa000000000003", repeat_for_s=30,
+                         wait_s=0.3, who="runner")
+    assert head["state"] == "running" and "job_status" in head["hint"], head
+    more, out = await a.ok("job_status", who="runner", job=head["job"], wait_s=0.5,
+                           after=head["continue_after"])
+    assert more["continue_after"] > head["continue_after"] and "echo on" in out, (more, out)
+    await a.no("send_and_read", "reserved: nothing was done", who="rig", line=B, text="x")
+    head, _ = await a.ok("stop_job", who="runner", job=head["job"])
+    assert head["state"] in ("done", "stopped") and "hint" not in head, head
+    heard = len(a.board.heard)
+    await asyncio.sleep(0.5)
+    assert len(a.board.heard) == heard
+    # a token without the right to send runs what was saved, and nothing else
+    await a.no("send_and_read", "may not use this tool", who="runner", line=B, text="x")
+    # a person takes over: the job ends
+    a.desk._lines.clear()
+    head, _ = await a.ok("run_saved", line=B, item="aaaa000000000003", wait_s=0)
+    a.desk.person_acted(B, "op", "typed in the console")
+    head, _ = await a.ok("job_status", job=head["job"], wait_s=5)
+    assert head["state"] in ("done", "stopped"), head
+    print("saved commands: listed, run as jobs of the token, followed, stopped  OK")
+
+
+# ---------------------------------------------------------------- CAN and Modbus
+@lab()
+async def test_can(a):
+    bus = a.state.config.get_can_bus(CAN)
+    bus.tx.enabled = False
+    await a.no("can_send", "switched off for this bus", who="asks", line=C,
+               frames=[{"id": "1"}])
+    head, _ = await a.ok("line_status", line=C)
+    assert "switched off" in head["nothing_can_be_sent"] and not a.desk.waiting(), head
+    bus.tx.enabled = True
+    head, out = await a.ok("can_send", line=C, frames=[{"id": "7DF", "data": "02 01 0C"}],
+                           reply_id="7E8", reply_mask="7F8", max_replies=1)
+    assert (head["sent"], head["replies"]) == (1, 1) and "7E8 [5] 04 41 0c 1a f8" in out, (head,
+                                                                                         out)
+    assert "123" not in out and a.peer.received[-1].can_id == 0x7DF, out
+    head, out = await a.ok("can_send", line="Bench", listen_s=0.4,
+                           frames=[{"id": "18DB33F1x", "data": "01"}, {"id": "100"}], gap_ms=20)
+    assert head["sent"] == 2 and "18DAF110x [3] 02 7e 00" in out, (head, out)
+    head, out = await a.ok("can_send", line=C, frames=[{"id": "100"}], reply_id="7E8",
+                           listen_s=0.2)
+    assert out == "" and "nothing came" in head["note"], head
+    # the frames of several calls count together
+    await a.ok("can_send", line=C, frames=[{"id": "200"}] * 64, listen_s=0)
+    await a.no("can_send", "limited to 100 a second", "Possible again", line=C,
+               frames=[{"id": "200"}] * 64)
+    # nobody acknowledges: said for the frame, and that the adapter may still send it
+    a.peer.set_online(False)
+    await asyncio.sleep(1)
+    head, _ = await a.ok("can_send", line=C, frames=[{"id": "300"}], listen_s=0.1)
+    assert head["sent"] == 0 and head["not_sent"] == [{"frame": 0, "why": mcp_act.UNSURE}], head
+    assert "acknowledges" in head["hint"], head
+    print("CAN: frames go out, replies by identifier, the limit over calls  OK")
+
+
+@lab()
+async def test_modbus(a):
+    head, _ = await a.ok("modbus_read", line=G)
+    [speed, level] = head["points"]
+    assert (speed["min"], speed["max"], speed["writable"]) == (0, 500, True), speed
+    assert "writable" not in level and not a.slave.heard, (level, a.slave.heard)
+    head, _ = await a.ok("modbus_read", line=G, now=True)
+    assert [p["value"] for p in head["points"]] == [107, 109], head
+    await a.no("modbus_read", "needs the right to send", who="reader", line=G, now=True)
+    a.slave.heard.clear()
+    head, _ = await a.ok("modbus_write", line=G, point="speed", value=42)
+    assert (head["written"], head["read_back"], head["max"]) == (42, 107, 500), head
+    assert bytes(a.slave.heard[:6]) == b"\x01\x06\x00\x07\x00\x2a", a.slave.heard
+    # a person took over while the write waited for the bus: nothing is written
+    a.slave.heard.clear()
+    runner = a.state.supervisor.get_runner(GW)
+    async with runner._bus_lock.turn(False):
+        call = asyncio.ensure_future(a.use("modbus_write", line=G, point="speed", value=43))
+        await asyncio.sleep(0.3)
+        a.desk.person_acted(G, "op", "restarted it")
+    head, _ = await call
+    assert "nothing was written: op took the line over" in head and not a.slave.heard, head
+    print("Modbus: points and their limits, read now, written and read back  OK")
+
+
+# ---------------------------------------------------------------- the line, and the bounds
+@lab()
+async def test_reserve_and_restart(a):
+    head, _ = await a.ok("reserve_line", line=B, reason="flash\u202e the\x1b[31m board",
+                         minutes=20)
+    assert head["ends_after_idle_minutes"] == 10, head
+    await a.no("send_and_read", "reserved: nothing was done", "device-token:rig", who="second",
+               line=B, text="x")
+    for who, by in (("rig", "this token"), ("second", "device-token:rig")):
+        head, _ = await a.ok("list_lines", who=who, name_contains="board")
+        held = head["lines"][0]["reserved"]
+        assert held["by"] == by and "\x1b" not in held["reason"] and "\u202e" not in \
+            held["reason"], held
+    await a.no("reserve_line", "may not use this tool", who="reader", line=B, reason="abc")
+    head, _ = await a.ok("release_line", line=B)
+    assert head["released"] is True, head
+    head, _ = await a.ok("release_line", who="second", line=B)
+    assert head["released"] is False, head
+    await a.no("send_and_read", "act_ended", who="over", line=B, text="x")
+    opens = a.devices["/dev/board"].opens
+    head, _ = await a.ok("restart_line", line=B)
+    assert head["state"] == "running" and a.devices["/dev/board"].opens == opens + 1, head
+    hub = a.state.can.hub(CAN)
+    head, _ = await a.ok("restart_line", line=C)
+    assert head["state"] == "running" and a.state.can.hub(CAN) is not hub, head
+    a.state.config.get_mapping(BOARD).enabled = False
+    await a.state.supervisor.apply_mapping(a.state.config.get_mapping(BOARD))
+    await a.no("restart_line", "is stopped", line=B)
+    await a.no("send_and_read", "A person has to start it", line=B, text="x")
+    assert a.state.config.get_mapping(BOARD).enabled is False
+    print("reserved, released; a restart, and none of what a person stopped  OK")
+
+
+@lab()
+async def test_bounds(a):
+    waits = [asyncio.ensure_future(a.ok("send_and_read", line=line, wait_for="never", timeout_s=3))
+             for line in (B, O)]
+    await asyncio.sleep(0.3)
+    await a.no("send_and_read", "2 calls of this token wait", line=B, text="x")
+    await a.ok("list_lines")
+    await a.ok("send_and_read", who="second", line=B, text="printenv")   # (another token's)
+    await a.ok("release_line", who="second", line=B)
+    for w in waits:
+        assert (await w)[0]["ended"] == "timeout"
+    assert not a.tools.acting._waiting
+    # two commands at once on one line: the answers would mix
+    first = asyncio.ensure_future(a.ok("send_and_read", line=B, text="sleep 1"))
+    await until(lambda: a.board.heard.endswith(b"sleep 1\r"))
+    await a.no("send_and_read", "One command at a time", line=B, text="version")
+    await a.no("set_lines", "One command at a time", line=B, dtr=True)
+    assert "=> " in (await first)[1] and b"version" not in a.board.heard, a.board.heard
+    # in a batch: reading, but no acting
+    call = {"jsonrpc": "2.0", "method": "tools/call"}
+    heard = len(a.board.heard)
+    st, body = await a.rpc("batch", batch=[
+        {**call, "id": 1, "params": {"name": "send_and_read", "arguments": {"line": B,
+                                                                            "text": "x"}}},
+        {**call, "id": 2, "params": {"name": "list_lines", "arguments": {}}}])
+    by_id = {m["id"]: m["result"] for m in body}
+    assert by_id[1]["isError"] and "a request of its own" in by_id[1]["content"][0]["text"], body
+    assert not by_id[2]["isError"] and len(a.board.heard) == heard, body
+    await a.ok("list_lines")
+    assert list(a.tools.budget._left) == [f"device {1:016x}"], a.tools.budget._left
+    print("calls that wait are bounded; a batch only reads; the budget is the token's  OK")
+
+
+# ---------------------------------------------------------------- the whole of it
+def test_lab():
+    """A real server, two boards on pseudo-terminals, a CAN bus; one token for one board."""
+    if sys.platform == "win32":
+        print("the lab: pseudo-terminals are not there on Windows  SKIP")
+        return
+    asyncio.run(_lab())
+
+
+async def _lab():
+    board, other = (UBootSim(linux=True, tick=0.03, env={"bootdelay": "2", "serial#": n})
+                    for n in ("S-1", "S-2"))
+    ptys = [await PtySim(s).start() for s in (board, other)]
+    cfg = config(f"lab-{uuid.uuid4().hex[:6]}")
+    cfg["mappings"] = cfg["mappings"][:2]
+    for m, p in zip(cfg["mappings"], ptys):
+        m["serial"]["port"] = p.path
+    cfg["can_buses"][1]["adapter"]["channel"] = cfg["can_buses"][0]["adapter"]["channel"]
+    cfg["device_tokens"] = [token(1, "rig", lines=[B, C])]
+    server = await asyncio.to_thread(lambda: Server(cfg).__enter__())
+    try:
+        import http.client
+        port = int(server.base.rsplit(":", 1)[1].strip("/"))
+
+        def rest(method, path, body=None, who="rig", timeout=60, headers=None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+            try:
+                conn.request(method, path, json.dumps(body) if body is not None else None,
+                             {"Authorization": f"Bearer {raw_token(who)}",
+                              "Content-Type": "application/json", **(headers or {})})
+                r = conn.getresponse()
+                return r.status, json.loads(r.read() or b"null")
+            finally:
+                conn.close()
+
+        async def use(name, timeout=60, **args):
+            st, body = await asyncio.to_thread(rest, "POST", "/mcp", {
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": args}}, "rig", timeout,
+                {"MCP-Protocol-Version": "2025-11-25"})
+            assert st == 200, (st, body)
+            texts = [c["text"] for c in body["result"]["content"]]
+            return (texts[0] if body["result"]["isError"] else json.loads(texts[0]),
+                    texts[1] if len(texts) > 1 else "")
+
+        for _ in range(100):
+            head, _ = await use("list_lines")
+            if all(r["state"] == "running" for r in head["lines"]):
+                break
+            await asyncio.sleep(0.1)
+        assert sorted(r["line"] for r in head["lines"]) == sorted([B, C]), head
+        # the assistant looks, reserves, resets the board and stops it in the boot prompt
+        head, _ = await use("reserve_line", line=B, reason="Read the board's boot settings")
+        assert "reserved_until" in head, head
+        head, out = await use("send_and_read", line=B, text="", wait_for="login: ")
+        if "login: " not in out:   # (it was still booting)
+            head, out = await use("send_and_read", line=B, wait_for="login: ", timeout_s=20)
+        for text in ("root", "secret"):
+            head, out = await use("send_and_read", line=B, text=text)
+        assert head["device_waits_at"] == "prompt", (head, out)
+        head, out = await use("send_and_read", line=B, text="reboot", reply_when="Hit any key",
+                              reply=" ", wait_for="=> ", timeout_s=30)
+        assert board.state == "prompt" and out.count("U-Boot 2023.01") == 1, (head, out)
+        head, out = await use("send_and_read", line=B, text="printenv serial#")
+        assert "serial#=S-1" in out and head["ended"] == "prompt", (head, out)
+        # (a pseudo-terminal has no DTR: said, not hidden)
+        head, _ = await use("set_lines", line=B, action="Reset")
+        assert isinstance(head, str) and "can't be reset this way" in head, head
+        head, out = await use("run_saved", line=B, item="aaaa000000000002",
+                              params={"value": "7"})
+        assert head["state"] == "done" and "x=7" in out, (head, out)
+        # a real client that hangs up while its command runs: the same call gets the answer
+        heard = board.heard.count(b"sleep 2\r")
+        try:
+            await use("send_and_read", timeout=0.8, line=B, text="sleep 2", timeout_s=10)
+            raise AssertionError("the client did not give up")
+        except OSError:
+            pass
+        head, out = await use("send_and_read", line=B, text="sleep 2", timeout_s=10)
+        assert "nothing was sent again" in str(head.get("repeated")) and "=> " in out, (head, out)
+        assert board.heard.count(b"sleep 2\r") == heard + 1, board.heard[-60:]
+        # CAN: another node on the bus hears it and answers
+        sending = asyncio.ensure_future(use("can_send", line=C, frames=[{"id": "7DF",
+                                            "data": "0201"}], reply_id="7E8", listen_s=5,
+                                            max_replies=1))
+        await asyncio.sleep(0.5)
+        st, body = await asyncio.to_thread(
+            rest, "POST", f"/api/v1/can/buses/{CAN2}/send",
+            {"id": "7E8", "data": "0441"}, "operator")
+        assert st in (200, 202), (st, body)
+        head, out = await sending
+        assert head["replies"] == 1 and "7E8 [2] 04 41" in out, (head, out)
+        # the other board: every way to it is closed, over MCP and the REST API
+        for name, more in (("send_and_read", {"text": "x"}), ("set_lines", {"dtr": True}),
+                           ("send_break", {}), ("restart_line", {}), ("read_output", {}),
+                           ("run_saved", {"item": "aaaa000000000001"})):
+            for line in (f"m-{OTHER}", "Neighbour"):
+                head, _ = await use(name, line=line, **more)
+                assert head == mcp.NO_LINE, (name, head)
+        for method, path, body in (("POST", f"/mappings/{OTHER}/exchange", {"text": "x"}),
+                                   ("POST", f"/mappings/{OTHER}/break", {}),
+                                   ("POST", f"/mappings/{OTHER}/restart", None)):
+            st, said = await asyncio.to_thread(rest, method, "/api/v1" + path, body)
+            assert st == 403, (path, st, said)
+        head, _ = await use("release_line", line=B)
+        assert head["released"] is True, head
+        await asyncio.sleep(0.3)
+        assert not other.heard and other.boots == 1, bytes(other.heard)
+    finally:
+        await asyncio.to_thread(server.__exit__, None, None, None)
+        for p in ptys:
+            p.close()
+    print("the lab: an assistant resets a board, works in its boot prompt, and the board beside "
+          "it never gets a byte  OK")
+
+
+def main() -> None:
+    wanted = sys.argv[1:]
+    for test in [v for k, v in list(globals().items()) if k.startswith("test_")]:
+        if not wanted or any(w in test.__name__ for w in wanted):
+            t0 = time.monotonic()
+            test()
+            print(f"    ({test.__name__}: {time.monotonic() - t0:.1f} s)", flush=True)
+    print("\nPASS: the acting tools of the MCP endpoint")
+
+
+if __name__ == "__main__":
+    main()
