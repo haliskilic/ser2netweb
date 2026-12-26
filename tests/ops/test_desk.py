@@ -196,12 +196,15 @@ def test_refusals() -> None:
             w.inputs[mine] = w.loop.time()
             assert await w.code(rig) == "ok", mine
         for theirs in ("exchange (api-token:ci)", "MQTT device-token:rig",
-                       "command “x” (job 12ab, ali)", "web console device-token:rig (1.2.3.4)"):
+                       "command “x” (job 12ab, ali)", "command “web console ” (job 12ab, ali)"):
             w.inputs.clear()
             w.inputs[theirs] = w.loop.time()
             w.inputs["assistant device-token:rig"] = w.loop.time()   # (written after it)
             assert await w.code(rig) == "in_use", theirs
         await asyncio.sleep(D.CLIENT_S)
+        assert await w.code(rig) == "ok"
+        # a person's console is person_acted's (its terminal also answers the device by itself)
+        w.inputs["web console ali (10.0.0.9)"] = w.loop.time()
         assert await w.code(rig) == "ok"
         # a person at the line
         d.person_acted(A, "ali", "typed in the console")

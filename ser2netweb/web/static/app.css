@@ -860,6 +860,33 @@ a.menu-item { display: flex; align-items: center; }   /* (an item that goes to a
 .menu-note { padding: 6px 12px; max-width: 18rem; white-space: normal; }
 .menu-sep { height: 1px; margin: 4px 2px; background: var(--border); }
 
+/* (3.14.0) AI assistants and test rigs: their mark on a row, the bar over a console, the page */
+.tag-ai { font-weight: 600; box-shadow: inset 0 0 0 1px var(--border-strong); }
+.tag-ai:not(.tag-warn) { color: var(--info); }
+.ai-bar:not(:empty) { margin: 0 0 var(--sp-2); padding: 8px 12px; border: 1px solid var(--border);
+                      border-radius: var(--r-box); background: var(--panel); }
+.ai-bar-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.ai-bar-text { flex: 1 1 18rem; min-width: 0; margin: 0; font-size: var(--fs-ui); overflow-wrap: anywhere; }
+.ai-bar .btn-group { flex-wrap: wrap; }
+.ai-last { margin: 6px 0 0; overflow-wrap: anywhere; }
+.ai-ask-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.ai-request { padding: 12px 0; border-top: 1px solid var(--border); }
+.ai-request h3 { margin: 0 0 4px; font-size: var(--fs-md); overflow-wrap: anywhere; }
+.ai-what { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 8px 0; }
+.ai-what dt { color: var(--muted); font-size: var(--fs-sm); }
+.ai-what dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+/* the exact bytes: all of them, in a box that scrolls; nothing is cut or joined */
+.ai-bytes { font-family: var(--mono); font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-what .ai-bytes { display: block; max-height: 14rem; overflow-y: auto; padding: 6px 8px; border: 1px solid var(--border);
+                     border-radius: var(--r-tag); background: var(--panel2); }
+.ai-answers { flex-wrap: wrap; }
+.ai-off { list-style: none; margin: 6px 0 0; padding: 0; }
+.ai-off li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 0; border-top: 1px solid var(--border); }
+@media (max-width: 720px) {
+  .ai-what { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .ai-what dd + dt { margin-top: 6px; }
+}
+
 /* a panel that folds away (the LAN cluster): its head is the <summary> */
 .panel-fold > details > summary { list-style: none; cursor: pointer; margin-bottom: 0; }
 .panel-fold > details[open] > summary { margin-bottom: var(--sp-4); }

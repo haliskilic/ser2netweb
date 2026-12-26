@@ -52,10 +52,11 @@ from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _coer
 from ... import devtokens, live
 from ...changes import secret_field
 from ...desk import Action
+from ...history.manager import bus_key
 from ...i18n import _
 from .. import proxy
 from . import device
-from .common import Ctx, acting_user, client_ip, current_user
+from .common import Ctx, acting_user, client_ip, current_user, person_acts
 
 if TYPE_CHECKING:
     from starlette.requests import HTTPConnection, Request
@@ -1538,6 +1539,23 @@ CALLS: tuple[tuple[str, str, str, str], ...] = (
     ("POST", "/buses/{bid}/lock", "operator", "lock_take"),
     ("DELETE", "/buses/{bid}/lock", "operator", "lock_release"),
 )
+# the calls that act on the bus (the handler's name, also of can_tools and can_record: what a
+# person did, for the desk, which takes the bus from an assistant then)
+ON_THE_BUS = {
+    "update_bus": "changed the bus", "patch_bus": "changed the bus",
+    "delete_bus": "deleted the bus", "start_bus": "started the bus",
+    "stop_bus": "stopped the bus", "restart_bus": "restarted the bus",
+    "bus_revert": "put the bus back to default", "send": "sent frames",
+    "periodic_add": "sent periodic frames", "periodic_remove": "stopped periodic frames",
+    "settings": "changed the bus settings", "flush": "flushed the transmit path",
+    "busrestart": "restarted the adapter after bus-off", "lock_take": "locked the bus",
+    "job_start": "started a job", "job_cancel": "stopped a job", "signal_send": "sent signals",
+    "restbus_start": "started the simulation", "restbus_stop": "stopped the simulation",
+    "restbus_reset": "reset the simulation", "restbus_values": "changed the simulation",
+    "restbus_send": "sent frames of the simulation", "replay_start": "started a replay",
+    "replay_history_start": "started a replay", "replay_resume": "went on with a replay",
+    "replay_step": "stepped a replay", "replay_pause": "paused a replay",
+    "replay_stop": "stopped a replay"}
 STREAM_PATH = f"{API_BASE}/buses/{{bid}}/stream"
 
 
@@ -1560,6 +1578,8 @@ def _ui_endpoint(ctx: Ctx, handler: Handler, role: str) -> Callable[..., Any]:
         c = caller_of_session(request)
         if c is None:  # (the session gate let nothing else in)
             return _error(401, "unauthorized")
+        if (how := ON_THE_BUS.get(handler.__name__)) and (bid := request.path_params.get("bid")):
+            await person_acts(ctx.state, acting_user(request), [bus_key(bid)], how, c.ip)
         return await handler(request, c)
     return endpoint
 

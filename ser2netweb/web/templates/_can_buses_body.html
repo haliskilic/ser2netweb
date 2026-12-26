@@ -1,4 +1,4 @@
-{% from "_macros.html" import can_state_label, link_state_label, bitrate, row_menu %}
+{% from "_macros.html" import can_state_label, link_state_label, bitrate, row_menu, ai_marks %}
 {#- The CAN buses table of /can, polled every 2 s. The buttons act through static/can.js
     (the JSON calls of routes/can.py), which asks for this table again when they did. #}
 {%- set t = {
@@ -50,7 +50,8 @@
     {% set n = (st.sessions or [])|rejectattr('kind', 'in', ['job', 'signals', 'tool'])|list|length %}
     <tr data-bid="{{ b.id }}" data-name="{{ b.name }}" data-state="{{ state }}">
       <td class="col-name"><a href="{{ base }}/can/{{ b.id }}" id="{{ rid }}-name">{{ b.label()|softbreak }}</a>{% if not b.enabled %} <span class="tag">{{ t.disabled }}</span>{% endif %}
-        {%- set lc = live.changes.get(b.id) %}{% if lc %} <span class="tag tag-live" id="{{ rid }}-live" title="{{ t.live_added_title if lc == 'added' else t.live_changed_title }}">{{ t.live_added if lc == 'added' else t.live_changed }}</span>{% endif %}</td>
+        {%- set lc = live.changes.get(b.id) %}{% if lc %} <span class="tag tag-live" id="{{ rid }}-live" title="{{ t.live_added_title if lc == 'added' else t.live_changed_title }}">{{ t.live_added if lc == 'added' else t.live_changed }}</span>{% endif %}
+        {%- if ai and ai.get(b.id) %}{{ ai_marks(rid, ai[b.id], base, can_operate) }}{% endif %}</td>
       <td data-label="{{ t.state }}">
         <span class="state state-{{ state }}">{{ can_state_label(state) }}</span>
         {% if st.error and state in ('error', 'adapter-missing') %}<div class="err-small" title="{{ st.error }}">{{ (st.error_text or st.error)|softbreak }}</div>{% endif %}

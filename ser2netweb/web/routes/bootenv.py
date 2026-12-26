@@ -54,11 +54,12 @@ from ...bootenv.profile import (BOARD_OPTIONS, DEFAULT_VOLATILE, METHODS, MODES,
 from ...bootenv.service import (KIND, NO_BOOTLOADER, Source, Target, bool_field,
                                 check_patterns, parse_rows_csv, probe_board, probe_profile)
 from ...config import ROLE_RANK, ConfigError
+from ...history.manager import mapping_key
 from ...i18n import _
 from ...sequences.jobs import WAIT_MAX_S, JobRefused, Who, mapping_refs
 from ...sequences.model import SequenceError
 from .. import auth, proxy
-from .common import Ctx, acting_user, client_ip
+from .common import Ctx, acting_user, client_ip, person_acts
 from .console_seq import (_cut_text, _error, _invalid, _json, _not_saved, _transcript_count,
                           _wait_s, who_of_session)
 
@@ -1145,6 +1146,8 @@ class BootenvCalls:
             targets = await asyncio.to_thread(self._targets, body, src)   # (a CSV: off the loop)
         except SequenceError as e:
             return _invalid(e)
+        await person_acts(self.state, who.actor, (mapping_key(t.mapping) for t in targets),
+                          "wrote the bootloader environment", who.ip)
         try:
             group = await self.state.bootenv.start_bulk(who, src, targets, **opts)
         except SequenceError as e:
@@ -1229,6 +1232,9 @@ class BootenvCalls:
         jid = request.path_params["jid"]
         if await self._bootenv_job(jid) is None:
             return self._no(who, "job")
+        if (job := self.state.sequences.get(jid)) is not None and job.running:
+            await person_acts(self.state, who.actor, [mapping_key(job.mapping_id)],
+                              "stopped a job", who.ip)
         return JSONResponse(self.state.sequences.stop(jid, who) or {})
 
     async def bulk_get(self, request: Request, who: Who) -> Response:
@@ -1498,8 +1504,18 @@ def _ui_endpoint(ctx: Ctx, handler: Handler, need: str) -> Callable[..., Any]:
         who = who_of_session(request)
         if who is None:
             return _error(401, "unauthorized")
+        if (how := _ON_THE_BOARD.get(handler.__name__)) and (
+                mid := request.path_params.get("mid")):
+            await person_acts(ctx.state, who.actor, [mapping_key(mid)], how, who.ip)
         return await handler(request, who)
     return endpoint
+
+
+# the calls that talk to the board (BootenvCalls method: what a person did, for the desk)
+_ON_THE_BOARD = {
+    "pull": "read the bootloader environment", "apply": "wrote the bootloader environment",
+    "factory": "wrote the bootloader environment", "var_read": "read a bootloader variable",
+    "var_put": "wrote a bootloader variable", "var_delete": "deleted a bootloader variable"}
 
 
 def _route(base: str, calls: BootenvCalls, row: tuple[str, str, str, str, int],

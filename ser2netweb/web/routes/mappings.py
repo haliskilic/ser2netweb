@@ -27,13 +27,15 @@ from ...engine.modbus_stats import worst_first
 from ...i18n import _, ngettext
 from ...notify import no_data_for
 from ...history.capture import Session, line_of
-from ...history.manager import mapping_key
+from ...history.manager import bus_key, mapping_key
 from ...sequences import library as console_library
 from . import bootenv as bootenv_routes
 from . import history, ops, updates
+from .assistants import bar_wanted
 from .common import (
     TRIGGER, Ctx, LiveTable, acting_user, action_done, bytesize, client_ip,
-    console_interactive, has_role, lines_now, notice, read_form, reason, sees_to_device,
+    console_interactive, has_role, lines_now, notice, person_acts, read_form, reason,
+    sees_to_device,
     start_failed,
 )
 from .forms import _form_error, _parse_modbus_points, form_context
@@ -270,6 +272,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 if r["type"] != "none"} if edit else {}
         # (3.10.0) the summary strip's CAN count: buses, running ones, raised alert rules
         can_view = _can_summary(state)
+        # (3.14.0) the lines assistants have, ask about or are kept off (few, mostly none)
+        ai = state.desk.marks("m")
 
         def snapshot() -> tuple[object, dict[str, str]]:
             live_view["changes"], live_view["removed"] = ops.mapping_changes(mappings, saved)
@@ -277,12 +281,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                      sorted(live_view["changes"].items()), live_view["removed"],
                      live_view["bus_count"],
                      sorted((k, v["type"], v["status"], v["dirty"]) for k, v in boot.items()),
-                     sorted(can_view.items())),
+                     sorted(can_view.items()), sorted((k, *v.values()) for k, v in ai.items())),
                     {f"m-{m.id}-bytes": _in_out(statuses.get(m.id)) for m in mappings})
         # the server's clock: the browser counts the clients' connection times on from it
         return await table.answer(request, snapshot, headers={"X-Server-Time": f"{time.time():.3f}"},
                                   mappings=mappings, statuses=statuses, can_edit=edit,
-                                  live=live_view, boot=boot, can=can_view)
+                                  live=live_view, boot=boot, can=can_view, ai=ai)
 
     async def mapping_bulk(request: Request) -> Response:
         """Start / stop / restart several mappings at once (the dashboard's selection)."""
@@ -419,6 +423,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                           acting_user(request), getattr(current_user(request), "role", ""),
                           may_write=False, action="modbus-read", points=len(poll.points))
         try:
+            await person_acts(state, acting_user(request), [mapping_key(m.id)],
+                              "read points of the Modbus gateway", client_ip(request))
             rows = await read_now(poll.points, session=session)
         finally:
             session.close("done")
@@ -605,6 +611,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         me = current_user(request)  # what the console WebSockets will allow this user
         interactive = console_interactive(me, m)
         return render(request, "_console.html", mid=mid, mapping_name=m.name,
+                      assistants=bar_wanted(state, mapping_key(mid)),
                       lines=lines_now(state.supervisor.get_runner(mid)),
                       actions=m.options.line_actions,
                       may_mark=(has_role(me, "operator")
@@ -699,6 +706,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         mid = request.path_params["mid"]
         op = live.save_default if save else live.revert
         try:
+            if not save:   # (it runs again with other settings)
+                await person_acts(state, acting_user(request), [mapping_key(mid)],
+                                  "put the mapping back to default", client_ip(request))
             outcome = await op(state, mappings=[mid], can_buses=(),
                                ip=ctx.client_ip(request), user=ctx.actor(request),
                                actor=acting_user(request))
@@ -747,6 +757,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         except (live.UnknownIds, ConfigError) as e:
             return live_refused(e)
         n = len(outcome.changed)
+        if not save:
+            await person_acts(state, acting_user(request), [
+                (mapping_key if d.kind == live.MAPPING else bus_key)(d.id)
+                for d in outcome.changed], "put the line back to default", client_ip(request))
         if not n:
             text = _("There are no live changes.")
         elif save:

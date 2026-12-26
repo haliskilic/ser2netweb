@@ -1,0 +1,94 @@
+{#- What the Assistants page shows (routes/assistants.py panel): `asks`, `work`, `off`,
+    `activity`, `paused`, `tokens` (how many there are). Everything of a token or an assistant is
+    escaped; bytes and texts come with what can't be seen written out (desk.shown_bytes,
+    shown_text). Times are absolute, so an unchanged page is not sent again. #}
+<section class="panel" aria-labelledby="ai-title">
+  <div class="panel-head">
+    <h2 id="ai-title">{{ _("Assistants") }}</h2>
+    <div class="actions">
+      {% if paused %}<button type="button" class="btn primary" id="ai-resume" hx-post="{{ base }}/api/assistants/resume" hx-swap="none" hx-disabled-elt="this">{{ _("Let assistants act again") }}</button>
+      {% else %}<button type="button" class="btn danger" id="ai-pause" hx-post="{{ base }}/api/assistants/pause" hx-swap="none" hx-disabled-elt="this">{{ _("Pause all assistants") }}</button>{% endif %}
+    </div>
+  </div>
+  <p class="muted mb-sm">{{ _("AI assistants and test rigs that act on the lines with a device token. People come first: type in a line’s console or act on it, and the assistant there stops; it waits until a minute after your last action.") }}{% if not tokens %} {{ _("There are no device tokens yet: they are made in the settings.") }}{% endif %}</p>
+  {% if paused %}<div class="banner warn" id="ai-paused">{{ _("All assistants are paused: they neither read nor do anything, also after a restart of ser2netweb, until someone lets them act again.") }}</div>{% endif %}
+</section>
+
+<section class="panel" aria-labelledby="ai-asks-title">
+  <h2 id="ai-asks-title" tabindex="-1" data-focus-back>{{ _("Waiting for your answer") }}{% if asks %} <span class="tag tag-warn">{{ asks|length }}</span>{% endif %}</h2>
+  {% for a in asks %}
+  <article class="ai-request" id="ask-{{ a.id }}" aria-labelledby="ask-{{ a.id }}-h">
+    <h3 id="ask-{{ a.id }}-h">{{ a.head }}</h3>
+    <p class="sub">{{ _("Asked at %(time)s from %(ip)s.", time=a.asked, ip=a.ip or "?") }}{% if a.user %} {{ _("The token belongs to %(user)s.", user=a.user) }}{% endif %} {{ _("No answer until %(time)s means no.", time=a.until) }}</p>
+    <dl class="ai-what">
+      <dt>{{ _("Action") }}</dt><dd>{{ a.what }}</dd>
+      {% if a.size %}
+      <dt>{{ _("Text") }}</dt><dd><code class="ai-bytes" id="ask-{{ a.id }}-text" tabindex="0" role="group" aria-label="{{ _('The exact bytes as text') }}">{{ a.text }}</code></dd>
+      <dt>{{ _("Hex") }}</dt><dd><code class="ai-bytes" id="ask-{{ a.id }}-hex" tabindex="0" role="group" aria-label="{{ _('The exact bytes in hex') }}">{{ a.hex }}</code> <span class="muted">{{ ngettext("%(num)s byte", "%(num)s bytes", a.size) }}</span></dd>
+      {% endif %}
+      {% if a.detail %}<dt>{{ _("Details") }}</dt><dd><div class="ai-bytes ai-detail" id="ask-{{ a.id }}-detail" tabindex="0" role="group" aria-label="{{ _('Details') }}">{{ a.detail }}</div></dd>{% endif %}
+    </dl>
+    <div class="btn-group ai-answers" role="group" aria-labelledby="ask-{{ a.id }}-h">
+      {%- for answer, text, look in [("once", _("Allow once"), " primary"), ("15min", _("Allow for 15 minutes"), ""), ("no", _("No"), " danger")] %}
+      <button type="button" class="btn{{ look }}" id="ask-{{ a.id }}-{{ answer }}" hx-post="{{ base }}/api/assistants/approvals/{{ a.id }}" hx-vals='{"answer": "{{ answer }}"}' hx-swap="none" hx-disabled-elt="closest .ai-answers"{% if answer == "15min" %} aria-describedby="ask-{{ a.id }}-long"{% endif %}>{{ text }}</button>
+      {%- endfor %}
+    </div>
+    <p class="sub" id="ask-{{ a.id }}-long">{{ _("“15 minutes” allows everything of this kind on this line to this token, whatever it is, without asking again.") }}</p>
+  </article>
+  {% else %}<p class="muted">{{ _("Nothing waits for an answer.") }}</p>
+  {% endfor %}
+</section>
+
+<section class="panel" aria-labelledby="ai-work-title">
+  <h2 id="ai-work-title">{{ _("Lines assistants work on") }}</h2>
+  {% if work %}
+  <div class="table-scroll"><table class="grid stackable th-wrap">
+    <thead><tr><th>{{ _("Line") }}</th><th>{{ _("Assistant") }}</th><th>{{ _("Reason") }}</th><th>{{ _("Since") }}</th><th>{{ _("Until at the latest") }}</th><th class="col-actions"></th></tr></thead>
+    <tbody>
+    {% for w in work %}{% set act = base ~ "/api/assistants/lines/" ~ w.line %}{% set off_id = "ai-w-" ~ w.line %}
+      <tr>
+        <td class="col-name" id="{{ off_id }}-name">{{ w.line_name|softbreak }}</td>
+        <td data-label="{{ _('Assistant') }}"><span class="tag tag-ai">{{ _("AI: %(name)s", name=w.name) }}</span></td>
+        <td data-label="{{ _('Reason') }}">{{ w.reason or ("—" if w.asked_for else _("acted in the last minute")) }}{% if w.jobs %}<div class="sub">{{ ngettext("%(num)s job runs", "%(num)s jobs run", w.jobs) }}</div>{% endif %}</td>
+        <td class="nowrap" data-label="{{ _('Since') }}">{{ w.since or "—" }}</td>
+        <td class="nowrap" data-label="{{ _('Until at the latest') }}">{{ w.until or "—" }}</td>
+        <td class="col-actions"><div class="row-actions">
+          <button type="button" class="btn sm" id="{{ off_id }}-take" aria-describedby="{{ off_id }}-name" hx-post="{{ act }}/take-over" hx-swap="none" hx-disabled-elt="this">{{ _("Take over") }}</button>
+          {% include "_assistants_off_menu.html" %}
+        </div></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="muted">{{ _("No assistant works on a line now.") }}</p>{% endif %}
+  {% if off %}
+  <h3 class="mt-sm" id="ai-off-title">{{ _("Lines they are kept off") }}</h3>
+  <ul class="ai-off" aria-labelledby="ai-off-title">
+    {% for o in off %}
+    <li><span id="ai-o-{{ o.line }}">{{ o.line_name|softbreak }}</span> <span class="muted">{% if o.until %}{{ _("until %(time)s", time=o.until) }}{% else %}{{ _("until someone lets them on again") }}{% endif %}{% if o.by %} · {{ o.by }}{% endif %}</span>
+      <button type="button" class="btn sm" id="ai-o-{{ o.line }}-on" aria-describedby="ai-o-{{ o.line }}" hx-post="{{ base }}/api/assistants/lines/{{ o.line }}/let-on" hx-swap="none" hx-disabled-elt="this">{{ _("Let assistants on again") }}</button></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="panel" aria-labelledby="ai-last-title">
+  <h2 id="ai-last-title">{{ _("Last actions") }}</h2>
+  <p class="muted mb-sm">{{ _("The newest first, since ser2netweb started; the audit log keeps them for longer. Times are the server’s (%(zone)s).", zone=server_zone()) }}</p>
+  {% if activity %}
+  <div class="table-scroll"><table class="grid stackable th-wrap">
+    <thead><tr><th>{{ _("Time") }}</th><th>{{ _("Assistant") }}</th><th>{{ _("Line") }}</th><th>{{ _("Action") }}</th><th>{{ _("Result") }}</th></tr></thead>
+    <tbody>
+    {% for a in activity %}
+      <tr>
+        <td class="mono nowrap col-name">{{ a.at }}</td>
+        <td data-label="{{ _('Assistant') }}">{{ a.name or "—" }}</td>
+        <td data-label="{{ _('Line') }}">{{ a.line_name|softbreak if a.line_name else "—" }}</td>
+        <td data-label="{{ _('Action') }}">{{ a.what or "—" }}{% if a.text %}<div class="sub"><code class="ai-bytes">{{ a.text }}</code></div>{% endif %}</td>
+        <td data-label="{{ _('Result') }}"><span{% if a.bad %} class="warn-text"{% endif %}>{{ a.result }}</span>{% if a.by %} · {{ a.by }}{% endif %}{% if a.count > 1 %} <span class="tag">× {{ a.count }}</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="muted">{{ _("No assistant has done anything yet.") }}</p>{% endif %}
+</section>

@@ -1,0 +1,573 @@
+"""The desk (desk.py, 3.14.0) for people: the page /assistants, what the other pages show of the
+device tokens at work, and the REST calls /api/v1/assistants.
+
+  /assistants                      the page (operators): what waits for an answer, the lines
+                                   assistants have, those they are kept off, the last actions
+  /api/assistants/panel            what it shows (polled)
+  /api/assistants/banner           every page's line about waiting requests (polled)
+  /api/assistants/lines/{line}/bar the console's and a CAN bus page's bar (polled): who has the
+                                   line, Take over, Keep assistants off
+  POST /api/assistants/...         the answers and switches (operators, X-CSRF-Token)
+
+What comes from a token or an assistant (names, reasons, what it wants to do, the bytes) is not
+trusted: the templates escape it, and whoever approves sees every byte and every character that
+would otherwise not be seen (desk.shown_bytes, desk.shown_text).
+
+Only people answer requests: a session here, an operator or admin token over REST; a device token
+never, neither its own nor another's (devtokens.route_right lets it reach only the reservation
+of a line, and answer() here refuses it again)."""
+from __future__ import annotations
+
+import datetime
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Optional
+
+from starlette.exceptions import HTTPException
+from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.routing import BaseRoute, Route
+
+from ... import devtokens
+from ...config import ROLE_RANK
+from ...desk import (ANSWERS, NOT, ONCE, WHILE, Activity, Approval, AtWork, KeptOff, NotSaved,
+                     Refused, shown_bytes, shown_text)
+from ...i18n import _
+from ..starlette_compat import Route as LimitedRoute
+from . import device
+from .common import Ctx, acting_user, client_ip, has_role, notice, read_form, unchanged_or
+
+if TYPE_CHECKING:
+    from starlette.requests import Request
+
+    from ...desk import Desk
+    from ...state import AppState
+
+UI, API = "/api/assistants", "/api/v1/assistants"
+KEEP_OFF_H = (1, 8, 0)            # the page's choices, hours (0: until switched on again)
+KEEP_OFF_MAX_H = 24 * 366
+BODY_MAX = 16 * 1024
+ACTIVITY_DATA = 200               # bytes of an action the list shows
+# what an action of the web UI brings up to date
+CHANGED = {"HX-Trigger": "refreshAssistants, refreshMappings, refreshCan"}
+
+
+# ---------------------------------------------------------------- as the pages show it
+def when(t: float) -> str:
+    """A time for people, the server's: today's without its date."""
+    at = datetime.datetime.fromtimestamp(t).astimezone()
+    today = datetime.datetime.now().astimezone().date()
+    return at.strftime("%H:%M:%S" if at.date() == today else "%Y-%m-%d %H:%M")
+
+
+def _result_text(a: Activity) -> str:
+    texts = {"done": _("done"), "asked": _("waits for an answer"), "approved": _("allowed"),
+             "denied": _("refused by a person"), "expired": _("no answer: not done"),
+             "reserved": _("reserved the line"), "released": _("gave the line back"),
+             "ended": _("reservation ended"), "taken_over": _("a person took over"),
+             "paused": _("all assistants paused"), "resumed": _("all assistants allowed again"),
+             "kept_off": _("assistants kept off"), "let_on": _("assistants let on again"),
+             "refused:paused": _("not done: paused"),
+             "refused:kept_off": _("not done: kept off this line"),
+             "refused:no_right": _("not done: not allowed to this token"),
+             "refused:act_ended": _("not done: its time to act is over"),
+             "refused:taken_over": _("not done: a person works there"),
+             "refused:reserved": _("not done: another assistant has the line"),
+             "refused:in_use": _("not done: another client writes there"),
+             "refused:denied": _("not done: no permission"),
+             "refused:revoked": _("not done: the token doesn’t work any more"),
+             "refused:limit": _("not done: too much at once")}
+    return texts.get(a.result, a.result)
+
+
+def _ask_view(a: Approval) -> dict[str, Any]:
+    head = {devtokens.SEND: _("“%(name)s” wants to send to “%(line)s”"),
+            devtokens.CONTROL: _("“%(name)s” wants to switch control lines of “%(line)s”"),
+            devtokens.RUN: _("“%(name)s” wants to run something saved on “%(line)s”"),
+            devtokens.RESTART: _("“%(name)s” wants to restart “%(line)s”")}
+    return {"id": a.id, "line": a.line, "user": a.user, "ip": a.ip,
+            "head": head.get(a.action.right, head[devtokens.SEND]) % {
+                "name": a.name, "line": a.line_name},
+            "what": shown_text(a.action.what), "detail": shown_text(a.action.detail),
+            "text": shown_bytes(a.action.data), "hex": a.action.data.hex(" "),
+            "size": len(a.action.data), "asked": when(a.asked), "until": when(a.until)}
+
+
+def _work_view(w: AtWork) -> dict[str, Any]:
+    r = w.reservation
+    return {"line": w.line, "line_name": w.line_name, "name": w.name, "label": w.label,
+            "jobs": w.jobs, "reason": r.reason if r is not None else "",
+            "asked_for": r is not None and not r.short,
+            "since": when(r.since) if r is not None else "",
+            "until": when(r.until) if r is not None and not r.short else ""}
+
+
+def _off_view(desk: Desk, line: str, off: KeptOff) -> dict[str, Any]:
+    return {"line": line, "line_name": desk.line_name(line), "by": off.by,
+            "until": when(off.until) if off.until else ""}
+
+
+def _activity_view(a: Activity) -> dict[str, Any]:
+    data = a.data[:ACTIVITY_DATA]
+    return {"at": when(a.at), "name": a.name, "label": a.label, "line": a.line,
+            "line_name": a.line_name, "what": "" if a.result == "taken_over" else a.what,
+            "text": shown_bytes(data) + (" …" if len(a.data) > len(data) else ""),
+            "result": _result_text(a), "by": a.by, "count": a.count,
+            "bad": a.result.startswith("refused:") or a.result in ("denied", "expired")}
+
+
+def bar_wanted(state: AppState, line: str) -> bool:
+    """Does the line's page need the bar: can a device token act there, or are they kept off?"""
+    return any(t.acts_on(line) for t in state.config.device_tokens) \
+        or state.desk.kept_off(line) is not None
+
+
+# ---------------------------------------------------------------- the web UI
+def routes(ctx: Ctx) -> list[BaseRoute]:
+    state = ctx.state
+
+    def said(text: str, kind: str = "ok") -> Response:
+        return Response("", headers={**CHANGED, **notice(text, kind)})
+
+    def not_saved(text: str, e: NotSaved) -> Response:
+        return said(text + " " + _("It could not be saved, though: a restart of ser2netweb "
+                                   "forgets it ({0}).").format(e.why), "warn")
+
+    def who(request: Request) -> tuple[str, str]:
+        return str(acting_user(request)), client_ip(request)
+
+    async def page(request: Request) -> Response:
+        if deny := ctx.require_role(request, "operator"):
+            return deny
+        return ctx.render(request, "assistants.html")
+
+    async def panel(request: Request) -> Response:
+        if deny := ctx.require_role(request, "operator"):
+            return deny
+        return unchanged_or(request, await ctx.arender(
+            request, "_assistants.html", paused=state.desk.paused,
+            tokens=len(state.config.device_tokens),
+            asks=[_ask_view(a) for a in state.desk.waiting()],
+            work=[_work_view(w) for w in state.desk.at_work()],
+            off=[_off_view(state.desk, line, o) for line, o in state.desk.kept_off_lines().items()],
+            activity=[_activity_view(a) for a in reversed(state.desk.activity)]))
+
+    async def banner(request: Request) -> Response:
+        """(In every page of an operator while there are device tokens: cheap.)"""
+        if deny := ctx.require_role(request, "operator"):
+            return deny
+        asks = state.desk.waiting()
+        return unchanged_or(request, ctx.render(
+            request, "_assistants_banner.html", n=len(asks),
+            names=list(dict.fromkeys(a.name for a in asks))[:3]))
+
+    def line_of(request: Request) -> str:
+        line = request.path_params["line"]
+        return line if state.desk.line_name(line) else ""
+
+    async def bar(request: Request) -> Response:
+        """Who has the line (any signed-in user); the last thing sent and the buttons are for
+        operators, as what is sent to a device is."""
+        line = line_of(request)
+        if not line:   # (deleted meanwhile: 286 ends the refreshing)
+            return Response("", status_code=286)
+        operator = has_role(ctx.current_user(request), "operator")
+        view = state.desk.line_view(line)
+        last = state.desk.last_sent(line) if operator else None
+        work = next((w for w in state.desk.at_work() if w.line == line), None)
+        return unchanged_or(request, ctx.render(
+            request, "_assistant_bar.html", line=line, can_edit=operator, paused=state.desk.paused,
+            work=_work_view(work) if work is not None else None, waiting=view["waiting"],
+            kept_off=view["kept_off"], taken_over_by=view["taken_over_by"],
+            off_until=when(view["kept_off_until"]) if view["kept_off_until"] else "",
+            last=_activity_view(last) if last is not None else None))
+
+    async def answer(request: Request) -> Response:
+        if deny := ctx.require_role(request, "operator"):
+            return deny
+        given = (await read_form(request)).get("answer", "")
+        if given not in ANSWERS:
+            return PlainTextResponse(_("Unknown action"), status_code=400)
+        name, ip = who(request)
+        why = state.desk.answer(request.path_params["aid"], given, name, ip)
+        if why:
+            return PlainTextResponse(
+                _("Somebody else has answered this request already.") if why == "answered" else
+                _("This request is gone: its time was over, or it was withdrawn. Nothing was "
+                  "done."), status_code=409, headers=CHANGED)
+        return said({ONCE: _("Allowed once."), WHILE: _("Allowed for 15 minutes."),
+                     NOT: _("Refused: nothing is done.")}[given])
+
+    async def pause(request: Request) -> Response:
+        if deny := ctx.require_role(request, "operator"):
+            return deny
+        text = _("All assistants are paused; what they were running is being stopped.")
+        try:
+            await state.desk.pause(*who(request))
+        except NotSaved as e:
+            return not_saved(text, e)
+        return said(text)
+
+    async def resume(request: Request) -> Response:
+        if deny := ctx.require_role(request, "operator"):
+            return deny
+        try:
+            await state.desk.resume(*who(request))
+        except NotSaved as e:
+            return PlainTextResponse(_("The assistants stay paused: the setting could not be "
+                                       "saved ({0}).").format(e.why), status_code=500)
+        return said(_("Assistants may act again."))
+
+    async def line_action(request: Request) -> Response:
+        if deny := ctx.require_role(request, "operator"):
+            return deny
+        line, what = line_of(request), request.path_params["what"]
+        if what not in ("take-over", "keep-off", "let-on"):
+            return PlainTextResponse(_("Unknown action"), status_code=400)
+        if not line:
+            return PlainTextResponse(_("This line no longer exists."), status_code=404)
+        name, ip = who(request)
+        shown = state.desk.line_name(line)
+        if what == "take-over":
+            await state.desk.step_in(line, name, "took over", ip)
+            return said(_("“{0}” is yours: assistants wait until a minute after your last "
+                          "action.").format(shown))
+        try:
+            if what == "let-on":
+                await state.desk.let_on(line, name, ip)
+                return said(_("Assistants may use “{0}” again.").format(shown))
+            hours = (await read_form(request)).get("hours", "")
+            if hours not in {str(h) for h in KEEP_OFF_H}:
+                return PlainTextResponse(_("Unknown action"), status_code=400)
+            text = (_("Assistants are kept off “{0}” until you let them on again.") if hours == "0"
+                    else _("Assistants are kept off “{0}” for {1} h.")).format(shown, hours)
+            await state.desk.keep_off(line, int(hours), name, ip)
+        except NotSaved as e:
+            if what == "let-on":
+                return PlainTextResponse(_("Assistants stay off “{0}”: the setting could not be "
+                                           "saved ({1}).").format(shown, e.why), status_code=500)
+            return not_saved(text, e)
+        return said(text)
+
+    return [
+        Route("/assistants", page, methods=["GET"]),
+        Route(f"{UI}/panel", panel, methods=["GET"]),
+        Route(f"{UI}/banner", banner, methods=["GET"]),
+        Route(f"{UI}/pause", pause, methods=["POST"]),
+        Route(f"{UI}/resume", resume, methods=["POST"]),
+        Route(f"{UI}/approvals/{{aid}}", answer, methods=["POST"]),
+        Route(f"{UI}/lines/{{line}}/bar", bar, methods=["GET"]),
+        Route(f"{UI}/lines/{{line}}/{{what}}", line_action, methods=["POST"]),
+    ]
+
+
+# ---------------------------------------------------------------- the REST API
+def _error(status: int, code: str, detail: str = "", **extra: Any) -> JSONResponse:
+    return JSONResponse({"error": code, **({"detail": detail} if detail else {}), **extra},
+                        status_code=status)
+
+
+def _t(epoch: float) -> Optional[float]:
+    return round(epoch, 3) if epoch else None
+
+
+def _approval_json(a: Approval) -> dict[str, Any]:
+    return {"id": a.id, "token": a.name, "account": a.user, "line": a.line, "line_name": a.line_name,
+            "right": a.action.right, "what": a.action.what, "detail": a.action.detail,
+            "data": a.action.data.hex(), "ip": a.ip, "asked": _t(a.asked), "until": _t(a.until)}
+
+
+def _work_json(w: AtWork) -> dict[str, Any]:
+    r = w.reservation
+    return {"line": w.line, "line_name": w.line_name, "token": w.name, "by": w.label,
+            "jobs": w.jobs, "reason": r.reason if r is not None else "",
+            "asked_for": r is not None and not r.short,
+            "since": _t(r.since) if r is not None else None,
+            "until": _t(r.until) if r is not None else None,
+            "idle_s": r.idle_s if r is not None else None}
+
+
+def view(state: AppState) -> dict[str, Any]:
+    """GET /assistants."""
+    desk = state.desk
+    return {"paused": desk.paused,
+            "approvals": [_approval_json(a) for a in desk.waiting()],
+            "reservations": [_work_json(w) for w in desk.at_work()],
+            "kept_off": [{"line": line, "line_name": desk.line_name(line), "by": off.by,
+                          "until": _t(off.until)}
+                         for line, off in desk.kept_off_lines().items()],
+            "activity": [{"at": _t(a.at), "token": a.name, "line": a.line,
+                          "line_name": a.line_name, "what": a.what, "data": a.data.hex(),
+                          "result": a.result, "by": a.by, "count": a.count}
+                         for a in reversed(desk.activity)]}
+
+
+async def _body(request: Request) -> tuple[dict[str, Any], Optional[Response]]:
+    """The JSON object of a request ({} without a body)."""
+    try:
+        raw = await request.body()
+        body = await request.json() if raw.strip() else {}
+    except HTTPException:   # (over the limit: 413)
+        raise
+    except Exception:
+        return {}, _error(400, "invalid_json")
+    if not isinstance(body, dict):
+        return {}, _error(400, "invalid_json", "object expected")
+    return body, None
+
+
+def _number(value: Any, low: float, high: float) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not low <= value <= high:
+        return None
+    return float(value)
+
+
+def api_routes(state: AppState) -> list[Route]:
+    def denied(request: Request) -> Optional[Response]:
+        """Everything here but a device token's own reservation needs an operator or admin
+        token, and never a device token (whatever its rights)."""
+        token = getattr(request.state, "api_token", None)
+        role = token.role if token is not None else state.config.api_token_role
+        if devtokens.of_request(request) is not None:
+            return _error(403, "forbidden", "a device token can't do this: only a person can")
+        if ROLE_RANK.get(role, 0) < ROLE_RANK["operator"]:
+            return _error(403, "forbidden", "an operator or admin token is needed")
+        return None
+
+    def not_saved(e: NotSaved, **done: Any) -> Response:
+        return _error(500, "save_failed", e.why, **done)
+
+    def who(request: Request) -> tuple[str, str]:
+        return str(acting_user(request)), client_ip(request)
+
+    def no_line() -> Response:
+        return _error(404, "not_found", "no such line")
+
+    async def overview(request: Request) -> Response:
+        return denied(request) or JSONResponse(view(state))
+
+    async def pause(request: Request) -> Response:
+        if no := denied(request):
+            return no
+        try:
+            await state.desk.pause(*who(request))
+        except NotSaved as e:   # (paused until a restart)
+            return not_saved(e, paused=True)
+        return JSONResponse({"paused": True})
+
+    async def resume(request: Request) -> Response:
+        if no := denied(request):
+            return no
+        try:
+            await state.desk.resume(*who(request))
+        except NotSaved as e:
+            return not_saved(e, paused=True)
+        return JSONResponse({"paused": state.desk.paused})
+
+    async def answer(request: Request) -> Response:
+        if no := denied(request):
+            return no
+        body, bad = await _body(request)
+        if bad is not None:
+            return bad
+        given = body.get("answer")
+        if given not in ANSWERS:
+            return _error(400, "validation", f"answer: one of {', '.join(ANSWERS)}")
+        why = state.desk.answer(request.path_params["aid"], given, *who(request))
+        if why == "gone":
+            return _error(404, "not_found", "no such request (any more)")
+        if why:
+            return _error(409, "answered", "somebody has answered it already")
+        return JSONResponse({"id": request.path_params["aid"], "answer": given})
+
+    async def reserve(request: Request) -> Response:
+        """A device token reserves a line of its own (another token has nothing to reserve)."""
+        token = devtokens.of_request(request)
+        if token is None:
+            return denied(request) or _error(
+                400, "validation", "only a device token reserves a line; DELETE takes it over")
+        body, bad = await _body(request)
+        if bad is not None:
+            return bad
+        reason, minutes = body.get("reason", ""), _number(body.get("minutes", 0), 0, 1e6)
+        if not isinstance(reason, str) or minutes is None:
+            return _error(400, "validation", "reason: text; minutes: a number")
+        line = request.path_params["line"]
+        try:
+            state.desk.reserve(token, line, reason, minutes)
+        except Refused as e:
+            return device.refused(e)
+        return JSONResponse(next((_work_json(w) for w in state.desk.at_work() if w.line == line), {}))
+
+    async def end(request: Request) -> Response:
+        """A device token gives its own reservation back; an operator takes the line over."""
+        line = request.path_params["line"]
+        token = devtokens.of_request(request)
+        if token is not None:
+            return JSONResponse({"line": line, "released": state.desk.release(token, line)})
+        if no := denied(request):
+            return no
+        if not state.desk.line_name(line):
+            return no_line()
+        had = any(w.line == line for w in state.desk.at_work())
+        name, ip = who(request)
+        await state.desk.step_in(line, name, "took over", ip)
+        return JSONResponse({"line": line, "released": had})
+
+    async def keep_off(request: Request) -> Response:
+        if no := denied(request):
+            return no
+        body, bad = await _body(request)
+        if bad is not None:
+            return bad
+        line, hours = request.path_params["line"], _number(body.get("hours", 0), 0,
+                                                           KEEP_OFF_MAX_H)
+        if hours is None:
+            return _error(400, "validation",
+                          f"hours: 0 (until let on again) to {KEEP_OFF_MAX_H}")
+        if not state.desk.line_name(line):
+            return no_line()
+        try:
+            await state.desk.keep_off(line, hours, *who(request))
+        except NotSaved as e:   # (off until a restart)
+            return not_saved(e, line=line, kept_off=True)
+        off = state.desk.kept_off(line)
+        return JSONResponse({"line": line, "kept_off": off is not None,
+                             "until": _t(off.until) if off is not None else None})
+
+    async def let_on(request: Request) -> Response:
+        if no := denied(request):
+            return no
+        line = request.path_params["line"]
+        if not state.desk.line_name(line):
+            return no_line()
+        try:
+            await state.desk.let_on(line, *who(request))
+        except NotSaved as e:
+            return not_saved(e, line=line, kept_off=True)
+        return JSONResponse({"line": line, "kept_off": False, "until": None})
+
+    return [
+        Route(API, overview, methods=["GET"]),
+        Route(f"{API}/pause", pause, methods=["POST"]),
+        Route(f"{API}/resume", resume, methods=["POST"]),
+        LimitedRoute(f"{API}/approvals/{{aid}}", answer, methods=["POST"],
+                     max_body_size=BODY_MAX),
+        LimitedRoute(f"{API}/reservations/{{line}}", reserve, methods=["POST"],
+                     max_body_size=BODY_MAX),
+        Route(f"{API}/reservations/{{line}}", end, methods=["DELETE"]),
+        LimitedRoute(f"{API}/kept-off/{{line}}", keep_off, methods=["PUT"],
+                     max_body_size=BODY_MAX),
+        Route(f"{API}/kept-off/{{line}}", let_on, methods=["DELETE"]),
+    ]
+
+
+# ---------------------------------------------------------------- OpenAPI
+def openapi_schemas() -> dict[str, Any]:
+    text, num = {"type": "string"}, {"type": "number"}
+    epoch = {"type": "number", "nullable": True, "description": "epoch seconds"}
+    reservation = {
+        "type": "object",
+        "description": "A line a device token has (feature `assistants`): reserved (`asked_for`), "
+                       "for a minute after an action, or by jobs that run.",
+        "properties": {
+            "line": {**text, "description": "m-<mapping id> or c-<CAN bus id>"},
+            "line_name": text, "token": {**text, "description": "the device token's name"},
+            "by": {**text, "description": "as the audit log names it"},
+            "jobs": {"type": "integer", "description": "its jobs that run there"},
+            "reason": text, "asked_for": {"type": "boolean"}, "since": epoch, "until": epoch,
+            "idle_s": {**num, "nullable": True,
+                       "description": "it ends this long after its last call"}}}
+    approval = {
+        "type": "object",
+        "description": "What a device token wants to do and may only after a person said yes.",
+        "properties": {
+            "id": text, "token": text, "account": {**text, "description": "its account, or \"\""},
+            "line": text, "line_name": text,
+            "right": {**text, "enum": list(devtokens.ACTING)},
+            "what": text, "detail": text,
+            "data": {**text, "description": "the exact bytes, hex"}, "ip": text,
+            "asked": epoch, "until": {**epoch, "description": "no answer by then is no"}}}
+    ref = "#/components/schemas/"
+    return {
+        "AssistantReservation": reservation, "AssistantApproval": approval,
+        "Assistants": {"type": "object", "properties": {
+            "paused": {"type": "boolean", "description": "a person paused every device token"},
+            "approvals": {"type": "array", "items": {"$ref": ref + "AssistantApproval"}},
+            "reservations": {"type": "array", "items": {"$ref": ref + "AssistantReservation"}},
+            "kept_off": {"type": "array", "items": {"type": "object", "properties": {
+                "line": text, "line_name": text, "by": text,
+                "until": {**epoch, "description": "null: until let on again"}}}},
+            "activity": {"type": "array", "description": "the last actions, newest first (at "
+                         "most 200, in memory)", "items": {"type": "object", "properties": {
+                             "at": epoch, "token": text, "line": text, "line_name": text,
+                             "what": text, "data": text, "result": text, "by": text,
+                             "count": {"type": "integer",
+                                       "description": "that many in a row"}}}}}},
+        "AssistantsPaused": {"type": "object", "properties": {"paused": {"type": "boolean"}}},
+        "AssistantAnswer": {"type": "object", "properties": {
+            "id": text, "answer": {**text, "enum": list(ANSWERS)}}},
+        "AssistantReleased": {"type": "object", "properties": {
+            "line": text, "released": {"type": "boolean"}}},
+        "AssistantsKeptOff": {"type": "object", "properties": {
+            "line": text, "kept_off": {"type": "boolean"}, "until": epoch}}}
+
+
+def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
+    line = {"name": "line", "in": "path", "required": True, "schema": {"type": "string"},
+            "description": "m-<mapping id> or c-<CAN bus id>"}
+    aid = {"name": "aid", "in": "path", "required": True, "schema": {"type": "string"}}
+
+    def body(**props: Any) -> dict[str, Any]:
+        return {"content": {"application/json": {"schema": {"type": "object",
+                                                            "properties": props}}}}
+    return {
+        "/assistants": {"get": op(
+            "What the device tokens (AI assistants, test rigs) do now",
+            ("200", "Assistants", "requests, reservations, lines they are kept off, last "
+                                  "actions"), operator=True,
+            description="An operator or admin token; never a device token.")},
+        "/assistants/pause": {"post": op(
+            "Pause every device token", ("200", "AssistantsPaused", "paused"), write=True,
+            description="At once, and also after a restart: none of them does anything, and the "
+                        "jobs they started stop. 500 save_failed: paused until a restart.")},
+        "/assistants/resume": {"post": op(
+            "End the pause", ("200", "AssistantsPaused", "not paused any more"), write=True)},
+        "/assistants/approvals/{aid}": {"parameters": [aid], "post": op(
+            "Answer what a device token asks", ("200", "AssistantAnswer", "the answer counts"),
+            "BadRequest", "NotFound", "Conflict", write=True,
+            body={"required": True, **body(answer={"type": "string", "enum": list(ANSWERS)})},
+            description="`once`: this action, one time. `15min`: everything of this right from "
+                        "this token on this line for 15 minutes. `no`. An operator or admin "
+                        "token; never a device token. 409 answered: somebody was first.")},
+        "/assistants/reservations/{line}": {
+            "parameters": [line],
+            "post": op("Reserve a line of the device token that calls",
+                       ("200", "AssistantReservation", "the reservation"), "BadRequest",
+                       "Conflict", write=True,
+                       body=body(reason={"type": "string", "description": "shown to people"},
+                                 minutes={"type": "number", "description":
+                                          "its limit: 120 unless given, at most 1440"}),
+                       description="Renews its own. It ends 10 minutes after the token's last "
+                                   "call on the line, at its limit, or when a person takes the "
+                                   "line. 409: reserved, taken_over, kept_off (with `retry_s`)."),
+            "delete": op("Give a reservation back, or take a line over",
+                         ("200", "AssistantReleased", "released"), "NotFound", write=True,
+                         description="A device token ends its own reservation. An operator or "
+                                     "admin token takes the line over: whatever a device token "
+                                     "has there ends, and none acts on it for a minute.")},
+        "/assistants/kept-off/{line}": {
+            "parameters": [line],
+            "put": op("Keep device tokens off a line",
+                      ("200", "AssistantsKeptOff", "kept off"), "BadRequest", "NotFound",
+                      write=True, body=body(hours={
+                          "type": "number", "description": "0 (the default): until let on again, "
+                                                           "also after a restart"}),
+                      description="Whatever one has there ends. For some hours it is kept in "
+                                  "memory: a restart of ser2netweb ends it."),
+            "delete": op("Let device tokens on a line again",
+                         ("200", "AssistantsKeptOff", "not kept off any more"), "NotFound",
+                         write=True)},
+    }
+
+
+__all__ = ["api_routes", "bar_wanted", "openapi_paths", "openapi_schemas", "routes", "view"]

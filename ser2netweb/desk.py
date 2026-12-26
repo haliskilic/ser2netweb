@@ -187,6 +187,17 @@ class Activity:
     count: int = 1
 
 
+@dataclass(frozen=True)
+class AtWork:
+    """A line a device token has now: by a reservation, by running jobs, or both."""
+    line: str
+    line_name: str
+    name: str            # the token's
+    label: str
+    reservation: Optional[Reservation]
+    jobs: int
+
+
 @dataclass
 class _Held:
     """A reservation on the desk's clock."""
@@ -247,6 +258,16 @@ def shown_bytes(data: bytes) -> str:
     they are (a backslash doubled), the others as \\r, \\n, \\t or \\xNN."""
     names = {0x0d: "\\r", 0x0a: "\\n", 0x09: "\\t", 0x5c: "\\\\"}
     return "".join(names.get(b) or (chr(b) if 0x20 <= b < 0x7f else f"\\x{b:02x}") for b in data)
+
+
+def shown_text(text: str) -> str:
+    """A text of an assistant for who decides about it: every letter as it is, and whatever would
+    not be seen, or would change the order the rest is seen in (control and format characters,
+    line separators), written out as \\uXXXX. Line breaks stay."""
+    import unicodedata
+    return "".join(c if c == "\n" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Zl",
+                                                                     "Zp", "Cn")
+                   else f"\\u{ord(c):04x}" for c in text)
 
 
 def source_label(token: DeviceToken) -> str:
@@ -367,7 +388,8 @@ class Desk:
                                        "read. A person can give it more time.")
         acted = self._acted.get(line)
         if acted is not None and (left := acted.at + PERSON_S - self._now()) > 0:
-            who = _plain(acted.who, 64) or "A person"
+            who = "" if acted.who.startswith("(no login)") else _plain(acted.who, 64)
+            who = who or "A person"
             raise Refused("taken_over", f"{who} works on this line now. Wait {_span(left)}, then "
                                         "look at its latest output before you go on.",
                           holder=who, retry_s=left)
@@ -405,7 +427,9 @@ class Desk:
 
     def _client_wrote(self, line: str) -> Optional[tuple[str, float]]:
         """Who but a device token wrote to the device in the last CLIENT_S, and how long ago
-        (a serial line's; bridge.MappingRunner.inputs leaves the poll string out)."""
+        (a serial line's; bridge.MappingRunner.inputs leaves the poll string out). A person's
+        web console is not looked at here: what is typed there is person_acted's, and the
+        terminal's own answers to the device (the cursor's position, ...) are nobody's act."""
         if not line.startswith("m-"):
             return None
         runner = self.state.supervisor.get_runner(line[2:])
@@ -416,7 +440,7 @@ class Desk:
             ago = self._now() - at
             if ago >= CLIENT_S:   # (the newest is last)
                 return None
-            if not _BY_TOKEN.fullmatch(who):
+            if not (_BY_TOKEN.fullmatch(who) or who.startswith("web console ")):
                 return who, max(0.0, ago)
         return None
 
@@ -853,6 +877,44 @@ class Desk:
                 "taken_over_s": max(0.0, left),
                 "taken_over_by": acted.who if acted is not None and left > 0 else "",
                 "waiting": sum(a.line == line for a in self.waiting())}
+
+    def at_work(self) -> list[AtWork]:
+        """The lines device tokens have now, the longest first."""
+        out = []
+        for line in list(self._lines):
+            r = self.reservation(line)
+            at = self._lines.get(line)   # (gone when only its reservation was left, and ended)
+            jobs = [owner for job, owner in (at.jobs.items() if at is not None else ())
+                    if self._runs(*job)]
+            if r is not None:
+                out.append(AtWork(line, self.line_name(line), r.name, r.label, r, len(jobs)))
+            elif jobs and (token := self._token(jobs[0])) is not None:
+                out.append(AtWork(line, self.line_name(line), token.name, token.audit_label,
+                                  None, len(jobs)))
+        return sorted(out, key=lambda w: w.reservation.since if w.reservation else 0.0)
+
+    def marks(self, kind: str) -> dict[str, dict[str, Any]]:
+        """For the tables of the mappings ("m") and the CAN buses ("c"): {id: {"name": the
+        device token that has the line ("": none), "asks": whether one waits for a person's
+        answer, "off": whether they are kept off}}, only of lines with one of these."""
+        out: dict[str, dict[str, Any]] = {}
+
+        def mark(line: str) -> dict[str, Any]:
+            return out.setdefault(line[2:], {"name": "", "asks": False, "off": False}) \
+                if line.startswith(kind + "-") else {}
+        for w in self.at_work():
+            mark(w.line)["name"] = w.name
+        for ask in self.waiting():
+            m = mark(ask.line)
+            m["asks"], m["name"] = True, m.get("name") or ask.name
+        for line in self.kept_off_lines():
+            mark(line)["off"] = True
+        return out
+
+    def last_sent(self, line: str) -> Optional[Activity]:
+        """The newest action of a device token on the line."""
+        return next((a for a in reversed(self.activity)
+                     if a.line == line and a.result == "done"), None)
 
     def kept_off_lines(self) -> dict[str, KeptOff]:
         """The lines assistants are kept off now."""
