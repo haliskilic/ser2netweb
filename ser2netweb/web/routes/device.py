@@ -204,11 +204,12 @@ async def permit(request: Request, state: AppState, line: str, action: Action
 
 def still(request: Request) -> Callable[[], None]:
     """For just before the bytes go out, when the port had to be waited for since permit():
-    raises Refused when the line is no longer the call's."""
+    raises Refused when the line is no longer the call's, or somebody else wrote there."""
     act = _act_of(request)
 
     def look() -> None:
-        if act is not None and (why := act.desk.lost(act.turn)) is not None:
+        if act is not None and (why := act.desk.lost(act.turn)
+                                or act.desk.in_use(act.line)) is not None:
             raise why
     return look
 

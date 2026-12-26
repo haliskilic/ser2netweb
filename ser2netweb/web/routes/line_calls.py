@@ -232,7 +232,7 @@ class LineCalls:
                 try:
                     await runner.play_lines(
                         steps, f"REST API, {who.label}", user=acting_user(request),
-                        action=action, on_switched=on_switched)
+                        action=action, on_switched=on_switched, before=device.still(request))
                 except LineRefused as e:
                     held = runner.writer_hold
                     return busy(held) if e.code == "busy" and held is not None \
@@ -323,7 +323,7 @@ class LineCalls:
             async with tapped(runner):
                 if not await runner.send_break(f"REST API, {who.label}",
                                                user=acting_user(request), ms=ms or None,
-                                               on_begin=on_begin):
+                                               on_begin=on_begin, before=device.still(request)):
                     if on_line:
                         return _error(409, "port", "the serial BREAK was cut short: the serial "
                                                    "port closed or the mapping stopped")

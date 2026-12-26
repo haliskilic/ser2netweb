@@ -41,6 +41,7 @@ from tests._server import free_port
 from ser2netweb import devtokens
 from ser2netweb.desk import DETAIL_MAX
 from ser2netweb.engine import serial_io, serial_link
+from ser2netweb.sequences import exchange
 from ser2netweb.sequences.model import parse_item, resolve_params
 from ser2netweb.web.auth import hash_token, issue_session
 from ser2netweb.web.routes import can, device, history
@@ -243,6 +244,22 @@ async def test_taken_while_waiting(lab: Lab) -> None:
     assert st == 409 and got["error"] == "taken_over" and "nothing was sent" in got["detail"], got
     assert "sent" not in got, got
     assert not lab.mine.heard, lab.mine.heard
+    # another client writes meanwhile: nothing goes out in between
+    runner = lab.state.supervisor.get_runner(MINE)
+    for path, body in ((M + "/exchange", {"text": "two"}), (M + "/break", None),
+                       (M + "/lines", {"dtr": False})):
+        lab.fresh()
+        lock = asyncio.Lock() if path.endswith("exchange") else runner._break_lock
+        with mock.patch.dict(exchange._turns, {runner: lock}):
+            async with lock:
+                call = asyncio.ensure_future(lab.call("free", "POST", path, body))
+                await asyncio.sleep(0.15)
+                assert not call.done(), call.result()
+                runner.inputs["client 10.0.0.5:4"] = time.monotonic()
+            st, got, _h = await asyncio.wait_for(call, 5)
+        assert (st, got["error"]) == (409, "in_use") and "sent" not in got, (path, st, got)
+        ser = runner.serial_instance
+        assert not lab.mine.heard and ser.dtr and not ser.break_condition, path
     print("a line taken while a call waits for the port: nothing goes out  OK")
 
 
