@@ -190,9 +190,12 @@ async def test_approve(lab: Lab) -> None:
     assert "&lt;b&gt;rm -rf /&lt;/b&gt;" in page and NASTY.hex(" ") in page, "every byte is shown"
     assert "\\u202e" in page and "“shy” wants to send to “Board &lt;1&gt;”" in page
     assert re.search(r'id="ask-%s-once"' % ask.id, page) and "22 bytes" in page, len(NASTY)
+    assert lab.desk.marks("m") == {"aa11": {"name": "shy", "asks": True, "off": False}}
+    assert "AI: shy asks" in (await lab.web("op", "GET", "/api/status"))[1]
     banner = (await lab.web("op", "GET", f"{UI}/banner"))[1]
     assert "1 action of an assistant waits" in banner and "(shy)" in banner, banner
-    assert "1 device-token action" not in (await lab.web("op", "GET", "/"))[1]
+    here = (await lab.web("op", "GET", f"{UI}/banner?here=1"))[1]
+    assert "1 action of an assistant waits" in here and "<" not in here, here
     # nobody but a person: not the token itself, not another one, not a viewer
     path = f"{API}/approvals/{ask.id}"
     for who in ("shy", "free", "grafana"):

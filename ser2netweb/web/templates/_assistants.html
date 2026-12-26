@@ -6,6 +6,7 @@
   <div class="panel-head">
     <h2 id="ai-title">{{ _("Assistants") }}</h2>
     <div class="actions">
+      <a class="btn" id="ai-tokens" href="{{ base }}/settings#device-tokens">{{ _("Device tokens") }}</a>
       {% if paused %}<button type="button" class="btn primary" id="ai-resume" hx-post="{{ base }}/api/assistants/resume" hx-swap="none" hx-disabled-elt="this">{{ _("Let assistants act again") }}</button>
       {% else %}<button type="button" class="btn danger" id="ai-pause" hx-post="{{ base }}/api/assistants/pause" hx-swap="none" hx-disabled-elt="this">{{ _("Pause all assistants") }}</button>{% endif %}
     </div>

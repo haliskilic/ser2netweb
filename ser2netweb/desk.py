@@ -896,7 +896,8 @@ class Desk:
     def marks(self, kind: str) -> dict[str, dict[str, Any]]:
         """For the tables of the mappings ("m") and the CAN buses ("c"): {id: {"name": the
         device token that has the line ("": none), "asks": whether one waits for a person's
-        answer, "off": whether they are kept off}}, only of lines with one of these."""
+        answer (`name` is then the one that has waited longest), "off": whether they are kept
+        off}}, only of lines with one of these."""
         out: dict[str, dict[str, Any]] = {}
 
         def mark(line: str) -> dict[str, Any]:
@@ -906,7 +907,8 @@ class Desk:
             mark(w.line)["name"] = w.name
         for ask in self.waiting():
             m = mark(ask.line)
-            m["asks"], m["name"] = True, m.get("name") or ask.name
+            if not m.get("asks"):
+                m["asks"], m["name"] = True, ask.name
         for line in self.kept_off_lines():
             mark(line)["off"] = True
         return out
