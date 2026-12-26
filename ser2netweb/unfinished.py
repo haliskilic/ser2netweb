@@ -13,6 +13,7 @@ none of CLEARS clears it, and a frame that begins with one of them doesn't eithe
 the unfinished one after its own timeout, and the next call is told so."""
 from __future__ import annotations
 
+import dataclasses
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
@@ -34,6 +35,7 @@ class _Half:
     port: Any       # what the mapping was connected to
     at: float
     binary: bool
+    clearing: bool = False   # a call that clears it was let through
 
 
 def rest_of(data: bytes) -> bytes:
@@ -71,8 +73,10 @@ class Unfinished:
         """What stands there and how to clear it, for a call of `who` that sends `data` next, and
         that once; "" when nothing does, or `data` clears it itself."""
         half = self._lines.get(line)
-        if half is None or (data and data[0] in CLEARS and not half.binary
-                            and self._stands(line, half)):
+        if half is None:
+            return ""
+        if data and data[0] in CLEARS and not half.binary and self._stands(line, half):
+            self._lines[line] = dataclasses.replace(half, clearing=True)
             return ""
         del self._lines[line]
         if not self._stands(line, half):
@@ -101,4 +105,5 @@ class Unfinished:
             return False
         runner: Optional[Any] = self.state.supervisor.get_runner(line.partition("-")[2])
         after = [*getattr(runner, "inputs", {}).values(), getattr(runner, "lines_moved", 0.0)]
-        return max(after) <= half.at
+        # (at the same moment, by a clock of 16 ms ticks: its own last byte, or what cleared it)
+        return max(after) < half.at or max(after) == half.at and not half.clearing

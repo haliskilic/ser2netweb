@@ -225,6 +225,14 @@ async def test_half_command(a):
         await a.ok("send_and_read", line=O, timeout_s=0.2, **clears)
         await a.ok("send_and_read", line=O, text="version", timeout_s=0.2)
         assert odd.heard.endswith(b"version\r"), (clears, odd.heard)
+    # ... also within one tick of the clock (16 ms on Windows before Python 3.13)
+    await cut(rid=17)
+    look = a.desk.unfinished
+    half, now = look._lines[O], max(runner.inputs.values())
+    look._lines[O] = dataclasses.replace(half, at=now)
+    assert look._stands(O, look._lines[O]), "its own last byte"
+    assert look.look(O, "", b"\x03") == "" and look.look(O, "", b"version\r") == ""
+    a.tools.acting.acts.clear()
     # what was whole, or ended a line, leaves nothing: "one" CR "tw"
     odd.heard.clear()
     await cut("abcdefg\r")

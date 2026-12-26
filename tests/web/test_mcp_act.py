@@ -46,6 +46,7 @@ import os
 import re
 import sys
 import time
+import types
 import uuid
 from unittest import mock
 
@@ -555,6 +556,27 @@ def test_ear():
         standing(evil)
     assert time.monotonic() - t0 < 0.5
     print("what came: cleaned across pieces, bounded; echo and prompts recognised  OK")
+
+
+def test_never_sleeps_past():
+    """What listen() waits for is over between two looks at the clock (on Windows before Python
+    3.13 it ticks every 16 ms, here every look moves it): it looks again, and doesn't sleep on."""
+    looks = [100.0]
+
+    def clock() -> float:
+        looks[0] += 0.3
+        return looks[0]
+
+    async def go() -> None:
+        ear = _fed("boot: Hit any key\r\n")   # (no echo: is it an answer? Known in ECHO_WAIT_S)
+        ends, spot = mcp_listen.Ends(text="Hit"), mcp_listen.Spot(0, 0)
+        for wait in (0.35, 0.5, 0.65, 0.95):
+            why = await asyncio.wait_for(mcp_listen.listen(
+                ear, ends, spot, Echo("reset now", spot, wait), 100_000.0, False), 5)
+            assert why == "wait_for", (wait, why)
+    with mock.patch.object(mcp_listen, "time", types.SimpleNamespace(monotonic=clock)):
+        asyncio.run(go())
+    print("a wait whose end comes between two looks at the clock is not slept past  OK")
 
 
 @lab()
