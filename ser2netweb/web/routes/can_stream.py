@@ -66,7 +66,7 @@ from ...engine import netguard
 from ...history.manager import bus_key
 from .. import auth, proxy
 from .can import (STREAM_PATH, Caller, caller_of_session, caller_of_token, tx_request)
-from .common import Ctx, client_ip
+from .common import Ctx, client_ip, tell_desk
 
 if TYPE_CHECKING:
     from starlette.websockets import WebSocket
@@ -100,7 +100,8 @@ _ROLE_OF_OP = {"periodic_add": "operator", "periodic_update": "operator",
                "lock": "operator", "unlock": "operator", "settings": "operator",
                "flush": "operator", "busrestart": "operator"}
 # what a person does with it, for the desk (as can.ON_THE_BUS)
-_ACTS_OF_OP = {"periodic_add": "sent periodic frames", "periodic_update": "sent periodic frames",
+_ACTS_OF_OP = {"periodic_add": "asked to send periodic frames",
+               "periodic_update": "asked to send periodic frames",
                "periodic_remove": "stopped periodic frames", "lock": "locked the bus",
                "settings": "changed the bus settings", "flush": "flushed the transmit path",
                "busrestart": "restarted the adapter after bus-off"}
@@ -462,7 +463,7 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
     def acts(conn: _Conn, how: str) -> None:
         """A person at the page acts on the bus: an assistant loses it (desk.py)."""
         if not conn.c.rest:
-            state.desk.person_acted(bus_key(conn.bus_id), conn.c.label, how, conn.c.ip)
+            tell_desk(state, bus_key(conn.bus_id), conn.c.label, how, conn.c.ip)
 
     def on_send(conn: _Conn, requests: list[stream.WireRequest]) -> None:
         """SEND: each request to the hub; its result comes as a tx EVENT (a refusal at
@@ -472,7 +473,8 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
                           b"" if r.can_id & CAN_RTR_FLAG else r.data, r.gap_us * 1000,
                           r.max_age_ms * 1_000_000) for r in requests]
         if reqs:
-            acts(conn, "sent frames")
+            if conn.c.rank >= ROLE_RANK["operator"]:   # (the hub refuses a viewer's)
+                acts(conn, "asked to send frames")   # (what became of them: the tx events)
             conn.hub.submit(conn.session, reqs)
 
     async def reply(conn: _Conn, d: dict[str, Any], ok: bool, error: str = "",

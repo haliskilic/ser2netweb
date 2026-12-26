@@ -40,7 +40,7 @@ from ser2netweb.engine.writerhold import WriterHold
 from ser2netweb.history.capture import Actor, actor_fields, token_actor
 from ser2netweb.web import auth
 from ser2netweb.web.routes import assistants
-from ser2netweb.web.routes.console import terminal_report
+from ser2netweb.web.routes.console import Queries
 
 A, B, C = "m-aa11", "m-bb22", "c-cc33"
 UI, API = "/api/assistants", "/api/v1/assistants"
@@ -130,6 +130,7 @@ class Lab:
         for line in list(self.desk._lines):
             self.desk._end_line(line, "test", "test")
         self.desk._acted.clear()
+        self.desk._noes.clear()
         self.desk._off.clear()
         self.state.config.assistants_kept_off.clear()
         self.state.config.assistants_paused = False
@@ -140,14 +141,36 @@ class Lab:
 
 # ---------------------------------------------------------------- without the app
 def test_terminal() -> None:
-    for by_itself in (b"\x1b[24;80R", b"\x1b[?1;2c", b"\x1b[>0;276;0c", b"\x1b[0n", b"\x1b[I",
-                      b"\x1b[O", b"\x1b[?2004;1$y", b"\x1b[8;24;80t",
-                      b"\x1b]11;rgb:0000/0000/0000\x1b\\", b"\x1b]10;rgb:ff/ff/ff\x07",
-                      b"\x1bP1$r0m\x1b\\", b"\x1b[24;80R\x1b[?1;2c"):
-        assert terminal_report(by_itself), by_itself
+    # an answer comes once for each query, whatever stands around it or cuts it
+    for query, by_itself in (
+            (b"\x1b[6n", b"\x1b[24;80R"), (b"\x1b[?6n", b"\x1b[?24;80R"), (b"\x1b[c", b"\x1b[?1;2c"),
+            (b"\x1b[0c", b"\x1b[?1;2c"), (b"\x1bZ", b"\x1b[?1;2c"), (b"\x1b[>c", b"\x1b[>0;276;0c"),
+            (b"\x1b[5n", b"\x1b[0n"), (b"\x1b[?2004$p", b"\x1b[?2004;1$y"),
+            (b"\x1b[18t", b"\x1b[8;24;80t"), (b"\x1b]11;?\x1b\\", b"\x1b]11;rgb:0000/0000/0000\x1b\\"),
+            (b"\x1b]10;?\x07", b"\x1b]10;rgb:ff/ff/ff\x07"), (b"\x1bP$qm\x1b\\", b"\x1bP1$r0m\x1b\\"),
+            (b"\x1b[6n\x1b[c", b"\x1b[24;80R\x1b[?1;2c"), (b"\x1b[?25;1004h", b"\x1b[I")):
+        for cut in range(len(query) + 1):
+            q = Queries()
+            assert not q.answered(by_itself), ("nobody asked", by_itself)
+            q.sent(b"\x1b[2Jlogin: " + query[:cut])
+            q.sent(query[cut:] + b"\x1b[0m$ ")
+            assert q.answered(by_itself), (query, cut)
+            assert q.answered(by_itself) == (by_itself == b"\x1b[I"), "one answer each"
+    q = Queries()
+    q.sent(b"\x1b[?1004h\x1b[I and \x1b[?25l")
+    assert q.answered(b"\x1b[O") and q.answered(b"\x1b[I")
+    q.sent(b"\x1b[?1004l")
+    assert not q.answered(b"\x1b[I")
+    # keys, also where a query waits for its answer; Shift+F3 and Ctrl+F3 look like one
+    q.sent(b"\x1b[c\x1b[5n\x1b]11;?\x07\x1b[?1c\x1b[8;24;80t\x1b]0;title\x07" + b"x" * 1000)
     for typed in (b"a", b"\r", b"\x03", b"\x1b", b"\x1b[A", b"\x1bOR", b"\x1b[3~", b"\x1b[200~",
-                  b"\x1b[24;80Rls", b"ls\x1b[24;80R", b"\x1b[24;80", b"", b"\x1b[<0;3;4M"):
-        assert not terminal_report(typed), typed
+                  b"\x1b[0nls", b"ls\x1b[0n", b"\x1b[24;80", b"", b"\x1b[<0;3;4M", b"\x1b[1;2R",
+                  b"\x1b[1;5R", b"\x1b[24;80R", b"\x1b[8;24;80t", b"\x1b[0n\x1b[0n"):
+        assert not q.answered(typed), typed
+    assert q.answered(b"\x1b[0n") and q.answered(b"\x1b[?1;2c"), "those still wait"
+    with mock.patch("ser2netweb.web.routes.console.QUERY_S", 0):
+        q.sent(b"\x1b[6n")
+    assert not q.answered(b"\x1b[1;2R"), "an answer comes at once"
     a = token_actor("ali (device-token:rig 1)")
     assert actor_fields(a) == {"auth": "token", "assistant": "rig 1"} and a == \
         "ali (device-token:rig 1)", actor_fields(a)
@@ -378,9 +401,9 @@ async def test_lines(lab: Lab) -> None:
 
 
 # ---------------------------------------------------------------- people win
-async def console(lab: Lab, user: str, *typed: bytes) -> None:
+async def console(lab: Lab, user: str, *typed: bytes, say: bytes = b"") -> None:
     """A console of the board: what is typed arrives there."""
-    await lab.app.console("aa11", lab.cookies(user), lab.board, *typed)
+    await lab.app.console("aa11", lab.cookies(user), lab.board, *typed, say=say)
 
 
 async def test_people(lab: Lab) -> None:
@@ -391,9 +414,12 @@ async def test_people(lab: Lab) -> None:
         lab.fresh()
         lab.desk.reserve(mine, line, "", 0)
     reserve()
-    await console(lab, "op", b"\x1b[24;80R")
+    await console(lab, "op", b"\x1b[24;80R", say=b"login: \x1b[6n")
     assert lab.desk.reservation(A) is not None and await lab.code("free") == "ok", \
         "a terminal's own answer is nobody's act"
+    await console(lab, "op", b"\x1b[1;2R", say=b"\x1b[?1004h$ ")
+    assert lab.desk.reservation(A) is None, "Shift+F3: nobody asked for the cursor's position"
+    reserve()
     await console(lab, "op", b"l")
     assert lab.desk.reservation(A) is None and await lab.code("free") == "taken_over"
     # a page's restart, a saved form; the same over REST isn't a person's
@@ -427,17 +453,20 @@ async def test_nothing_went(lab: Lab) -> None:
     assert lab.desk.reservation(C) is None
     page = (await lab.web("op", "GET", f"{UI}/panel"))[1]
     assert re.search(r'<span class="warn-text">not done</span>', page)
-    # a serial line whose port another job holds
+    # a serial line whose port somebody else's job holds, and one of its own (just beginning)
     runner = lab.state.supervisor.get_runner("aa11")
-    hold = WriterHold("a job of ali", job="0123456789abcdef")
-    assert runner.hold_writers(hold) is None
-    try:
-        st, got, _h = await lab.rest("free", "POST", "/api/v1/mappings/aa11/exchange",
-                                     {"text": "ver", "timeout_s": 1})
-    finally:
-        runner.release_writers(hold)
-    assert (st, got["error"]) == (409, "busy") and lab.desk.reservation(A) is None, (st, got)
-    assert lab.desk.activity[-1].result == "not_done", lab.desk.activity[-1]
+    for label, code, result in (("a job of ali", "in_use", "refused:in_use"),
+                                ("exchange (device-token:free)", "busy", "not_done")):
+        hold = WriterHold(label, job="0123456789abcdef")
+        assert runner.hold_writers(hold) is None
+        try:
+            st, got, _h = await lab.rest("free", "POST", "/api/v1/mappings/aa11/exchange",
+                                         {"text": "ver", "timeout_s": 1})
+        finally:
+            runner.release_writers(hold)
+        assert (st, got["error"]) == (409, code) and lab.desk.reservation(A) is None, (st, got)
+        assert lab.desk.activity[-1].result == result, lab.desk.activity[-1]
+        assert code == "busy" or label in got["detail"] and "retry_s" not in got, got
     print("nothing went out: the line is free at once, the last actions say so  OK")
 
 

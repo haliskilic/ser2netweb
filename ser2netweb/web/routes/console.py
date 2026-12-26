@@ -50,7 +50,7 @@ from ...i18n import _
 from ...sequences.jobs import JobRefused, is_sysrq
 from .. import auth, proxy
 from .common import (Ctx, acting_user, client_ip, console_interactive, current_user, lines_now,
-                     notice, person_acts, read_form, sees_to_device)
+                     notice, person_acts, port_free, read_form, sees_to_device, tell_desk)
 from .console_seq import job_user, who_of_session
 
 if TYPE_CHECKING:
@@ -285,13 +285,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                     await websocket.send_json({"dropped": dropped})
                 if chunks:
                     out = b"".join(chunks)
+                    if interactive:   # (the page answers none of an earlier output's)
+                        queries.sent(out)
                     await websocket.send_bytes(out)
                     session.received(len(out))
                     mon.sent()
                 if ended:  # mapping stopped
                     return
 
-        typed = _Typed()
+        typed, queries = _Typed(), Queries()
         stuck: list[bool] = []
 
         async def read_typed() -> None:
@@ -309,10 +311,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         async def write_typed() -> None:
             while True:
                 piece = await typed.take()
-                if not terminal_report(piece):   # (a key: people win over assistants)
-                    state.desk.person_acted(key, str(typist), "typed in the console", peer_ip)
-                    if state.desk.stopping(key):
-                        await state.desk.settled(key)
+                if not queries.answered(piece):   # (a key: people win over assistants)
+                    if tell_desk(state, key, str(typist), "typed in the console", peer_ip):
+                        await port_free(state, [key])
                 taken = True   # (a write cut off while the port was full: the port has it)
                 try:
                     # (the runner records it in the session's name once the port has it)
@@ -640,16 +641,78 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     ]
 
 
-# what a terminal sends by itself, answering the device (its attributes, the cursor's position,
-# the window's size, a mode, a colour) or when its window gains or loses the focus; an arrow or a
-# function key is none of them
-_REPORTS = re.compile(rb"(?:\x1b\[[?>=]?[0-9;]*(?:[cnRtIO]|\$y)"
-                      rb"|\x1b[P\]][^\x07\x1b]*(?:\x07|\x1b\\))+")
+QUERY_S = 30.0   # a terminal's answer to a query of the device comes within this
+# what a terminal sends by itself, answering the device: its attributes, the cursor's position, the
+# window's size, a mode, a colour, a setting; or that its window gained or lost the focus
+_REPORT = re.compile(rb"\x1b(?:\[[?>=]?[0-9;]*([cnRtIO]|\$y)|([P\]])[^\x07\x1b]*(?:\x07|\x1b\\))")
+# what a device asks with, and what switches the reports of the focus
+_QUERY = re.compile(rb"\x1b(?:\[([?>=]?)([0-9;]*)([cnthl]|\$p)"
+                    rb"|([P\]])([^\x07\x1b]{0,256})(?:\x07|\x1b\\)|([Zc]))")
+_QUERY_CUT = re.compile(rb"\x1b(?:\[[?>=]?[0-9;]{0,64}\$?|[P\]][^\x07\x1b]{0,256}\x1b?)?\Z")
+_SIZE_QUERIES = {b"11", b"13", b"14", b"15", b"16", b"18", b"19"}
 
 
-def terminal_report(data: bytes) -> bool:
-    """Did the browser's terminal send this by itself, with nobody typing?"""
-    return data[:1] == b"\x1b" and _REPORTS.fullmatch(data) is not None
+class Queries:
+    """What the device asked a browser's terminal (`sent`: the output it gets), and so what comes
+    from there with nobody typing. The same bytes with no query before them are a key: Shift+F3 is
+    ESC [ 1 ; 2 R, and so is the cursor's position in the first line."""
+
+    def __init__(self) -> None:
+        self._open: dict[bytes, tuple[int, float]] = {}   # kind of answer -> how many, until when
+        self._focus = False   # the device wants to be told of the focus
+        self._cut = b""       # the beginning of one that the next output may go on with
+
+    def sent(self, data: bytes) -> None:
+        if not self._cut and b"\x1b" not in data:
+            return
+        data = self._cut + data
+        for m in _QUERY.finditer(data):
+            mark, params, final, string, body, short = m.groups()
+            first = (params or b"").split(b";")[0]
+            if string:
+                if string == b"P" and body[:2] in (b"$q", b"+q"):
+                    self._ask(b"P")
+                elif string == b"]" and b"?" in body:
+                    self._ask(b"]", body.count(b"?"))
+            elif short == b"c":   # (a reset)
+                self._focus = False
+            elif short or final == b"c" and mark != b"?":
+                self._ask(b"P" if mark == b"=" else b"c")
+            elif final == b"n":
+                self._ask(b"R" if first == b"6" else b"n")
+            elif final == b"$p":
+                self._ask(b"$y")
+            elif final == b"t":
+                if first in _SIZE_QUERIES:
+                    self._ask(b"t")
+                elif first in (b"20", b"21"):   # (the window's title, as a string)
+                    self._ask(b"]")
+            elif final in (b"h", b"l") and mark == b"?" and b"1004" in params.split(b";"):
+                self._focus = final == b"h"
+        cut = _QUERY_CUT.search(data, max(0, len(data) - 260))
+        self._cut = cut.group() if cut is not None else b""
+
+    def _ask(self, kind: bytes, n: int = 1) -> None:
+        self._open[kind] = self._open.get(kind, (0, 0.0))[0] + n, time.monotonic() + QUERY_S
+
+    def answered(self, data: bytes) -> bool:
+        """Did the browser's terminal send this by itself, with nobody typing?"""
+        at, now, left = 0, time.monotonic(), dict(self._open)
+        while at < len(data):
+            m = _REPORT.match(data, at)
+            if m is None:
+                return False
+            at, kind = m.end(), m[1] or m[2]
+            if kind in (b"I", b"O"):
+                if not self._focus:
+                    return False
+                continue
+            n, until = left.get(kind, (0, 0.0))
+            if n <= 0 or now >= until:
+                return False
+            left[kind] = n - 1, until
+        self._open = left
+        return bool(data)
 
 
 class _Accepted:

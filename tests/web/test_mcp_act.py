@@ -1365,6 +1365,7 @@ async def test_asked(a):
         assert "U-Boot" in out and bytes(a.board.heard) == b"version\r", (out, a.board.heard)
         await a.no("send_and_read", "NOT DONE YET", text="version", **rig)   # (once was once)
         a.desk.answer(a.desk.waiting()[0].id, "no", "admin")
+        a.desk._noes.clear()   # (it may ask for something else at once)
         await a.no("send_and_read", "denied: nothing was done", text="version", **rig)
         # a call that needs two rights asks once, for all it does; one yes is one to all of it
         act = {"action": "Reset", "reply_when": "Hit any key", "reply": "hunter2",
@@ -1387,6 +1388,7 @@ async def test_asked(a):
         # ... (once was once), and so is a no; a BREAK with a reply asks once too
         await a.no("set_lines", "NOT DONE YET", **act, **rig)
         a.desk.answer(a.desk.waiting()[0].id, "no", "admin")
+        a.desk._noes.clear()   # (it may ask for something else at once)
         await a.no("set_lines", "denied", **act, **rig)
         await a.no("send_break", "NOT DONE YET", reply_when="Hit", reply=" ", **rig)
         [ask] = a.desk.waiting()
@@ -1428,6 +1430,7 @@ async def test_asked(a):
         await a.no("send_and_read", "NOT DONE YET", text="version", **rig)
         assert [x.right for x in a.desk.waiting()] == ["send"], a.desk.waiting()
         a.desk.answer(a.desk.waiting()[0].id, "no", "admin")
+        a.desk._noes.clear()   # (it may ask for something else at once)
         await a.no("set_lines", "NOT DONE YET", **act, **rig)
         assert [x.right for x in a.desk.waiting()] == ["send"], a.desk.waiting()
     await a.ok("set_lines", action="Reset", timeout_s=1, **rig)

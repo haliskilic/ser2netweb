@@ -182,6 +182,7 @@ class Lab:
         for line in list(self.desk._lines):
             self.desk._end_line(line, "test", "test")
         self.desk._acted.clear()
+        self.desk._noes.clear()
         for runner in (self.state.supervisor.get_runner(m) for m in (MINE, OTHER)):
             if runner is not None:
                 runner.inputs.clear()
@@ -601,6 +602,10 @@ async def test_runs(lab: Lab) -> None:
     theirs = f"/api/v1/console/jobs/{got['job']['id']}/stop"
     assert (await lab.call("free", "POST", theirs))[0] == 404
     assert (await lab.call("ci", "POST", theirs))[0] == 200
+    end = time.monotonic() + 5
+    while lab.state.sequences.running_on(MINE):   # (until then nobody else may do anything there)
+        assert time.monotonic() < end
+        await asyncio.sleep(0.01)
     print("runs: saved items on its own line, its own jobs only  OK")
 
 
@@ -749,7 +754,8 @@ async def test_cut(lab: Lab) -> None:
         assert took < 1.5 and got["error"] == code and st == device.STATUS[code], (took, where)
         assert got["sent"] is True and "went out" in got["detail"], where
         assert "DEV" not in json.dumps(got), where
-        assert set(got) <= {"error", "detail", "sent", "holder", "retry_s", "job"}, where
+        # (what was sent is not to be sent again after a while: no time for that either)
+        assert set(got) <= {"error", "detail", "sent", "holder", "job"} and not header(h, "retry-after"), where
         assert ser.dtr and not ser.break_condition, where
         assert not lab.under_way(line), where
         if "job" in got:

@@ -34,7 +34,7 @@ from . import history, ops, updates
 from .assistants import bar_wanted
 from .common import (
     TRIGGER, Ctx, LiveTable, acting_user, action_done, bytesize, client_ip,
-    console_interactive, has_role, lines_now, notice, person_acts, read_form, reason,
+    console_interactive, desk_marks, has_role, lines_now, notice, person_acts, read_form, reason,
     sees_to_device,
     start_failed,
 )
@@ -273,7 +273,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # (3.10.0) the summary strip's CAN count: buses, running ones, raised alert rules
         can_view = _can_summary(state)
         # (3.14.0) the lines assistants have, ask about or are kept off (few, mostly none)
-        ai = state.desk.marks("m")
+        ai = desk_marks(state, "m")
 
         def snapshot() -> tuple[object, dict[str, str]]:
             live_view["changes"], live_view["removed"] = ops.mapping_changes(mappings, saved)

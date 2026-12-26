@@ -25,7 +25,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from .. import __version__, capture, config, devtokens, importer, live
 from ..config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, MappingConfig,
                       mapping_revision, valid_mapping_id)
-from ..desk import Action
+from ..desk import Action, Refused
 from . import auth, can_openapi, proxy
 from .starlette_compat import Route
 from .routes import can as can_routes
@@ -688,8 +688,12 @@ def build_api_routes(state: AppState) -> list[Route]:
             if no := await device.permit(request, state, f"m-{mid}", Action(
                     devtokens.RESTART, "restart the mapping (its clients are disconnected)")):
                 return no
-        res = await ops.apply_action(state, mid, action, acting_user(request),
-                                     switched_on=token is not None)
+        try:
+            res = await ops.apply_action(state, mid, action, acting_user(request),
+                                         switched_on=token is not None,
+                                         before=device.still(request))
+        except Refused as e:   # (while it waited for its turn: the mapping runs on as it did)
+            return device.ended(request, e)
         if not res.found:
             return JSONResponse({"error": "not_found"}, status_code=404)
         if res.error is not None:  # nothing changed

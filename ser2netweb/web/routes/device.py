@@ -160,13 +160,15 @@ def over(request: Request, state: AppState) -> Callable[[], Optional[Refused]]:
 
 def ended(request: Request, e: Refused, **more: Any) -> Response:
     """The answer of a call that during() ended: why, and whether something went out before
-    (`more`: what else is known of that)."""
+    (`more`: what else is known of that): then no time to try again after either, so that nobody
+    sends it twice."""
     act = _act_of(request)
     sent = act is not None and act.out
     return refused(Refused(e.code, (
         "This call was ended after it had begun: what it sent went out, and what the device "
         "answered is not told here. " if sent else "This call was ended and nothing was sent. ")
-        + e.text, holder=e.holder, retry_s=e.retry_s), **({"sent": True} if sent else {}), **more)
+        + e.text, holder=e.holder, retry_s=0.0 if sent else e.retry_s),
+        **({"sent": True} if sent else {}), **more)
 
 
 def refused(e: Refused, **more: Any) -> Response:
@@ -211,7 +213,7 @@ def still(request: Request) -> Callable[[], None]:
 
     def look() -> None:
         if act is not None and (why := act.desk.lost(act.turn)
-                                or act.desk.in_use(act.line)) is not None:
+                                or act.desk.in_use(act.line, act.action.right)) is not None:
             raise why
     return look
 

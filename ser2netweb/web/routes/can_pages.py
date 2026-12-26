@@ -34,7 +34,7 @@ from ...history.manager import bus_key
 from ...i18n import _
 from . import ops
 from .assistants import bar_wanted
-from .common import Ctx, current_user, has_role, unchanged_or
+from .common import Ctx, current_user, desk_marks, has_role, unchanged_or
 
 if TYPE_CHECKING:
     from jinja2 import Environment
@@ -236,7 +236,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         resp = await ctx.arender(request, "_can_buses_body.html", buses=buses,
                                  statuses=statuses, live={"changes": changes,
                                                           "removed": removed},
-                                 ai=state.desk.marks("c"), **roles(request))
+                                 ai=desk_marks(state, "c"), **roles(request))
         return unchanged_or(request, resp)
 
     async def form(request: Request, bus: CanBusConfig, is_new: bool) -> Response:
