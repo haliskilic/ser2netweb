@@ -58,6 +58,9 @@ first on a line. No assistant can act until you make such a token.
   mark's time until the clock has caught up.
 - **CAN:** a replay from the traffic history shows the frames' real duration once its first loop
   has been read, not an estimate.
+- **Traffic history:** a replay on any free port could end after a second (“port taken by a
+  mapping”) where the system hands out free ports in their order (Windows) and several mappings
+  that were not running had the next ones.
 
 ## [3.13.0] — 2026-12-26
 Reading the lines from an AI assistant, more tools in the console and over REST for working on

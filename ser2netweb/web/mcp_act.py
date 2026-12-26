@@ -231,7 +231,9 @@ class Call:
     started: bool = False     # something may have gone out: a lost connection doesn't end it now
     sent: list[str] = field(default_factory=list)   # what went out
     used: set[str] = field(default_factory=set)     # ... by which of the action's rights
-    sent_at: float = field(default_factory=time.time)   # when that began (epoch seconds)
+    # when that began. (In ns, as the history's records are: a float's rounding made it later than
+    # those of the same moment, and reading on from there left them out)
+    sent_ns: int = field(default_factory=time.time_ns)
     ended: float = 0.0
     task: Optional[asyncio.Task[Answer]] = None
     asking: Optional[Action] = None   # what a person was asked about for it, not answered yet
@@ -333,7 +335,7 @@ class Call:
         if (why := self.lost() or self.desk.in_use(self.line, right)) is not None:
             raise why
         if not self.started:
-            self.started, self.sent_at = True, time.time()
+            self.started, self.sent_ns = True, time.time_ns()
 
     def fine(self) -> bool:
         """check(), for who asks instead of being told."""
@@ -907,7 +909,7 @@ class Acting:
         head: dict[str, Any] = {"line": call.line, "name": label(mapping.name)}
         if call.sent:
             head["sent"] = ", ".join(call.sent)
-        head["from"] = hx.iso_utc(int(call.sent_at * 1e9))
+        head["from"] = hx.iso_utc(call.sent_ns)
         if why == "not_read":
             return Answer(head)
         head.update(ended=why, seconds=round(seconds, 1))
@@ -1479,7 +1481,7 @@ class Acting:
         if stop is not None:
             raise stop
         head: dict[str, Any] = {"line": call.line, "name": label(bus.name), "sent": sent,
-                                "from": hx.iso_utc(int(call.sent_at * 1e9)),
+                                "from": hx.iso_utc(call.sent_ns),
                                 "replies": len(replies)}
         if sent < len(rows):
             head["not_sent"] = [{"frame": i, "why": label(r.get("error") or r["result"], 200)}

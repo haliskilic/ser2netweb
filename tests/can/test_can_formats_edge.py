@@ -531,7 +531,7 @@ def test_blf_damage():
 def test_blf_object_in_many_pieces():
     """An object cut into many small containers is joined once: the time grows with the
     file, not with its square."""
-    def cost(n: int) -> float:
+    def cost(n: int, times: int = 1) -> float:
         other = _LOBJ.pack(b"LOBJ", 16, 1, n, 65) + bytes(n - _LOBJ.size)
         stream = _blf_msg(0x10, b"\x01", 1000) + other + _blf_msg(0x20, b"\x02", 2000)
         data = _blf_header() + b"".join(_container(stream[i:i + 16]) for i in range(
@@ -539,15 +539,17 @@ def test_blf_object_in_many_pieces():
         best = float("inf")
         for _ in range(3):
             t = time.process_time()
-            got, reader = _read(data, "blf")
+            read = [_read(data, "blf") for _ in range(times)]
             best = min(best, time.process_time() - t)
-            assert [f.can_id for _, f in got] == [0x10, 0x20] and not reader.skipped, \
-                (len(got), reader.problems)
+            for got, reader in read:
+                assert [f.can_id for _, f in got] == [0x10, 0x20] and not reader.skipped, \
+                    (len(got), reader.problems)
         return best
 
-    small, large = cost(64 << 10), cost(1 << 20)
-    # (16 times as large: about 16 times as long; each piece joined anew made it 100 and more)
-    assert large < 50 * max(small, 0.005), (round(small, 4), round(large, 3))
+    # (the same amount of data: about as long; each piece joined anew made it 6 times and more.
+    # The processor's time ticks every 16 ms on Windows)
+    small, large = cost(64 << 10, 16), cost(1 << 20)
+    assert large < 4 * max(small, 0.05), (round(small, 4), round(large, 3))
     print("BLF: an object in 65536 containers read in time that grows with the file  OK")
 
 

@@ -495,7 +495,7 @@ async def test_lines(lab: Lab) -> None:
     st, got, _h = await lab.rest("free", "POST", f"{API}/reservations/{A}",
                                  {"reason": "<img src=x>\u202e flash", "minutes": 30})
     assert st == 200 and (got["token"], got["asked_for"]) == ("free", True), (st, got)
-    assert 29 * 60 < got["until"] - time.time() <= 30 * 60, got
+    assert 29 * 60 < got["until"] - time.time() < 30 * 60 + 0.1, got   # (it is rounded)
     for who, line, want in (("free", B, (403, 404)), ("shy", A, (409,)), ("ci", A, (400,)),
                             ("grafana", A, (403,))):
         st, bad, _h = await lab.rest(who, "POST", f"{API}/reservations/{line}", {})
