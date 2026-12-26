@@ -387,7 +387,7 @@ container'dan yapılamaz. CAN hatlarıyla ilgili diğer her şey:
   kopyasını bir parola kasası gibi koruyun. `/data` yazılabilir olmalıdır: `config.json`'u
   tek başına değil, dizinin tamamını bağlayın (dosya atomik olarak değiştirilir, tek dosyalık
   bir bağlama buna izin vermez). Açılış `config.json`'u yalnızca bir şey değiştiyse
-  (`SER2NETWEB_*` adresi, bir yükseltme) yeniden yazar.
+  (`SER2NETWEB_*` adresi, bir şeyi dönüştürmesi gereken bir yükseltme) yeniden yazar.
 - **Sıfırdan başlamak.** `docker compose down -v` container'ı, onun log'unu ve
   `ser2net-data` volume'ünü kaldırır — `config.json`, `backups/`, `all.log*`, `audit.log*`,
   `logs/`, `traces/` ve `tls/` (düz `docker run`: `docker rm -f ser2netweb` ve volume için

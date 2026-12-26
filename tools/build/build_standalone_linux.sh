@@ -33,8 +33,19 @@ esac
 dnf -y -q install binutils tar gzip >/dev/null
 command -v curl >/dev/null || dnf -y -q install curl >/dev/null
 
+# curl's --retry leaves out a connection that can't be made and waits seconds only: GitHub is
+# at times away for a minute
+fetch() {   # FILE URL
+  local try
+  for try in 1 2 3 4 5; do
+    curl -fsSL --connect-timeout 30 --retry 3 -o "$1" "$2" && return 0
+    [ "$try" = 5 ] || { echo "$2: try $try failed, again in $((try * 15)) s" >&2; sleep "$((try * 15))"; }
+  done
+  return 1
+}
+
 tarball="cpython-${PBS_PYTHON}+${PBS_RELEASE}-${ARCH}-unknown-linux-gnu-install_only_stripped.tar.gz"
-curl -fsSL --retry 3 -o /tmp/python.tar.gz \
+fetch /tmp/python.tar.gz \
   "https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_RELEASE}/${tarball}"
 echo "${PBS_SHA256}  /tmp/python.tar.gz" | sha256sum -c -
 tar -xzf /tmp/python.tar.gz -C /opt
@@ -48,7 +59,7 @@ PY=/opt/python/bin/python3
 mkdir -p build/licenses-native
 for lic in bzip2 cpython expat libX11 libXau libedit libffi liblzma libuuid libxcb mpdecimal \
            ncurses openssl-3 sqlite tcl tix zlib zlib-ng zstd; do
-  curl -fsSL --retry 3 -o "build/licenses-native/LICENSE.${lic}.txt" \
+  fetch "build/licenses-native/LICENSE.${lic}.txt" \
     "https://raw.githubusercontent.com/astral-sh/python-build-standalone/${PBS_RELEASE}/LICENSE.${lic}.txt"
 done
 "$PY" tools/build/third_party.py licenses build/THIRD-PARTY-LICENSES.txt --strict --extra build/licenses-native

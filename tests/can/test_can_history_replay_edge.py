@@ -386,7 +386,8 @@ def test_range_over_a_restart_of_the_computer():
 
 
 class Kept:
-    """A small history of `n` frames 1 ms apart, an hour ago."""
+    """A small history of `n` frames 1 ms apart, half an hour ago (the store moves a time
+    over an hour old, TS_PAST_NS: at the edge a slow machine lost a frame)."""
 
     def __init__(self, n, limit=256 * 1024):
         self.dir = tempfile.mkdtemp(prefix="s2n_can_kept_")
@@ -395,7 +396,7 @@ class Kept:
         self.store = HistoryStore(folder, "c-x", limit=limit, kind="can", pool=self.pool)
         self.line = Line("c-x")
         self.line.store = self.store
-        self.t0 = time.time_ns() - 3600 * SEC
+        self.t0 = time.time_ns() - 1800 * SEC
         for k in range(0, n, 256):       # (a block each)
             self.put(1 + k, min(256, n - k), self.t0 + k * MS, MS)
         self.reader = HistoryReader(folder)
@@ -412,7 +413,7 @@ class Kept:
         self.store.flush().result(60)
 
     def push_out(self):
-        """New traffic until the store has dropped the frames of the hour before."""
+        """New traffic until the store has dropped the frames of half an hour before."""
         first = 100_000
         while self.store.usage()["oldest"] < self.t0 + 600 * SEC:
             assert first < 3_000_000, self.store.usage()

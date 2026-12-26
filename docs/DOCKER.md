@@ -370,7 +370,7 @@ helper and is not available from a container. Everything else about CAN buses:
   `/data` like a password vault. `/data` must be writable: mount the whole
   directory, not `config.json` on its own (it is replaced atomically, which a single-file
   mount doesn't allow). A start rewrites `config.json` only when something changed (the
-  `SER2NETWEB_*` address, an upgrade).
+  `SER2NETWEB_*` address, an upgrade that has to convert something).
 - **Starting over.** `docker compose down -v` removes the container, its log and the
   `ser2net-data` volume — `config.json`, `backups/`, `all.log*`, `audit.log*`, `logs/`,
   `traces/` and `tls/` (plain `docker run`: `docker rm -f ser2netweb` and `docker volume rm`

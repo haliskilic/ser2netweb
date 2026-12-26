@@ -1,6 +1,6 @@
 PORTNAME=	ser2netweb
 DISTVERSIONPREFIX=	v
-DISTVERSION=	3.12.0
+DISTVERSION=	3.13.0
 CATEGORIES=	net comms python
 
 MAINTAINER=	mail@haliskilic.com.tr
