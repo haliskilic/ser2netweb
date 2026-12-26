@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from starlette.responses import Response
 
     from ..config import ApiToken, AppConfig, User
+    from ..devtokens import DeviceToken, Stop
     from ..state import AppState
 
 _P = ParamSpec("_P")
@@ -550,7 +551,7 @@ def find_api_token(cfg: AppConfig, token: str) -> ApiToken | None:
     found = None
     stored = [ApiToken(sha256=cfg.api_token_hash, role=cfg.api_token_role)] if cfg.api_token_hash else []
     for candidate in (stored + list(cfg.api_tokens) + list(cfg.personal_tokens)
-                      + list(cfg.scoped_api_tokens)):
+                      + list(cfg.scoped_api_tokens) + list(cfg.device_tokens)):
         # bytes: a hand-edited non-ASCII hash is a mismatch, not an error
         if hmac.compare_digest(digest, str(candidate.sha256).encode("utf-8")) and found is None:
             found = candidate
@@ -564,22 +565,42 @@ def lower_role(a: str, b: str) -> str:
     return a if ROLE_RANK.get(a, 0) <= ROLE_RANK.get(b, 0) else b
 
 
-def acting_token(cfg: AppConfig, token: ApiToken) -> ApiToken | None:
+def acting_token(cfg: AppConfig, token: ApiToken, state: AppState | None = None
+                 ) -> ApiToken | None:
     """The token as a request acts with it: an admin-issued one as it is; a personal one
     (config.PersonalToken) with its account's role now, at most the token's own role, or
     None when its account can't act any more (gone, LDAP/OIDC switched off, or its groups gave
-    no role at its last sign-in) or an admin
-    switched personal tokens off (personal_tokens_off)."""
+    no role at its last sign-in; with `state`, also when it is resting, or that can't be told
+    yet: token_rests) or an admin switched personal tokens off (personal_tokens_off). A device
+    token is None here: what it reaches depends on the request (check_api_token), never on a
+    role alone."""
+    from .. import devtokens
     from ..config import PersonalToken
 
+    if isinstance(token, devtokens.DeviceToken):
+        return None
     if not isinstance(token, PersonalToken):
         return token
     if personal_tokens_off(cfg, token):
         return None
     owner = cfg.token_owner(token)
-    if owner is None:
+    if owner is None or (state is not None and token_rests(cfg, state, token) is not False):
         return None
     return dataclasses.replace(token, role=lower_role(owner.role, token.role))
+
+
+def token_rests(cfg: AppConfig, state: AppState, token: ApiToken | None) -> bool | None:
+    """Has the LDAP / OIDC account of this personal token not signed in for the days an admin
+    set (personal_token_idle_days, 0: that never counts)? The token works again once it has.
+    None: the sign-ins are not read yet (just after the start)."""
+    from .. import devtokens
+    from ..config import PersonalToken
+
+    if not isinstance(token, PersonalToken):
+        return False
+    owner = cfg.token_owner(token)
+    return owner is not None and devtokens.owner_rests(
+        state, owner, token.created, cfg.personal_token_idle_days)
 
 
 def personal_tokens_off(cfg: AppConfig, token: ApiToken | None) -> bool:
@@ -652,11 +673,20 @@ def token_scope(token: ApiToken | None) -> str:
 NO_SCOPE = "<none>"
 
 
+# what a device token (devtokens.py) has instead of scopes: its own lines and rights. No route
+# has this one either: whatever asks for a token's scopes alone finds it reaches nothing
+DEVICE_SCOPE = "<device>"
+
+
 def token_scopes(token: ApiToken | None) -> tuple[str, ...]:
     """Every scope of a token (() for one without: its role decides; a token with scopes
-    but none known: (NO_SCOPE,), which reaches nothing)."""
+    but none known: (NO_SCOPE,), a device token: (DEVICE_SCOPE,), which reach nothing)."""
+    from .. import devtokens
+
     if token is None:
         return ()
+    if isinstance(token, devtokens.DeviceToken):
+        return (DEVICE_SCOPE,)
     scopes = getattr(token, "scopes", None)
     if isinstance(scopes, (tuple, list)):
         known = tuple(s for s in scopes if isinstance(s, str) and s)
@@ -716,22 +746,31 @@ def check_api_token(conn: HTTPConnection, cfg: AppConfig, state: AppState, what:
     an expired one too — or None). Past it, the token is the one the request acts with
     (acting_token: a personal token with its account's role). `what`: the request, for
     the audit record of a refusal ("GET /api/v1/..."); `write`: it changes something,
-    which a viewer token may not. Notes a refused token (state.api_auth_failures) and when
-    a token was used (state.api_token_used)."""
+    which a viewer token may not (a device token's rights decide: _check_device_token).
+    Notes a refused token (state.api_auth_failures) and when a token was used
+    (state.api_token_used)."""
     if not cfg.password_set:
         return TokenRefusal(503, {"error": "setup_incomplete"}), None
     if not cfg.api_token_hash and not cfg.api_tokens and not cfg.personal_tokens \
-            and not cfg.scoped_api_tokens:
+            and not cfg.scoped_api_tokens and not cfg.device_tokens:
         return TokenRefusal(401, {"error": "api_token_not_configured"}), None
+    from .. import devtokens
+
     given = bearer_token(conn)
     token = find_api_token(cfg, given)
-    acting = acting_token(cfg, token) if token is not None else None
+    if isinstance(token, devtokens.DeviceToken):
+        return _check_device_token(conn, state, token, what)
+    acting = acting_token(cfg, token, state) if token is not None else None
+    if token is not None and acting is None and not token.expired() \
+            and not personal_tokens_off(cfg, token) and token_rests(cfg, state, token) is None:
+        return _stop_refusal(devtokens.STARTING), token
     if token is None or token.expired() or acting is None:
         from .routes.common import client_ip
 
         ip = client_ip(conn)
         why = ("expired token" if token is not None and token.expired() else
                "personal access tokens are switched off" if personal_tokens_off(cfg, token)
+               else "its account has not signed in for long" if token_rests(cfg, state, token)
                else "its account can't sign in" if token is not None else
                "wrong token" if given else "no token")
         state.api_auth_failures.note(ip, token.audit_label if token is not None else "",
@@ -745,6 +784,9 @@ def check_api_token(conn: HTTPConnection, cfg: AppConfig, state: AppState, what:
         return TokenRefusal(401, {"error": "unauthorized",
                                   "detail": "personal access tokens are switched off"
                                   if personal_tokens_off(cfg, token) else
+                                  "the token's account has not signed in for "
+                                  f"{cfg.personal_token_idle_days} days: the token works again "
+                                  "after it does" if token_rests(cfg, state, token) else
                                   "the token's account no longer exists or can't sign in"},
                             {"WWW-Authenticate": 'Bearer error="invalid_token"'}), token
     used = getattr(state, "api_token_used", None)
@@ -770,6 +812,43 @@ def check_api_token(conn: HTTPConnection, cfg: AppConfig, state: AppState, what:
         return TokenRefusal(403, {"error": "forbidden",
                                   "detail": "API token role 'viewer' is read-only"}), acting
     return None, acting
+
+
+def _check_device_token(conn: HTTPConnection, state: AppState, token: DeviceToken,
+                        what: str) -> tuple[TokenRefusal | None, DeviceToken]:
+    """check_api_token for a device token: whether it works now, and whether it reaches this
+    request at all (devtokens.gate: default deny; a WebSocket never). What it needs is put on
+    the request (device_reach, devtokens.Reach). A paused one gets as far as POST /mcp, without
+    its lines (devtokens.at_rest)."""
+    from .. import devtokens
+    from . import proxy
+
+    method = str(conn.scope.get("method") or "") if conn.scope.get("type") == "http" else "WS"
+    path = proxy.route_path(conn)
+    if stop := devtokens.stopped(state, token):
+        if stop.code == "paused" and (method, path) == ("POST", devtokens.MCP_PATH):
+            conn.state.device_reach = devtokens.Reach("", devtokens.READ)
+            return None, devtokens.at_rest(token)
+        if stop.status == 401:
+            from .routes.common import client_ip
+
+            ip = client_ip(conn)
+            state.api_auth_failures.note(ip, token.audit_label, "api_auth_failed",
+                                         f"{what[:200]}: {stop.text}", key=(ip,))
+        return _stop_refusal(stop), token
+    state.api_token_used[token.id] = time.time()
+    stop, reach = devtokens.gate(state.config, token, method, path)
+    if stop is not None:
+        return _stop_refusal(stop), token
+    conn.state.device_reach = reach
+    return None, token
+
+
+def _stop_refusal(stop: Stop) -> TokenRefusal:
+    return TokenRefusal(stop.status, {"error": stop.code, "detail": stop.text},
+                        {"WWW-Authenticate": 'Bearer error="invalid_token"'}
+                        if stop.status == 401 else
+                        {"Retry-After": "2"} if stop.status == 503 else None)
 
 
 def bearer_token(request: HTTPConnection) -> str:

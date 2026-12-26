@@ -6,7 +6,8 @@
   POST /lines     switch them, play a pulse, a named line action or a pattern
                   (linesteps.py), and with capture_s answer what the device sent then
 
-Changes need an operator or admin token (GuardMiddleware refuses a viewer's); they are
+Changes need an operator or admin token, or a device token whose line this is (routes/device.py
+asks the desk; GuardMiddleware refuses a viewer's); they are
 audited as api_mapping_... and recorded in the line's traffic history in the token's name.
 A call whose client hangs up ends (while_connected). The console's own calls are in
 routes/console.py."""
@@ -15,14 +16,15 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
 from starlette.responses import JSONResponse, Response
 
-from ... import asyncwait, linesteps
+from ... import asyncwait, devtokens, linesteps
 from ...config import (BREAK_RANGE_MS, MappingConfig, console_encoding, line_action,
                        poll_bytes)
+from ...desk import Action, Refused
 from ...engine.bridge import LineRefused, MappingRunner
 from ...linesteps import LineStep, Pulse
 from ...sequences import exchange as ex
@@ -32,6 +34,7 @@ from ...sequences.model import LINE_ENDINGS, hex_bytes
 from ...sequences.port import PORT_OPEN_WAIT_S, Busy, Gone, unsupported_code
 from ...sequences.regexwork import POOL as REGEX_POOL
 from ...sequences.regexwork import RegexInvalid, RegexTimeout, RegexUnavailable
+from . import device
 from .common import acting_user
 from .console_seq import _error, _json, who_of_token
 
@@ -201,27 +204,35 @@ class LineCalls:
             return bad or _error(404, "not_found")
         try:
             seconds = number(body, "capture_s", 0, CAPTURE_MAX_S, 0)
+            steps, action = self._steps(mapping, body)
+        except KeyError as e:
+            return _error(404, "no_action", f"the mapping has no line action {e}")
         except ValueError as e:
             return _error(400, "validation", str(e))
         if self.waiting >= CALLS_MAX:
             return _error(429, "limit", f"{CALLS_MAX} calls wait for a device already")
-        who = who_of_token(request)
+        who, line = who_of_token(request), f"m-{mapping.id}"
+        pattern = f"pulse {steps.line} {steps.ms} ms" if isinstance(steps, Pulse) \
+            else linesteps.to_text(steps)
+        shown = action or pattern
+        if no := await device.permit(request, self.state, line, Action(
+                devtokens.CONTROL, f"switch DTR / RTS: {shown}", detail=pattern)):
+            return no
+        mapping, runner, bad = self._target(request)   # (a person may have been waited for)
+        if bad is not None or mapping is None:
+            return bad or _error(404, "not_found")
+        encoding, name = console_encoding(mapping.options), mapping.name
+
+        def on_switched() -> None:
+            device.went(request)
+            self._audit(request, "mapping_lines", f"{name}: {shown}")
 
         async def play() -> Response:
             async with tapped(runner, CAPTURE_MAX_BYTES if seconds else 0) as tap:
                 try:
-                    steps, action = self._steps(mapping, body)
-                except KeyError as e:
-                    return _error(404, "no_action", f"the mapping has no line action {e}")
-                except ValueError as e:
-                    return _error(400, "validation", str(e))
-                shown = action or (f"pulse {steps.line} {steps.ms} ms"
-                                   if isinstance(steps, Pulse) else linesteps.to_text(steps))
-                try:
                     await runner.play_lines(
                         steps, f"REST API, {who.label}", user=acting_user(request),
-                        action=action, on_switched=lambda: self._audit(
-                            request, "mapping_lines", f"{mapping.name}: {shown}"))
+                        action=action, on_switched=on_switched, before=device.still(request))
                 except LineRefused as e:
                     held = runner.writer_hold
                     return busy(held) if e.code == "busy" and held is not None \
@@ -231,14 +242,16 @@ class LineCalls:
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncwait.wait_for(tap.ended.wait(), seconds)
                     data = bytes(tap.data)
-                    out["captured"] = {**reply_view(data, console_encoding(mapping.options)),
+                    out["captured"] = {**reply_view(data, encoding),
                                        "bytes": len(data), "dropped": tap.dropped}
                 return JSONResponse({**runner.lines(), "action": action or None, **out})
         try:
             with self._counted():
-                return await while_connected(request, play())
+                return await while_connected(request, device.during(request, play()))
         except Hung:
             return _error(499, "client_closed")
+        except Refused as e:   # (cut off, the lines are as the pattern leaves them: play_lines)
+            return device.ended(request, e)
 
     # ---------------- serial BREAK
     async def break_post(self, request: Request) -> Response:
@@ -264,10 +277,21 @@ class LineCalls:
                 raise ValueError("give repeat_for_s or sysrq, not both")
         except ValueError as e:
             return _error(400, "validation", str(e))
-        who, jobs = who_of_token(request), self.state.sequences
+        who, jobs, line = who_of_token(request), self.state.sequences, f"m-{mapping.id}"
+        if devtokens.of_request(request) is not None:   # (as it is now: what is asked for)
+            ms = ms or mapping.options.break_ms
+        if no := await device.permit(request, self.state, line, Action(
+                devtokens.CONTROL, f"send a serial BREAK ({ms or mapping.options.break_ms} ms)"
+                + (f" every second for {repeat:g} s" if repeat else
+                   f" and the SysRq key “{key}”" if key is not None else ""))):
+            return no
+        mapping, runner, bad = self._target(request)   # (a person may have been waited for)
+        if bad is not None or mapping is None:
+            return bad or _error(404, "not_found")
         try:
             if repeat:
                 job = jobs.start_break(mapping.id, who, ms=ms, repeat_for_s=repeat)
+                device.note_job(request, self.state, line, job.id)
                 self._audit(request, "mapping_break",
                             f"{mapping.name} (repeated for {repeat:g} s, job {job.id})")
                 return JSONResponse({"job": job.status()}, status_code=202)
@@ -275,13 +299,16 @@ class LineCalls:
                 job = await jobs.start_sysrq(
                     mapping.id, key, who, ms=ms, on_break=lambda j: self._audit(
                         request, "mapping_break", f"{mapping.name} (SysRq {key}, job {j.id})"))
-                ended = await jobs.wait(job, SYSRQ_WAIT_S)
+                device.note_job(request, self.state, line, job.id)
+                ended = await device.during(request, jobs.wait(job, SYSRQ_WAIT_S))
                 if ended and job.state != "done":
                     return _error(409, str(job.result.get("reason") or "failed"),
                                   str(job.result.get("detail") or ""), job=job.id)
                 return JSONResponse({"job": job.status()}, status_code=200 if ended else 202)
         except JobRefused as e:
             return refusal(e)
+        except Refused as e:
+            return device.ended(request, e, job=job.id)
         if self.waiting >= CALLS_MAX:
             return _error(429, "limit", f"{CALLS_MAX} calls wait for a device already")
 
@@ -291,11 +318,12 @@ class LineCalls:
             def on_begin() -> None:
                 nonlocal on_line
                 on_line = True
+                device.went(request)
                 self._audit(request, "mapping_break", f"{mapping.name} ({length} ms)")
             async with tapped(runner):
                 if not await runner.send_break(f"REST API, {who.label}",
                                                user=acting_user(request), ms=ms or None,
-                                               on_begin=on_begin):
+                                               on_begin=on_begin, before=device.still(request)):
                     if on_line:
                         return _error(409, "port", "the serial BREAK was cut short: the serial "
                                                    "port closed or the mapping stopped")
@@ -304,8 +332,11 @@ class LineCalls:
                     return _error(409, "port", "no serial BREAK was sent: the serial port is not "
                                                "open, or it can't send one")
             return JSONResponse({"sent": True, "ms": length})
-        with self._counted():
-            return await send()
+        try:
+            with self._counted():
+                return await device.during(request, send())
+        except Refused as e:
+            return device.ended(request, e)
 
     # ---------------- a question and its answer
     @staticmethod
@@ -382,20 +413,32 @@ class LineCalls:
             return _error(503, "unavailable", f"the regex worker {e}")
         if self.waiting >= CALLS_MAX:
             return _error(429, "limit", f"{CALLS_MAX} calls wait for a device already")
-        who = who_of_token(request)
+        who, line = who_of_token(request), f"m-{mapping.id}"
+        if no := await device.permit(request, self.state, line, Action(
+                devtokens.SEND, f"send {device.plural(len(data), 'byte')} and read the answer",
+                data)):
+            return no
+        mapping, runner, bad = self._target(request)   # (a person may have been waited for)
+        if bad is not None or mapping is None:
+            return bad or _error(404, "not_found")
+        name = mapping.name
         sent: dict[str, Any] = {}   # {"sent": True} from when the port has the bytes on
 
         def on_sent() -> None:
             # (who writes to the device: the first, then every EXCHANGE_REPEAT_S with a count)
             sent["sent"] = True
-            self.state.exchange_records.note(who.ip, who.label, "api_exchange", mapping.name,
-                                             key=(who.label, who.ip, mapping.id))
+            device.went(request)
+            self.state.exchange_records.note(who.ip, who.label, "api_exchange", name,
+                                             key=(who.label, who.ip, line))
         try:
             with self._counted():
-                got = await while_connected(request, ex.exchange(
-                    runner, data, until, timeout, max_bytes, who, encoding, on_sent))
+                got = await while_connected(request, device.during(request, ex.exchange(
+                    runner, data, until, timeout, max_bytes, who, encoding, on_sent,
+                    device.still(request))))
         except Hung:
             return _error(499, "client_closed")
+        except Refused as e:
+            return device.ended(request, e)
         except ex.NoTurn:
             return _error(409, "busy", "other exchanges kept this mapping's port busy for "
                                        f"{timeout:g} s")
@@ -446,7 +489,12 @@ def api_routes(state: AppState) -> list[Route]:
     """The calls under /api/v1/mappings/{mid} (before its catch-all POST .../{action})."""
     from ..starlette_compat import Route as LimitedRoute
     calls = LineCalls(state)
-    return [LimitedRoute("/api/v1/mappings/{mid}" + path, getattr(calls, name),
+
+    def recorded(handler: Callable[[Request], Awaitable[Response]]) -> Callable[..., Any]:
+        async def endpoint(request: Request) -> Response:
+            return await device.recorded(request, handler(request))
+        return endpoint
+    return [LimitedRoute("/api/v1/mappings/{mid}" + path, recorded(getattr(calls, name)),
                          methods=[method], max_body_size=BODY_MAX if method == "POST" else None)
             for method, path, name in CALLS]
 

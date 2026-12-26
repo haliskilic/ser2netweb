@@ -860,10 +860,21 @@ def test_may_still_write():
     assert not js.may_still_write(who), "its account is a viewer now"
     real.users[0].role = "operator"
     assert js.may_still_write(who)
+    # its account rests (LDAP / SSO, not signed in for so many days): as a request of its
+    from ser2netweb.signins import SignIns
+    real.users[0].source = mine.source = "oidc"
+    real.oidc.enabled = True
+    mine.created, real.personal_token_idle_days = time.time() - 40 * 86400, 30
+    js = jobs.Jobs(types.SimpleNamespace(config=real, signins=SignIns()))
+    assert js.may_still_write(who), "just started, the sign-ins aren't read yet"
+    js.state.signins.loaded = True
+    assert not js.may_still_write(who), "its account has not signed in for 30 days"
+    js.state.signins.note("op", "oidc")
+    assert js.may_still_write(who)
     real.personal_tokens = []
     assert not js.may_still_write(who), "the token was deleted"
     print("a repeat's starter: an account turned viewer, a deleted token, open access off, "
-          "a personal access token deleted, expired or switched off end it  OK")
+          "a personal access token deleted, expired, resting or switched off end it  OK")
 
 
 def test_frame_seconds():

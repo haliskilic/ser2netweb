@@ -38,6 +38,10 @@ başlar.
 | `web` | bir hex görünümü ya da eşleme formundaki Modbus deneme okuması | oturum açmış kullanıcı |
 | `job` | çalıştığı sürece bir konsol komutu, dizisi ya da dosya aktarımı veya bir önyükleyici ortamı işi (`job`: kimliği; gönderdikleri, BREAK'leri, aldıkları) | onu başlatan (bir hesap ya da bir token) |
 
+Bir [cihaz token'ının](ai-assistants.md) (yapay zekâ asistanı, test düzeneği; 3.14.0'dan beri)
+oturumunda ayrıca token'ın adı `assistant` olarak bulunur ve sayfalar onu *AI: ad* diye gösterir;
+`auth` değeri, öteki token'larınki gibi `token`'dır.
+
 **Trafik.** Seri porta ulaşan her şey, gönderen oturumun adına *cihaza* olarak kaydedilir;
 ser2netweb'in kendisininkiler (sorgu dizesi, `openstr`, `closestr`, bir Modbus geçidinin
 yoklaması, bir darbenin kapatma yazması, bir güvenli değer) 0 numaralı oturumdur. Cihazın

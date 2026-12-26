@@ -598,11 +598,13 @@
     return {"to": "▶", "from": "◀", "A>B": "A→B", "B>A": "B→A"}[e.dir] || "";
   };
   // How a user acted, next to its name: its auth (local account, LDAP, SSO, no sign-in, API
-  // token, cluster node) and, for a cluster peer's call, via (the node). So an account named
+  // token, cluster node; a device token's is "AI: <its name>") and, for a cluster peer's call,
+  // via (the node). So an account named
   // like a cluster call ("ali (via hub)") or like a token is told apart from one.
   History.prototype.actor = function (o) {
     if (!o || !o.auth) return "";
     var auths = this.texts.auths || {}, parts = [auths[o.auth] || o.auth];
+    if (o.assistant) parts = [this.t("assistant", o.assistant)];
     if (o.via) parts.push(this.t("via", o.via));
     return "[" + parts.join(", ") + "]";
   };
@@ -618,7 +620,7 @@
   };
   History.prototype.attrsText = function (a) {
     return Object.keys(a || {}).filter(function (k) {
-      return k !== "what" && k !== "user" && k !== "auth" && k !== "via" && k !== "mono_ns";
+      return k !== "what" && k !== "user" && k !== "auth" && k !== "via" && k !== "assistant" && k !== "mono_ns";
     }).map(function (k) {
       var v = a[k];
       return k + "=" + (typeof v === "object" ? JSON.stringify(v) : String(v));

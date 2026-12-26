@@ -51,14 +51,15 @@ import weakref
 from concurrent.futures import ThreadPoolExecutor
 import urllib.parse
 from dataclasses import dataclass
-from typing import (TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Iterator, NamedTuple,
-                    Optional)
+from typing import (TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Coroutine, Iterator,
+                    NamedTuple, Optional)
 
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import BaseRoute, Route
 
 from ...config import (CONSOLE_ENCODINGS, HISTORY_MB_MAX, ROLE_RANK, ConfigError,
                        history_key_kind)
+from ...desk import Refused
 from ...history import budget, marks
 from ...history import export as hx
 from ...history import records as R
@@ -69,6 +70,7 @@ from ...history.reader import PAGE_MAX, SCAN_BUDGET_S, _Scan
 from ...history.segment import read_manifest
 from ...i18n import _
 from ... import asyncwait, storage
+from . import device
 from .common import Ctx, acting_user, client_ip, current_user, has_role, plain_text
 
 if TYPE_CHECKING:
@@ -134,9 +136,11 @@ class Who:
 
     @property
     def content(self) -> bool:
-        """May it see the traffic itself (and search it, and download it)?"""
+        """May it see the traffic itself (and search it, and download it)? (A device token:
+        yes, of the lines it may read, which are the only ones it reaches: devtokens.gate.)"""
+        from .. import auth
         return self.rank >= ROLE_RANK["operator"] or self.scope == "history-read" \
-            or "history-read" in self.scopes
+            or "history-read" in self.scopes or auth.DEVICE_SCOPE in self.scopes
 
     @property
     def admin_session(self) -> bool:
@@ -618,12 +622,14 @@ class _Meter:
 class _Download(StreamingResponse):
     """A download made piece by piece in the history's download threads. However it ends
     (done, failed, the client gone, even before its first piece), the making is told to
-    stop and its place is given back (on_end)."""
+    stop and its place is given back (on_end). `over` is asked before each piece: a Refused
+    (a device token's download, whose token was paused or revoked meanwhile) breaks it off."""
 
     def __init__(self, pull: _Pull, work: Work, on_end: Callable[[], None],
-                 **kw: Any) -> None:
+                 over: Callable[[], Optional[Refused]] = lambda: None, **kw: Any) -> None:
         self._pull = pull
         self._work = work
+        self._over = over
         self._on_end: Optional[Callable[[], None]] = on_end
         super().__init__(self._pieces(), **kw)
 
@@ -639,6 +645,8 @@ class _Download(StreamingResponse):
                                                  cpu=self._pull.cpu, cancel=self._pull.cancel)
                 if piece is None:
                     break
+                if (why := self._over()) is not None:
+                    raise why
                 yield piece
         finally:
             self._pull.stop()
@@ -762,8 +770,9 @@ def _modbus_on(state: AppState, request: Request, key: str) -> bool:
 
 def _session_brief(s: dict[str, Any]) -> dict[str, Any]:
     """A session as an events page's sessions map has it: who (user, and how it acted: auth,
-    via), from where, its kind and role, open."""
-    return {k: s.get(k) for k in ("kind", "user", "auth", "via", "peer", "role", "open")
+    via, assistant), from where, its kind and role, open."""
+    return {k: s.get(k) for k in ("kind", "user", "auth", "via", "assistant", "peer", "role",
+                                  "open")
             if k in s}
 
 
@@ -1183,8 +1192,9 @@ class HistoryCalls:
                         + (f" [{shown}]" if shown else "")
                         + (f' (claimed by the calling node: "{claimed}")' if claimed else ""))
             pull = _Pull(pieces, cancel, self.work.pools["download"], cpu, raw=fmt == "raw")
+            over = device.over(request, self.state)
             handed = True
-            return _Download(pull, self.work, lambda: self.work.leave(kind, *slot),
+            return _Download(pull, self.work, lambda: self.work.leave(kind, *slot), over,
                              media_type=media, headers=headers)
         except hx.FormatUnavailable as e:
             return _error(501, "unavailable", str(e))
@@ -1309,10 +1319,10 @@ CALLS: tuple[tuple[str, str, str, str], ...] = (
     ("POST", "/{key}/marks", "operator", "mark_add"),
     ("PUT", "/{key}/settings", ADMIN_SESSION, "put_line_settings"),
 )
-Handler = Callable[["Request", Who], Awaitable[Response]]
+Handler = Callable[["Request", Who], Coroutine[Any, Any, Response]]
 
 
-def _api_endpoint(handler: Handler, role: str) -> Callable[..., Any]:
+def _api_endpoint(state: AppState, handler: Handler, role: str) -> Callable[..., Any]:
     async def endpoint(request: Request) -> Response:
         who = who_of_token(request)
         if role == ADMIN_SESSION:
@@ -1321,7 +1331,12 @@ def _api_endpoint(handler: Handler, role: str) -> Callable[..., Any]:
                           "line's History tab): no API token changes them")
         if who.rank < ROLE_RANK[role] and not who.scope:
             return _error(403, "forbidden", f"an {role} or admin token is needed")
-        return await handler(request, who)
+        try:
+            if handler.__name__ == "export":   # (its answer lasts: _Download asks for itself)
+                return await handler(request, who)
+            return await device.reading(request, state, handler(request, who))
+        except Refused as e:
+            return device.refused(e)
     return endpoint
 
 
@@ -1357,7 +1372,7 @@ def calls_of(state: AppState) -> HistoryCalls:
 def api_routes(state: AppState) -> list[Route]:
     """The REST API's history calls (build_api_routes takes them in)."""
     calls = calls_of(state)
-    return [Route(API_BASE + path, _api_endpoint(getattr(calls, name), role),
+    return [Route(API_BASE + path, _api_endpoint(state, getattr(calls, name), role),
                   methods=[method]) for method, path, role, name in CALLS]
 
 

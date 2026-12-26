@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 import traceback
-from typing import Callable, Mapping, Optional
+from typing import TYPE_CHECKING, Callable, Mapping, Optional
 
 # asyncio.Runner is native on Python 3.11+. On 3.10 use the pure-Python backport
 # (bundled: taskgroup), which accepts the same loop_factory argument.
@@ -45,6 +45,9 @@ from .state import AppState, write_audit_record
 from .updates import install as updates_install
 from .web import certinfo, httpguard, proxy
 from .web.server import build_app
+
+if TYPE_CHECKING:
+    import uvicorn
 
 
 def _env_bind_override(admin, notes: list[str] | None = None) -> bool:
@@ -824,7 +827,7 @@ async def _serve(store: ConfigStore, config, loop_note: str = "") -> int:
             elif error != ui_error:
                 ui_error = error
                 state.log(f"admin UI: {error} — trying again")
-        server = guard.server = uvicorn.Server(uconfig)
+        server = guard.server = _web_server(uconfig, state)
         if stop_asked:
             state.log("stop requested while starting — the admin UI is not started")
         else:
@@ -856,6 +859,19 @@ async def _serve(store: ConfigStore, config, loop_note: str = "") -> int:
         await dog.stop()
         await leave_workers(loop, workers, state.log)
     return 0
+
+
+def _web_server(config: uvicorn.Config, state: AppState) -> uvicorn.Server:
+    """uvicorn's server; when it stops, whoever asked for that, the calls of assistants that wait
+    get their answer first: the rest of the stop comes after its connections have ended, or
+    were cut off (SHUTDOWN_HTTP_TIMEOUT_S)."""
+    import uvicorn
+
+    class Server(uvicorn.Server):
+        async def shutdown(self, sockets: Optional[list] = None) -> None:
+            state.desk.close()
+            await super().shutdown(sockets=sockets)
+    return Server(config)
 
 
 async def _admin_sockets(admin, backlog: int) -> tuple[list, str]:

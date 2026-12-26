@@ -256,7 +256,12 @@ class NoReply(ValueError):
 
 
 class _Withdrawn(Exception):
-    """A write that is not wanted any more once its turn on the bus has come (_Write.wanted)."""
+    """A request that is not wanted any more once its turn on the bus has come (_Write.wanted,
+    read_now's `wanted`)."""
+
+
+class NotWritten(ValueError):
+    """A write (write_now) that never went on the bus."""
 
 
 class ReadError(str):
@@ -653,11 +658,12 @@ class ModbusGatewayRunner:
 
     # ---------------- one RTU transaction on the shared bus ----------------
     async def _transaction(self, unit: int, pdu: bytes, job: Optional[_Write] = None,
-                           master: Optional[_Master] = None) -> bytes:
+                           master: Optional[_Master] = None,
+                           wanted: Optional[Callable[[], bool]] = None) -> bytes:
         """One request on the RTU bus and its reply (or the exception the gateway answers in
         its place); ``job``: the MQTT write it is for (marked sent once it is on the line;
-        raises _Withdrawn if it is not wanted any more when its turn has come); ``master``:
-        who asked, if it was a Modbus/TCP master. Once the mapping is stopping only the
+        raises _Withdrawn if it is not wanted any more when its turn has come: also a read's
+        ``wanted``); ``master``: who asked, if it was a Modbus/TCP master. Once the mapping is stopping only the
         gateway's own last writes (a ``job``) still go on the bus."""
         function = pdu[0] if pdu else 0
         if self._link.down:  # the port is gone (reconnecting): answer now, don't queue
@@ -684,11 +690,13 @@ class ModbusGatewayRunner:
                 return known
             # (the unit may have gone silent meanwhile)
             if master is None or self._hold_left(unit) <= 0:
-                return await self._on_the_bus(reader, writer, unit, pdu, job, master)
+                return await self._on_the_bus(reader, writer, unit, pdu, job, master,
+                                              job.wanted if job is not None else wanted)
         return await self._answer_held(unit, function)
 
     async def _on_the_bus(self, reader, writer, unit: int, pdu: bytes, job: Optional[_Write],
-                          master: Optional[_Master]) -> bytes:
+                          master: Optional[_Master],
+                          wanted: Optional[Callable[[], bool]] = None) -> bytes:
         """_transaction once the bus is this request's and the port open."""
         function = pdu[0] if pdu else 0
         try:
@@ -698,7 +706,7 @@ class ModbusGatewayRunner:
                 await self._look_for_echo(reader, writer, unit, pdu)
             if self._closing and job is None:
                 return modbus.exception_pdu(function, modbus.GATEWAY_PATH_UNAVAILABLE)
-            if job is not None and job.wanted is not None and not job.wanted():
+            if wanted is not None and not wanted():
                 raise _Withdrawn
             if (master is not None and master.writer.is_closing()
                     and modbus.is_read_request(pdu)):  # nobody is left to take the answer
@@ -959,16 +967,18 @@ class ModbusGatewayRunner:
         return max(min(GUARD_S, self._resp_timeout),
                    self._resp_timeout if usual is None else min(2 * usual, self._resp_timeout))
 
-    async def _read_point(self, p):
+    async def _read_point(self, p, wanted: Optional[Callable[[], bool]] = None):
         """One poll point's current value off the bus (bool for coils / discrete inputs and
         a register's bit, text for a string, a number for the other registers). Raises
         NoReply if the unit did not answer (or the port is down), ValueError for an answer
         that is not a value (an exception, ...)."""
         if p.fn in (modbus.READ_COILS, modbus.READ_DISCRETE_INPUTS):
-            rpdu = await self._transaction(p.unit, modbus.read_bits_pdu(p.fn, p.address, 1))
+            rpdu = await self._transaction(p.unit, modbus.read_bits_pdu(p.fn, p.address, 1),
+                                           wanted=wanted)
             self._check_answered(rpdu, p)
             return modbus.decode_bits(modbus.response_data(rpdu, p.fn), 1)[0]
-        rpdu = await self._transaction(p.unit, modbus.read_pdu(p.fn, p.address, _registers(p)))
+        rpdu = await self._transaction(p.unit, modbus.read_pdu(p.fn, p.address, _registers(p)),
+                                       wanted=wanted)
         self._check_answered(rpdu, p)
         return decode_point(p, modbus.response_data(rpdu, p.fn))
 
@@ -1196,18 +1206,24 @@ class ModbusGatewayRunner:
         return {"held_until": int(s.until_wall) if s is not None and s.until else None,
                 "held_requests": s.held if s is not None else 0}
 
-    async def read_now(self, points, session: Any = None) -> list[tuple[Any, Any, str]]:
+    async def read_now(self, points, session: Any = None,
+                       wanted: Optional[Callable[[], bool]] = None
+                       ) -> list[tuple[Any, Any, str]]:
         """The mapping form's test read: ``points`` (as typed in the form, maybe not saved)
         read once now, each with a request of its own that takes its turn on the bus with
         the poll, the writes and the masters; nothing is published. At most READ_NOW_MAX
         points, for at most READ_NOW_S. Returns (point, value, error) for each, the error
         a ReadError ("": it was read). ``session``: the traffic history session
-        (capture.Session) the requests are recorded for."""
+        (capture.Session) the requests are recorded for. ``wanted`` is asked right before each
+        request goes out: once it says no, neither this one does nor any after it."""
         _REQUESTER.set((session, None))  # (the caller's task: its request handler)
         out: list[tuple[Any, Any, str]] = []
         end = time.monotonic() + READ_NOW_S
+        ended = False
         for p in points[:READ_NOW_MAX]:
-            if p.unit == modbus.BROADCAST or not _polled(p):
+            if ended:
+                out.append((p, None, ReadError("not read: it was not wanted any more")))
+            elif p.unit == modbus.BROADCAST or not _polled(p):
                 out.append((p, None, ReadError("not read: unit 0 (broadcast) or write-only",
                                                "unread")))
             elif time.monotonic() > end:
@@ -1216,7 +1232,10 @@ class ModbusGatewayRunner:
                     seconds=f"{READ_NOW_S:g}")))
             else:
                 try:
-                    out.append((p, await self._read_point(p), ""))
+                    out.append((p, await self._read_point(p, wanted), ""))
+                except _Withdrawn:
+                    ended = True
+                    out.append((p, None, ReadError("not read: it was not wanted any more")))
                 except Exception as e:  # (shown next to the point)
                     out.append((p, None, ReadError.of(e)))
         return out
@@ -1285,6 +1304,23 @@ class ModbusGatewayRunner:
             self._sparkplug.forget(names)
 
     # ---------------- writes from MQTT (plain <topic>/<point>/set, Sparkplug DCMD) ----
+    async def write_now(self, point: ModbusPoint, value: Any, *, session: Any = None,
+                        source: str = "", wanted: Optional[Callable[[], bool]] = None) -> Any:
+        """One write of a caller that waits for it (web/mcp_act.py), in its turn on the bus like
+        read_now's; `session`: as there. `wanted` is asked right before the request goes out.
+        Returns the value read back (write_point). Raises NotWritten when nothing went out;
+        after any other error the device may have it."""
+        _REQUESTER.set((session, {"point": point.name}))  # (the caller's task)
+        job = _Write(point, value, source=source, wanted=wanted)
+        try:
+            return await self.write_point(point, value, job)
+        except _Withdrawn:
+            raise NotWritten("it was not wanted any more when its turn on the bus came") from None
+        except ValueError as e:
+            if job.stage == "queued":
+                raise NotWritten(str(e)) from e
+            raise
+
     async def write_point(self, point, value, job: Optional[_Write] = None,
                           source: str = "") -> Any:
         """Write one value to one writable point, and nothing beyond it: a coil takes a

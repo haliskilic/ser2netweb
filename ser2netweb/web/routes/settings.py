@@ -22,7 +22,7 @@ from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
 
 from ... import (
-    clock, console, envvars, i18n, importer, live, optional, reload, storage, syslog_out,
+    clock, console, devtokens, envvars, i18n, importer, live, optional, reload, storage, syslog_out,
     tlsreload,
 )
 from ... import changes as change_history
@@ -60,11 +60,12 @@ from .. import auth, certinfo, ldap_auth, oidc_auth, proxy, selfsigned, tlsuploa
 from ..starlette_compat import Route
 from ...updates.service import InstallRefused
 from . import archive as archive_routes
+from . import device_tokens as device_token_routes
 from . import history as history_routes
 from . import ops
 from . import updates as updates_view
 from .common import (
-    SCOPES_ROLE, Ctx, acting_user, client_ip, csrf_failed, has_role, read_form, scope_text,
+    SCOPES_ROLE, Ctx, acting_user, client_ip, csrf_failed, has_role, local_time, read_form, scope_text,
     set_token_scopes, unchanged_or,
 )
 from .forms import (
@@ -140,8 +141,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 optional.load("authlib.jose", "authlib")[1] if state.config.oidc.enabled else None)
 
     def _sign_in_time(user: User) -> str:
-        when = state.signins.last(user)
-        return time.strftime("%Y-%m-%d %H:%M", time.localtime(when)) if when else "—"
+        return local_time(state.signins.last(user) or 0) or "—"
 
     def _server_clock(admin: bool) -> dict:
         """The server's time for the Admin interface panel, and (admins only: it names the
@@ -189,11 +189,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         about (shown there); `submitted`: what a refused form had, shown again in it;
         `install_preview`: the step before an update is installed (updates.confirm)."""
         me = current_user(request)
-        new_personal_token = None
+        new_personal_token = new_device_token = None
         if request.method == "GET" and (done := flash.take(_browser(request), _who(request))):
             ok, error, section = done["ok"], done["error"], done["section"]
             new_api_token = done.get("new_api_token")
             new_personal_token = done.get("new_personal_token")
+            new_device_token = done.get("new_device_token")
             new_cluster_key = done.get("new_cluster_key")
         admin = me is not None and me.role == "admin"
         if admin and state.config.updates.active:
@@ -269,12 +270,21 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                           proxy.TRUSTED_ENV, envvars.old_name(proxy.TRUSTED_ENV)) else ""),
                       api_token_set=bool(state.config.api_token_hash),
                       api_token_role=state.config.api_token_role,
-                      api_token_last_used=_used(""), api_token_rows=_api_token_rows(),
+                      api_token_last_used=_used(""), api_token_made=_main_made(),
+                      api_token_rows=_api_token_rows(),
                       api_token_max=API_TOKENS_MAX, api_token_days_max=API_TOKEN_DAYS_MAX,
                       scope_choices=[(s, scope_text(s)) for s in API_TOKEN_SCOPES],
                       personal_tokens=_personal_rows(me), personal_max=PERSONAL_TOKENS_PER_USER,
                       personal_tokens_enabled=state.config.personal_tokens_enabled is True,
+                      personal_idle_days=state.config.personal_token_idle_days,
+                      idle_days_max=devtokens.IDLE_DAYS_MAX,
                       new_personal_token=new_personal_token,
+                      device_tokens=device_token_routes.settings_rows(state, request),
+                      new_device_token=new_device_token,
+                      # (never the token itself: a project's .mcp.json ends up in a repository)
+                      device_mcp_config=mcp.client_config(
+                          mcp.address(request, state.config.admin_ui)).replace(
+                              "TOKEN", "${SER2NETWEB_TOKEN}") if new_device_token else "",
                       new_api_token=new_api_token, new_cluster_key=new_cluster_key,
                       me=current_user(request), users=state.config.users, roles=ROLES,
                       last_sign_in={u.username: _sign_in_time(u) for u in state.config.users},
@@ -313,7 +323,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       updates=updates_view.view(state) if admin else None,
                       install_preview=install_preview if admin else None,
                       weekdays=WEEKDAYS)
-        if new_api_token or new_cluster_key or new_personal_token:
+        if new_api_token or new_cluster_key or new_personal_token or new_device_token:
             resp.headers["Cache-Control"] = "no-store"   # shown once: kept by no cache either
         return resp
 
@@ -327,6 +337,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         address is one the TR / EN switch can go back to."""
         flash.put(_browser(request), _who(request), section=section, ok=ok, error=error, **once)
         return proxy.redirect(request, f"/settings#{section}")
+    ctx.settings_done = _done
 
     async def _failed(request: Request, section: str, error: str,
                       **submitted: object) -> Response:
@@ -896,6 +907,23 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             set_session(resp, request, me)
         return resp
 
+    def _made_with(token: ApiToken) -> int:
+        """How many device tokens go with this REST token (devtokens.maker_id)."""
+        maker = devtokens.maker_id(token)
+        return sum(d.made_by == maker for d in state.config.device_tokens)
+
+    def _main_made() -> int:
+        """_made_with() of the main REST API token."""
+        digest = state.config.api_token_hash
+        return _made_with(ApiToken(sha256=digest)) if digest else 0
+
+    def _went_too(n: int) -> str:
+        """How many device tokens were revoked with the REST token they were made with, to go
+        after the message that this one was."""
+        return " " + ngettext("{0} device token made with it was revoked too.",
+                              "{0} device tokens made with it were revoked too.",
+                              n).format(n) if n else ""
+
     # ---------------- REST API token ----------------
     async def settings_api_token_post(request: Request) -> Response:
         if deny := require_role(request, "admin"):
@@ -910,6 +938,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         token = auth.new_api_token()
         try:
             async with state.edit_config():
+                with_it = _main_made()
                 state.config.api_token_hash = auth.hash_token(token)
                 state.config.api_token_role = role
         except ConfigError as e:  # not saved: the token in use stays (this one is never shown)
@@ -921,7 +950,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # leads to, from the flash: never in a URL)
         return _done(request, "api-token", new_api_token=token,
                      ok=_("New API token generated (role: {0}). Copy it now — it "
-                          "is not shown again.").format(role))
+                          "is not shown again.").format(role) + (" " + ngettext(
+                              "{0} device token made with the one before was revoked.",
+                              "{0} device tokens made with the one before were revoked.",
+                              with_it).format(with_it) if with_it else ""))
 
     async def settings_api_token_role(request: Request) -> Response:
         """Give the REST API token another role, keeping the token: what uses it goes on
@@ -956,6 +988,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return csrf_failed()
         try:
             async with state.edit_config():
+                with_it = _main_made()
                 state.config.api_token_hash = ""
         except ConfigError as e:  # not saved: the token still works
             return await _failed(request, "api-token", str(e))
@@ -964,21 +997,21 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         ctx.audit(request, "api_token_revoke", "")
         if state.config.api_tokens:
             return _done(request, "api-token", ok=_("API token revoked. The other tokens keep "
-                                                    "working."))
-        return _done(request, "api-token", ok=_("API token revoked. The REST API is now disabled."))
+                                                    "working.") + _went_too(with_it))
+        return _done(request, "api-token", ok=_("API token revoked. The REST API is now disabled.")
+                     + _went_too(with_it))
 
     # ---------------- named REST API tokens ----------------
     def _used(token_id: str) -> str:
-        when = state.api_token_used.get(token_id)
-        return time.strftime("%Y-%m-%d %H:%M", time.localtime(when)) if when else "—"
+        return local_time(state.api_token_used.get(token_id) or 0) or "—"
 
     def _api_token_rows() -> list[dict]:
         def day(when: float) -> str:
-            return time.strftime("%Y-%m-%d", time.localtime(when)) if when else ""
+            return local_time(when, True)
 
         return [{"id": t.id, "name": t.name, "role": t.role, "created": day(t.created) or "—",
                  "expires": day(t.expires), "expired": t.expired(), "last_used": _used(t.id),
-                 "scope": getattr(t, "scope", ""), "scopes": list(getattr(t, "scopes", ())),
+                 "made": _made_with(t), "scope": getattr(t, "scope", ""), "scopes": list(getattr(t, "scopes", ())),
                  "scope_text": scope_text(getattr(t, "scopes", ()))}
                 for t in [*state.config.api_tokens, *state.config.scoped_api_tokens]]
 
@@ -1092,11 +1125,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         token_id = str(form.get("id") or "")
         try:
             async with state.edit_config():
-                gone = None
+                gone, with_it = None, 0
                 for tokens in (state.config.api_tokens, state.config.scoped_api_tokens):
                     found = next((t for t in tokens if t.id == token_id), None)
                     if found is not None:
-                        gone = found
+                        gone, with_it = found, _made_with(found)
                         tokens.remove(found)   # type: ignore[arg-type]
                         break
                 if gone is None:
@@ -1106,13 +1139,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         state.api_token_used.pop(gone.id, None)
         state.log(f"REST API token {gone.name!r} revoked")
         ctx.audit(request, "api_token_revoke", gone.name)
-        return _done(request, "api-token", ok=_("API token '{0}' revoked.").format(gone.name))
+        return _done(request, "api-token", ok=_("API token '{0}' revoked.").format(gone.name)
+                     + _went_too(with_it))
 
     # ---------------- personal access tokens (Settings -> Access tokens) ----------------
     def _personal_rows(me: User | None) -> tuple[list[dict], list[dict]]:
         """(the signed-in account's own tokens, every other account's - for an admin)."""
         def day(when: float) -> str:
-            return time.strftime("%Y-%m-%d", time.localtime(when)) if when else ""
+            return local_time(when, True)
 
         mine: list[dict] = []
         others: list[dict] = []
@@ -1127,7 +1161,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                        u.no_role and u.source == t.source for u in state.config.users
                        if u.username == t.user),
                    "created": day(t.created) or "—", "expires": day(t.expires),
-                   "expired": t.expired(), "last_used": _used(t.id)}
+                   "expired": t.expired(), "last_used": _used(t.id),
+                   # (3.14.0: device tokens made with it go with it)
+                   "made": _made_with(t)}
             if t.user == me.username and t.source == me.source:
                 mine.append(row)
             elif me.role == "admin":
@@ -1205,11 +1241,24 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return csrf_failed()
         on = _checkbox(form, "personal_tokens_enabled")
         cfg = state.config
+        # (3.14.0; a form without the field, or an empty one: as it is)
+        raw_days = str(form.get("personal_token_idle_days") or "").strip()
+        try:
+            days = int(raw_days) if raw_days else cfg.personal_token_idle_days
+        except ValueError:
+            days = -1
+        if not 0 <= days <= devtokens.IDLE_DAYS_MAX:
+            return await _failed(request, "access-tokens", _(
+                "Enter 0 (never) or a number of days from 1 to {0}.").format(
+                    devtokens.IDLE_DAYS_MAX))
         try:
             async with state.edit_config():
                 before, cfg.personal_tokens_enabled = cfg.personal_tokens_enabled, on
+                days_before, cfg.personal_token_idle_days = cfg.personal_token_idle_days, days
         except ConfigError as e:  # not saved: as it was
             return await _failed(request, "access-tokens", str(e))
+        if days != days_before:
+            ctx.audit(request, "access_tokens_idle_days", f"{days_before} -> {days}")
         if on != before:
             kept = len(cfg.personal_tokens)
             state.log(f"personal access tokens switched {'on' if on else 'off'} ({kept} "
@@ -1238,6 +1287,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                     or me.role == "admin")), None)
                 if gone is None:
                     raise ConfigError(_("No such token (it may have been revoked already)."))
+                with_it = _made_with(gone)
                 tokens.remove(gone)
         except ConfigError as e:  # not saved: the token still works
             return await _failed(request, "access-tokens", str(e))
@@ -1245,7 +1295,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         state.log(f"access token {gone.name!r} of {gone.user!r} revoked")
         ctx.audit(request, "access_token_revoke", gone.audit_label)
         return _done(request, "access-tokens", ok=_("Access token '{0}' revoked.").format(
-            gone.name))
+            gone.name) + _went_too(with_it))
 
     # ---------------- LDAP / AD settings (admin only) ----------------
     def _directory_off_problem(before: tuple[int, int], name: str) -> str | None:
@@ -2516,15 +2566,20 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # found in config.json (Settings says so); and unless asked, the accounts and
         # credentials
         # (bootenv_migrated comes with the backup: the restore's save audits it)
+        # (nor whether the assistants are paused or kept off a line: a person's say as of now)
         keep = {"secret_key", "instance_id", "load_notes", "ids_created", "tolerated",
-                "unknown_keys", "newer_writer"}
+                "unknown_keys", "newer_writer", "assistants_paused", "assistants_kept_off"}
         if not with_accounts:
             # (and whether the accounts' tokens are on: a backup's must not switch them on)
             keep |= {"users", "api_token_hash", "api_token_role", "api_tokens",
                      "personal_tokens", "personal_tokens_enabled",
                      # (3.5.0: the tokens with a scope, and the Fleet updates page's remote
                      # nodes with the tokens this node keeps for them)
-                     "scoped_api_tokens", "fleet"}
+                     "scoped_api_tokens", "fleet",
+                     # (3.14.0: the device tokens, whether they are on, and after how many days
+                     # without a sign-in an account's rest)
+                     "device_tokens", "device_tokens_enabled", "device_token_idle_days",
+                     "personal_token_idle_days"}
         if not with_history:
             keep.add("history")
         archive_differs = False
@@ -2570,6 +2625,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                     prepared = await _admin_tls(cur.admin_ui)  # (as Settings -> Admin TLS)
                 if with_accounts:
                     cur.secret_key = secrets.token_hex(32)
+                    # (somebody paused it since: that is a say as of now, too)
+                    cur.device_tokens = devtokens.keep_pauses(cur.device_tokens,
+                                                              previous["device_tokens"])
                 else:  # both cluster keys are credentials: the key and the one still accepted
                     was = previous["cluster"]
                     cur.cluster = dataclasses.replace(cur.cluster, key=was.key,
@@ -3218,8 +3276,43 @@ def _account_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> 
 
         out.append(f"{_('Access tokens')}: {onoff(old.personal_tokens_enabled)} → "
                    f"{onoff(new.personal_tokens_enabled)}")
+    out += _device_token_changes(old, new)
     if (old.cluster.key, old.cluster.previous_key) != (new.cluster.key, new.cluster.previous_key):
         out.append(_("The cluster key as it was then"))
+    return out
+
+
+def _device_token_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> list[str]:
+    """The device tokens a backup's accounts and credentials bring back: each that is new or not
+    as now, with what it may do on which lines (of the backup), and those that go."""
+    def key(t: devtokens.DeviceToken) -> tuple:
+        return (t.name, t.user, t.source, t.lines, t.rights, t.expires, t.act_until, t.paused,
+                t.made_by)
+    before = {t.sha256: t for t in getattr(old, "device_tokens", [])}
+    after = {t.sha256: t for t in devtokens.keep_pauses(new.device_tokens, before.values())}
+    out = []
+    for digest, t in after.items():
+        now = before.get(digest)
+        if now is None or key(now) != key(t):
+            out.append(_("Device token as it was then: {0}").format(
+                device_token_routes.text(new, t)))
+    if gone := [t.name for digest, t in before.items() if digest not in after]:
+        out.append(_("Device tokens it removes: {0}").format(", ".join(gone)))
+    if stay := [t.name for t in new.device_tokens if not t.paused and after[t.sha256].paused]:
+        out.append(_("Device tokens that stay paused, though they weren’t then: {0}").format(
+            ", ".join(stay)))
+    for name, what, default in (
+            ("device_tokens_enabled", _("Device tokens"), True),
+            ("device_token_idle_days", _("Device tokens rest after (days without a sign-in)"),
+             devtokens.IDLE_DAYS_DEFAULT),
+            ("personal_token_idle_days", _("Access tokens rest after (days without a sign-in)"),
+             0)):
+        was, then = getattr(old, name, default), getattr(new, name)
+        if was != then:
+            def shown(v: object) -> str:
+                return str(v) if not isinstance(v, bool) else _("enabled") if v \
+                    else _("disabled")
+            out.append(f"{what}: {shown(was)} → {shown(then)}")
     return out
 
 

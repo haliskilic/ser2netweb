@@ -121,6 +121,37 @@ class App:
         'websocket.close' with its code)."""
         return self.loop.run_until_complete(self._websocket(path, headers, client, host))
 
+    async def console(self, mid: str, cookie: str, board, *typed: bytes) -> None:
+        """A person's web console of the mapping `mid`: each piece typed arrives at `board`
+        (a _device.FakeDevice, whose `heard` is emptied before)."""
+        sent: list[dict] = []
+        keys: asyncio.Queue = asyncio.Queue()
+        keys.put_nowait({"type": "websocket.connect"})
+        path = f"/api/mappings/{mid}/console"
+
+        async def send(msg):
+            sent.append(msg)
+        task = asyncio.ensure_future(self.app({
+            "type": "websocket", "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "http_version": "1.1", "scheme": "ws", "path": path, "raw_path": path.encode(),
+            "query_string": b"", "root_path": "",
+            "headers": [(b"host", b"127.0.0.1:8080"), (b"origin", b"http://127.0.0.1:8080"),
+                        (b"cookie", cookie.encode())],
+            "client": ("10.0.0.9", 5), "server": ("127.0.0.1", 8080), "subprotocols": []},
+            keys.get, send))
+        loop = asyncio.get_running_loop()
+        try:
+            for piece in typed:
+                board.heard.clear()
+                keys.put_nowait({"type": "websocket.receive", "bytes": piece})
+                end = loop.time() + 5
+                while piece not in board.heard:
+                    assert loop.time() < end and not task.done(), (piece, sent[:3])
+                    await asyncio.sleep(0.01)
+        finally:
+            keys.put_nowait({"type": "websocket.disconnect", "code": 1000})
+            await asyncio.wait_for(task, 10)
+
     async def _websocket(self, path, headers, client, host):
         hdrs = _headers(headers)
         if not any(k == b"host" for k, _v in hdrs):

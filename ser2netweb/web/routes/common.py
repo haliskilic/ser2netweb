@@ -14,7 +14,7 @@ import threading
 import time
 import urllib.parse
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any, Mapping
 
 from markupsafe import escape
@@ -22,6 +22,7 @@ from starlette.datastructures import ImmutableMultiDict
 from starlette.responses import HTMLResponse, PlainTextResponse, Response
 
 from ...config import ROLE_RANK
+from ...devtokens import LATE, DeviceToken
 from ...explain import explain
 from ...history.capture import Actor
 from ...i18n import _
@@ -262,15 +263,50 @@ def acting_user(request: HTTPConnection) -> Actor:
     its node's user with history.capture.peer_user()."""
     token = getattr(request.state, "api_token", None)
     if token is not None:
-        return Actor(token.audit_label, "token")
+        return Actor(token.audit_label, "token", assistant=token.name
+                     if isinstance(token, DeviceToken) else "")
     if proxy.route_path(request).startswith("/api/v1/"):   # (also under a public URL's path)
         return Actor("api-token", "token")
     user = current_user(request)
     return Actor(Ctx.actor(request), (user.source or "local") if user is not None else "")
 
 
+def is_person(user: Any) -> bool:
+    """Does an acting_user() (or a cluster peer's: capture.peer_user) stand for somebody at a web
+    UI? Not a call with a token, nor ser2netweb itself (a plain name)."""
+    return isinstance(user, Actor) and user.auth not in ("", "token")
+
+
+async def person_acts(state: AppState, user: Any, lines: Iterable[str], how: str,
+                      ip: str = "") -> None:
+    """Before what `user` does on these lines (history keys) from the web UI goes on: assistants
+    lose them (desk.person_acted), and what they still did there has let go of the port. `how`:
+    what the person does, English ("restarted the mapping"), for the audit log. Nothing for a
+    call that isn't a person's."""
+    if not is_person(user):
+        return
+    lines = list(lines)
+    for line in lines:
+        state.desk.person_acted(line, str(user), how, ip)
+    if held := [line for line in lines if state.desk.stopping(line)]:
+        await asyncio.gather(*(state.desk.settled(line) for line in held))
+
+
 def csrf_failed() -> PlainTextResponse:
     return PlainTextResponse(_("CSRF validation failed. Reload the page."), status_code=403)
+
+
+def local_time(when: float, day: bool = False) -> str:
+    """A stored time (epoch seconds) for a page, local; "" for none. config.json can hold one that
+    no calendar has (1e18): said in words."""
+    if not when:
+        return ""
+    try:
+        if when < LATE:
+            return time.strftime("%Y-%m-%d" if day else "%Y-%m-%d %H:%M", time.localtime(when))
+    except (OverflowError, ValueError, OSError):   # (Windows has less room)
+        pass
+    return _("after the year 9999")
 
 
 def plain_text(value: Any, limit: int) -> str:
@@ -356,6 +392,8 @@ class Ctx:
     def __init__(self, templates: Jinja2Templates, state: AppState) -> None:
         self.templates = templates
         self.state = state
+        # (settings.routes: a form's redirect to its section of the Settings page)
+        self.settings_done: Callable[..., Response]
 
     def render(self, request: Request, name: str, status_code: int = 200,
                headers: Mapping[str, str] | None = None, **ctx: Any) -> Response:
@@ -376,7 +414,7 @@ class Ctx:
     def set_session(self, response: Response, request: Request, user: User) -> None:
         cfg = self.state.config
         ttl = cfg.session_timeout_s  # Settings -> Web UI access -> session lifetime
-        self.state.signins.note(user.username, user.source)   # its last sign-in
+        self.state.signed_in(user)   # (its last sign-in)
         issued = self.state.sessions_issued
         issued[user.username] = issued.get(user.username, 0) + 1
         auth.set_cookie(response, request, cfg, auth.SESSION_COOKIE,

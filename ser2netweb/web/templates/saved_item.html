@@ -1,0 +1,20 @@
+{% extends "_shell.html" %}
+{% block title %}{{ item.name if item else _("Commands and sequences") }} — ser2netweb{% endblock %}
+{% block main %}
+{#- All of a saved command or sequence (routes/assistants.py): for who is asked whether an
+    assistant may run it, and sees only the beginning of a long one there #}
+<section class="panel">
+  {% if not item %}
+  <div class="panel-head"><h2>{{ _("Commands and sequences") }}</h2></div>
+  <div class="banner error" role="alert">{{ _("There is no such saved command or sequence (any more).") }}</div>
+  {% else %}
+  <div class="panel-head"><h2>{{ item.name }}</h2></div>
+  <p class="sub">{{ _("Saved command") if command else _("Saved sequence") }} · {% if level == "shared" %}{{ _("shared library") }}{% elif level == "personal" %}{{ _("your own library") }}{% else %}{{ _("library of “%(name)s”", name=mapping.name if mapping else "?") }}{% endif %}</p>
+  {% if item.description %}<p>{{ item.description }}</p>{% endif %}
+  {% if problem %}<div class="banner error" role="alert">{{ problem }}</div>
+  {% else %}<div class="ai-bytes" id="saved-steps" lang="en">{{ text }}</div>
+  <p class="sub">{{ _("As it is saved now. A {name} is filled in when it runs. If it is changed while somebody is asked about it, it doesn’t run.") }}</p>{% endif %}
+  {% endif %}
+  <a class="btn" href="{{ base }}/assistants">{{ _("Assistants") }}</a>
+</section>
+{% endblock %}

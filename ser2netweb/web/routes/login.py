@@ -13,6 +13,7 @@ from ...config import (
     ROLE_RANK, AccountNameError, ConfigError, User, external_name, external_name_problem, fold,
     new_pwd_version,
 )
+from ...devtokens import DeviceToken
 from ...engine import netguard, netinfo
 from ...i18n import _
 from .. import auth, ldap_auth, oidc_auth, proxy
@@ -177,7 +178,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 for user in accounts:
                     user.pwd_version += 1
                     user.no_role = True
-                tokens = sum(1 for t in state.config.personal_tokens for u in accounts
+                tokens = sum(1 for t in state.config.owned_tokens() for u in accounts
                              if t.user == u.username and t.source == u.source)
         except ConfigError as e:  # still ended in memory, until a restart
             state.log(f"could not save the sign-out of {username!r}: {e}")
@@ -304,9 +305,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 if oidc is not None and state.config.oidc != oidc:
                     raise _SettingsChanged
                 before = state.config.admins_now()
-                tokens = list(state.config.personal_tokens)
+                tokens = state.config.owned_tokens()
                 user = state.config.upsert_external_user(username, role, source, identity)
-                dropped = [t for t in tokens if t not in state.config.personal_tokens]
+                kept = {t.id for t in state.config.owned_tokens()}
+                dropped = [t for t in tokens if t.id not in kept]
         except AccountNameError:
             return None
         except ConfigError as e:
@@ -319,7 +321,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             state.api_token_used.pop(t.id, None)
             state.log(f"access token {t.name!r} of {t.user!r} dropped: the account was noted at "
                       f"another identity provider or client, so it may have been another person's")
-            ctx.audit(request, "access_token_revoke", t.audit_label, user=username)
+            ctx.audit(request, "device_token_revoke" if isinstance(t, DeviceToken)
+                      else "access_token_revoke", t.audit_label, user=username)
         if state.config.lost_admins(before):
             state.log(f"WARNING: {source.upper()} gives {user.username!r} the role {role}, so "
                       f"no admin account can sign in any more. `ser2netweb --set-password "

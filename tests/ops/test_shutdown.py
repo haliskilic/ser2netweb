@@ -13,6 +13,8 @@
   - POSIX: a SIGTERM that arrives while the engine is still starting (docker stop in the
     first seconds; Python is PID 1 in the container) is not lost and does not kill the
     process: the admin UI is not started, the mappings are stopped, it exits with 0;
+  - POSIX: an assistant's call that waits for a person's answer when the stop comes is told
+    so before its connection ends;
   - the service managers wait for the longest stop before they kill it: docker-compose.yml's
     stop_grace_period (and DOCKER.md's --stop-timeout), every server unit's TimeoutStopSec,
     the snap's stop-timeout, the OpenRC scripts' retry and the Homebrew service's
@@ -32,16 +34,19 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
+import urllib.error
+import urllib.request
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from tests._server import ROOT, free_port
+from tests._server import ROOT, Server, free_port
 
 from ser2netweb import runtime
 from ser2netweb.engine import supervisor
 from ser2netweb.engine.supervisor import Supervisor
-from ser2netweb.web.auth import hash_password
+from ser2netweb.web.auth import hash_password, hash_token
 
 
 class FakeRunner:
@@ -350,12 +355,55 @@ def test_sigterm_while_starting():
           f"stopped, exit 0 ({took:.1f} s)  OK")
 
 
+def test_stop_answers_waiting_calls():
+    if os.name != "posix":
+        print("SKIP (part): a stop by a signal is POSIX only")
+        return
+    token, got = "s2n_" + "a" * 40, []
+    server = Server({
+        "mappings": [{"id": "aa11", "name": "Board", "enabled": True, "kind": "net",
+                      "serial": {"port": "/dev/nothing-here"},
+                      "network": {"mode": "server", "bind_ip": "127.0.0.1", "port": free_port()}}],
+        "users": [{"username": "op", "password_hash": "x", "role": "operator"}],
+        "device_tokens": [{"id": "ab" * 8, "name": "rig", "sha256": hash_token(token),
+                           "created": time.time(), "lines": ["m-aa11"],
+                           "rights": {"read": "free", "send": "ask"}}]}).start()
+    try:
+        def ask():
+            request = urllib.request.Request(
+                f"{server.base}/api/v1/mappings/aa11/exchange", method="POST",
+                data=json.dumps({"text": "id"}).encode(), headers={
+                    "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request, timeout=30) as r:
+                    got.append((r.status, r.read()))
+            except urllib.error.HTTPError as e:
+                got.append((e.code, json.loads(e.read())))
+            except OSError as e:
+                got.append((0, repr(e)))
+        waiter = threading.Thread(target=ask)
+        waiter.start()
+        waiter.join(1.5)
+        assert waiter.is_alive(), (got, server.output()[-1500:])
+        began = time.monotonic()
+        server.proc.terminate()
+        waiter.join(20)
+        took = time.monotonic() - began
+        assert got and got[0][0] == 403 and "stopping" in got[0][1]["detail"], got
+        assert took < runtime.SHUTDOWN_HTTP_TIMEOUT_S, took
+        assert server.proc.wait(30) == 0
+    finally:
+        server.stop()
+    print(f"a stop tells an assistant's call that waits ({took:.1f} s)  OK")
+
+
 if __name__ == "__main__":
     test_stop_all()
     test_engine_budget()
     test_service_managers_wait_long_enough()
     test_uvicorn_graceful_timeout()
     test_sigterm_while_starting()
+    test_stop_answers_waiting_calls()
     test_blocked_worker_is_left()
     test_installation_is_finished()
     print("\nPASS: the stop has an overall time limit; a stop during start-up is kept")

@@ -192,6 +192,10 @@ klasörünü verin:
 - `sparkplug-bdseq.json` — her Sparkplug B edge node'unun (grup/düğüm) son oturumunun
   `bdSeq`'i; yeniden başlatmadan sonra numara buradan devam eder. Silinirse sonraki
   açılış 0'dan başlar.
+- `sign-ins.json` (3.14.0) — her hesabın son girişi; `audit.log` döndürüldükten sonra da
+  bilinsin diye. Silinirse `audit.log`'dakilerden yeniden oluşur. İkisinin de kapsamadığı bir
+  süre için (bir ara eski bir sürüm çalıştı ve `audit.log` döndürüldü) hiçbir LDAP ya da SSO
+  hesabı kullanılmıyor sayılmaz: girişsiz günler ilk kayıttan itibaren sayılır.
 - `hang.log` (ve `hang.log.1`) — event loop watchdog'u ser2netweb'i sonlandırdığında bütün
   thread'lerin stack'i (bkz. [Servis olarak çalıştırma](service.md)); `service.log` (ve `.1`) — Windows
   servisinin kendi log'u (yukarıda, `all.log` ile).
