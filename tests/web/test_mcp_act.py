@@ -378,6 +378,9 @@ async def test_tools_listed(a):
     assert await a.names("bus") == [*READING, "can_send", "reserve_line", "release_line",
                                     "restart_line"]
     assert await a.names("none") == ["list_lines"]
+    # listening needs the right to read, also when a reply may come of it
+    for reply in ({}, {"reply_when": "never", "reply": "x"}):
+        await a.no("send_and_read", "no_right", who="blind", line=B, timeout_s=0.3, **reply)
     # (an acting tool is unknown to every other token, and its instructions are what they were)
     st, body = await a.rpc("tools/call", {"name": "send_and_read", "arguments": {
         "line": B, "text": "x"}}, "operator")
@@ -762,9 +765,7 @@ async def test_hung_up(a):
     gone.gone.set()
     await call
     odd.say(b"a" * 40 + b"!\r\n")
-    [failing] = [c for c in a.tools.acting.calls if c.sent]
-    await until(lambda: failing.ended)
-    del failing
+    await until(lambda: any(c.sent and c.ended for c in a.tools.acting.calls))
     a.tools.acting.calls.clear()
     a.tools.acting.acts.clear()
     gc.collect()
@@ -806,7 +807,8 @@ async def test_taken_back(a):
     [ask] = a.desk.waiting()
     await a.cancel(7)            # (another token's request 7)
     await a.cancel("7", "asks")  # (another id)
-    await a.cancel(None, "asks")
+    for rid in (None, [7], {"id": 7}):
+        await a.cancel(rid, "asks")
     await asyncio.sleep(0.3)
     assert not call.done() and a.desk.waiting() == [ask], a.desk.waiting()
     await a.cancel(7, "asks")
@@ -1126,6 +1128,12 @@ async def test_turn_ends(a):
     a.desk.token_changed(rig.id)
     await asyncio.wait_for(call, 1)
     a.state.config.device_tokens = tokens
+    # one that was only changed may look again and go on: nothing says to stop
+    call = asyncio.ensure_future(a.no("send_and_read", "revoked: the call was ended",
+                                      "then ask again", line=O, text="slow", timeout_s=20))
+    await until(lambda: a.odd.heard.endswith(b"slow\r"))
+    a.desk.token_changed(rig.id)
+    assert "tell the person" not in await asyncio.wait_for(call, 1)
     # ser2netweb stops: every call says so at once
     a.odd.on_line = lambda line: None
     calls = [asyncio.ensure_future(a.no("send_and_read", "paused: ", "is stopping", **args))
@@ -1346,6 +1354,8 @@ async def test_can(a):
     # gaps longer than a frame may wait for its turn are no reason to give one up
     a.tools.acting._frames.clear()
     bus.tx.max_age_ms, was = 300, bus.tx.max_age_ms
+    await a.state.can.restart(CAN)
+    await until(lambda: a.state.can.status(CAN)["state"] == "running")
     head, _ = await a.ok("can_send", line=C, frames=[{"id": "201"}] * 6, gap_ms=150, listen_s=0)
     assert head["sent"] == 6 and "not_sent" not in head, head
     bus.tx.max_age_ms = was

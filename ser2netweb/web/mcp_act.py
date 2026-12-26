@@ -140,6 +140,11 @@ _BETWEEN = ("Another client wrote to this line meanwhile", "Look at the line's l
             "you go on.")
 
 
+def _advice(e: Refused) -> str:
+    # (a token that was only changed may ask again, as its text says)
+    return "" if e.code == "revoked" and e.retry_s > 0 else _ADVICE.get(e.code, "")
+
+
 def refusal(e: Refused) -> ToolError:
     """What the desk's refusal says to a model: why, and what to do next."""
     if e.code == "waiting":
@@ -149,7 +154,7 @@ def refusal(e: Refused) -> ToolError:
     text = f"{e.code}: nothing was done. {label(e.text, 400)}"
     if e.retry_s > 0 and e.code in ("in_use", "denied", "limit"):   # (the others' texts say it)
         text += f" Possible again in {math.ceil(e.retry_s)} s."
-    return ToolError(f"{text} {_ADVICE.get(e.code, '')}".rstrip())
+    return ToolError(f"{text} {_advice(e)}".rstrip())
 
 
 class Same(Exception):
@@ -221,7 +226,8 @@ class Call:
         again."""
         key = self.key(action)
         other = self.acting.acts.get(key)
-        if other is not None and other is not self and (other.sent or not other.ended):
+        if other is not None and other is not self \
+                and (other.sent or not (other.ended or other.cancelled)):
             raise Same(other)
         self.acting.acts[key] = self
 
@@ -316,7 +322,7 @@ class Call:
         """What the call says that check() or during() ended: why, and what went out before."""
         if not self.sent:
             return refusal(e)
-        text = f"{label(e.text, 400)} {_ADVICE.get(e.code, '')}"
+        text = f"{label(e.text, 400)} {_advice(e)}"
         if e.code == "in_use":   # (its text says to try again: that would send all of it twice)
             text = ". ".join(_BETWEEN)
         return ToolError(f"{e.code}: the call was ended. This went out before: "
@@ -358,9 +364,10 @@ class Acting:
         self._waiting: dict[str, int] = {}                   # token id -> its calls that wait
         # the calls under way and, for LOST_KEEP_S, those whose client went away
         self.calls: list[Call] = []
-        # ... by what they send (Call.key), once the desk let them
+        # ... by what they send (Call.claim)
         self.acts: dict[tuple[str, str, str], Call] = {}
-        self._looking: dict[tuple[str, str, Any], asyncio.Event] = {}   # (job_status)
+        # job_status calls that wait: (token id, request id) -> set: taken back
+        self._looking: dict[tuple[str, Any], asyncio.Event] = {}
         self._talks: dict[str, Call] = {}    # line -> the call that talks on it (_talking)
         self._frames: dict[tuple[str, str], tuple[float, float]] = {}   # (_frames_left)
 
@@ -462,12 +469,12 @@ class Acting:
     def cancelled(self, who: Caller, rid: Any) -> None:
         """notifications/cancelled: the client takes back the call it made as request `rid`
         (module docstring). Nothing to do for one that is over and answered."""
-        if who.device is None or rid is None:
+        if who.device is None or isinstance(rid, bool) or not isinstance(rid, (str, int)):
             return
-        if (event := self._looking.get((who.device.id, type(rid).__name__, rid))) is not None:
+        if (event := self._looking.get((who.device.id, rid))) is not None:
             event.set()
         for call in [c for c in self.calls if c.token.id == who.device.id and c.rid == rid
-                     and type(c.rid) is type(rid) and not c.cancelled]:
+                     and not c.cancelled]:
             asked = call.asking
             if call.ended and asked is None:
                 continue
@@ -882,7 +889,7 @@ class Acting:
                              "what ran before it, listen again.")
             if text.count("\ufffd") * 10 > len(text) or (ear.count and not text.strip()):
                 hints.append("This looks like binary data: format hex shows it.")
-        if left:
+        if left and not any("read_output" in h for h in hints):
             hints.append("read_output with `from` this answer's `from` has all of it, if the "
                          "line's traffic history is on.")
         if hints:
@@ -1195,8 +1202,7 @@ class Acting:
                     if await request.is_disconnected():
                         raise ToolError("the client hung up")
                 return await self._job(jid, args.get("after"), limit)
-            rid = getattr(request.state, "mcp_id", None)
-            key = (token.id, type(rid).__name__, rid)
+            key = (token.id, getattr(request.state, "mcp_id", None))
             self.enter(token.id)
             self._looking[key] = over
             try:
