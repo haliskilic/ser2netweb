@@ -618,7 +618,8 @@ class ConsoleCalls:
         job = self._job(request)
         if job is not None and wait:
             try:
-                await device.reading(request, self.state, self.state.sequences.wait(job, wait))
+                await device.reading(request, self.state, self.state.sequences.wait(job, wait),
+                                     f"m-{job.mapping_id}")
             except Refused as e:
                 return device.refused(e)
         status = await self.state.sequences.status_of(
