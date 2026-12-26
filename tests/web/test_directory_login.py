@@ -820,7 +820,8 @@ def test_oidc():
         oidc_settings_race(provider, config, env)
 
         # the provider takes the only admin's role away: it decides, and all.log warns
-        config["users"] = [shadow("boss", "oidc", 3)]
+        # (another admin, whose own last sign-in was refused, doesn't count)
+        config["users"] = [shadow("boss", "oidc", 3), {**shadow("eve", "oidc", 3), "no_role": True}]
         with Server(config, env={"SSL_CERT_FILE": os.path.join(tmp, "ca.pem")}) as srv:
             st, _ = oidc_sign_in(srv, provider, {"preferred_username": "boss",
                                                  "groups": ["ser2net-viewers"]})
