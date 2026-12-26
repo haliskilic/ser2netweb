@@ -24,7 +24,6 @@ import contextlib
 import json
 import os
 import sys
-import time
 import urllib.parse
 from unittest import mock
 
