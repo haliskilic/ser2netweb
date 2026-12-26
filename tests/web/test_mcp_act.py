@@ -796,6 +796,18 @@ async def test_person_wins(a):
                line=O, text="more")
     head, _ = await a.ok("list_lines", name_contains="Odd")
     assert 50 < head["lines"][0]["a_person_works_here_for_s"] <= 61, head
+    # ... while the call waited for the port: the last look before the bytes sees it
+    a.desk._acted.clear()
+    heard = len(odd.heard)
+    free = asyncio.Event()
+    with mock.patch.object(a.state.supervisor.get_runner(ODD), "deferred_done", free.wait):
+        call = asyncio.ensure_future(a.use("send_and_read", line=O, text="late"))
+        await until(lambda: a.desk.reservation(O) is not None)
+        a.desk.person_acted(O, "op", "typed in the console")
+        free.set()
+        head, _ = await call
+    assert head.startswith("nothing was sent: op took the line over"), head
+    assert len(odd.heard) == heard, odd.heard
     # ... in the middle of what goes out a character at a time
     a.board.heard.clear()
     call = asyncio.ensure_future(a.use("send_and_read", line=B, text="x" * 60, char_delay_ms=50))
