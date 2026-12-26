@@ -446,6 +446,29 @@ def test_port_tried_again():
         run(go())
 
 
+def test_port_past_all_mappings():
+    """The system gives free ports in their order (Windows): those of all mappings, one after
+    the other, then the replay's."""
+    names = ["b%011d" % n for n in range(12)]
+    with Tmp() as tmp:
+        state, mgr = manager_for(tmp, mapping(A, "alpha"), *(mapping(i, i) for i in names))
+        first = 40000
+
+        async def in_order(on_client, hosts, port, **kw):
+            nonlocal first
+            first += 1
+            return mock.Mock(sockets=[mock.Mock(getsockname=lambda at=first: ("127.0.0.1", at))])
+        for n, i in enumerate(names):
+            state.config.get_mapping(i).network.port = 40001 + n
+
+        async def go():
+            with mock.patch.object(netguard, "start_server", in_order):
+                job = await mgr.start(RP.ReplaySpec(f"m-{A}"), user="ali")
+            assert job.port == 40013 and not job._over(), (job.port, job._over())
+            await mgr.close()
+        run(go())
+
+
 def test_job_ends_and_forgets():
     with Tmp() as tmp:
         state, mgr = manager_for(tmp, mapping(A, "alpha"))

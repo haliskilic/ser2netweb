@@ -1107,20 +1107,22 @@ class ReplayJob:
         """Bind the port (raises ReplayRefused("port")) and begin watching for the end."""
         b = self.binding
         port = self.spec.port
-        for attempt in range(5):
+        wanted = getattr(self.manager, "port_wanted", None)   # (a stand-in has none)
+        # (Windows gives free ports in their order: those of all mappings may be next)
+        last = 4 + (len(self.manager.state.config.mappings) if wanted is not None else 0)
+        for attempt in range(last + 1):
             try_port = port or (_free_port() if len(b.hosts) > 1 else 0)
             try:
                 self._server = await netguard.start_server(
                     self._on_client, b.hosts, try_port, ssl=b.ssl, allowed=b.allowed,
                     log=self.manager.log)
             except netguard.BindError as e:
-                if port or attempt == 4:
+                if port or attempt >= 4:
                     raise ReplayRefused("port", _("The port can't be opened: {0}").format(
                         e)) from None
                 continue
             got = self._server.sockets[0].getsockname()[1]
-            wanted = getattr(self.manager, "port_wanted", None)   # (a stand-in has none)
-            if port or attempt == 4 or wanted is None or not wanted(got):
+            if port or attempt == last or wanted is None or not wanted(got):
                 break
             # (any free port: not one a mapping that is not running now is set to, which
             # would end this replay as soon as it was noticed)
