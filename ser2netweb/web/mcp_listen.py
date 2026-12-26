@@ -264,7 +264,7 @@ async def listen(ear: Ear, ends: Ends, spot: Spot, echo: Optional[Echo], until: 
     regex_at = 0.0
     while True:
         ear.came.clear()
-        now = time.monotonic()
+        at = now = time.monotonic()
         wake = [until]
         if ear.last and now - ear.last >= CR_S:
             ear.line_ended()
@@ -307,9 +307,11 @@ async def listen(ear: Ear, ends: Ends, spot: Spot, echo: Optional[Echo], until: 
         now = time.monotonic()
         if now >= until:
             return "timeout"
+        # (what was still to come at `at` counts, also when its time has come since, or this would
+        # sleep past it: with a clock of 16 ms ticks, Windows before Python 3.13, that is common)
         try:
             await asyncwait.wait_for(ear.came.wait(), max(0.005, min(
-                (w for w in wake if w > now), default=now) - now))
+                (w for w in wake if w > at - 0.001), default=now) - now))
         except asyncio.TimeoutError:
             pass
 
