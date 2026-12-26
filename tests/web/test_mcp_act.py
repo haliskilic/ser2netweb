@@ -1227,8 +1227,8 @@ async def test_others_write(a):
     odd.say(b"Hit any key\r\n")
     head, out = await asyncio.wait_for(call, 2)
     assert (head["ended"], head["reply_sent"], head["sent"]) == ("in_use", False, "5 bytes"), head
-    assert head["hint"].startswith("Another client wrote to this line meanwhile, so reply was "
-                                   "not sent. ") and "Hit" in out and odd.heard.endswith(b"mine")
+    assert head["hint"].startswith("reply was not sent. Another client wrote to this line "
+                                   "meanwhile. ") and "Hit" in out and odd.heard.endswith(b"mine")
     w.close()
     # what else the desk finds on the line is told in its own words
     runner.inputs.clear()
@@ -1239,7 +1239,7 @@ async def test_others_write(a):
     with mock.patch.object(a.desk, "in_use", lambda *args: said):
         odd.say(b"Hit any key\r\n")
         head, _out = await asyncio.wait_for(call, 2)
-        assert head["hint"].startswith(said.text[:-1] + ", so reply was not sent. "), head
+        assert head["hint"].startswith(f"reply was not sent. {said.text} Look at "), head
     call = a.begin("send_and_read", 5, line=O, text="x" * 60, char_delay_ms=50)
     await until(lambda: odd.heard.count(b"x") > count + 2)
     with mock.patch.object(a.desk, "in_use", lambda *args: said):

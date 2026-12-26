@@ -179,6 +179,10 @@ def refusal(e: Refused) -> ToolError:
                          "joins the same question: nobody is asked twice, and nothing is done "
                          "twice.")
     text = f"{e.code}: nothing was done. {label(e.text, 400)}"
+    if e.text.startswith("A person said no"):   # (its text says to stop: no time to wait for)
+        return ToolError(text)
+    if e.code == "denied":   # (nobody answered)
+        text += " Tell the person that this waits for an answer, and don't try it another way."
     if e.retry_s > 0 and e.code in ("in_use", "denied", "limit", "paused"):   # (the others' texts
         # say it; "paused": ser2netweb is stopping)
         text += f" Possible again in {math.ceil(e.retry_s)} s."
@@ -869,7 +873,7 @@ class Acting:
         answer = self._heard(call, mapping, talk, ear, why, replied, echo,
                              time.monotonic() - began, short)
         if came:
-            answer.head["hint"] = f"{came}, so reply was not sent. {_LOOK}" + (
+            answer.head["hint"] = f"reply was not sent. {came}. {_LOOK}" + (
                 f" {answer.head['hint']}" if "hint" in answer.head else "")
         return answer
 
