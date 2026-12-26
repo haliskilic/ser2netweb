@@ -39,6 +39,7 @@ ACTING = RIGHTS[1:]          # the rights to do something
 ANY_ACT = "act"              # what a route may need (Reach.right): one of ACTING, whichever
 FREE, ASK = "free", "ask"
 NO = ""
+OWNER, ADMIN = "owner", "admin"   # who paused a token: its account, an admin
 
 TOKENS_MAX = 500             # in all
 TOKENS_PER_OWNER = 50        # of one account, and of those made for none
@@ -53,15 +54,17 @@ LINE_KEY = re.compile(r"[mc]-[A-Za-z0-9_]{1,64}")
 class DeviceToken(ApiToken):
     """`lines`: line keys, or (ALL_LINES,); `rights`: right -> FREE or ASK (a right that isn't
     there: no); `act_until`: epoch seconds after which it only reads (0: no end); `paused`: it
-    answers nothing until switched on again; `user`/`source`: the account it belongs to ("": made
-    by an admin for no account); `gone`: the lines it had that were deleted since (it reaches
-    none of them, also not when one comes back). Its role is always viewer: only may() lets it
+    answers nothing until whoever paused it (`paused_by`: OWNER, ADMIN, both) lets it go on
+    (with_pause); `user`/`source`: the account it belongs to ("": made by an admin for no
+    account); `gone`: the lines it had that were deleted since (it reaches none of them, also
+    not when one comes back). Its role is always viewer: only may() lets it
     do more. A change of one replaces the object in AppConfig.device_tokens (dataclasses.replace),
     so a request that began before keeps what it was checked with."""
     lines: tuple[str, ...] = ()
     rights: dict[str, str] = field(default_factory=dict)
     act_until: float = 0.0
     paused: bool = False
+    paused_by: tuple[str, ...] = ()
     user: str = ""
     source: str = "local"
     gone: tuple[str, ...] = ()
@@ -138,6 +141,13 @@ def replaced(token: DeviceToken, **changes: Any) -> DeviceToken:
 
 
 # ---------------------------------------------------------------- config.json
+def with_pause(token: DeviceToken, who: str, on: bool) -> DeviceToken:
+    """Paused by `who` (OWNER, ADMIN) too, or no longer: it goes on once nobody pauses it."""
+    was = token.paused_by or ((OWNER,) if token.paused else ())
+    by = [w for w in (OWNER, ADMIN) if (on if w == who else w in was)]
+    return replaced(token, paused=bool(by), paused_by=tuple(by))
+
+
 def clean_rights(raw: Any) -> dict[str, str]:
     """The rights of a JSON object {right: "free" | "ask"}: those there are, in RIGHTS' order.
     Anything else in it is no right."""
@@ -217,13 +227,15 @@ def load(raw: Any, taken: Collection[str], unknown: Optional[list[FieldNote]] = 
             notes.append(f"{entry} ({name!r}): its rights are now "
                          f"{rights_text(rights)} (each of {', '.join(RIGHTS)} is \"free\", "
                          "\"ask\" or left out; reading is never asked for)")
-        paused = d.get("paused", False) is not False
+        paused_by = d.get("paused_by")
+        by = tuple(w for w in (OWNER, ADMIN) if isinstance(paused_by, list) and w in paused_by) \
+            or ((OWNER,) if d.get("paused", False) is not False else ())
         tokens.append(DeviceToken(
             id=tid, name=name, sha256=digest.strip().lower(), role="viewer",
             created=_epoch(d.get("created")),
             expires=_ends(d.get("expires"), f"{entry} ({name!r}) has the expiry", notes),
             act_until=_ends(d.get("act_until"), f"{entry} ({name!r}) has the act_until", notes),
-            lines=keys, rights=rights, paused=paused, user=user,
+            lines=keys, rights=rights, paused=bool(by), paused_by=by, user=user,
             source=source if user else "local",
             gone=tuple(k for k in clean_lines(d.get("gone")) if k != ALL_LINES
                        and k not in keys)[:LINES_MAX]))
@@ -235,7 +247,8 @@ def to_raw(t: DeviceToken) -> dict[str, Any]:
     """A device token as config.json keeps it (no role: its rights decide)."""
     return {"id": t.id, "name": t.name, "sha256": t.sha256, "created": t.created,
             "expires": t.expires, "act_until": t.act_until, "lines": list(t.lines),
-            "rights": dict(t.rights), **({"paused": True} if t.paused else {}),
+            "rights": dict(t.rights), **({"paused": True, "paused_by": list(t.paused_by or (OWNER,))}
+                                        if t.paused else {}),
             **({"user": t.user, "source": t.source} if t.user else {}),
             **({"gone": list(t.gone)} if t.gone else {})}
 
