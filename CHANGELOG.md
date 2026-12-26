@@ -14,7 +14,8 @@ first on a line. No assistant can act until you make such a token.
 ### Added
 - **Device tokens** (*Settings → Device tokens*) for AI assistants and test rigs reach only the
   lines you choose. Reading is allowed or not; sending, reset lines and BREAK, saved commands and
-  restart are each *No*, *Yes* or *Ask first*. They have an end date and, if wanted, a time after
+  restart are each *No*, *Yes* or *Ask first*; where a reset asks first, a saved sequence that
+  resets the device asks too. They have an end date and, if wanted, a time after
   which they only read. Operators make them for their own work; admins see, pause and revoke all
   of them and can switch them off. The same limits hold over MCP and the REST API.
 - **AI assistants can work on devices (MCP):** with a device token an assistant can send a command
@@ -37,8 +38,9 @@ first on a line. No assistant can act until you make such a token.
 - **REST API 1.15.0:** `/device-tokens` (with `ETag` and `If-Match`) and `/assistants` with its
   approvals, reservations and lines kept off; features `device-tokens`, `assistants` and
   `mcp-act`. Refusals name their reason.
-- **Audit log:** what a device token does, what is refused to it and what nobody answered; above 60
-  records a minute the rest of that minute is summed.
+- **Audit log:** what a device token does, a person's yes and no, and what nobody answered; above 60
+  records a minute the rest of that minute is summed. What ser2netweb itself refuses to a token is
+  among the last actions on the *Assistants* page and, for MCP, in `all.log` with its reason.
 - **Guide:** *AI assistants in a lab* and a use case for shared lab boards, in English and
   Turkish.
 

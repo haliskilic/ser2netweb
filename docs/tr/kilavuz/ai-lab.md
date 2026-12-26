@@ -42,7 +42,7 @@ evet, hayır ya da "önce bir insana sor" der. Diğer bütün token'lar yalnızc
 | **Oku** | hattın durumu, cihazın gönderdikleri, trafik geçmişi |
 | **Gönder** | seri cihaza yazmak, CAN çerçevesi göndermek, bir Modbus ağ geçidinin yazılabilir noktalarına yazmak ya da noktalarını o anda cihazdan okumak |
 | **Sıfırla** | kayıtlı hat eylemleri, DTR ve RTS, BREAK ve Linux SysRq |
-| **Çalıştır** | kayıtlı komutlar ve diziler |
+| **Çalıştır** | kayıtlı komutlar ve diziler. *Sıfırla* önce soruyorsa, DTR / RTS'yi değiştiren ya da BREAK gönderen bir dizi de sorar |
 | **Yeniden başlat** | eşlemeyi ya da CAN hattını ser2netweb'de yeniden başlatmak (cihazı değil) |
 
 Her biri **Hayır**, **Evet** ya da **Önce sor** olur. *Oku* için yalnızca evet ve hayır vardır, diğer
@@ -58,6 +58,9 @@ seçim formu doldurur, sonra her satırı değiştirebilirsiniz:
 
 - **En sıkısı "Yalnız kayıtlı diziler"dir.** Dışarı çıkan, bir insanın yazıp kaydettiğidir; dizinin
   parametresi varsa asistan yalnızca onun değerini girer.
+- **Sıfırla kayıtlı eylemler için sorar, yazılan komut için değil.** Kabukta `reboot` yalnızca metindir:
+  *Gönder* kapsamına girer ve kimseye sorulmaz. Sorulmadan hiçbir yeniden başlatma olmaması gereken yerde
+  *Gönder* de önce sorsun.
 - **Her metni kabul eden bir parametre bu sınırı kaldırır.** Değer olarak `1; setenv bootcmd …` veren
   bir asistan, yalnızca *Çalıştır* hakkıyla istediğini yazar. Böyle bir parametreye seçenek listesi, tam
   sayı ya da IPv4 adresi gibi bir tür ya da değerin tamamının uyması gereken bir desen verin
@@ -142,7 +145,8 @@ kaydını tek tek yazar, gerisini tek kayıtta toplar (`assistant_actions`).
   injection). ser2netweb cihaz çıktısını veri olarak işaretler, ama model yine de kanabilir. Model neye
   inanırsa inansın geçerli kalan sınır, token'ın haklarıdır.
 - **Asistanın okudukları dışarı çıkar.** Modeli çalıştıran şirkete gider. Bir açılış log'unda parolalar,
-  anahtarlar, adlar ve adresler olabilir ([Kişisel veriler](../PRIVACY.md)).
+  anahtarlar, adlar ve adresler olabilir ([Kişisel veriler](../PRIVACY.md)). *Oku*, insanların konsola
+  yazdıklarını da gösterir; ekranda görünmeyen bir parola isteminde yazılan parola da buna dahildir.
 - **Gönder, o konsolun yapabildiği her şey demektir.** Birisi konsolu root olarak açık bıraktıysa
   asistan da root'tur. Oturumu kapatın ya da kartta asistana ayrı bir hesap açın.
 - **Onay, ona ne kadar dikkatle bakıldıysa o kadar değerlidir.** Her şey sorulursa insanlar bir süre
@@ -377,7 +381,7 @@ sorulmadan, böyle bir kod olmadan, düz bir cümleyle reddedilir.
 - Silinen bir hat token'lardan çıkar. Bir yedekten geri gelirse onu yeniden işaretleyin.
 - Ayrılan hatlar, istekler ve verdiğiniz izinler yalnızca bellekte tutulur: ser2netweb yeniden
   başlayınca biterler. Duraklatma ve *Asistanlara kapat* sonra da sürer.
-- 3.14.0 öncesi bir sürüm cihaz token'larını yok sayar ve bir sonraki kayıtta `config.json`'dan atar
+- 3.14.0 öncesi bir sürüm cihaz token'larını yok sayar ve `config.json`'u yazınca (belki ilk açılışında) atar
   ([Geri dönme](upgrading.md#geri-dönme)).
 
 MCP yerine HTTP konuşan bir test düzeneği aynı token'ları aynı sınırlarla kullanır:

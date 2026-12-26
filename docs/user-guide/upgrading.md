@@ -169,7 +169,7 @@ each step back loses (the changelog's *Going back* lines and the settings each r
 
 | Going back | What is lost |
 |---|---|
-| 3.14 → 3.13 | the device tokens: 3.13 ignores them, so they stop working there, and drops them at its next save, with their switch, the pause of all assistants and the lines kept off; the days after which an LDAP or SSO account's access tokens rest (`personal_token_idle_days`): they work there again |
+| 3.14 → 3.13 | the device tokens: 3.13 ignores them, so they stop working there, and drops them when it writes `config.json` (maybe at its first start), with their switch, the pause of all assistants and the lines kept off; the days after which an LDAP or SSO account's access tokens rest (`personal_token_idle_days`): they work there again |
 | 3.13 → 3.12 | the settings of 3.13: e-mail goes back to the stored SMTP server, and single sign-on admits everyone the groups and the default role allow and forgets whose account is whose; sequences with a DTR / RTS step or a BREAK length stay in the library but can't run. Switch *Announce to Home Assistant* off first, or its entities stay there |
 | 3.12 → 3.11 | the CAN buses' *Burst for a lone sender* (`tx.burst_ms`): 3.11 sends with the window alone, and the next 3.12 start sets 8 ms again unless the newer file is restored; the REST sends' batches, kept only in memory |
 | 3.11 → 3.10 | nothing |

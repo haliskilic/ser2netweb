@@ -669,7 +669,8 @@ at one, change it (also `"paused": true`) and revoke it. The fields:
 - `lines`: a list of `m-<mapping id>` and `c-<CAN bus id>`, or `"*"` for all lines, also later ones;
 - `rights`: `read`, `send`, `control` (DTR / RTS, BREAK), `run` (saved commands and sequences) and
   `restart`, each `free`, `ask` (a person agrees to each action first) or `no`; `read` is never `ask`,
-  and each of the others needs it;
+  and each of the others needs it. Where `control` is `ask`, a saved sequence that switches DTR / RTS
+  or sends a BREAK asks too;
 - `expires_days` (30; `0`: never) and `act_hours` (`0`: no limit), after which it only reads. A token
   made or prolonged by another one ends no later than that one;
 - `account`: `false` for a token that belongs to no account (admins).

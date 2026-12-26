@@ -173,7 +173,7 @@ eklediği ayarlar):
 
 | Geri dönüş | Kaybolan |
 |---|---|
-| 3.14 → 3.13 | cihaz token'ları: 3.13 onları yok sayar, yani orada çalışmazlar, ve bir sonraki kayıtta atar; açma ayarları, bütün asistanların duraklatılması ve asistanlara kapatılan hatlar da onlarla gider; LDAP ya da SSO hesaplarının erişim token'larının kaç gün sonra beklemeye geçtiği (`personal_token_idle_days`): orada yeniden çalışırlar |
+| 3.14 → 3.13 | cihaz token'ları: 3.13 onları yok sayar, yani orada çalışmazlar, ve `config.json` dosyasını yazınca (belki ilk açılışında) atar; açma ayarları, bütün asistanların duraklatılması ve asistanlara kapatılan hatlar da onlarla gider; LDAP ya da SSO hesaplarının erişim token'larının kaç gün sonra beklemeye geçtiği (`personal_token_idle_days`): orada yeniden çalışırlar |
 | 3.13 → 3.12 | 3.13'ün ayarları: e-posta kayıtlı SMTP sunucusuna döner, tek oturum açma grupların ve varsayılan rolün izin verdiği herkesi alır ve hangi hesabın kime ait olduğunu unutur; DTR / RTS adımı ya da BREAK süresi içeren diziler kitaplıkta kalır ama çalışmaz. Önce *Home Assistant'a tanıt* ayarını kapatın, yoksa varlıkları orada kalır |
 | 3.12 → 3.11 | CAN hatlarının *Tek gönderen için grup gönderimi* ayarı (`tx.burst_ms`): 3.11 yalnız pencereyle gönderir, daha yeni dosya geri yüklenmezse bir sonraki 3.12 başlangıcı yeniden 8 ms yapar; REST gönderimlerinin yalnızca bellekte tutulan kayıtları (`batch`) |
 | 3.11 → 3.10 | hiçbir şey |

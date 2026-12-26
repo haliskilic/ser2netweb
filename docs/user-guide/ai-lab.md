@@ -43,7 +43,7 @@ People come first. Type in the console, and the assistant on that line stops.
 | **Read** | the line's status, what the device sent, the traffic history |
 | **Send** | type to a serial device, send CAN frames, write a Modbus gateway's writable points or read its points from the device now |
 | **Reset** | the saved line actions, DTR and RTS, BREAK and Linux SysRq |
-| **Run** | the saved commands and sequences |
+| **Run** | the saved commands and sequences. One that switches DTR / RTS or sends a BREAK asks too where *Reset* asks first |
 | **Restart** | restart the mapping or the CAN bus in ser2netweb (not the device) |
 
 Each is **No**, **Yes** or **Ask first**. *Read* is only yes or no, and every other right needs it:
@@ -59,6 +59,8 @@ change every row afterwards:
 
 - **Only saved sequences is the strict one.** What goes out is what a person wrote and saved, with
   the values the assistant fills in where a sequence has parameters.
+- **Reset asks for the saved actions, not for a typed one.** `reboot` at a shell is text: *Send* covers
+  it, and nobody is asked. Where no reboot may happen unasked, let *Send* ask too.
 - **A parameter that takes any text opens it again.** With `1; setenv bootcmd …` as its value, an
   assistant that has only *Run* types what it likes. Give such a parameter a list of choices, a kind
   such as a whole number or an IPv4 address, or a pattern, which the whole value has to match
@@ -141,7 +143,8 @@ writes up to 60 records a minute one by one and sums the rest up in one (`assist
   injection). ser2netweb marks a device's output as data, but a model can still fall for it. The
   token's rights are the limit that holds whatever the model believes.
 - **What the assistant reads leaves your site.** It goes to the company that runs the model. A boot
-  log can hold passwords, keys, names and addresses ([Personal data](../PRIVACY.md)).
+  log can hold passwords, keys, names and addresses ([Personal data](../PRIVACY.md)). *Read* also
+  shows what people typed in the console, a password at a prompt that doesn't show it included.
 - **Send means everything that console can do.** If somebody left it signed in as root, the
   assistant is root. Sign out, or give the assistant an account of its own on the board.
 - **An approval is as good as the look at it.** If everything asks, people soon agree without
@@ -376,8 +379,8 @@ is refused in plain words, without such a code and before anybody is asked.
 - A line that is deleted leaves the tokens. If it comes back from a backup, tick it again.
 - Reservations, requests and what you allowed are kept in memory: a restart of ser2netweb ends them. A
   pause and *Keep assistants off* go on after it.
-- A release before 3.14.0 ignores device tokens and drops them from `config.json` at its next save
-  ([Going back](upgrading.md#going-back)).
+- A release before 3.14.0 ignores device tokens and drops them when it writes `config.json`, maybe at
+  its first start ([Going back](upgrading.md#going-back)).
 
 A test rig that speaks HTTP instead of MCP uses the same tokens, with the same limits:
 [REST API](rest-api.md#device-tokens).
