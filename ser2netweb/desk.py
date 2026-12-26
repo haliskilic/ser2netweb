@@ -10,7 +10,8 @@ changes nothing about that.
 **permit()** looks, in this order: is the desk paused, may the token do this here, is the line
 kept off, may the token still act, did a person act on the line in the last PERSON_S, does
 another device token have it (a reservation, a job that runs), did a client write to it in
-the last CLIENT_S; then, where the right is "ask", a person's approval; then it reserves
+the last CLIENT_S, does somebody's job run there (a sequence, a transfer, a replay, ...: until
+it ends, however long it only waits); then, where the right is "ask", a person's approval; then it reserves
 the line (SHORT_S, unless the token has it) and writes the audit record. After every wait it
 looks at everything again, with the token as config.json has it by then; between the last look
 and its return nothing is awaited, so what it says is so when the caller goes on.
@@ -20,7 +21,10 @@ again joins it, and the newest call is the one that gets the answer (an older on
 waits is told so: its client has most likely gone). "Once" is good for one action, whichever
 call takes it first, for APPROVED_S; "for 15 minutes" for every action of this token, on this
 line, with this right. Without an answer within ANSWER_S it is no, and a no stays one for the
-same action for DENIED_S.
+same action for DENIED_S. A person's no is also one to asking: the token asks for nothing on that
+line for NO_S, after the third in a row for NOS_S. An answered question is remembered for OVER_S:
+who answers it too learns who was first and what became of it; the page keeps it where it stood
+for SHOWN_S.
 
 **What ends it all.** A person who acts on the line (person_acted: typing, a web action, "Take
 over"), "Keep assistants off", a pause, an edit or a revocation of the token (token_changed):
@@ -75,6 +79,15 @@ RESERVED_PER_TOKEN = 32  # lines one token reserves at once (by asking for it)
 ANSWER_S = 120.0         # a person's answer: none within this long is no
 APPROVED_S = 120.0       # "once" waits this long for the call it was asked for
 DENIED_S = 60.0          # the same action is not asked for again this soon after a no
+NO_S = 60.0              # after a person's no the token asks for nothing on that line this long,
+NOS_S = 600.0            # ... and this long after NOS_IN_ROW of them with no yes in between
+NOS_IN_ROW = 3
+NOS_KEPT = 1024          # (token, line) pairs a no is remembered of
+OVER_S = 600.0           # an answered question is remembered this long,
+OVER_KEPT = 200          # ... at most this many
+SHOWN_S = 15.0           # it stays on the page this long, so that nothing moves there at once
+LATE_S = 60.0            # ... and this long after somebody else answered it too
+SHOWN_MAX = 10
 GRANT_S = 900.0          # "for 15 minutes"
 WAIT_MAX_S = 60.0        # the longest wait of one call (a proxy cuts longer requests)
 ASKS_PER_TOKEN = 3       # requests waiting for an answer
@@ -83,7 +96,8 @@ HELD_CALLS = 64           # actions of the last minute a short reservation remem
 ASK_DATA_MAX = 4096      # nobody can look through more bytes than that before saying yes
 TEXT_MAX = 200           # `what` of an action, a reservation's reason
 DETAIL_MAX = 4000
-ACTIVITY_KEPT = 200
+ACTIVITY_KEPT = 200      # what was done, by device tokens and about them
+NOT_DONE_KEPT = 100      # what was only asked for or refused
 JOBS_KEPT = 1000         # ended jobs whose token is remembered (owns_job)
 ACTED_KEPT = 1024        # lines whose last person is remembered
 SWEEP_S = 2.0
@@ -100,13 +114,16 @@ _DOING = {SEND: "send to", CONTROL: "switch the control lines of", RUN: "run sav
 # a writer (bridge.MappingRunner.inputs) that is a device token's call or job
 _BY_TOKEN = re.compile(r"(?:assistant |exchange \(|.* \(job [0-9a-f]+, )(?:.* \()?"
                        r"device-token:[^()]{1,64}\)*", re.S)
+_TOKEN_LABEL = re.compile(r"(?:.* \()?device-token:[^()]{1,64}\)?", re.S)   # (its audit label)
 
 
 class Refused(Exception):
     """An action that may not go on. `code`: paused, kept_off, no_right, act_ended, taken_over,
-    reserved, in_use, waiting (a person has not answered yet: the same call again joins), denied,
-    revoked, changed (the line is connected to something else now), limit, too_long (nobody could
-    look through it). `text`: English, for the caller to act on; `holder`: who has the line;
+    reserved, in_use (another client wrote a moment ago; without a `retry_s`: somebody's job runs
+    there), waiting (a person has not answered yet: the same call again joins), denied, revoked,
+    changed (the line is connected to something else now), limit (also after a person's no),
+    too_long (nobody could look through it). `text`: English, for the caller to act on; `holder`:
+    who has the line;
     `retry_s`: when to try again (0: not by waiting); `left_s` (waiting): how long a person
     still has to answer."""
 
@@ -194,14 +211,23 @@ class Approval:
     deadline: float      # (the desk's clock)
     digest: str
     right: str
+    n: int               # its place among all (two may be asked in the same moment)
     state: str = WAITING
     by: str = ""         # who answered
     answered: float = 0.0   # (the desk's clock)
     caller: Optional[asyncio.Event] = field(default=None, repr=False)   # the call that waits
     why: Optional[Refused] = field(default=None, repr=False)   # (withdrawn: what ended it)
+    # once it waits no more (Desk.answered, Desk.questions):
+    answer: str = ""        # one of ANSWERS ("": nobody's, it ended without one)
+    at: float = 0.0         # when (epoch)
+    went: Optional[bool] = None   # after a yes: did it go out (None: not known yet)
+    shown: float = 0.0      # until when the page has it (the desk's clock)
+    kept: float = 0.0       # until when it is remembered
 
     def settle(self, state: str, now: float, by: str = "") -> None:
-        self.state, self.answered, self.by = state, now, by
+        self.state, self.answered = state, now
+        if not self.answer or not self.by:
+            self.by = by
         if self.caller is not None:
             self.caller.set()
 
@@ -210,7 +236,8 @@ class Approval:
 class Activity:
     """One of the last actions (the page, GET /api/v1/assistants). `result`: done, not_done, asked,
     approved, denied, expired, refused:<code>, reserved, released, taken_over, changed, paused,
-    resumed, kept_off, let_on, ended; `count`: that many in a row, `at`: the last of them."""
+    resumed, kept_off, let_on, ended; `count`: that many in a row, `at`: the last of them, `n`: its
+    place among all."""
     at: float
     name: str
     label: str
@@ -221,6 +248,49 @@ class Activity:
     by: str = ""
     data: bytes = b""
     count: int = 1
+    n: int = 0
+
+
+class LastActions:
+    """The last actions, the newest last. What was done (and what people did about it) is kept
+    apart from what was only asked for or refused: an assistant that tries again and again
+    pushes nothing out that happened."""
+
+    DONE = frozenset(("done", "approved", "denied", "taken_over", "changed", "paused", "resumed",
+                      "kept_off", "let_on"))
+
+    def __init__(self) -> None:
+        self._done: deque[Activity] = deque(maxlen=ACTIVITY_KEPT)
+        self._not: deque[Activity] = deque(maxlen=NOT_DONE_KEPT)
+        self._n = 0
+
+    def add(self, a: Activity) -> None:
+        """One more, or once more what was the last of its kind."""
+        self._n += 1
+        kept = self._done if a.result in self.DONE else self._not
+        last = kept[-1] if kept else None
+        if last is not None and (last.label, last.line, last.what, last.result, last.by,
+                                 last.data) == (a.label, a.line, a.what, a.result, a.by, a.data):
+            last.at, last.count, last.n = a.at, last.count + 1, self._n
+            return
+        a.n = self._n
+        kept.append(a)
+
+    def clear(self) -> None:
+        self._done.clear()
+        self._not.clear()
+
+    def __len__(self) -> int:
+        return len(self._done) + len(self._not)
+
+    def __iter__(self) -> Iterator[Activity]:
+        return iter(sorted([*self._done, *self._not], key=lambda a: a.n))
+
+    def __reversed__(self) -> Iterator[Activity]:
+        return reversed(list(self))
+
+    def __getitem__(self, i: int) -> Activity:
+        return list(self)[i]
 
 
 @dataclass(frozen=True)
@@ -358,6 +428,10 @@ def shown_text(text: str) -> str:
                    else f"\\u{ord(c):04x}" for c in text)
 
 
+# the console's jobs as the refusals name them (sequences.jobs.Job.kind)
+_JOBS = {"sequence": "The sequence", "command": "The command", "repeat": "The repeating command",
+         "transfer": "The file transfer", "program": "The program"}
+
 def source_label(token: DeviceToken) -> str:
     """The `source` a device token's own writes have (runner.serial_write)."""
     return f"assistant {token.audit_label}"
@@ -382,7 +456,11 @@ class Desk:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._closed = False
         self.unfinished = Unfinished(state)   # half a command that a cut write left
-        self.activity: deque[Activity] = deque(maxlen=ACTIVITY_KEPT)
+        self.activity = LastActions()
+        self._over: OrderedDict[str, Approval] = OrderedDict()   # ended questions, by their id
+        self._asked = 0   # how many questions there were
+        # (token id, line) -> (a person's noes in a row, until when it asks for nothing there)
+        self._noes: dict[tuple[str, str], tuple[int, float]] = {}
         from .state import RepeatRecords   # (it imports this module)
         self.records = RepeatRecords(
             lambda *a, **kw: self.state.audit(*a, **kw), AUDIT_MAX, AUDIT_WINDOW_S,
@@ -413,6 +491,7 @@ class Desk:
         meanwhile is the caller's to handle. `record` False: the caller tells what became of it
         (done()), and that is recorded."""
         ends, target = self._now() + min(max(0.0, wait_s), WAIT_MAX_S), self._target(line)
+        asked: Optional[Approval] = None
         try:
             while True:
                 for right in action.rights:
@@ -422,9 +501,11 @@ class Desk:
                 ask = self._consent(live, line, action, ip)
                 if ask is None:
                     break
+                asked = ask
                 await self._answer(ask, ends)
         except Refused as e:
-            self._refusal(token, line, action, e)
+            if asked is None or e.code != "denied":   # (else: its answer is noted)
+                self._refusal(token, line, action, e)
             raise
         # (nothing is awaited from the last look on: the caller goes on with what is so now)
         self._hold(live, line)
@@ -440,6 +521,12 @@ class Desk:
         the line any longer); `right`: the one this part of it used ("": each it needed)."""
         if not went:
             self._let_go(token.id, line)
+        if self._over:
+            key = (token.id, line, action.digest())
+            for ask in reversed(self._over.values()):
+                if (ask.token_id, ask.line, ask.digest) == key and ask.answer in (ONCE, WHILE):
+                    ask.went = went if ask.went is None else ask.went
+                    break
         what = _plain(action.what) + (f": {_plain(outcome)}" if outcome else "")
         self._note(token.name, token.audit_label, line, what, "done" if went else "not_done",
                    data=action.data)
@@ -514,7 +601,7 @@ class Desk:
     def _may(self, token: DeviceToken, line: str, right: str) -> DeviceToken:
         """Everything permit() looks at before a person is asked; raises Refused."""
         live = self._open_to(token.id, line, right)
-        if (busy := self.in_use(line)) is not None:
+        if (busy := self.in_use(line, right)) is not None:
             raise busy
         return live
 
@@ -548,9 +635,15 @@ class Desk:
         return [owner for job, owner in at.jobs.items() if self._runs(*job)] \
             + [call.turn.token.id for call in at.calls if not call.over.done()]
 
-    def in_use(self, line: str) -> Optional[Refused]:
-        """Somebody else (_client_wrote) works on the line: nothing goes in between. permit()
-        looks at it first, a call that writes more than once before each of them."""
+    def in_use(self, line: str, right: str = "") -> Optional[Refused]:
+        """Somebody else (_client_wrote, _runs_there) works on the line: nothing goes in between.
+        permit() looks at it first, a call that writes more than once before each of them, and one
+        that restarts the line right before it does (`right`: RESTART, which ends more)."""
+        for what, who in self._runs_there(line, right):
+            who = "a person" if who.startswith("(no login)") else _plain(who, 64)
+            return Refused("in_use", f"{what}{f' (started by {who})' if who else ''}. Leave the line "
+                                     "alone until that has ended, or ask the person you work for.",
+                           holder=who or "Another client")
         wrote = self._client_wrote(line)
         if wrote is None:
             return None
@@ -558,6 +651,32 @@ class Desk:
         return Refused("in_use", f"Another client wrote to this line {ago:.0f} s ago. Look at "
                                  "its output, then try again.", holder=who,
                        retry_s=max(0.1, CLIENT_S - ago))
+
+    def _runs_there(self, line: str, right: str) -> Iterator[tuple[str, str]]:
+        """What runs on the line that no device token started, and who did: the jobs of the
+        console and of the bus, what else holds the port, a lent adapter. (Another device token's:
+        _other.) RESTART: also what an action beside it leaves alone, but would end with the line:
+        what only listens (a recording), periodic frames and simulations of a bus's page."""
+        ident = line[2:]
+        if line.startswith("m-"):
+            for job in self.state.sequences.running_on(ident):
+                # (`rest`: a person's account may be called anything)
+                if not (job.who.rest and _TOKEN_LABEL.fullmatch(job.who.label)):
+                    yield (f"{_JOBS.get(job.kind, 'A job')} “{_plain(job.title, 80)}” runs on this "
+                           "line", job.who.label)
+            hold = getattr(self.state.supervisor.get_runner(ident), "writer_hold", None)
+            if hold is not None and not _BY_TOKEN.fullmatch(hold.label):
+                yield f"Another client has the port now ({_plain(hold.label, 120)})", ""
+            return
+        for can in self.state.can.jobs.jobs(ident):
+            who = can.starter.label if can.starter is not None else can.user
+            if not can.finished and (can.transmits or can.configures or right == RESTART):
+                yield f"A job runs on this CAN bus: {_plain(can.kind, 40)} {can.id}", who
+        lease = self.state.can.lend.lease(ident)
+        if lease is not None:
+            yield "The adapter of this CAN bus is lent out", lease.user
+        for who in self.state.can.senders(ident) if right == RESTART else ():
+            yield "Frames are sent again and again on this CAN bus", who
 
     def _client_wrote(self, line: str) -> Optional[tuple[str, float]]:
         """Who but a device token wrote to the device in the last CLIENT_S, and how long ago
@@ -587,7 +706,7 @@ class Desk:
         if at is None or ask is None or ask.state not in (WAITING, APPROVED):
             return
         del at.asks[key]
-        ask.settle(WITHDRAWN, self._now())
+        self._settle(ask, WITHDRAWN)
         self._note(ask.name, ask.label, line, _plain(action.what) + ": taken back by the client",
                    "not_done", data=action.data)
         self._tidy(line)
@@ -611,10 +730,10 @@ class Desk:
         if at is not None:
             ask = at.asks.get(key)
             if ask is not None:
-                self._age(ask, now)
+                self._age(ask)
                 if ask.state == APPROVED and now - ask.answered < APPROVED_S:
                     del at.asks[key]
-                    ask.settle(USED, now, ask.by)
+                    self._settle(ask, USED)
                     return None
                 if ask.state == WAITING:
                     return ask
@@ -626,6 +745,12 @@ class Desk:
                         f"Nobody answered within {_span(ANSWER_S)}, which counts as no."),
                         approval=ask.id, retry_s=left if ask.state == EXPIRED else 0.0)
                 del at.asks[key]
+        noes, until = self._noes.get((token.id, line), (0, 0.0))
+        if until > now:
+            raise Refused("limit", "A person said no to this token on this line"
+                          + (f" {noes} times in a row" if noes >= NOS_IN_ROW else "")
+                          + ". Do not ask again and do not try it another way: tell the person you "
+                            "work for.", retry_s=until - now)
         if len(action.data) > ASK_DATA_MAX:
             raise Refused("too_long", f"A person has to look at this first: at most {ASK_DATA_MAX} "
                                       "bytes at once. Send it in parts.")
@@ -638,19 +763,46 @@ class Desk:
             raise Refused("limit", "Other actions still wait for a person's answer: wait for "
                                    "those first.", retry_s=min(a.deadline for a in waiting) - now)
         wall = time.time()
+        self._asked += 1
         ask = Approval(secrets.token_hex(8), token.id, token.name, token.audit_label, token.user,
                        line, self.line_name(line), action, ip, wall, wall + ANSWER_S,
-                       now + ANSWER_S, key[1], needs[0])
+                       now + ANSWER_S, key[1], needs[0], self._asked)
         self._at(line).asks[key] = ask
         self._note(token.name, token.audit_label, line, _plain(action.what), "asked",
                    data=action.data)
         return ask
 
-    @staticmethod
-    def _age(ask: Approval, now: float) -> None:
+    def _settle(self, ask: Approval, state: str, by: str = "", at: Optional[float] = None
+                ) -> None:
+        """What becomes of a request (`at`: when, the desk's clock). It is remembered from the
+        first time on."""
+        now = self._now()
+        ask.settle(state, now if at is None else at, by)
+        if state == WITHDRAWN:   # (nobody took it, whatever the answer was)
+            ask.went = False
+        if ask.kept:
+            return
+        ask.at, ask.shown, ask.kept = time.time(), now + SHOWN_S, now + OVER_S
+        self._over[ask.id] = ask
+        for old in [k for k, a in self._over.items() if now >= a.kept]:
+            del self._over[old]
+        if len(self._over) > OVER_KEPT:   # (the oldest that nobody answered goes first)
+            del self._over[next((k for k, a in self._over.items() if not a.answer),
+                                next(iter(self._over)))]
+
+    def _age(self, ask: Approval) -> None:
         """No answer in time is a no."""
-        if ask.state == WAITING and now >= ask.deadline:
-            ask.settle(EXPIRED, ask.deadline)
+        if ask.state != WAITING or self._now() < ask.deadline:
+            return
+        self._settle(ask, EXPIRED, at=ask.deadline)
+        what = _plain(ask.action.what)
+        self._note(ask.name, ask.label, ask.line, what, "expired", data=ask.action.data)
+        self.state.audit(ask.ip, "assistant_unanswered", f"{self._name_of(ask)}: {what}: nobody "
+                         f"answered within {_span(ANSWER_S)}, so it was not done", user=ask.label)
+
+    def _name_of(self, ask: Approval) -> str:
+        """The name of a request's line now, or the last it had."""
+        return self.line_name(ask.line) or ask.line_name
 
     async def _answer(self, ask: Approval, ends: float) -> None:
         """Wait until `ask` is answered or withdrawn, its time is over, or `ends` (Refused:
@@ -689,12 +841,24 @@ class Desk:
         """The requests a person can answer now, the oldest first."""
         now = self._now()
         return sorted((a for a in self.approvals()
-                       if a.state == WAITING and now < a.deadline), key=lambda a: a.deadline)
+                       if a.state == WAITING and now < a.deadline), key=lambda a: a.n)
+
+    def questions(self) -> list[Approval]:
+        """What the page shows: the requests that wait, and those that waited until a moment ago
+        where they stood; the oldest first, so that a new one never moves the others."""
+        now = self._now()
+        over = [a for a in self._over.values() if now < a.shown][-SHOWN_MAX:]
+        return sorted([*self.waiting(), *over], key=lambda a: a.n)
+
+    def answered(self, approval_id: str) -> Optional[Approval]:
+        """A request somebody answered in the last OVER_S: `answer`, `by`, `at`, `went`."""
+        ask = self._over.get(approval_id)
+        return ask if ask is not None and ask.answer and self._now() < ask.kept else None
 
     def answer(self, approval_id: str, answer: str, who: str, ip: str = "",
                right: str = "") -> str:
         """A person's answer (ANSWERS) to a request: "" when it counts, else why not: "gone"
-        (no such request any more), "answered" (somebody else was first), "changed" (`right`,
+        (no such request any more), "answered" (somebody was first: answered()), "changed" (`right`,
         the kind who answers was shown, is no longer the one 15 minutes would be for: another
         answer covered it meanwhile)."""
         if answer not in ANSWERS:
@@ -703,16 +867,19 @@ class Desk:
         ask = next((a for a in self.approvals() if a.id == approval_id), None)
         if ask is not None:
             self._look_at(ask.line)   # (it may be withdrawn by that)
-            self._age(ask, now)
-        if ask is None or ask.state in (EXPIRED, WITHDRAWN, USED):
-            return "gone"
-        if ask.state != WAITING:
+            self._age(ask)
+        if (first := self.answered(approval_id)) is not None:
+            first.shown = max(first.shown, now + LATE_S)   # (who was late sees what became of it)
             return "answered"
+        if ask is None or ask.state != WAITING:
+            return "gone"
         if answer == WHILE and right and right != ask.right:
             return "changed"
         at, right = self._lines[ask.line], ask.right
         what = _plain(ask.action.what)
-        ask.settle(DENIED if answer == NOT else APPROVED, now, who)
+        ask.answer = answer
+        self._settle(ask, DENIED if answer == NOT else APPROVED, who)
+        self._count_no((ask.token_id, ask.line), answer == NOT)
         if answer == WHILE:
             at.grants[(ask.token_id, ask.right)] = now + GRANT_S
             token = self._token(ask.token_id)
@@ -726,14 +893,27 @@ class Desk:
                 else:   # (it covers these too)
                     del at.asks[key]
                     if other is not ask:
-                        other.settle(APPROVED, now, who)
+                        other.answer = other.answer or WHILE
+                        self._settle(other, APPROVED, who)
         self._note(ask.name, ask.label, ask.line, what,
                    "denied" if answer == NOT else "approved", by=who, data=ask.action.data)
         self.state.audit(ip, "assistant_deny" if answer == NOT else "assistant_approve",
-                         f"{ask.line_name}: {what}, asked by {ask.label}"
+                         f"{self._name_of(ask)}: {what}, asked by {ask.label}"
                          + (f"; every “{right}” of it on this line for "
                             f"{_span(GRANT_S)}" if answer == WHILE else ""), user=who)
         return ""
+
+    def _count_no(self, key: tuple[str, str], no: bool) -> None:
+        """A person answered a request of this token on this line."""
+        now = self._now()
+        noes, _until = self._noes.pop(key, (0, 0.0))
+        if not no:
+            return
+        if len(self._noes) >= NOS_KEPT:
+            old = sorted(self._noes, key=lambda k: self._noes[k][1])[:NOS_KEPT // 2]
+            for k in old:
+                del self._noes[k]
+        self._noes[key] = noes + 1, now + (NOS_S if noes + 1 >= NOS_IN_ROW else NO_S)
 
     # ---------------------------------------------------------------- reservations
     def reserve(self, token: DeviceToken, line: str, reason: str, minutes: float) -> Reservation:
@@ -1029,6 +1209,8 @@ class Desk:
         made.)"""
         for line in list(self._lines):
             self._end_token(line, token_id, "the desk (its token was changed)")
+        for key in [k for k in self._noes if k[0] == token_id]:   # (a person looked at it anew)
+            del self._noes[key]
         self._end_reading()
 
     def may_go_on(self, token_id: str) -> bool:
@@ -1315,15 +1497,14 @@ class Desk:
         at = self._lines.pop(line, None)
         if at is None:
             return
-        now = self._now()
         calls = [call for call in at.calls if not call.over.done()]
         for ask in at.asks.values():   # (who only asked so far)
             at.spans.setdefault(ask.token_id, _Span(ask.token_id))
         for span in at.spans.values():
             self._end_span(at, span, self._cut(span.token_id, line, why))
         live = [a for a in at.asks.values() if a.state in (WAITING, APPROVED)]
-        for ask in at.asks.values():
-            ask.settle(WITHDRAWN, now, by)
+        for ask in live:
+            self._settle(ask, WITHDRAWN, by)
         running = [(job, owner) for job, owner in at.jobs.items() if self._runs(*job)]
         for job, owner in at.jobs.items():
             self._remember(job, owner)
@@ -1349,11 +1530,11 @@ class Desk:
         at = self._lines.get(line)
         if at is None:
             return
-        now = self._now()
         span = at.spans.pop(token_id) if token_id in at.spans else _Span(token_id)
         self._end_span(at, span, self._cut(token_id, line))
         for key in [k for k in at.asks if k[0] == token_id]:
-            at.asks.pop(key).settle(WITHDRAWN, now)
+            if (ask := at.asks.pop(key)).state in (WAITING, APPROVED):
+                self._settle(ask, WITHDRAWN)
         for grant in [k for k in at.grants if k[0] == token_id]:
             del at.grants[grant]
         if at.held is not None and at.held.token_id == token_id:
@@ -1416,13 +1597,10 @@ class Desk:
                         or any(not token.may(line, right) for right in self._rights_at(at, token)):
                     self._end_token(line, token_id, "the desk (its token may not act any more)")
             for ask_key, ask in list(at.asks.items()):
-                was = ask.state
-                self._age(ask, now)
-                if ask.state != was:
-                    self._note(ask.name, ask.label, line, _plain(ask.action.what), "expired",
-                               data=ask.action.data)
-                elif ask.state != WAITING and now - ask.answered >= (
+                self._age(ask)
+                if ask.state != WAITING and now - ask.answered >= (
                         APPROVED_S if ask.state == APPROVED else DENIED_S):
+                    ask.went = False if ask.state == APPROVED else ask.went   # (nobody took it)
                     del at.asks[ask_key]
             for grant in [k for k, until in at.grants.items() if now >= until]:
                 del at.grants[grant]
@@ -1436,15 +1614,10 @@ class Desk:
     # ---------------------------------------------------------------- the last actions
     def _note(self, name: str, label: str, line: str, what: str, result: str, *, by: str = "",
               data: bytes = b"") -> None:
-        last = self.activity[-1] if self.activity else None
-        data, line = data[:ASK_DATA_MAX], _plain(line, 70)
-        if last is not None and (last.label, last.line, last.what, last.result, last.by,
-                                 last.data) == (label, line, what, result, by, data):
-            last.at, last.count = time.time(), last.count + 1
-            return
-        self.activity.append(Activity(time.time(), name, label, line,
-                                      self.line_name(line) if line else "", what, result, by,
-                                      data))
+        line = _plain(line, 70)
+        self.activity.add(Activity(time.time(), name, label, line,
+                                   self.line_name(line) if line else "", what, result, by,
+                                   data[:ASK_DATA_MAX]))
 
     def _refusal(self, token: DeviceToken, line: str, action: Action, e: Refused) -> None:
         if e.code != "waiting":   # (the request itself is noted)

@@ -327,6 +327,12 @@ class CanManager:
         it could not be started)."""
         return self._hubs.get(bus_id)
 
+    def senders(self, bus_id: str) -> list[str]:
+        """Whose periodic frames or simulation a bus sends now (without its own list)."""
+        if (hub := self._hubs.get(bus_id)) is None or not (sids := hub.sched.senders()):
+            return []
+        return sorted({s.user for s in hub.sessions() if s.id in sids})
+
     def status(self, bus_id: str) -> Optional[dict]:
         """The status of one configured bus (snapshot()'s entry), None when there is none."""
         bus = self.state.config.get_can_bus(bus_id)

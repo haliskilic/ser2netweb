@@ -437,6 +437,10 @@ class Jobs:
                      if j.mapping_id == mapping_id and j.running and j.exclusive
                      and j.state == "running"), None)
 
+    def running_on(self, mapping_id: str) -> list[Job]:
+        """The jobs that run on a mapping, or are about to."""
+        return [j for j in self._jobs.values() if j.mapping_id == mapping_id and j.running]
+
     def writers(self, mapping_id: str) -> dict[str, Any]:
         """For a sequence's start dialog: whether jobs can run on the mapping, who else
         writes to it now (bridge.MappingRunner.other_writers), and the job that holds it."""
