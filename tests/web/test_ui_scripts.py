@@ -1152,7 +1152,7 @@ CHECKS = [
 ]
 
 
-async def checks(only: str) -> list[str]:
+async def checks(what: list, only: str) -> list[str]:
     from playwright.async_api import async_playwright
     bad = []
     async with async_playwright() as pw:
@@ -1160,7 +1160,7 @@ async def checks(only: str) -> list[str]:
             browser = await pw.chromium.launch()
         except Exception as e:   # (its browser was not downloaded)
             return [f"SKIP Playwright's Chromium is not available ({type(e).__name__})"]
-        for check, config, how in CHECKS:
+        for check, config, how in what:
             if only not in check.__name__:
                 continue
             t0, name = time.monotonic(), check.__name__
@@ -1185,10 +1185,11 @@ def _frames(e):
         tb = tb.tb_next
 
 
-def main():
+def run_checks(what: list, about: str) -> None:
+    """`what`: (check, its page's configuration, app_page's other arguments)."""
     try:
         import playwright.async_api  # noqa: F401
-        bad = asyncio.run(checks(sys.argv[1] if len(sys.argv) > 1 else ""))
+        bad = asyncio.run(checks(what, sys.argv[1] if len(sys.argv) > 1 else ""))
     except ImportError:
         bad = ["SKIP Playwright is not installed"]
     if bad and bad[0].startswith("SKIP"):
@@ -1197,8 +1198,8 @@ def main():
               "(pip install playwright && python -m playwright install chromium)")
         return
     assert not bad, "UI scripts:\n  " + "\n  ".join(bad)
-    print("\nPASS: UI scripts (the console's commands, the bootloader pages, a CAN bus's page)")
+    print(f"\nPASS: UI scripts ({about})")
 
 
 if __name__ == "__main__":
-    main()
+    run_checks(CHECKS, "the console's commands, the bootloader pages, a CAN bus's page")
