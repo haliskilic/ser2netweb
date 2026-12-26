@@ -156,13 +156,20 @@ _ADVICE = {
     "act_ended": "Stop here and tell the person.",
     "revoked": "Stop here and tell the person.",
 }
-_BETWEEN = ("Another client wrote to this line meanwhile", "Look at the line's latest output before "
-            "you go on.")
+_LOOK = "Look at the line's latest output before you go on."
 
 
 def _advice(e: Refused) -> str:
     # (a token that was only changed may ask again, as its text says)
     return "" if e.code == "revoked" and e.retry_s > 0 else _ADVICE.get(e.code, "")
+
+
+def _between(e: Refused) -> str:
+    """Who came in between (Refused in_use), for a call that had begun: the desk's own words say to
+    try again, which would send all of it twice."""
+    if e.text.startswith("Another client wrote"):
+        return "Another client wrote to this line meanwhile"
+    return label(e.text, 400).rstrip(".")
 
 
 def refusal(e: Refused) -> ToolError:
@@ -172,6 +179,10 @@ def refusal(e: Refused) -> ToolError:
                          "joins the same question: nobody is asked twice, and nothing is done "
                          "twice.")
     text = f"{e.code}: nothing was done. {label(e.text, 400)}"
+    if e.text.startswith("A person said no"):   # (its text says to stop: no time to wait for)
+        return ToolError(text)
+    if e.code == "denied":   # (nobody answered)
+        text += " Tell the person that this waits for an answer, and don't try it another way."
     if e.retry_s > 0 and e.code in ("in_use", "denied", "limit", "paused"):   # (the others' texts
         # say it; "paused": ser2netweb is stopping)
         text += f" Possible again in {math.ceil(e.retry_s)} s."
@@ -357,8 +368,8 @@ class Call:
         if not self.sent:
             return refusal(e)
         text = f"{label(e.text, 400)} {_advice(e)}"
-        if e.code == "in_use":   # (its text says to try again: that would send all of it twice)
-            text = ". ".join(_BETWEEN)
+        if e.code == "in_use":
+            text = f"{_between(e)}. {_LOOK}"
         elif e.retry_s > 0 and e.code != "taken_over":   # (what it does could go on later)
             text = f"{text.rstrip()} Look at the device's output first: don't send this again blindly."
         return ToolError(f"{e.code}: the call was ended. This went out before: "
@@ -838,6 +849,7 @@ class Acting:
         echo = Echo(talk.echo, spot, ECHO_WAIT_S
                     + Pieces(talk.data, line_s, talk.delay_s).behind_s) if talk.echo else None
         replied: Optional[bool] = None
+        came = ""   # who came in between, so that the reply was not sent
         if not talk.timeout_s:
             why = "not_read"
         elif talk.reply_when:
@@ -852,14 +864,18 @@ class Acting:
                 except Refused as e:
                     if e.code != "in_use":
                         raise
-                    why, replied = "in_use", False
+                    why, replied, came = "in_use", False, _between(e)
                 else:
                     said = talk.reply.decode(console_encoding(mapping.options), "replace")
                     why = await listen(ear, talk.ends, spot, Echo(said, spot), until)
         else:
             why = await listen(ear, talk.ends, spot, echo, until)
-        return self._heard(call, mapping, talk, ear, why, replied, echo,
-                           time.monotonic() - began, short)
+        answer = self._heard(call, mapping, talk, ear, why, replied, echo,
+                             time.monotonic() - began, short)
+        if came:
+            answer.head["hint"] = f"reply was not sent. {came}. {_LOOK}" + (
+                f" {answer.head['hint']}" if "hint" in answer.head else "")
+        return answer
 
     def _heard(self, call: Call, mapping: MappingConfig, talk: Talk, ear: Ear, why: str,
                replied: Optional[bool], echo: Optional[Echo], seconds: float, short: bool
@@ -891,9 +907,8 @@ class Acting:
         elif why == "port_lost":
             hints.append("The serial port went away (unplugged, or the device resets its USB): "
                          "line_status tells when it is back.")
-        if why == "in_use":
+        if why == "in_use":   # (who that was: _exchange)
             head["reply_sent"] = False
-            hints.append(", so reply was not sent. ".join(_BETWEEN))
         elif replied is False:
             head["reply_sent"] = False
             hints.append("reply_when did not come, so reply was not sent.")
