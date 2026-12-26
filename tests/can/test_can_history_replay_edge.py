@@ -29,6 +29,7 @@ import sys
 import tempfile
 import time
 from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
@@ -114,6 +115,11 @@ class Reader:
 
 
 # ------------------------------------------------------------------------ settings
+class NoLocalTime(datetime.datetime):
+    def astimezone(self, tz=None):
+        raise OSError(22, "Invalid argument")
+
+
 def test_times_and_settings():
     assert parse_time(None, "from") is None and parse_time("", "to") is None
     assert parse_time(0, "from") == 0 and parse_time(" 123 ", "from") == 123
@@ -133,6 +139,11 @@ def test_times_and_settings():
                       ("\u00b2", "replay.from: '\u00b2' is not a time"),
                       ("yesterday", "replay.from: 'yesterday' is not a time (ns since 1970")):
         _refused(lambda bad=bad: parse_time(bad, "from"), text=text)
+    # (Windows: a local time its C library can't convert)
+    with mock.patch.object(HR, "datetime", SimpleNamespace(
+            datetime=NoLocalTime, timezone=datetime.timezone)):
+        _refused(lambda: parse_time("1969-07-20T20:17:00", "from"),
+                 text="replay.from: '1969-07-20T20:17:00' is not a time")
     _refused(lambda: HistoryReplaySpec.from_dict(None), text="replay.from (a time) or "
              "replay.session is needed")
     _refused(lambda: HistoryReplaySpec.from_dict([1]), text="replay must be an object.")
@@ -280,6 +291,7 @@ def test_loops_larger_than_the_cache():
         assert job.wait(20) and job.state == "done", job.status()
         r = job.status()["result"]
         assert r["sent"] == 60 and r["frames"] == 20 and r["loop"] == 3, r
+        assert r["duration_s"] == 0 and not r["estimated"], r    # (asap: no times)
         assert job._uncached and job._cache is None
         assert reader.iterations >= 4, "read again for every loop (and the start's check)"
         got = [f for f in env.peer.frames() if f.can_id & CAN_EFF_FLAG]
@@ -291,6 +303,26 @@ def test_loops_larger_than_the_cache():
         env.close()
     print("loops larger than the loop cache: the history is read again each loop, every "
           "frame sent each time  OK")
+
+
+def test_exact_after_the_first_loop():
+    """The block index counts and spans every record of its blocks: the frames and the duration
+    are exact once a loop was read."""
+    env = Env("hr-edge-exact")
+    try:
+        evs = [_rx(1, T0, 0x7FF)] + [_rx(i + 2, T0 + (500 + i * 10) * MS, 0x100)
+                                     for i in range(6)] + [_rx(8, T0 + 2000 * MS, 0x7FF)]
+        job = env.reg.add(env.job({"from": T0, "ids": "100", "loops": 0, "speed": 0.5},
+                                  Reader(evs)))
+        job._scan()
+        assert job.estimated and (job.total, job.duration_s) == (8, 2.0), \
+            (job.total, job.duration_s)
+        assert _wait(lambda: job.status()["result"].get("loop", 0) >= 2, 10), job.status()
+        r = job.status()["result"]
+        assert not r["estimated"] and (r["frames"], r["duration_s"]) == (6, 0.1), r
+    finally:
+        env.close()
+    print("frames and duration: the block index's estimate, exact after the first loop  OK")
 
 
 def test_preview_edges():
@@ -545,6 +577,7 @@ def main():
     test_job_refusals()
     test_window_leaves_nothing()
     test_loops_larger_than_the_cache()
+    test_exact_after_the_first_loop()
     test_preview_edges()
     test_range_over_a_restart_of_the_computer()
     test_dropped_while_it_plays()

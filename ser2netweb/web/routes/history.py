@@ -81,6 +81,7 @@ UI_BASE = "/api/history"
 MARKS_PER_MIN = 60        # marks set on a line in a minute, at most
 MARKS_REMEMBERED = 256    # references whose record number is kept
 MARK_WAIT_S = 5.0         # for a mark to be written
+CLOCK_BACK_NS = 10**9     # a clock this far behind the last mark was set back
 EVENTS_DEFAULT = 500      # events in one page by default (the History tab's page)
 EVENTS_MAX = 5000         # ... and at most
 SESSIONS_DEFAULT = 100
@@ -964,8 +965,11 @@ class HistoryCalls:
                                           "line.").format(MARKS_PER_MIN))
         recent.append(now)
         # its own time: no other mark's (what finds its record again), and later than what
-        # came before it, also where the clock moves in steps (Windows: up to 16 ms)
-        self._last_mark_ns = ts = max(time.time_ns(), self._last_mark_ns) + 1
+        # came before it, also where the clock moves in steps (Windows: up to 16 ms); a clock
+        # that was set back is followed at once
+        clock = time.time_ns()
+        last = self._last_mark_ns if self._last_mark_ns - clock < CLOCK_BACK_NS else 0
+        self._last_mark_ns = ts = max(clock, last) + 1
         details: dict[str, Any] = {"ts": ts, "text": text, **({"mark": mark} if mark else {})}
         record_event(self.state, key, marks.WHAT, acting_user(request), **details)
 
