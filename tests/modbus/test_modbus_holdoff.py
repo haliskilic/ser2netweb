@@ -60,7 +60,7 @@ async def ask(r, unit, m):
 async def test_holdoff():
     there, answer = alive(1, 5)
     logs = []
-    r, bus = gateway(answer, 30, logs)
+    r, bus = gateway(answer, 30, logs, timeout=0.4)
     a, b = master(), master()
     assert g.regs_of((await ask(r, 5, a))[0]) == [7]
     assert [u["unit"] for u in r.status.units] == [5] and not r.status.units[0]["polled"]
@@ -78,7 +78,7 @@ async def test_holdoff():
     busy = asyncio.create_task(hammer())
     worst = max([(await ask(r, 1, b))[1] for _ in range(10)])
     await busy
-    assert worst < 0.09, worst      # (less than one response timeout)
+    assert worst < 0.3, worst      # (less than one response timeout)
     row = {u["unit"]: u for u in r.status.as_dict()["units"]}[5]
     assert row["state"] == "held-off" and row["held_requests"] == 20, row
     assert 25 <= row["held_until"] - time.time() <= 31, row

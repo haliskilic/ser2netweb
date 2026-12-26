@@ -348,8 +348,8 @@ def test_a_failure_that_lasts():
                 hub.add(_frames(1, sent + 1, ts=time.time_ns()))
                 sent += 1
                 if sent > 5:
-                    s = trace.describe()
-                    assert s["paused"] and s["write_error"], s
+                    # (its thread may not have come to the first write yet)
+                    _wait(lambda: trace.describe()["paused"] and trace.describe()["write_error"])
                 time.sleep(0.005)
                 assert time.monotonic() < until + 20, "never tried again"
             _wait(lambda: trace.describe()["lost"] == sent)

@@ -85,6 +85,9 @@ def test_foreign_host():
             st, page = request(srv, "/setup", host=foreign, data=dict(form("other"),
                                                                         setup_code=wrong), browser=b)
             assert st == 403 and "not right" in page and srv.saved_config()["users"] == [], wrong
+        end = time.monotonic() + 5   # (the log's thread writes it)
+        while "wrong setup code" not in srv.output() and time.monotonic() < end:
+            time.sleep(0.05)
         assert "wrong setup code" in srv.output() and code not in srv.output()
         st, _ = request(srv, "/setup", host=foreign, data=dict(form("owner"),
                                                                  setup_code=code.upper()), browser=b)

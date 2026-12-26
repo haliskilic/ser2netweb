@@ -963,8 +963,9 @@ class HistoryCalls:
             return _error(429, "limit", _("At most {0} marks a minute can be set on a "
                                           "line.").format(MARKS_PER_MIN))
         recent.append(now)
-        # (its own time, no other mark's: what finds its record again)
-        self._last_mark_ns = ts = max(time.time_ns(), self._last_mark_ns + 1)
+        # its own time: no other mark's (what finds its record again), and later than what
+        # came before it, also where the clock moves in steps (Windows: up to 16 ms)
+        self._last_mark_ns = ts = max(time.time_ns(), self._last_mark_ns) + 1
         details: dict[str, Any] = {"ts": ts, "text": text, **({"mark": mark} if mark else {})}
         record_event(self.state, key, marks.WHAT, acting_user(request), **details)
 
@@ -975,6 +976,10 @@ class HistoryCalls:
         with contextlib.suppress(asyncio.TimeoutError, OSError):
             await asyncwait.wait_for(asyncio.wrap_future(store.flush()), MARK_WAIT_S)
             ev = await self.work.run("read", written)
+        for _tick in range(20):   # (what comes after the answer is later than the mark)
+            if time.time_ns() > ts:
+                break
+            await asyncio.sleep(0.002)
         if ev is None:   # (a full disk, a write error, a clock that jumped: the log says it)
             return _error(503, "unavailable", _("The mark could not be written to the "
                                                 "history: see the log."))

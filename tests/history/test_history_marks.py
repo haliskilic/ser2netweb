@@ -22,6 +22,7 @@ import json
 import os
 import sys
 import time
+from unittest import mock
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -94,6 +95,22 @@ def test_who_and_what(a):
     assert two["marks"] == doc["marks"][1:2], two
     print("marks: set by operators, refused with the reason, listed newest first  OK")
     return op, view
+
+
+def test_a_clock_in_steps(a):
+    """Windows' clock before Python 3.13 moves about every 16 ms: what came just before a mark is
+    before it, what comes after its answer after it."""
+    real, step = time.time_ns, 16_000_000
+    with mock.patch.object(time, "time_ns", lambda: real() // step * step):
+        for n in range(5):
+            feed(a, b"early;")
+            mark(a, "start", f"step-{n}-start")
+            feed(a, b"in;")
+            mark(a, "end", f"step-{n}-end")
+            feed(a, b"late;")
+            seen = got(a, f"from=mark:step-{n}-start&to=mark:step-{n}-end")
+            assert seen == b"in;", (n, seen)
+    print("marks: a clock that moves in steps: the traffic between two marks, nothing else  OK")
 
 
 def test_ranges(a):
@@ -233,6 +250,7 @@ def main():
         test_can_line(a)
         test_replay(a)
         test_command_line(a)
+        test_a_clock_in_steps(a)
         test_limit_and_off(a, op, view)
         a.loop.run_until_complete(a.state.history.close())
     print("\nPASS: marks in the traffic history")
