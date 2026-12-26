@@ -485,14 +485,23 @@ async def _sign_ins_kept(d: str) -> None:
             {"username": n, "source": "ldap", "role": "operator"} for n in names)])
         for n, name in enumerate(names):
             st.signins.note(name, "ldap", now - 1000 + n)
-        await started(st)
+        await started(st, log=1)
         await st._stop_sign_ins()
         kept = list(file()["accounts"])
         assert 4500 < os.path.getsize(path) <= 6000, os.path.getsize(path)
         assert kept == names[-len(kept):] and len(kept) > 100, (len(kept), kept[:2])
-        st, logged = make_state(d, users=[admin(), *people])
-        await started(st)
+        # (who was left out signed in then at the latest: not gone for longer than that)
+        left = now - 1000 + 299 - len(kept)
+        assert abs(file()["recorded"]["from"] - left) <= 1, (file()["recorded"], left)
+        users = st.config.users
+        st, logged = make_state(d, users=users)
+        st.read_audit = lambda: []
+        await st.load_sign_ins()
         assert not logged and st.signins._last[names[-1]] == int(now - 1000 + 299), logged
+        first = st.config.get_user(names[0])
+        assert st.signins.last(first) is None and st.signins.absent(first, left - 5) is False
+        assert st.signins.absent(first, left + 5) is True
+        await st._stop_sign_ins()
     print("the sign-ins outlive the audit log: account and time, for this account only  OK")
 
 

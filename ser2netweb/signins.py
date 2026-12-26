@@ -35,6 +35,7 @@ its first start on. The device tokens of an account that is away rest by the sam
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from collections.abc import Iterable
@@ -172,7 +173,8 @@ class SignIns:
 
     def text(self, users: Iterable[User], until: float) -> str:
         """What the file holds: the sign-ins of these accounts, those there are, all of them
-        up to now (`until`). At most FILE_MAX bytes: the ones that signed in last."""
+        up to now (`until`). At most FILE_MAX bytes: the ones that signed in last, all of them
+        since the newest one left out (so that one doesn't look as if it never had)."""
         known = sorted(((when, u.username) for u in users if (when := self.last(u))), reverse=True)
         self._set_right()
         kept, room = [], FILE_MAX - 1000   # (all but the accounts: some 250 bytes)
@@ -181,11 +183,12 @@ class SignIns:
             if room < 0:
                 break
             kept.append((name, int(when)))
+        began = max([self.began, *(when for when, _name in known[len(kept):len(kept) + 1])])
         return json.dumps({
             "accounts": dict(sorted(kept)),
             "since": {source: int(when) for source, when in sorted(self._since.items())
                       if source in SOURCES},
-            "recorded": {"from": int(self.began), "until": int(until)}}, indent=1) + "\n"
+            "recorded": {"from": math.ceil(began), "until": int(until)}}, indent=1) + "\n"
 
     def _set_right(self) -> None:
         """The clock ran ahead when the records were read, and has been set right since: they
