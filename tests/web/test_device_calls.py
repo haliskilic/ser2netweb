@@ -35,7 +35,7 @@ from ser2netweb.desk import DETAIL_MAX
 from ser2netweb.engine import serial_io, serial_link
 from ser2netweb.sequences.model import parse_item, resolve_params
 from ser2netweb.web.auth import hash_token, issue_session
-from ser2netweb.web.routes import device
+from ser2netweb.web.routes import can, device
 
 MINE, OTHER, BUS, BUS2 = "aa11", "bb22", "cc33", "dd44"
 M, C = f"/api/v1/mappings/{MINE}", f"/api/v1/can/buses/{BUS}"
@@ -283,7 +283,28 @@ async def test_can(lab: Lab) -> None:
         st, got, _h = await lab.call("free", "POST", C + "/send", {"id": "1", "data": ""})
     assert st == 200 and got["results"][0]["result"] == "tx-disabled", (st, got)
     assert lab.desk.activity[-1].result == "not_done" and lab.desk.reservation(f"c-{BUS}") is None
+    assert lab.desk.activity[-1].what.endswith(": nothing went out (tx-disabled)")
     assert (await lab.call("second", "POST", C + "/send", {"id": "1", "data": ""}))[0] == 200
+    # what is written down is what went out, also when that shows after the answer
+    lab.fresh()
+    some = mock.patch.object(hub, "tx_refusal", side_effect=lambda _s, can_id, *_a: (
+        "tx-disabled" if can_id == 2 else ""))
+    with some:
+        st, got, _h = await lab.call("free", "POST", C + "/send?wait=5", {"frames": [
+            {"id": "1", "data": ""}, {"id": "2", "data": ""}]})
+    assert st == 200 and got["done"] and lab.desk.activity[-1].what.endswith(
+        ": 1 of 2 frames went out (tx-disabled)"), (got, lab.desk.activity[-1])
+    lab.fresh()
+    before = len(lab.desk.activity)
+    with mock.patch.object(hub, "submit"), mock.patch.object(can, "SEND_LINGER_S", 0.1):
+        st, got, _h = await lab.call("free", "POST", C + "/send?wait=0",
+                                     {"id": "1", "data": "", "max_age_ms": 50})
+        assert st == 200 and not got["done"] and len(lab.desk.activity) == before, got
+        await asyncio.sleep(0.4)
+    assert len(lab.desk.activity) == before + 1 and lab.desk.activity[-1].what.endswith(
+        ": 0 of 1 frame went out (session-closed)"), lab.desk.activity[-1]
+    assert any("0 of 1 frame went out" in r["detail"] for r in lab.state.read_audit())
+    lab.fresh()
     assert (await lab.call("free", "POST", f"/api/v1/can/buses/{BUS2}/send",
                            {"id": "1", "data": ""}))[0] == 403
     print("CAN frames: its own bus, not queued for long, its own batches  OK")

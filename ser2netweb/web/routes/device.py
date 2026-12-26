@@ -8,7 +8,8 @@ on waiting. For any other token, and for the web UI, everything here does nothin
 
 What became of it: the call's endpoint runs through recorded(), and says went() as soon as
 something went out (note_job() says it too). An answer that is an error without it means that
-nothing did: it is written down so, and the line is let go at once.
+nothing did: it is written down so, and the line is let go at once. A call that answers before
+that is known (CAN frames in the bus's queue) leaves the telling to later().
 
 What a device token runs is written down for the desk (note_job), and it sees and stops only
 its own (own_job)."""
@@ -57,6 +58,7 @@ class _Act:
     action: Action
     ip: str
     told: bool = False
+    later: bool = False      # (later(): recorded() leaves it to who was given tell())
 
     def tell(self, outcome: str = "", went: bool = True) -> None:
         if not self.told:
@@ -64,15 +66,22 @@ class _Act:
             self.desk.done(self.token, self.line, self.action, outcome, went=went, ip=self.ip)
 
 
-def went(request: Request, anything: bool = True) -> None:
-    """What permit() let go went out, or a part of it, or perhaps (`anything` False: nothing
-    did, though the answer is no error)."""
+def went(request: Request, outcome: str = "") -> None:
+    """What permit() let go went out, or a part of it, or perhaps; `outcome`: more about it."""
     act = getattr(request.state, "device_act", None)
     if isinstance(act, _Act):
-        if anything:
-            act.tell()
-        else:
-            act.tell(NOTHING, went=False)
+        act.tell(outcome)
+
+
+def later(request: Request) -> Optional[Callable[[str, bool], None]]:
+    """What records the outcome of what permit() let go, for whoever knows it after the answer
+    (its words, and whether anything went out, or may have): it must be called. None for a call
+    that isn't a device token's."""
+    act = getattr(request.state, "device_act", None)
+    if not isinstance(act, _Act):
+        return None
+    act.later = True
+    return act.tell
 
 
 async def recorded(request: Request, call: Awaitable[Response]) -> Response:
@@ -84,7 +93,7 @@ async def recorded(request: Request, call: Awaitable[Response]) -> Response:
         return response
     finally:
         act = getattr(request.state, "device_act", None)
-        if isinstance(act, _Act):
+        if isinstance(act, _Act) and not act.later:
             if status == 0:    # (cancelled, or an error of ours)
                 act.tell("not known what became of it")
             elif status >= 400:
@@ -146,7 +155,7 @@ def note_job(request: Request, state: AppState, line: str, job_id: str) -> None:
     """A job was started for the call (right after permit())."""
     token = devtokens.of_request(request)
     if token is not None:
-        went(request)
+        went(request, f"job {job_id} started")
         state.desk.note_job(token.id, line, job_id, "serial")
 
 
