@@ -437,6 +437,10 @@ class Jobs:
                      if j.mapping_id == mapping_id and j.running and j.exclusive
                      and j.state == "running"), None)
 
+    def running_on(self, mapping_id: str) -> list[Job]:
+        """The jobs that run on a mapping, or are about to."""
+        return [j for j in self._jobs.values() if j.mapping_id == mapping_id and j.running]
+
     def writers(self, mapping_id: str) -> dict[str, Any]:
         """For a sequence's start dialog: whether jobs can run on the mapping, who else
         writes to it now (bridge.MappingRunner.other_writers), and the job that holds it."""
@@ -970,6 +974,11 @@ class Jobs:
             job.ended = time.time()
             if job.run is not None and "steps" not in job.result:
                 job.result["steps"] = [s.to_dict() for s in job.run.result.steps]
+            desk = getattr(self.state, "desk", None)
+            if desk is not None and job.session is not None and job.session.part:
+                desk.unfinished.left(   # (it ended in the middle of a line)
+                    f"m-{job.mapping_id}", "" if job.session.part_secret else job.who.label,
+                    bytes(job.session.part), job.session.part_at)
             # nothing of the device stays with the job: its session (the inbox, the link and
             # through it the runner) and its run go (a bulk run keeps only its summary)
             job.session, job.run = None, None

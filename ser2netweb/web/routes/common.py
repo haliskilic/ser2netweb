@@ -283,13 +283,37 @@ async def person_acts(state: AppState, user: Any, lines: Iterable[str], how: str
     lose them (desk.person_acted), and what they still did there has let go of the port. `how`:
     what the person does, English ("restarted the mapping"), for the audit log. Nothing for a
     call that isn't a person's."""
-    if not is_person(user):
-        return
-    lines = list(lines)
-    for line in lines:
-        state.desk.person_acted(line, str(user), how, ip)
-    if held := [line for line in lines if state.desk.stopping(line)]:
-        await asyncio.gather(*(state.desk.settled(line) for line in held))
+    if is_person(user) and (held := [
+            line for line in list(lines) if tell_desk(state, line, str(user), how, ip)]):
+        await port_free(state, held)
+
+
+def tell_desk(state: AppState, line: str, who: str, how: str, ip: str = "") -> bool:
+    """A person acts on the line (desk.person_acted). Must port_free() be waited for first? Never
+    raises: a desk that fails keeps no person from a line."""
+    try:
+        state.desk.person_acted(line, who, how, ip)
+        return state.desk.stopping(line)
+    except Exception as e:
+        state.desk_failed(e)
+        return False
+
+
+async def port_free(state: AppState, lines: Iterable[str]) -> None:
+    """What an assistant still did on the lines has let go of the port (desk.settled)."""
+    try:
+        await asyncio.gather(*(state.desk.settled(line) for line in lines))
+    except Exception as e:
+        state.desk_failed(e)
+
+
+def desk_marks(state: AppState, kind: str) -> dict[str, dict[str, Any]]:
+    """What the lists show of assistants (desk.marks); without them when the desk fails."""
+    try:
+        return state.desk.marks(kind)
+    except Exception as e:
+        state.desk_failed(e)
+        return {}
 
 
 def csrf_failed() -> PlainTextResponse:

@@ -173,6 +173,7 @@ class RunnerLink:
             set_lines(ser, dtr, rts)
         except Exception:
             return False
+        self.runner.lines_moved = time.monotonic()
         # (in the line's history as an RFC 2217 client's line change is: a board's reset)
         for name, value in (("dtr", dtr), ("rts", rts)):
             if value is not None:

@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import copy
 import dataclasses
+import functools
 import hmac
 import logging
 import os
@@ -33,6 +34,7 @@ import stat
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress as _suppress
 from logging.handlers import RotatingFileHandler
@@ -1868,10 +1870,23 @@ class AppState:
         """What a device token that was changed, revoked or stopped by a change of the settings
         (`before`: the tokens there were) still does on the lines ends now, and what any does on
         a line that is connected to something else since."""
-        for token in before:
+        def changed(token: devtokens.DeviceToken) -> None:
             if devtokens.live(self, token.id) != token:
                 self.desk.token_changed(token.id)
-        self.desk.lines_changed()
+        todo: list[Callable[[], None]] = [functools.partial(changed, t) for t in before]
+        for tell in (*todo, self.desk.lines_changed):
+            try:
+                tell()
+            except Exception as e:   # (the change is made: it is not the desk's to undo)
+                self.desk_failed(e)
+
+    def desk_failed(self, e: Exception) -> None:
+        """The desk raised where a person's action needed nothing of it but to be told: they are
+        not held up by that; one line in the log for each place in a while."""
+        at = traceback.extract_tb(e.__traceback__)[-1:]
+        where = f" ({os.path.basename(at[0].filename)}:{at[0].lineno})" if at else ""
+        self.log_refused(("desk", where), "device tokens: the desk failed, what a person did "
+                         f"went on without it: {type(e).__name__}: {e}{where}")
 
     def _layers(self) -> tuple[list[dict], list[dict]]:
         return ([m.to_dict() for m in self.config.mappings],

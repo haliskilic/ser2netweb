@@ -96,6 +96,7 @@ PORTABLE = [
     "ops/test_desk.py",           # the gate of device tokens: refusals, approvals, reservations, jobs
     "web/test_mcp.py",            # POST /mcp: both protocol forms, who gets in, tools, marked output
     "web/test_mcp_act.py",        # ... the tools that act, for device tokens: boards, CAN, Modbus, approvals
+    "web/test_mcp_act2.py",       # ... their calls that end early: cancelled, hung up, cut in the middle
     "modbus/test_modbus_frame.py",
     "modbus/test_modbus_gateway.py",
     "modbus/test_modbus_runner_edges.py",  # listener, observe-only console, monitors, wake_serial, retrace
@@ -576,7 +577,7 @@ SERIAL = [
 # listed counts as short (they keep the lists' order). Rough values are enough; correct
 # one that changed much.
 DURATIONS = {
-    "web/test_mcp_act.py": 98,
+    "web/test_mcp_act.py": 115, "web/test_mcp_act2.py": 65,
     "bootenv/test_bootenv_resetq.py": 144, "bootenv/test_bootenv_sim.py": 134,
     "bootenv/test_bootenv_sim2.py": 133, "bootenv/test_bootenv_resetq2.py": 79,
     "bootenv/test_bootenv_review.py": 75, "bootenv/test_bootenv_console2.py": 30,
