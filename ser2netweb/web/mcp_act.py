@@ -75,6 +75,9 @@ WAITING_MAX = 2           # calls of one token that wait at a time
 ALL_WAITING = 32          # ... of all tokens
 LOST_KEEP_S = 120.0       # an answer nobody took is kept this long
 LOST_MAX = 64
+# of a call that needs two yeses the first is remembered this long after its last question: less
+# than a person's turn (desk.PERSON_S), so none outlives a takeover
+GIVEN_S = 55.0
 GONE_POLL_S = 0.25        # how often a waiting call looks whether its client hung up
 HOLD_WAIT_S = 5.0         # for another writer's exchange, or a pattern on DTR / RTS, to end
 SEND_MAX = 4096           # bytes of one call
@@ -162,7 +165,8 @@ class Call:
     token: DeviceToken
     line: str
     began: float = field(default_factory=time.monotonic)
-    sent: list[str] = field(default_factory=list)   # what went out: from then on it isn't undone
+    started: bool = False     # it may go out now (go): from here on it isn't cancelled
+    sent: list[str] = field(default_factory=list)   # what went out
     sent_at: float = field(default_factory=time.time)   # when that began (epoch seconds)
     ended: float = 0.0
     task: Optional[asyncio.Task[Answer]] = None
@@ -183,20 +187,31 @@ class Call:
         only)."""
         asks = [a for a in actions if self.token.may(self.line, a.right) == ASK]
         given = self.acting.given
+        first = {(self.token.id, self.line, a.digest()): a for a in asks[:-1]}
+
+        def remember() -> None:
+            for key in first.keys() & given.keys():
+                given[key] = (time.monotonic() + GIVEN_S, self.token)
         for action in [*asks, *(a for a in actions if a not in asks)]:
             key = (self.token.id, self.line, action.digest())
-            if len(asks) > 1 and action is not asks[-1] and given.get(key, 0.0) > time.monotonic():
+            until, of = given.get(key, (0.0, None))
+            if key in first and until > time.monotonic() and of is self.token:
                 continue
             left = self.began + CALL_MAX_S - AFTER_WAIT_S - time.monotonic()
             try:
                 await self.desk.permit(self.token, self.line, action, ip=self.who.ip,
                                        wait_s=max(0.0, min(WAIT_MAX_S, left)))
             except Refused as e:
+                if e.code == "waiting":
+                    remember()
+                else:
+                    for key in first:
+                        given.pop(key, None)
                 raise refusal(e) from None
-            if len(asks) > 1 and action is not asks[-1]:
-                given[key] = time.monotonic() + LOST_KEEP_S
-        for action in asks[:-1]:
-            given.pop((self.token.id, self.line, action.digest()), None)
+            if key in first:
+                given[key] = (time.monotonic() + GIVEN_S, self.token)
+        for key in first:
+            given.pop(key, None)
 
     def lost(self) -> str:
         """Why the token may not go on with the line now, "" while it may."""
@@ -219,8 +234,8 @@ class Call:
             raise ToolError(self.told("the client hung up"))
         if why := self.lost():
             raise ToolError(self.told(why) + ". Stop here and tell the person")
-        if not self.sent:
-            self.sent_at = time.time()
+        if not self.started:
+            self.started, self.sent_at = True, time.time()
 
     def out(self, what: str) -> None:
         self.sent.append(what)
@@ -259,7 +274,7 @@ class Acting:
     def __init__(self, tools: Tools) -> None:
         self.reading, self.state = tools, tools.state
         self.tools = ACT_TOOLS
-        self.given: dict[tuple[str, str, str], float] = {}   # (Call.permit)
+        self.given: dict[tuple[str, str, str], tuple[float, DeviceToken]] = {}   # (Call.permit)
         self._waiting: dict[str, int] = {}                   # token id -> its calls that wait
         # the calls under way, and those whose answer nobody took: (token, tool, arguments)
         self._calls: dict[tuple[str, str, str], Call] = {}
@@ -269,19 +284,20 @@ class Acting:
     def instructions(self, offered: list[Tool]) -> str:
         return INSTRUCTIONS_ACT if any(t.acts for t in offered) else INSTRUCTIONS
 
-    def about(self, key: str, may: dict[str, str]) -> dict[str, Any]:
+    def about(self, key: str, token: DeviceToken) -> dict[str, Any]:
         """What list_lines and line_status say of a line besides `may`, for who may act there."""
         kind, mid = self.reading.kind_of(key), key.partition("-")[2]
         mapping = self.state.config.get_mapping(mid)
         out: dict[str, Any] = {}
-        if kind == "can" and SEND in may:
+        if kind == "can" and token.may(key, SEND):
             bus = self.state.config.get_can_bus(mid)
             if bus is not None and (why := _silent(bus)):
                 out["nothing_can_be_sent"] = why
             return out
-        if kind != "serial" or mapping is None or not set(may) - {READ, RESTART}:
+        if kind != "serial" or mapping is None \
+                or not any(token.may(key, r) for r in (SEND, CONTROL, RUN)):
             return out
-        if CONTROL in may and mapping.options.line_actions:
+        if token.may(key, CONTROL) and mapping.options.line_actions:
             out["line_actions"] = [label(a.name) for a in mapping.options.line_actions]
         if why := unsupported_code(mapping, self.state.supervisor.get_runner(mid))[1]:
             out["nothing_can_be_sent"] = why
@@ -328,7 +344,7 @@ class Acting:
         for i, key in enumerate(kept):
             if now - self._calls[key].ended > LOST_KEEP_S or i < len(kept) - LOST_MAX:
                 del self._calls[key]
-        self.given = {k: at for k, at in self.given.items() if at > now}
+        self.given = {k: v for k, v in self.given.items() if v[0] > now}
 
     async def run(self, request: Request, who: Caller, name: str, args: dict[str, Any],
                   work: Work) -> list[str]:
@@ -341,7 +357,9 @@ class Acting:
         key = (token.id, name, hashlib.sha256(
             json.dumps(args, sort_keys=True).encode()).hexdigest())
         call = self._calls.get(key)
-        again = call is not None and bool(call.sent)
+        if call is not None and call.ended and not call.sent:   # (it did nothing: a new try)
+            call = None
+        again = call is not None and call.started
         if call is None:
             call = self._calls[key] = Call(self, request, who, token, args.get("line", ""))
             call.task = asyncio.ensure_future(self._work(call, args, work))
@@ -349,7 +367,7 @@ class Acting:
         try:
             await self._wait(call, request)
         except BaseException as e:   # (Hung, Superseded, or this request's task was cancelled)
-            if call.request is request and not call.sent:
+            if call.request is request and not call.started:
                 self._calls.pop(key, None)
                 if call.task is not None:
                     call.task.cancel()
@@ -380,7 +398,7 @@ class Acting:
             await asyncio.wait({call.task}, timeout=GONE_POLL_S)
             if call.request is not request:
                 raise Superseded
-            if (not call.task.done() or call.sent) and await request.is_disconnected():
+            if (not call.task.done() or call.started) and await request.is_disconnected():
                 raise Hung
             if call.request is not request:
                 raise Superseded
@@ -400,15 +418,14 @@ class Acting:
             call.ended = time.monotonic()
 
     # ------------------------------------------------------------ a serial line
-    def _serial(self, call: Call, listens: bool = False
-                ) -> tuple[MappingConfig, MappingRunner]:
+    def _serial(self, call: Call) -> tuple[MappingConfig, MappingRunner]:
         """The mapping and its runner; ToolError when nothing can be sent there now."""
         mid = call.line.partition("-")[2]
         mapping, runner = self.state.config.get_mapping(mid), self.state.supervisor.get_runner(mid)
         if mapping is None:
             raise ToolError("the line is gone: list_lines gives the lines there are")
         code, text = unsupported_code(mapping, runner)
-        if code and not (code == "read_only" and listens) or not isinstance(runner, MappingRunner):
+        if code or not isinstance(runner, MappingRunner):
             raise ToolError(call.told(text or "the mapping is not running") + (
                 ". A person has to start it" if code == "stopped" else ""))
         if runner.serial_instance is None and not runner.on_demand:
@@ -538,8 +555,10 @@ class Acting:
         ear = Ear(console_encoding(mapping.options))
         runner.add_monitor(ear)
         try:
-            if runner.on_demand:   # (open on connect: opened for this call)
-                await runner.port_open(PORT_OPEN_WAIT_S)
+            # (open on connect: opened for this call)
+            if runner.on_demand and not await runner.port_open(PORT_OPEN_WAIT_S):
+                why = self._said(call, runner.status.last_error or "no reason is known")
+                raise ToolError(call.told(f"the serial port could not be opened: {why}"))
             if act is not None:
                 await act(ear)
             began, spot = time.monotonic(), ear.spot()._replace(pos=0, raw=0)
@@ -653,7 +672,7 @@ class Acting:
         sends = any(k in args for k in ("text", "hex", "key"))
         if not sends and "reply" not in args and not call.token.may(call.line, READ):
             raise ToolError("listening needs the right to read, which this token doesn't have")
-        mapping, runner = self._serial(call, listens=not sends and "reply" not in args)
+        mapping, runner = self._serial(call)
         talk = await self._talk(args, console_encoding(mapping.options), sends=True)
         if not talk.data and not talk.reply:
             self.state.desk.touch(call.token, call.line)
@@ -917,8 +936,6 @@ class Acting:
         token, jid, jobs = _device(who), args["job"], self.state.sequences
         await self._own_job(request, jid)
         job, until = jobs.get(jid), time.monotonic() + args.get("wait_s", 0)
-        if job is not None:
-            self.state.desk.touch(token, mapping_key(job.mapping_id))
         if job is not None and job.running and "wait_s" in args:
             with self._place(token.id):
                 while job.running and (left := until - time.monotonic()) > 0:
@@ -926,8 +943,9 @@ class Acting:
                     if await request.is_disconnected():
                         raise ToolError("the client hung up")
         await self._own_job(request, jid)
-        return (await self._job(jid, args.get("after"), args.get("max_chars", OUTPUT_DEFAULT))
-                ).texts()
+        out = await self._job(jid, args.get("after"), args.get("max_chars", OUTPUT_DEFAULT))
+        self.state.desk.touch(token, out.head["line"])
+        return out.texts()
 
     async def stop_job(self, request: Request, who: Caller, args: dict[str, Any]) -> list[str]:
         await self._own_job(request, args["job"])
@@ -986,11 +1004,11 @@ class Acting:
             filters = ((want, bits & CAN_EFF_MASK | CAN_EFF_FLAG),)
         if self.state.can.hub(bus.id) is None:
             raise ToolError("nothing was sent: the CAN bus is not running")
+        self._frames_left(call.token.id, bus, len(reqs))
         await call.permit(device.can_frames(reqs))
         hub = self.state.can.hub(bus.id)   # (as it is after the wait)
         if hub is None:
             raise ToolError("nothing was sent: the CAN bus is not running")
-        self._frames_left(call.token.id, bus, len(reqs))
         loop = asyncio.get_running_loop()
         heard, results = LoopSink(loop, maxlen=4096), TxResultSink(loop, len(reqs))
 
@@ -1015,11 +1033,11 @@ class Acting:
             call.out(f"{len(reqs)} frame{'s' if len(reqs) > 1 else ''}")
             # the frames are out (or refused) first; the listening counts from then on
             out_by, end = call.until(gap_us * len(reqs) / 1e6 + 2.0), 0.0
-            while len(replies) < enough:
+            while True:
                 now = time.monotonic()
                 if not end and (results.complete or now >= out_by):
                     end = call.until(listen_s)
-                if end and now >= end:
+                if end and (now >= end or len(replies) >= enough):
                     break
                 try:
                     item = await asyncwait.wait_for(heard.get(), min(0.1, max(
@@ -1028,6 +1046,7 @@ class Acting:
                     continue
                 if item[0] == "frames":
                     replies += [f for f in item[1] if not is_error(f.can_id)]
+                    del replies[enough:]   # (the first ones; the bus may be busy)
                 elif item[1] == "closed":
                     break
         except HubError as e:
@@ -1040,7 +1059,7 @@ class Acting:
         sent = sum(r["result"] == "sent" for r in rows)
         head: dict[str, Any] = {"line": call.line, "name": label(bus.name), "sent": sent,
                                 "from": hx.iso_utc(int(call.sent_at * 1e9)),
-                                "replies": min(len(replies), enough)}
+                                "replies": len(replies)}
         if sent < len(rows):
             head["not_sent"] = [{"frame": i, "why": label(r.get("error") or r["result"], 200)}
                                 for i, r in enumerate(rows) if r["result"] != "sent"][:10]
@@ -1049,7 +1068,7 @@ class Acting:
         nonce = secrets.token_hex(8)
         lines = [f"[{nonce} {hx.iso_utc(f.ts)} "
                  f"{'sent-by-another-client' if f.flags & F_TX else 'from-device'}] "
-                 + _frame_text(f.can_id, f.flags, f.length, f.data) for f in replies[:enough]]
+                 + _frame_text(f.can_id, f.flags, f.length, f.data) for f in replies]
         if not lines and listen_s:
             head["note"] = (f"nothing came in {listen_s:g} s" + (
                 f" from {fmt_id(parse_id(args['reply_id']))}" if "reply_id" in args else ""))
@@ -1100,7 +1119,9 @@ class Acting:
                                   ("read_at", _ms((last.get(p.name) or {}).get("ts"))),
                                   ("error", label((last.get(p.name) or {}).get("error"), 200)))
                 if v not in (None, "")}} for p in points]
-            head["values"] = "as the gateway polled them last; it asked the device nothing now"
+            head["values"] = "as the gateway polled them last; it asked the device nothing now" \
+                if any("value" in r or "error" in r for r in rows) else \
+                "none: the gateway doesn't poll them; now true reads the device"
             return Answer({**head, "points": rows})
         if not call.token.may(call.line, SEND):
             raise ToolError("reading the device now puts requests on its bus, which needs the "
@@ -1158,6 +1179,7 @@ class Acting:
                     point, value, session=session, source=call.source,
                     wanted=lambda: not call.lost() and time.monotonic() < by)
             except NotWritten as e:
+                call.sent.clear()
                 why = call.lost() or label(e, 300)
                 raise ToolError(f"nothing was written: {why}") from None
             except Exception as e:
@@ -1401,7 +1423,9 @@ ACT_TOOLS: dict[str, Tool] = {t.name: t for t in (
          "", True,
          {"line": _LINE,
           "text": {"type": "string", "maxLength": SEND_MAX,
-                   "description": "The command, without its line ending. \"\" sends only that."},
+                   "description": "The command, without its line ending. \"\" sends only that "
+                                  "(U-Boot then repeats its last command: key ctrl-c shows its "
+                                  "prompt without that)."},
           "hex": {"type": "string", "minLength": 2, "maxLength": SEND_MAX * 3,
                   "description": "Or these bytes: 01 03 00 00. Reading ends after 200 ms of "
                                  "silence unless you say otherwise."},

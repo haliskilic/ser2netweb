@@ -579,6 +579,9 @@ class Tools:
             raise ToolError(f"{tool.name} is not for this kind of line (list_lines: kind and may)")
         may = self.usable(key, who.device)
         if not any(r in may for r in tool.rights):
+            if any(who.device.may(key, r) for r in tool.rights):
+                raise ToolError("nothing was done: this line is read-only, or can't do this. "
+                                "line_status says more")
             raise ToolError(f"this token has no right to {' or '.join(tool.rights)} on this line. "
                             "Don't look for another way: tell the person what you need")
 
@@ -596,7 +599,7 @@ class Tools:
                 "a person lets assistants in again"
         if (left := now["taken_over_s"]) > 0:
             out["a_person_works_here_for_s"] = int(left) + 1
-        if self.acting is not None and (more := self.acting.about(key, out["may"])):
+        if self.acting is not None and (more := self.acting.about(key, token)):
             out.update(more)
         return out
 

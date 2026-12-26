@@ -689,6 +689,16 @@ async def test_hung_up(a):
     assert "nothing was sent again" in head["repeated"] and "done" in out, head
     assert "made again meanwhile" in (await first)[0], first
     assert odd.heard.count(b"more\r") == 1 and not a.tools.acting._calls, odd.heard
+    # ... in the middle of what goes out a character at a time: all of it goes, once
+    gone, text = Client(), "abcdefghijklmnopqrst"
+    call = asyncio.ensure_future(a.use("send_and_read", client=gone, line=O, text=text,
+                                       char_delay_ms=40))
+    await until(lambda: odd.heard.endswith(b"abc"))
+    gone.gone.set()
+    await call
+    head, out = await a.ok("send_and_read", line=O, text=text, char_delay_ms=40)
+    assert "nothing was sent again" in head["repeated"] and "done" in out, head
+    assert odd.heard.count(b"abc") == 1 and text.encode() + b"\r" in odd.heard, odd.heard
     # an answer that was ready, but never read
     odd.on_line = lambda line: odd.later((0.02, "quick\r\n$ "))
     gone = Client()
@@ -731,6 +741,17 @@ async def test_asked(a):
             assert ask.action.right == right and "hunter2" not in ask.action.what, ask.action
             assert "it gets: hunter2" in ask.action.detail and "dtr off" in ask.action.detail
             a.desk.answer(ask.id, "once", "admin")
+        # (a no to the second question is one to the whole call: the first is asked again)
+        a.desk.token_changed(ask.token_id)
+        await a.no("set_lines", "NOT DONE YET", **act, **rig)
+        a.desk.answer(a.desk.waiting()[0].id, "no", "admin")
+        await a.no("set_lines", "denied", **act, **rig)
+        assert not a.tools.acting.given, a.tools.acting.given
+        a.desk._lines.clear()
+        for right in ("control", "send"):
+            await a.no("set_lines", "NOT DONE YET", **act, **rig)
+            assert a.desk.waiting()[0].action.right == right, a.desk.waiting()
+            a.desk.answer(a.desk.waiting()[0].id, "once", "admin")
         boots = a.board.boots
         head, _ = await a.ok("set_lines", **act, **rig)
         assert a.board.boots == boots + 1 and a.board.state == "prompt", head
@@ -881,6 +902,10 @@ async def test_can(a):
     head, out = await a.ok("can_send", line="Bench", listen_s=0.4,
                            frames=[{"id": "18DB33F1x", "data": "01"}, {"id": "100"}], gap_ms=20)
     assert head["sent"] == 2 and "18DAF110x [3] 02 7e 00" in out, (head, out)
+    # (enough replies don't keep the later frames back)
+    head, out = await a.ok("can_send", line=C, frames=[{"id": "7DF"}] * 4, gap_ms=60,
+                           max_replies=1)
+    assert (head["sent"], head["replies"]) == (4, 1), (head, out)
     head, out = await a.ok("can_send", line=C, frames=[{"id": "100"}], reply_id="7E8",
                            listen_s=0.2)
     assert out == "" and "nothing came" in head["note"], head
@@ -952,6 +977,22 @@ async def test_reserve_and_restart(a):
     await a.no("restart_line", "is stopped", line=B)
     await a.no("send_and_read", "A person has to start it", line=B, text="x")
     assert a.state.config.get_mapping(BOARD).enabled is False
+    # a port that opens on connect is opened for the call; a read-only line says so
+    odd = a.state.config.get_mapping(ODD)
+    odd.network.open_on_connect = True
+    await a.state.supervisor.apply_mapping(odd)
+    await until(lambda: not a.odd.is_open)
+    a.odd.on_line = lambda line: a.odd.say(b"here\r\n$ ")
+    head, out = await a.ok("send_and_read", line=O, text="hello")
+    assert "here" in out, (head, out)
+    await until(lambda: not a.odd.is_open)
+    a.odd.present = False
+    with mock.patch.object(mcp_act, "PORT_OPEN_WAIT_S", 0.5):
+        await a.no("send_and_read", "could not be opened", line=O, text="hello")
+    odd.network.read_only = True
+    await a.no("send_and_read", "read-only", line=O, text="x")
+    head, _ = await a.ok("line_status", line=O)
+    assert "read-only" in head["nothing_can_be_sent"] and "send" not in head["may"], head
     print("reserved, released; a restart, and none of what a person stopped  OK")
 
 
