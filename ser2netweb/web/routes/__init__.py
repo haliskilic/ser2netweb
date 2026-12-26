@@ -39,8 +39,7 @@ from starlette.staticfiles import StaticFiles
 
 from . import (archive, assistants, bootenv, can, can_pages, can_record, changes, cluster, console,
                console_seq, device_tokens, fleet, history, history_nodes, login, mappings, replay,
-               settings,
-               system, totp)
+               settings, system, totp)
 from .common import Ctx
 from .forms import _build_mapping_dict, _preserve_unmanaged_fields
 

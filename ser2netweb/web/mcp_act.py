@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from .. import asyncwait, linesteps
 from ..config import BREAK_RANGE_MS, MappingConfig, console_encoding, line_action
 from ..desk import Action, Refused, shown_bytes, source_label
-from ..devtokens import ASK, CONTROL, READ, RESTART, RUN, SEND, DeviceToken
+from ..devtokens import CONTROL, READ, RESTART, RUN, SEND, DeviceToken
 from ..engine.bridge import LineRefused, MappingRunner
 from ..history import export as hx
 from ..history.capture import Session, line_of
@@ -75,9 +75,6 @@ WAITING_MAX = 2           # calls of one token that wait at a time
 ALL_WAITING = 32          # ... of all tokens
 LOST_KEEP_S = 120.0       # an answer nobody took is kept this long
 LOST_MAX = 64
-# of a call that needs two yeses the first is remembered this long after its last question: less
-# than a person's turn (desk.PERSON_S), so none outlives a takeover
-GIVEN_S = 55.0
 GONE_POLL_S = 0.25        # how often a waiting call looks whether its client hung up
 HOLD_WAIT_S = 5.0         # for another writer's exchange, or a pattern on DTR / RTS, to end
 SEND_MAX = 4096           # bytes of one call
@@ -170,6 +167,8 @@ class Call:
     sent_at: float = field(default_factory=time.time)   # when that began (epoch seconds)
     ended: float = 0.0
     task: Optional[asyncio.Task[Answer]] = None
+    action: Optional[Action] = None   # what the desk let it do
+    noted: bool = False               # ... and what became of that is recorded
 
     @property
     def desk(self) -> Desk:
@@ -180,38 +179,22 @@ class Call:
         """Who writes, for the port (runner.inputs: the desk knows its own by it)."""
         return source_label(self.token)
 
-    async def permit(self, *actions: Action) -> None:
-        """Ask the desk for each of the actions one call is made of; ToolError when refused.
-        Those a person is asked about come first. When there are two of them, a yes to the first
-        is remembered until the second has its answer (the same call again asks for the second
-        only)."""
-        asks = [a for a in actions if self.token.may(self.line, a.right) == ASK]
-        given = self.acting.given
-        first = {(self.token.id, self.line, a.digest()): a for a in asks[:-1]}
+    async def permit(self, action: Action) -> None:
+        """Ask the desk for what the call does, all of it in one question; ToolError when
+        refused. What became of it is recorded as soon as that is known (note)."""
+        left = self.began + CALL_MAX_S - AFTER_WAIT_S - time.monotonic()
+        try:
+            await self.desk.permit(self.token, self.line, action, ip=self.who.ip, record=False,
+                                   wait_s=max(0.0, min(WAIT_MAX_S, left)))
+        except Refused as e:
+            raise refusal(e) from None
+        self.action = action
 
-        def remember() -> None:
-            for key in first.keys() & given.keys():
-                given[key] = (time.monotonic() + GIVEN_S, self.token)
-        for action in [*asks, *(a for a in actions if a not in asks)]:
-            key = (self.token.id, self.line, action.digest())
-            until, of = given.get(key, (0.0, None))
-            if key in first and until > time.monotonic() and of is self.token:
-                continue
-            left = self.began + CALL_MAX_S - AFTER_WAIT_S - time.monotonic()
-            try:
-                await self.desk.permit(self.token, self.line, action, ip=self.who.ip,
-                                       wait_s=max(0.0, min(WAIT_MAX_S, left)))
-            except Refused as e:
-                if e.code == "waiting":
-                    remember()
-                else:
-                    for key in first:
-                        given.pop(key, None)
-                raise refusal(e) from None
-            if key in first:
-                given[key] = (time.monotonic() + GIVEN_S, self.token)
-        for key in first:
-            given.pop(key, None)
+    def note(self, outcome: str, went: bool = True) -> None:
+        """For the audit log and the Assistants page: what became of the action."""
+        if self.action is not None:
+            self.noted = True
+            self.desk.done(self.token, self.line, self.action, outcome, went=went, ip=self.who.ip)
 
     def lost(self) -> str:
         """Why the token may not go on with the line now, "" while it may."""
@@ -237,8 +220,11 @@ class Call:
         if not self.started:
             self.started, self.sent_at = True, time.time()
 
-    def out(self, what: str) -> None:
+    def out(self, what: str, known: bool = True) -> None:
+        """`what` went out. `known` False: what became of it shows later (the tool's own note)."""
         self.sent.append(what)
+        if known:
+            self.note(f"{what} went out")
 
     def told(self, why: str) -> str:
         """A failure, with what went out before it."""
@@ -274,7 +260,6 @@ class Acting:
     def __init__(self, tools: Tools) -> None:
         self.reading, self.state = tools, tools.state
         self.tools = ACT_TOOLS
-        self.given: dict[tuple[str, str, str], tuple[float, DeviceToken]] = {}   # (Call.permit)
         self._waiting: dict[str, int] = {}                   # token id -> its calls that wait
         # the calls under way, and those whose answer nobody took: (token, tool, arguments)
         self._calls: dict[tuple[str, str, str], Call] = {}
@@ -344,7 +329,6 @@ class Acting:
         for i, key in enumerate(kept):
             if now - self._calls[key].ended > LOST_KEEP_S or i < len(kept) - LOST_MAX:
                 del self._calls[key]
-        self.given = {k: v for k, v in self.given.items() if v[0] > now}
 
     async def run(self, request: Request, who: Caller, name: str, args: dict[str, Any],
                   work: Work) -> list[str]:
@@ -406,16 +390,28 @@ class Acting:
                 return
 
     async def _work(self, call: Call, args: dict[str, Any], work: Work) -> Answer:
+        why = ""
         try:
             with self._place(call.token.id):
                 return await work(self, call, args)
-        except (ToolError, asyncio.CancelledError):
+        except ToolError as e:
+            why = str(e)
+            raise
+        except asyncio.CancelledError:
+            why = "the call was given up"
             raise
         except Exception as e:   # (never a message of the system's to the model)
             self.state.log(f"MCP: an acting call failed: {type(e).__name__}: {e}")
+            why = "an error inside ser2netweb"
             raise ToolError(call.told("an error inside ser2netweb; its log says more")) from None
         finally:
             call.ended = time.monotonic()
+            if not call.noted:   # (a call the desk let go that did nothing, or didn't get to say)
+                why = f" ({label(why, 160)})" if why else ""
+                if call.sent:
+                    call.note(f"{', '.join(call.sent)}, not known what became of it{why}")
+                else:
+                    call.note(f"nothing went out{why}", went=False)
 
     # ------------------------------------------------------------ a serial line
     def _serial(self, call: Call) -> tuple[MappingConfig, MappingRunner]:
@@ -544,7 +540,7 @@ class Acting:
     def _reply_text(talk: Talk) -> str:
         """The reply in one sentence with what else the call does. (Not its bytes: this text
         goes to the audit log, and they may be a password.)"""
-        return (f", then {_count(talk.reply)} when it prints “{label(talk.reply_when, 60)}”"
+        return (f", then send {_count(talk.reply)} when it prints “{label(talk.reply_when, 60)}”"
                 if talk.reply_when else "")
 
     async def _converse(self, call: Call, mapping: MappingConfig, runner: MappingRunner,
@@ -718,7 +714,7 @@ class Acting:
                     ". This port has no such lines: the board can't be reset this way"
                     if e.code == "no_lines" else "")) from None
         async with self._talking(call):
-            await call.permit(*self._with_reply(CONTROL, f"switch {shown}", pattern, talk, call))
+            await call.permit(self._with_reply(CONTROL, f"switch {shown}", pattern, talk, call))
             mapping, runner = self._serial(call)
             if name and self._steps(mapping, args)[0] != steps:
                 raise ToolError("nothing was done: the line action was changed meanwhile. Look "
@@ -753,18 +749,15 @@ class Acting:
             return linesteps.Pulse(args["pulse"], args.get("pulse_ms", linesteps.PULSE_MS)), ""
         return [linesteps.LineStep(args.get("dtr"), args.get("rts"))], ""
 
-    def _with_reply(self, right: str, shown: str, detail: str, talk: Talk, call: Call
-                    ) -> list[Action]:
-        """The actions of a call that does `shown` by one right and may send a reply by another."""
-        what = shown + self._reply_text(talk)
-        detail = "\n".join(x for x in (detail, _detail(talk)) if x)
-        actions = [Action(right, what, talk.reply, detail)]
-        if talk.reply:
-            if not call.token.may(call.line, SEND):
-                raise ToolError("nothing was done: reply needs the right to send, which this "
-                                "token doesn't have on this line")
-            actions.append(Action(SEND, what, talk.reply, detail))
-        return actions
+    def _with_reply(self, right: str, shown: str, detail: str, talk: Talk, call: Call) -> Action:
+        """What a call does by one right, and by the right to send when it has a reply: one
+        action, so that a person is asked once and sees all of it."""
+        if talk.reply and not call.token.may(call.line, SEND):
+            raise ToolError("nothing was done: reply needs the right to send, which this token "
+                            "doesn't have on this line")
+        return Action(right, shown + self._reply_text(talk), talk.reply,
+                      "\n".join(x for x in (detail, _detail(talk)) if x),
+                      (SEND,) if talk.reply else ())
 
     async def send_break(self, call: Call, args: dict[str, Any]) -> Answer:
         mapping, runner = self._serial(call)
@@ -786,7 +779,7 @@ class Acting:
                     await self._write(call, port, key.encode("ascii"),
                                       _line_s(runner, mapping))
         async with self._talking(call):
-            await call.permit(*self._with_reply(CONTROL, shown, "", talk, call))
+            await call.permit(self._with_reply(CONTROL, shown, "", talk, call))
             mapping, runner = self._serial(call)
             return await self._converse(call, mapping, runner, talk, send)
 
@@ -881,7 +874,8 @@ class Acting:
             raise ToolError(f"nothing was started: {label(e, 300)}" + (
                 ". Try again when that has ended"
                 if isinstance(e, JobRefused) and e.code == "busy" else "")) from None
-        call.out(f"job {job.id}")
+        call.out(f"job {job.id}", known=False)
+        call.note(f"job {job.id} started")
         self.state.desk.note_job(call.token.id, call.line, job.id, "serial")
         await jobs.wait(job, call.until(args.get("wait_s", 10)) - time.monotonic())
         return await self._job(job.id, None, OUTPUT_DEFAULT)
@@ -1030,7 +1024,7 @@ class Acting:
         try:
             await call.go()
             hub.submit(session, reqs)
-            call.out(f"{len(reqs)} frame{'s' if len(reqs) > 1 else ''}")
+            call.out(_frames(len(reqs)), known=False)
             # the frames are out (or refused) first; the listening counts from then on
             out_by, end = call.until(gap_us * len(reqs) / 1e6 + 2.0), 0.0
             while True:
@@ -1057,6 +1051,10 @@ class Acting:
         rows = [_tx_result(dict(zip(("result", "error", "seq", "ts", "hw"), row, strict=True)), 0)
                 if row is not None else {"result": "failed"} for row in results.rows()]
         sent = sum(r["result"] == "sent" for r in rows)
+        why = next((str(r.get("error") or r["result"]) for r in rows if r["result"] != "sent"), "")
+        call.note(f"{_frames(sent)} went out" if not why else
+                  f"{sent} of {_frames(len(rows))} went out ({label(why, 120)})",
+                  went=bool(sent) or any(r.get("error") == UNSURE for r in rows))
         head: dict[str, Any] = {"line": call.line, "name": label(bus.name), "sent": sent,
                                 "from": hx.iso_utc(int(call.sent_at * 1e9)),
                                 "replies": len(replies)}
@@ -1169,7 +1167,7 @@ class Acting:
             raise ToolError("nothing was written: the point was changed meanwhile. Look at it "
                             "with modbus_read")
         await call.go()
-        call.out(f"{_json(value)} to {label(point.name)}")
+        call.out(f"{_json(value)} to {label(point.name)}", known=False)
         head: dict[str, Any] = {"line": call.line, "name": label(mapping.name),
                                 **self._point_row(point), "written": value}
         by = call.until(BUS_WAIT_S)
@@ -1181,11 +1179,14 @@ class Acting:
             except NotWritten as e:
                 call.sent.clear()
                 why = call.lost() or label(e, 300)
+                call.note(f"nothing was written: {why}", went=False)
                 raise ToolError(f"nothing was written: {why}") from None
             except Exception as e:
+                call.note("it failed, and may have reached the device all the same")
                 raise ToolError(f"the write failed: {label(e, 300)}. It may have reached the "
                                 "device all the same: read the point before you try again"
                                 ) from None
+        call.note("written")
         if back is None:
             head["read_back"] = None
             head["hint"] = "It could not be read back (a write-only point, or no answer)."
@@ -1245,8 +1246,9 @@ class Acting:
             " (its clients are disconnected)" if kind == "m" else "")))
         name = label(there().name)
         await call.go()
-        call.out(f"a restart of the {what}")
+        call.out(f"a restart of the {what}", known=False)
         why = await self._restart(call, kind, ident)
+        call.note("it failed" if why else "restarted")
         if why:
             raise ToolError(f"the {what} could not be restarted: "
                             f"{label(self.reading.own_text(why, call.who), 300)}. line_status "
@@ -1292,6 +1294,10 @@ def _encoded(text: str, encoding: str, name: str) -> bytes:
 def _line_s(runner: MappingRunner, mapping: MappingConfig) -> float:
     """How long one byte takes on the line."""
     return frame_seconds(runner.serial_instance, mapping.serial)
+
+
+def _frames(n: int) -> str:
+    return f"{n} frame{'' if n == 1 else 's'}"
 
 
 def _count(data: bytes) -> str:

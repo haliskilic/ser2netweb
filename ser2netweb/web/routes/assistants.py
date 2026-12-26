@@ -59,7 +59,8 @@ def when(t: float) -> str:
 
 
 def _result_text(a: Activity) -> str:
-    texts = {"done": _("done"), "asked": _("waits for an answer"), "approved": _("allowed"),
+    texts = {"done": _("done"), "not_done": _("not done"),
+             "asked": _("waits for an answer"), "approved": _("allowed"),
              "denied": _("refused by a person"), "expired": _("no answer: not done"),
              "reserved": _("reserved the line"), "released": _("gave the line back"),
              "ended": _("reservation ended"), "taken_over": _("a person took over"),
@@ -84,7 +85,7 @@ def _ask_view(a: Approval) -> dict[str, Any]:
             devtokens.RUN: _("“%(name)s” wants to run something saved on “%(line)s”"),
             devtokens.RESTART: _("“%(name)s” wants to restart “%(line)s”")}
     return {"id": a.id, "line": a.line, "user": a.user, "ip": a.ip,
-            "head": head.get(a.action.right, head[devtokens.SEND]) % {
+            "head": head.get(a.right, head[devtokens.SEND]) % {
                 "name": a.name, "line": a.line_name},
             "what": shown_text(a.action.what), "detail": shown_text(a.action.detail),
             "text": shown_bytes(a.action.data), "hex": a.action.data.hex(" "),
@@ -111,7 +112,8 @@ def _activity_view(a: Activity) -> dict[str, Any]:
             "line_name": a.line_name, "what": "" if a.result == "taken_over" else a.what,
             "text": shown_bytes(data) + (" …" if len(a.data) > len(data) else ""),
             "result": _result_text(a), "by": a.by, "count": a.count,
-            "bad": a.result.startswith("refused:") or a.result in ("denied", "expired")}
+            "bad": a.result.startswith("refused:")
+            or a.result in ("denied", "expired", "not_done")}
 
 
 def bar_wanted(state: AppState, line: str) -> bool:
@@ -271,7 +273,7 @@ def _t(epoch: float) -> Optional[float]:
 
 def _approval_json(a: Approval) -> dict[str, Any]:
     return {"id": a.id, "token": a.name, "account": a.user, "line": a.line, "line_name": a.line_name,
-            "right": a.action.right, "what": a.action.what, "detail": a.action.detail,
+            "right": a.right, "what": a.action.what, "detail": a.action.detail,
             "data": a.action.data.hex(), "ip": a.ip, "asked": _t(a.asked), "until": _t(a.until)}
 
 
