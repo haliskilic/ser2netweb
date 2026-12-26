@@ -1207,6 +1207,12 @@ def test_line_changed() -> None:
         m.name, m.options.break_ms, m.network.port = "renamed", 400, 4999
         d.lines_changed()
         assert d.lost(turn) is None and d.reservation(A)
+        # a deleted one
+        asked = asyncio.ensure_future(w.refused(shy, BUS, wait_s=60))
+        await ticks()
+        w.config.can_buses.clear()
+        d.lines_changed()
+        assert (await asked).code == "no_right" and not d.waiting()
     run(go, rig, shy)
     print("a line that is connected to something else: every yes, reservation and call ends  OK")
 

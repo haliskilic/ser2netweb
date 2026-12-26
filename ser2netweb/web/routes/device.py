@@ -131,15 +131,17 @@ def lasting(request: Request, over: asyncio.Future[Any], stop: Callable[[], obje
         act.desk.running(act.turn, over, stop)
 
 
-async def reading(request: Request, state: AppState, work: Coroutine[Any, Any, T]) -> T:
-    """`work` of a call that only reads, for as long as its token may (Desk.reading). Raises
-    Refused."""
+async def reading(request: Request, state: AppState, work: Coroutine[Any, Any, T],
+                  line: str = "") -> T:
+    """`work` of a call that only reads, for as long as its token may (Desk.reading). `line`: the
+    one it is about, where the path names none. Raises Refused."""
     token = devtokens.of_request(request)
     if token is None:
         return await work
     reach = getattr(request.state, "device_reach", None)
     try:
-        turn = state.desk.reading(token, *(reach if reach is not None else ()))
+        turn = state.desk.reading(token, reach.line or line, reach.right) \
+            if reach is not None else state.desk.reading(token)
     except Refused:
         work.close()
         raise

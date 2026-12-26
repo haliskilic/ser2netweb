@@ -782,6 +782,17 @@ async def test_reading_ends(lab: Lab) -> None:
     st, got, _h = await asyncio.wait_for(look, 2)
     assert (st, got["error"]) == (403, "paused") and set(got) == {"error", "detail"}, (st, got)
     await lab.change("run", paused=False)
+    st, got, _h = await lab.call("run", "POST", "/api/v1/console/run",
+                                 {"item": WHO, "mapping": MINE})
+    assert st == 202, (st, got)
+    path = f"/api/v1/console/jobs/{got['job']['id']}?wait=30"
+    with mock.patch.object(lab.desk, "_end_token"):   # (the job goes on: only the wait ends)
+        look = asyncio.ensure_future(lab.call("run", "GET", path))
+        await asyncio.sleep(0.1)
+        await lab.change("run", rights={"read": "free"})
+        st, got, _h = await asyncio.wait_for(look, 2)
+    assert (st, got["error"]) == (403, "no_right"), (st, got)
+    await lab.change("run", rights={"run": "free"})
     # the history: a long read, and the pieces of a download
     calls = history.calls_of(lab.state)
     gate, at_it = asyncio.Event(), asyncio.Event()
