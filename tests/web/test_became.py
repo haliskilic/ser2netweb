@@ -250,6 +250,7 @@ async def test_frames_and_jobs(a):
         ask = await allowed(a, call)
         await call
         assert said(ask) == "It was started.", (how, said(ask))
+        await until(lambda: not a.state.sequences.running_on(BOARD))   # (cut, it leaves a word)
     print("CAN frames of which some went out, or nobody knows; a job: it was started  OK")
 
 

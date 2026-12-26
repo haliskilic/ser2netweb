@@ -36,7 +36,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from ser2netweb import accounts, devtokens, live, state as state_mod, tlsreload
+from ser2netweb import accounts, config as config_mod, devtokens, live, state as state_mod, tlsreload
 from ser2netweb.config import AppConfig, ConfigStore, LdapSettings
 from ser2netweb.reload import reload_config
 from ser2netweb.state import AppState
@@ -463,6 +463,8 @@ async def _sign_ins_kept(d: str) -> None:
     await st._stop_sign_ins()
     os.remove(path)
     os.mkdir(path)
+    # (Windows says of a folder what it says of a file in use: tried again for a while)
+    waits, config_mod.REPLACE_WAIT_S = config_mod.REPLACE_WAIT_S, 0.1
     try:
         for n in range(5):
             st.signed_in(eve)
@@ -477,6 +479,7 @@ async def _sign_ins_kept(d: str) -> None:
         await st._stop_sign_ins()
         assert len(logged) == 2, logged
     finally:
+        config_mod.REPLACE_WAIT_S = waits
         os.rmdir(path)
     # never more than is read again: the oldest ones go
     with mock.patch.object(state_mod.signins, "FILE_MAX", 6000):
