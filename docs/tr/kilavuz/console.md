@@ -42,7 +42,9 @@ birkaç saniye sonra durur. Komut her istemci gibi yazar: portu tutmaz.
 - **bekle**: bir metin ya da düzenli ifade, zaman aşımı içinde (varsayılanı *Bekleme zaman
   aşımı*); bekleme, cihazın son gönderimden ya da son eşleşmeden sonra gönderdiğine bakar;
 - **doğrula**: bir metin ya da düzenli ifade, zaman aşımı içinde cihazın son gönderimden beri
-  gönderdiklerinde bulunmalı (bir beklemenin eşleştirdiği de olabilir);
+  gönderdiklerinde bulunmalı (bir beklemenin eşleştirdiği de olabilir). Çıktının en az son
+  128 KB'ına bakılır (düzenli ifadede son 64 KB'ına): ardından bundan fazlası gelen bir metin
+  için bekleme kullanın;
 - **bekle (süre)**: N saniye;
 - **Cihaz bunları gönderirse dur**: geldiğinde çalışmakta olan adımı başarısız kılan metinler
   ya da düzenli ifadeler (başında `re:`; `Unknown command`, `## Error`);
@@ -56,6 +58,12 @@ birkaç saniye sonra durur. Komut her istemci gibi yazar: portu tutmaz.
   değerin uyması gereken isteğe bağlı bir desen; bir varsayılan). Bir değer kontrol
   karakteri içeremez (böylece ikinci bir komut ekleyemez) ve düzenli ifadede harfiyen
   eşleşir. *Önizleme* her adımı değerler yerleştirilmiş olarak, gönderileceği gibi gösterir.
+  `{ipaddr}` metninin kendisi için `{{ipaddr}}` yazın; diğer her süslü parantez, komutlarda
+  da, yazıldığı gibi gönderilir (`{"cmd":{"led":1}}`); `{{{ipaddr}}}` süslü parantez içinde
+  değerdir. 3.12.0'a kadar her `{{` ve `}}` tek parantez olarak gönderilirdi: o zaman çift
+  parantezle kaydedilmiş bir komut ya da dizi (`{{"led":1}}`, `\d{{2}}`) 3.12.1'den beri
+  onları çift gönderir. Kayıt değiştirilmez; günlük her açılışta böyle öğelerin adlarını
+  yazar: tek parantez gerekiyorsa tek yazın.
 
 Düzenleyicide her adım ve her parametre için bir satır, bir de öğenin **JSON**'u vardır
 (başka yere ya da REST API'ye kopyalamak için). Bir U-Boot örneği:
@@ -79,7 +87,8 @@ Düzenleyicide her adım ve her parametre için bir satır, bir de öğenin **JS
 Bir öğe en fazla 1 MB (JSON'u), üç liste birlikte en fazla 5 MB olabilir; fazlası bir
 mesajla reddedilir (413). Kitaplığı küçülten bir değişiklik her zaman kaydedilir (elle bir
 düzenlemeden ya da geri yüklenen bir yedekten gelen 5 MB'tan büyük bir kitaplık
-temizlenebilir).
+temizlenebilir). Bir çalıştırmanın değerleri doldurulunca bir adım en fazla 65536 karakter
+olabilir ve değerler bir diziye en fazla 1 MB ekleyebilir.
 
 **Düzenli ifadeler** (beklemeler, doğrulamalar, hata desenleri, parametre desenleri)
 ser2netweb'in kendi sürecinde değil, ayrı bir işçi süreçte derlenir ve çalışır: birinin
@@ -97,7 +106,7 @@ sonunda bulunur.
 
 **Bir dizi çalışırken cihaza yalnızca o yazar** (dosya aktarımı da). Başlatma bölmesi şu an
 başka kimlerin yazabileceğini listeler; bu sırada TCP ve UDP istemcilerinin, web
-konsollarının ve yoklama metninin gönderdiği atılır, bir MQTT yazması (`<base topic>/tx`)
+konsollarının ve sorgu dizesinin gönderdiği atılır, bir MQTT yazması (`<base topic>/tx`)
 `…/tx/result`'ta `error: … holds the serial port` ile reddedilir, seri BREAK ve hat
 ayarlarını (baud hızı, parite, akış kontrolü, DTR / RTS) değiştiren bir RFC 2217 isteği
 uygulanmaz (salt okunur bir eşlemedeki gibi yanıtlanır), bir port havuzu yeni istemcilerini
@@ -149,8 +158,8 @@ bir blok onaylandığında öbür kopyasının yanıtı (üstünden geçen bir b
 aşımının hemen ardından gelen bir onay) — bloğun hattaki süresi artı 0,25 sn — beklenip atılır,
 böylece hiçbir yanıt sonraki bloğun yanıtı sanılmaz (bu, elindeki bir bloğa hemen yanıt veren
 bir alıcı varsayar: U-Boot'un `loadx` / `loady`'si, `rx` / `rb` ve yaygın önyükleyiciler
-öyledir); aktarım ancak alıcı her bloğu ve sonu onayladığında *bitti* olur; **Durdur** onu iptal eder (alıcıya CAN
-CAN), iptal eden bir alıcı da. İkili bir dosyanın baytlarını kaybettiren bir hat — XON/XOFF
+öyledir); aktarım ancak alıcı her bloğu ve sonu onayladığında *bitti* olur; **Durdur** onu iptal eder (alıcıya
+art arda CAN karakterleri), iptal eden bir alıcı da. İkili bir dosyanın baytlarını kaybettiren bir hat — XON/XOFF
 akış kontrolü, 8'den az veri biti — dosya yüklenmeden önce reddedilir. İlerleme işte görünür;
 yüklenen dosya gönderilince silinir (bu arada veri klasöründeki `transfers/` onu tutar; tek bir
 dosya doğrudan oraya gider, bir YMODEM toplu gönderiminin dosyaları önce sistemin geçici

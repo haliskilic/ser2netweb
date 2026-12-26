@@ -1,5 +1,5 @@
 """Engine option tests: connect banner, idle timeout, closeon, and reconnect.
-Run: python3 tests/test_options_engine.py
+Run: python3 tests/serial/test_options_engine.py
 """
 import asyncio
 import os

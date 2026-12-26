@@ -92,7 +92,7 @@ CI 'ui' job sets it, so a missing browser fails there instead of skipping). Set
 SER2NETWEB_UI_ARTIFACTS=<dir> to keep a screenshot of every page and width.
 Like test_cluster.py, the two nodes open their UDP cluster-discovery socket.
 
-Run: python3 tests/test_ui_layout.py
+Run: python3 tests/web/test_ui_layout.py
 """
 import json
 import os
@@ -112,6 +112,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests import _form_cases as form_cases
 from tests._formsubmit import browser_post
+from tests._server import free_port
 
 from ser2netweb import envvars
 from ser2netweb.web.auth import hash_password
@@ -246,14 +247,6 @@ def row_click(row, name):
         return
     row.locator("[data-menu-toggle]").first.click()
     row.get_by_role("menuitem", name=name, exact=True).first.click()
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 def wait_port(port, timeout=20):
@@ -2327,7 +2320,7 @@ def main():
                      urllib.parse.urlencode({"host": "127.0.0.1", "port": ui_b, "mid": mid}),
                      f"http://127.0.0.1:{ui_b}", key)):
                 cfg_path = os.path.join(tmp, "config.json")
-                before = form_cases.relevant(running(page, node, cfg_path, node_key)["mappings"])
+                before = running(page, node, cfg_path, node_key)["mappings"]
                 last_save = "none yet"
                 for sink in form_cases.mappings():
                     url = url_of(sink["id"])
@@ -2383,7 +2376,7 @@ def main():
                     if saved.value.status != 200:
                         problems.append(f"{sink['name']} on {where}: saving it unchanged "
                                         f"answered {saved.value.status}")
-                after = form_cases.relevant(running(page, node, cfg_path, node_key)["mappings"])
+                after = running(page, node, cfg_path, node_key)["mappings"]
                 problems.extend(f"{a['name']} on {where} changed by an unchanged save: {a} -> {b}"
                                 for a, b in zip(before, after, strict=True) if a != b)
             print("mapping form: the browser posts what tests/_formsubmit.py computes; an "

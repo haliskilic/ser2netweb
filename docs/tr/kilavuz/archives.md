@@ -16,7 +16,7 @@ deposunun tuttuğundan daha uzun ve bu düğümün dışında da saklanır. Her 
 | Tür | Nereye | Notlar |
 |---|---|---|
 | Klasör | bu bilgisayarın bir klasörü: bir disk, bağlanmış bir SMB ya da NFS paylaşımı; Windows'ta bir UNC yolu da (`\\sunucu\paylaşım\klasör`) | ser2netweb'in çalıştığı hesap oraya yazabilmeli. Dosyalar `0640` olur, hiçbir zaman klasörün dışına yazılmaz: hiçbir klasör bir sembolik bağlantı (ya da bir Windows junction'ı) üzerinden oluşturulmaz, geçici bir adda bırakılmış bir bağlantı ya da ikinci bir sabit bağlantı reddedilir. Windows'ta yalnızca bir sürücü yolu (`D:\arsiv`) **Hizmet hesabıyla kimlik doğrula** olmadan kullanılabilir; bir UNC yolu (`\\?\UNC\…` da) için işaretlenmeli: Windows o sunucuda bu bilgisayarın kendi hesabıyla oturum açar; yalnızca kendi sunucularınızdan birini gösterin. Sürücüsü ya da sunucusu olmayan bir yol (`\arsiv`, `/arsiv`) hiçbir Python sürümünde tam yol sayılmaz |
-| SFTP | SSH üzerinden bir sunucu; parola ya da özel anahtar (OpenSSH, parolalı da, ya da PEM) | **ana makine anahtarı sabitlenir**: *Bağlantıyı sına* sunucunun parmak izini gösterir, bir admin onu sunucunun kendisindekiyle (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) karşılaştırıp onaylar; ondan önce hiçbir şey gönderilmez, sonradan başka bir anahtar gösteren sunucu yeni anahtarı hedefin formunda, parola ve anahtarlar yeniden yazılarak onaylanana kadar reddedilir (ve bu söylenir; saklanan bir sır yalnızca onaylandığı sunucuya gider). SSH ajanı, `~/.ssh/config` ve Kerberos kullanılmaz. SHA-1 RSA imzaları (`ssh-rsa`) kabul edilmez (asyncssh 2.25 ve sonrası): yalnızca bir RSA ana makine anahtarı olan ve onu yalnızca bu yolla imzalayan bir sunucuyla (7.2'den eski OpenSSH ya da 2020.79'dan eski Dropbear; örneğin eski bir NAS'ta) *ortak bir ana makine anahtarı türü yoktur* ve orada bir RSA özel anahtarı reddedilir — [Sorun giderme](troubleshooting.md#bir-sftp-arşiv-hedefi-sunucuyla-ortak-bir-ana-makine-anahtarı-türü-yok-diyor). Kendi iş parçacığında, olay döngüsünün dışında çalışır. `asyncssh` ve `bcrypt` gerekir (`pip install "ser2netweb[sftp]"`; çalıştırılabilir dosyalarda, imajda ve paket depolarındaki `.deb`/`.rpm` paketlerinde ikisi de vardır; Homebrew `bcrypt` olmadan `asyncssh` içerir, bu yüzden parolalar, şifresiz OpenSSH anahtarları ve PEM/PKCS#8 anahtarları orada çalışır; yalnızca bir SFTP hedefi kullanıldığında yüklenir) |
+| SFTP | SSH üzerinden bir sunucu; parola ya da özel anahtar (OpenSSH, parolalı da, ya da PEM) | **ana makine anahtarı sabitlenir**: *Bağlantıyı sına* sunucunun parmak izini gösterir, bir admin onu sunucunun kendisindekiyle (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) karşılaştırıp onaylar; ondan önce hiçbir şey gönderilmez, sonradan başka bir anahtar gösteren sunucu yeni anahtarı hedefin formunda, parola ve anahtarlar yeniden yazılarak onaylanana kadar reddedilir (ve bu söylenir; saklanan bir sır yalnızca onaylandığı sunucuya gider); orada yazılan başka bir sunucu adının ya da portun kendi anahtarı onaylanır. SSH ajanı, `~/.ssh/config` ve Kerberos kullanılmaz. SHA-1 RSA imzaları (`ssh-rsa`) kabul edilmez (asyncssh 2.25 ve sonrası): yalnızca bir RSA ana makine anahtarı olan ve onu yalnızca bu yolla imzalayan bir sunucuyla (7.2'den eski OpenSSH ya da 2020.79'dan eski Dropbear; örneğin eski bir NAS'ta) *ortak bir ana makine anahtarı türü yoktur* ve orada bir RSA özel anahtarı reddedilir — [Sorun giderme](troubleshooting.md#bir-sftp-arşiv-hedefi-sunucuyla-ortak-bir-ana-makine-anahtarı-türü-yok-diyor). Kendi iş parçacığında, olay döngüsünün dışında çalışır. `asyncssh` ve `bcrypt` gerekir (`pip install "ser2netweb[sftp]"`; çalıştırılabilir dosyalarda, imajda ve paket depolarındaki `.deb`/`.rpm` paketlerinde ikisi de vardır; Homebrew `bcrypt` olmadan `asyncssh` içerir, bu yüzden parolalar, şifresiz OpenSSH anahtarları ve PEM/PKCS#8 anahtarları orada çalışır; yalnızca bir SFTP hedefi kullanıldığında yüklenir) |
 | FTPS | açık TLS'li FTP (`AUTH TLS`), veri kanalı da korunur; örtük FTPS (990 numaralı port) desteklenmez | sertifika sistemin CA'larına ya da bu bilgisayardaki bir CA dosyasına (özel bir CA) göre denetlenir |
 | FTP | düz FTP | yalnızca **Bu ağa güveniyorum** ile: parola ve dosyalar ağdan açık olarak geçer |
 | SMB | bir kullanıcı adı ve parolayla bir Windows ya da Samba paylaşımı (`paylaşım/klasör`; hiçbir zaman bu bilgisayarın kendi oturumu kullanılmaz) | *Bu ağa güveniyorum* işaretlenmedikçe SMB 3 şifrelemesi zorunludur. DFS yönlendirmeleri izlenmez: klasörü tutan sunucuyu ve paylaşımı yazın. `smbprotocol` gerekir (`pip install "ser2netweb[smb]"`; çalıştırılabilir dosyalar, imaj, `.deb`/`.rpm` ve Homebrew bunu içerir). Şimdiye kadar yalnızca benzetimli bir sunucuya karşı denendi: gerçek Windows ve Samba sunucularıyla ilgili bildirimler memnuniyetle karşılanır |
@@ -24,6 +24,25 @@ deposunun tuttuğundan daha uzun ve bu düğümün dışında da saklanır. Her 
 | S3 uyumlu | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 …: uç nokta, bölge, kova, anahtar öneki, erişim anahtarı ve gizli anahtar | istekler AWS Signature Version 4 ile imzalanır; path-style ya da virtual-hosted adresleme. Her PUT koşulludur (`If-None-Match: *`), böylece bir nesne hiçbir zaman değiştirilmez; yalnızca yazabilen bir anahtarla da (`s3:PutObject`; onun `HEAD` isteği 403 alır, bu "yok" sayılır) ve SHA-256'sını taşır (`x-amz-meta-sha256`): yanıtı kaybolduğu için yeniden gönderilen bir PUT kendi nesnesini tanır. Yalnızca yazabilen bir anahtarla bu anlaşılamaz, dosya başka bir adla yeniden gider (bir kopya, asla bir boşluk değil). Bu başlığı yok sayan bir depo (eski bir Ceph ya da MinIO) aynı adlı bir nesneyi değiştirir: böyle bir anahtara `s3:GetObject` de verin ki alınmış bir ad görülsün. Her dosya tek bir PUT ile gider (çok parçalı yükleme yok): deponun tek bir PUT için sınırı (AWS S3'te 5 GB) en büyük dosyadır |
 
 Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listelenir.
+
+**systemd servisiyle bir klasör:** hesabın hakları ne olursa olsun servis yalnızca kendi veri
+klasörüne yazabilir (paketlerin, `ser2netweb-install.sh`'ın ve kaynak kod kopyasının
+unit'lerinde `ProtectSystem=strict`). Arşivin klasörüne `sudo systemctl edit ser2netweb` ve
+şu satırlarla izin verin, sonra `sudo systemctl restart ser2netweb`:
+
+```ini
+[Service]
+ReadWritePaths=/mnt/archive
+```
+
+(`ReadWritePaths=-/mnt/archive` servisin klasör orada değilken de başlamasını sağlar.)
+
+**Bağlı olmayan bir paylaşım:** bir klasör hedefine bir dosya gittikten sonra klasörünün orada
+olması beklenir. Klasör yoksa (bu bilgisayar açıldığında NAS henüz hazır değildi) tur, bağlama
+noktasının altında bu bilgisayarın diskine yazmak yerine başarısız olur ve bunu söyler; hatlar
+yerini korur ve paylaşım geri gelince sürer. Bunun için bağlama noktasının kendisini değil,
+paylaşımın içindeki bir klasörü yazın (`/mnt/nas/ser2netweb`). Aynı yerde yeni bir arşive
+başlamak için klasörü elle yeniden oluşturun.
 
 **Bir klasör hedefinin kullanabileceği klasörler** (3.6.1'den beri): varsayılan olarak
 hesabın yazabildiği her klasör. Makineyi işleten kişi bunu bir klasör listesine (ve
@@ -50,7 +69,9 @@ kalır.
 
 - **Dosyalar:** seri ve ağ hatları için bir biçim (metin, CSV, JSON Lines, pcapng, ham arşiv)
   ve CAN hatları için bir biçim (candump, ASC, TRC, BLF ya da aynıları), gzip (ham arşiv
-  hariç), her hat ya da seçilenler (*her hat* ile silinmiş bir hattın geçmişi de). Bir dosya
+  hariç), her hat ya da en az biri seçilen hatlar (*her hat* silinmiş bir hattın geçmişini de
+  alır; sonradan silinen bir seçili hat, formda işareti kaldırılana kadar silindi diye
+  işaretlenmiş olarak seçili kalır). Bir dosya
   `data/history/.archive-tmp` içinde hazırlanır ve yazılırken gzip ile sıkıştırılır; geçmişin
   saklandığı haliyle en fazla 256 MB'ını ve yazıldığı haliyle en fazla 256 MB tutar (orada
   kesilen bir dışa aktarım sonraki dosyada sürer). Veri diskini (diğer hedeflerin dosyalarıyla
@@ -63,10 +84,11 @@ kalır.
   dosyaya gider). Dosyalar arşivin kendi iş parçacıklarında hazırlanır ve gönderilir; Geçmiş
   sekmesinin ya da seri portların kullandıklarında asla.
 - **Ne zaman:** saatlik (varsayılan; tam saatten bir iki dakika sonra), günlük (yerel gece
-  yarısından sonra) ya da bir hattın bir segmenti kapandığında. Zamanlama ne olursa olsun,
-  **hedefin henüz almadığı kısım hattın boyutunun yarısına ulaştığında hat hemen yükler**;
-  *Şimdi yükle* hemen gönderir. Yedekler işaretliyse `config.json`'daki bir değişiklik bir
-  sonraki denetimde bir yedek gönderir.
+  yarısından sonra) ya da bir hattın bir segmenti kapandığında. Böyle bir an ser2netweb
+  çalışmıyorken geçtiyse (geceleri kapalı bir bilgisayar) tur bir sonraki başlangıçta yapılır.
+  Zamanlama ne olursa olsun, **hedefin henüz almadığı kısım hattın boyutunun yarısına
+  ulaştığında hat hemen yükler**; *Şimdi yükle* hemen gönderir. Yedekler işaretliyse
+  `config.json`'daki bir değişiklik bir sonraki denetimde bir yedek gönderir.
 - **Boşluk yok, çakışma yok:** bir hedef her hat için aldığı son kaydın numarasını ve hattın
   geçmişinin kimliğini tutar (`data/history/archive.json`) ve her yükleme hemen onun ardından
   başlar, yeniden başlatmadan sonra da. Bir dosyanın her denemesinden önce adı, kayıtları ve
@@ -103,38 +125,42 @@ kalır.
   hazırlanmaları seri köprüleri hiçbir zaman bekletmez; gönderilmeleri paralel yürür.
 - **Ulaşılamayan bir hedef** (ya da hiçbir hattın gitmediği bir hedef) zamanlaması ne olursa
   olsun 30 sn, 1, 2, 5, 10, 20 dakika sonra ve ardından her 30 dakikada bir kendi turuyla
-  yeniden denenir (bir değişiklik bir sonraki denetimde dener; beklemeler geri ya da ileri
-  alınan bir saatin etkilemediği bir saatle sayılır; bekleyen bir yeniden deneme yeniden
-  başlatmadan sonra da sürer); art arda üçüncü başarısızlıktan itibaren *archive_failing*
-  bildirimini, sürdüğü sürece en fazla günde bir kez, gönderir. En eski kayıtları gitmek
-  üzere olan bir hat (en eski segmenti bir hedefin almadığı kayıtları tutuyor ve hat
-  boyutuna iki segmentten az kalmış ya da veri diski, tüm hatların en eski segmentlerinin
-  silindiği geçmiş tabanına yakın) *archive_behind* gönderir ve zamanlamadan bağımsız olarak
-  hemen yükleme yapar. Bir hattın gönderilmeden sildiği kayıtlar bir sonraki denetimde sayılır
-  (hedefin durumu: *kayıt gönderilmeden silindi*; `ser2net_archive_missed_records_total`) ve
-  *archive_behind* ile bildirilir, sonra bir sonraki dosyada belirtilir (bir `.sha256` satırı
-  ve bir metin dosyasının ilk satırı) ve hattın geçmişine bir boşluk kaydı olarak yazılır.
-  Sayı ve hangi kayda kadar sayıldığı `data/history/archive-missed.json`'da tutulur: yeniden
-  başlatma aynı kayıtları ne yeniden sayar ne yeniden bildirir. Hedefin uyarısı, yeniden
-  başlatmadan sonra da, bir admin yanındaki *Onayla*'ya basana kadar kalır (denetim kaydına
-  onaylanan sayıyla `archive_missed_ack` olarak yazılır; sonraki bir yükleme onu kaldırmaz,
-  kayıtlar yine kayıptır). Sayı durumda ve metrikte kalır; bir sonraki silinme uyarıyı kendi
-  sayısıyla yeniden gösterir ve hemen *archive_behind* ile bildirilir. Bir sunucunun yanıtı duruma ve bildirimlere
-  yalnızca sınıflandırılmış olarak girer (reddedildi, yanıt yok, bir FTP yanıt kodu, bir HTTP
-  durumu, bir S3 hata kodu), hiçbir zaman sunucunun kendi metniyle.
-- **Hedefte:** her dosya önce geçici bir adla yazılır (`.<ad>.<belirteç>.part`; bu düğümden o
-  dosyanın her denemesi için aynıdır; hiçbir şeyi değiştirmeden yerine yeniden adlandırılır;
-  S3 nesneleri zaten bütün olarak görünür) ve yanına bir **`<dosya>.sha256`** konur:
-  `sha256sum -c <dosya>.sha256`'nın denetlediği biçimde SHA-256'sı, ardından açıklama
-  satırları: hat, dosyadaki kayıtlar ve zamanlar, biçimi, yükleme anındaki hattın **zincir
-  başı** (denetim kaydındaki `history_anchor`'ın bağımsız bir kopyası: `ser2netweb history
-  verify --anchor "<chain head: sonrasındaki metin>" data/history/<hat>` hatta o zamandan beri
-  neyin kesildiğini ya da değiştiğini bulur) ve arşivlenmeyen kısım. **ser2netweb oradaki
-  hiçbir dosyayı silmez ya da üzerine yazmaz**: alınmış bir ad `-2`, `-3` … alır; hedefin
-  boyutunu sınırda tutmak hedefe kalmıştır (bir yaşam döngüsü kuralı, bir temizlik işi).
-  Başarısız bir denemenin bıraktığı geçici dosyanın üzerine aynı dosyanın sonraki denemesi
-  yazar; adının alınmış olduğu anlaşılan bir geçici dosya silinir (yalnızca belirtecinin
-  işaretlediği, bu düğümün kendi geçici dosyaları silinir).
+  yeniden denenir (bir değişiklik bir sonraki denetimde dener ve önceki ayarlarla süren bir
+  turu bitirir, hedefi kapatmak da öyle; beklemeler geri ya da ileri alınan bir saatin
+  etkilemediği bir saatle sayılır; bekleyen bir yeniden deneme yeniden başlatmadan sonra da
+  sürer); art arda üçüncü başarısızlıktan itibaren *archive_failing* bildirimini, sürdüğü
+  sürece en fazla günde bir kez, gönderir. En eski kayıtları gitmek üzere olan bir hat (en eski
+  segmenti bir hedefin almadığı kayıtları tutuyor ve hat boyutuna iki segmentten az kalmış ya
+  da veri diski, tüm hatların en eski segmentlerinin silindiği geçmiş tabanına yakın)
+  *archive_behind* gönderir ve zamanlamadan bağımsız olarak hemen yükleme yapar. Bir hattın
+  gönderilmeden sildiği kayıtlar bir sonraki denetimde sayılır (hedefin durumu: *kayıt
+  gönderilmeden silindi*; `ser2net_archive_missed_records_total`) ve *archive_behind* ile
+  bildirilir, sonra bir sonraki dosyada belirtilir (bir `.sha256` satırı ve bir metin
+  dosyasının ilk satırı) ve hattın geçmişine bir boşluk kaydı olarak yazılır. Sayı ve hangi
+  kayda kadar sayıldığı `data/history/archive-missed.json`'da tutulur: yeniden başlatma aynı
+  kayıtları ne yeniden sayar ne yeniden bildirir. Hedefin uyarısı, yeniden başlatmadan sonra
+  da, bir admin yanındaki *Onayla*'ya basana kadar kalır (denetim kaydına onaylanan sayıyla
+  `archive_missed_ack` olarak yazılır; sonraki bir yükleme onu kaldırmaz, kayıtlar yine
+  kayıptır). Sayı durumda ve metrikte kalır; bir sonraki silinme uyarıyı kendi sayısıyla
+  yeniden gösterir ve hemen *archive_behind* ile bildirilir. Bir sunucunun yanıtı duruma ve
+  bildirimlere yalnızca sınıflandırılmış olarak girer (reddedildi, yanıt yok, bir FTP yanıt
+  kodu, bir HTTP durumu, bir S3 hata kodu), hiçbir zaman sunucunun kendi metniyle.
+- **Hedefte:** her dosya önce geçici bir adla yazılır (`.<ad>.<belirteç>.part`, WebDAV'da
+  `.<ad>.<belirteç>.tmp`, çünkü Nextcloud `.part`'ı reddeder; bu düğümden o dosyanın her
+  denemesi için aynıdır; hiçbir şeyi değiştirmeden yerine yeniden adlandırılır; S3 nesneleri
+  zaten bütün olarak görünür) ve yanına bir **`<dosya>.sha256`** konur: `sha256sum -c
+  <dosya>.sha256`'nın denetlediği biçimde SHA-256'sı, ardından açıklama satırları: hat,
+  dosyadaki kayıtlar ve zamanlar, biçimi, yükleme anındaki hattın **zincir başı** (denetim
+  kaydındaki `history_anchor`'ın bağımsız bir kopyası: `ser2netweb history verify --anchor
+  "<chain head: sonrasındaki metin>" data/history/<hat>` hatta o zamandan beri neyin
+  kesildiğini ya da değiştiğini bulur) ve arşivlenmeyen kısım. Gönderilemeyen bir `.sha256`
+  (reddedildi ya da ser2netweb tam o sırada durduruldu) sonraki turlarda yeniden denenir; ne
+  diğer hatlar ne de yedekler onu bekler. **ser2netweb oradaki hiçbir dosyayı silmez ya da
+  üzerine yazmaz**: alınmış bir ad `-2`, `-3` … alır; hedefin boyutunu sınırda tutmak hedefe
+  kalmıştır (bir yaşam döngüsü kuralı, bir temizlik işi). Başarısız bir denemenin bıraktığı
+  geçici dosyanın üzerine aynı dosyanın sonraki denemesi yazar; adının alınmış olduğu anlaşılan
+  bir geçici dosya silinir (yalnızca belirtecinin işaretlediği, bu düğümün kendi geçici
+  dosyaları silinir).
 - **Dosya adları:** şu alanlarla bir şablon: `{node}` (bu düğümün adı), `{host}`, `{line}`
   (eşlemenin ya da hattın adı), `{line_id}`, `{port}` (seri port, `ttyUSB0`, ya da CAN kanalı),
   `{tcp}` (bir eşlemenin TCP portu), `{kind}` (`mapping` ya da `can`), `{date}` (`2026-12-13`),
@@ -170,7 +196,7 @@ kalır.
   ```bash
   ser2netweb backup decrypt node-a_config_2026-12-13_095800.json.enc   # parolayı sorar
   ser2netweb backup decrypt DOSYA.json.enc -o config.json --passphrase-file parola.txt
-  # → config.json: …, backup #12 of node 4157e0c2a1b9d3f0, made 2026-12-13T10:58:00+01:00
+  # → config.json: …, backup #1797155880 of node 4157e0c2a1b9d3f0, made 2026-12-13T10:58:00+01:00
   #   (aynı düğümün daha sonra yapılmış bir yedeği yanındaysa bir NOTE da)
   ```
 

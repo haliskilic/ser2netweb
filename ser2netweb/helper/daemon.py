@@ -49,6 +49,9 @@ MODES = (("fd", "fd"), ("listen_only", "listen-only"), ("one_shot", "one-shot"),
 MAX_FDS = 4               # file descriptors one message may carry
 IDLE_TIMEOUT = 60.0       # a connection that says nothing this long is closed
 COMMAND_TIMEOUT = 20.0    # ip / ethtool
+# how long a stop waits for the link change under way: after an interface was set down, its
+# settings and "up" are two more commands (systemd gives the service 90 s)
+STOP_WAIT = 2 * COMMAND_TIMEOUT + 5.0
 MAX_CLIENTS = 8
 IDENTIFY_MAX = 60
 SO_RCVBUFFORCE = getattr(socket, "SO_RCVBUFFORCE", 33)  # (asm-generic; Python lacks the name)
@@ -164,10 +167,11 @@ def load_allow_list(path: str, owner: int) -> AllowList:
         return AllowList(problem=f"{path} does not exist: nothing is allowed")
     except OSError as e:
         return AllowList(problem=f"{path}: {e.strerror}: nothing is allowed")
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):  # (before fdopen, which refuses a directory)
+        os.close(fd)
+        return AllowList(problem=f"{path} is not a file: nothing is allowed")
     with os.fdopen(fd, encoding="utf-8") as fh:
-        st = os.fstat(fh.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            return AllowList(problem=f"{path} is not a file: nothing is allowed")
         if st.st_uid != owner or st.st_mode & 0o022:
             return AllowList(problem=f"{path} must be owned by uid {owner} and writable by "
                                      "no one else: nothing is allowed")
@@ -458,6 +462,7 @@ class Helper:
         self._listener: Optional[socket.socket] = None
         self._stopping = threading.Event()  # (set as serve_forever ends: connections end)
         self._stop_asked = False            # stop() was called
+        self._closed = False                # close() ended the link changes
         self.stop_signal: Optional[int] = None  # the signal that asked for it first
 
     # --- the socket ---------------------------------------------------------------
@@ -549,6 +554,12 @@ class Helper:
                 os.unlink(self.socket_path)
             except OSError:
                 pass
+        if not self._closed:
+            # the process ends after this: an interface set down is set up again first, and
+            # no other change begins (the lock is kept)
+            self._closed = self.lock.acquire(timeout=STOP_WAIT)
+            if not self._closed:
+                self.log(f"a change is still under way after {STOP_WAIT:g} s: ending it")
 
     # --- a connection --------------------------------------------------------------
     @staticmethod

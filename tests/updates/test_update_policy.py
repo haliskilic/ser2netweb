@@ -14,7 +14,7 @@
     over the nodes, the end margin, catching up after a missed window;
   * decide(): every row of UPDATE_SPEC_P3.md 2.2, in its order.
 
-Run: python3 tests/test_update_policy.py
+Run: python3 tests/updates/test_update_policy.py
 """
 import calendar
 import contextlib
@@ -238,6 +238,12 @@ def test_spread_and_catching_up():
     assert not up(window(), now, before, now - 601), "missed: wait"
     assert not up(w, day + 86400 + 10, before, now), "the next window has begun"
     assert not up(window(length=1440, missed="at-start"), now, before, now - 601)
+    # a node that ran through the window missed nothing, whatever its mode or its settings
+    # were then; one started when nothing could be installed in it any more did
+    end = day + 3600
+    assert not up(w, now, 0.0, day - 3 * 86400) and not up(w, now, before, day + 60)
+    assert not up(w, now, before, end - policy.AUTO_END_MARGIN_S - 1)
+    assert up(w, now, before, end - policy.AUTO_END_MARGIN_S + 60)
     print("spread: deterministic, below half the window and 30 minutes, none for any time; "
           "catching up after a missed window, from ten minutes after the start until the "
           "next window  OK")
@@ -293,6 +299,12 @@ def test_decide():
     # manual: failed before, can't, does not restart, min_from, root does not trust it
     is_(decide(failed={"version": PATCH, "reason": "it did not start"},
                offered=offered(MINOR)), "manual", "failed before (it did not start)")
+    # it ran here and an older version was put back by hand: not again by itself, unless an
+    # admin approved it since
+    back = {"to": PATCH, "state": "installed", "at": 1000.0}
+    is_(decide(went_back=back), "manual", PATCH, "was put back since")
+    is_(decide(went_back=back, approved={"version": PATCH, "at": 900.0}), "manual")
+    is_(decide(went_back=back, approved={"version": PATCH, "at": 1100.0}), "install")
     is_(decide(available=False, why_not="pip is missing"), "manual", "pip is missing")
     is_(decide(restarts=False, installer_kind="pip"), "manual", "ready to install",
         "restart ser2netweb")
@@ -309,7 +321,7 @@ def test_decide():
     is_(decide(**linux, trusted=[{"kind": "folder", "path": "/srv/updates/ser2netweb/"}],
                offered=offered(source=folder, verification=skipped),
                staged=staged(source=folder, verification=skipped),
-               approved={"version": PATCH}), "install")
+               approved={"version": PATCH, "reasons": ["unchecked"]}), "install")
     match = {"github": "match", "sums": "ok"}
     is_(decide(**linux, trusted=[{"kind": "github"}], offered=offered(source=folder,
                verification=match), staged=staged(source=folder, verification=match)),
@@ -335,7 +347,17 @@ def test_decide():
     is_(decide(offered=offered(MINOR), staged=None, approved={"version": MINOR}), "install")
     is_(decide(offered=offered(state="unverified", source=folder,
                                verification={"github": "unreachable"}), staged=None,
-               approved={"version": PATCH}), "install")
+               approved={"version": PATCH, "reasons": ["unverified"]}), "install")
+    # ... for what it was approved for only
+    away = offered(MINOR, state="unverified", source=folder,
+                   verification={"github": "unreachable"})
+    for given in ({}, {"reasons": ["minor"]}, {"reasons": ["minor", "unchecked"]}):
+        is_(decide(offered=away, approved={"version": MINOR, **given}), "approval-needed",
+            reasons=["minor", "unverified"])
+    is_(decide(offered=away, approved={"version": MINOR, "reasons": ["minor", "unverified"]}),
+        "install")
+    is_(decide(offered=offered(source=peer, verification=vouched),
+               approved={"version": PATCH, "reasons": ["unverified"]}), "install")
     # waiting-download: not staged, or staged without this node's own verification
     is_(decide(staged=None), "waiting-download", "not downloaded")
     is_(decide(staged=staged(MINOR)), "waiting-download")

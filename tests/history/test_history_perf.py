@@ -4,7 +4,7 @@ byte recorded, through capture.Recorder and one shared writer pool, as AppState 
 them). A warm-up pair of runs is left out; then the runs alternate in pairs (off, on, on,
 off, ...) and their medians are compared.
 
-As tests/test_fullduplex.py: the device ends are os.openpty masters and the clients
+As tests/serial/test_fullduplex.py: the device ends are os.openpty masters and the clients
 blocking sockets, each serviced by its own thread, decoupled from the bridges' event loop.
 Each run: PAYLOAD bytes both ways on every bridge at once (wall time, aggregate
 throughput), then SAMPLES round trips of one byte (client -> device -> client) on one
@@ -27,7 +27,7 @@ the history does): throughput, round-trip latency (median, 95th percentile), and
 time of the process and of the event loop's thread during the burst, against the lane's
 targets (>= 90 % of the throughput, <= +0.1 ms median latency).
 
-Linux (PTYs). Run: python3 tests/test_history_perf.py
+Linux (PTYs). Run: python3 tests/history/test_history_perf.py
 SER2NET_PERF_FULL=1: 1 MB both ways per bridge, 1000 latency samples, 3 pairs (the
 default, 128 KB, 300 samples, 1 pair, keeps the CI run short).
 """

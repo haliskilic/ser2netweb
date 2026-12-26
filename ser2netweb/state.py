@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import dataclasses
 import hmac
 import logging
@@ -41,8 +42,8 @@ from .can.manager import CanManager
 from .capture import Captures
 from .certwatch import CertWatch
 from .config import (
-    AppConfig, ConfigStore, ConfigWriteError, User, fold, lock_down_dir, mapping_file,
-    node_name as configured_name, valid_mapping_id,
+    AppConfig, ConfigError, ConfigStore, ConfigWriteError, User, lock_down_dir,
+    mapping_file, node_name as configured_name, unstorable_text, valid_mapping_id,
 )
 from .contentwatch import ContentWatch
 from .engine.replay import ReplayManager
@@ -58,6 +59,7 @@ from .engine.supervisor import Supervisor
 from .logtext import one_line
 from .notify import Notifier
 from .syslog_out import SyslogForwarder
+from .textfold import search_key
 from .bootenv import board as bootenv_board
 from .bootenv import section as bootenv_section
 from .bootenv.service import BootEnv
@@ -190,7 +192,8 @@ def write_audit_record(path: str, actor_ip: str, action: str, detail: str = "",
         except OSError:
             pass  # file doesn't exist yet
         try:
-            with open(path, "a", encoding="utf-8") as fh:
+            # (half a surrogate pair, which UTF-8 can't carry, is written as its escape)
+            with open(path, "a", encoding="utf-8", errors="backslashreplace") as fh:
                 fh.write(line + "\n")
         except OSError:
             pass
@@ -214,13 +217,26 @@ def _audit_too_old(path: str, max_age_s: float, now: float) -> bool:
 def _rotate_audit(path: str, keep: int) -> None:
     """audit.log -> audit.log.1, .1 -> .2 ... up to audit.log.<keep>, or as far as older
     files are there (a period set before left them: the chain keeps its length, up to
-    AUDIT_FILES_KEPT); the oldest beyond goes. Under _AUDIT_LOCK. Raises OSError."""
+    AUDIT_FILES_KEPT); the oldest beyond goes. audit.log is moved aside first, as all.log is
+    (RetainingFileHandler.doRollover): when that fails (Windows: another program has it
+    open) the older files stay as they are, however often it is tried again. The files are
+    shifted only up to a number that is free, so one of them held open costs no other at
+    the next try. Under _AUDIT_LOCK. Raises OSError."""
     while keep < AUDIT_FILES_KEPT and os.path.exists(f"{path}.{keep + 1}"):
         keep += 1
-    for i in range(keep - 1, 0, -1):
-        if os.path.exists(f"{path}.{i}"):
+    aside = path + ".rotating"
+    if not os.path.exists(aside):   # (else ser2netweb ended halfway here: that one goes in first)
+        os.replace(path, aside)
+    try:
+        last = next((i for i in range(1, keep) if not os.path.exists(f"{path}.{i}")), keep)
+        for i in range(last - 1, 0, -1):
             os.replace(f"{path}.{i}", f"{path}.{i + 1}")
-    os.replace(path, path + ".1")
+        os.replace(aside, path + ".1")
+    except OSError:
+        if not os.path.exists(path):
+            with _suppress(OSError):
+                os.replace(aside, path)
+        raise
 
 
 def _first_stamp(path: str) -> float | None:
@@ -284,7 +300,9 @@ class RetainingFileHandler(RotatingFileHandler):
         """Rotate: all.log -> all.log.1 -> ... -> all.log.<backupCount> (the oldest gone).
         all.log is moved aside first: when that fails (Windows: another program has it open
         without delete sharing) nothing is shifted or deleted, the record is written to
-        all.log as it is and rotating is tried again after ROLL_RETRY_S. (Python's own
+        all.log as it is and rotating is tried again after ROLL_RETRY_S. The older files are
+        shifted only up to a number that is free, as audit.log's are (_rotate_audit): one of
+        them held open costs no other at the next try. (Python's own
         rotation shifted the backups first, then dropped the record, and did both again for
         every later record: the history was gone after a few lines.)"""
         if self.backupCount <= 0:
@@ -303,10 +321,10 @@ class RetainingFileHandler(RotatingFileHandler):
             self._rotation_failed(e)
             return
         try:
-            for i in range(self.backupCount - 1, 0, -1):
-                older = f"{base}.{i}"
-                if os.path.exists(older):
-                    os.replace(older, f"{base}.{i + 1}")
+            last = next((i for i in range(1, self.backupCount)
+                         if not os.path.exists(f"{base}.{i}")), self.backupCount)
+            for i in range(last - 1, 0, -1):
+                os.replace(f"{base}.{i}", f"{base}.{i + 1}")
             if aside:
                 os.replace(aside, f"{base}.1")
         except OSError as e:  # a backup held open: put all.log back, keep what is there
@@ -755,10 +773,11 @@ class AppState:
         self.cluster = ClusterDiscovery(self.config, self.log)
         self.cluster.serving = self.admin_serving  # (beacons name what the UI serves)
         self.rate_limiter = LoginRateLimiter()
-        # failed sign-ins (and password changes) per user name, letter case aside, from
+        # failed sign-ins (and password changes) per user name, letter case, accents and
+        # full-width letters aside (a directory takes such spellings for one name), from
         # any address: they pause that name only, never for good, and stay below the
         # usual directory lock-out thresholds (LDAP accounts)
-        self.name_limiter = LoginRateLimiter(max_attempts=10, window_s=900, key=fold)
+        self.name_limiter = LoginRateLimiter(max_attempts=10, window_s=900, key=search_key)
         # password hashing and checks, directory (LDAP) sign-ins: a few at a time
         self.password_work = SlowWork(limit=2, queue=8)
         self.directory_work = SlowWork(limit=4, queue=16)
@@ -927,7 +946,7 @@ class AppState:
             # bound (per-mapping logs are trimmed separately by run_log_maintenance).
             fileh = RetainingFileHandler(
                 log_path, maxBytes=ALL_LOG_MAX_BYTES, backupCount=ALL_LOG_BACKUPS,
-                encoding="utf-8")
+                encoding="utf-8", errors="backslashreplace")
             fileh.setFormatter(fmt)
             logger.addHandler(fileh)
         except OSError as e:
@@ -1002,7 +1021,8 @@ class AppState:
     def _attach_mapping_handler(self, lg: logging.Logger, mapping_id: str) -> None:
         try:
             os.makedirs(self.logs_dir, exist_ok=True)
-            fh = logging.FileHandler(self.mapping_log_path(mapping_id), encoding="utf-8")
+            fh = logging.FileHandler(self.mapping_log_path(mapping_id), encoding="utf-8",
+                                     errors="backslashreplace")
             fh.setFormatter(LineFormatter())
             lg.addHandler(fh)
         except (OSError, ValueError) as e:
@@ -1346,16 +1366,21 @@ class AppState:
         logged and audited; returns them."""
         days = self.config.external_users_expire_days
         async with self.config_lock:
-            gone = self.signins.expired(self.config.users, days)
+            # (by storage.now(), as every age retention counts: a system clock stepped ahead
+            # meanwhile removes nobody early)
+            gone = self.signins.expired(self.config.users, days, storage.now())
             if not gone:
                 return []
             before, tokens = self.config.users, self.config.personal_tokens
+            library = copy.deepcopy(self.config.console_library)
             self.config.users = [u for u in before if not any(u is g for g in gone)]
-            self.config.prune_personal_tokens()  # (their access tokens go with them)
+            self.config.prune_personal_tokens()  # (their access tokens go with them,
+            self._prune_library()                # and their saved console commands)
             try:  # removing accounts can't make a valid config invalid: like the CLI's
                 await self.write_config(validate=False)
-            except OSError as e:
+            except Exception as e:   # (whatever the save raised: nothing is half removed)
                 self.config.users, self.config.personal_tokens = before, tokens
+                self.config.console_library = library
                 self.log(f"could not save the removal of unused LDAP/OIDC accounts: {e}")
                 return []
         for u in gone:
@@ -1436,6 +1461,13 @@ class AppState:
         if changed is None or changed == noted:
             self._outside_edit = (now, noted if changed is not None else -1.0)
             return
+        # looked at again in turn with the saves: one that had just put its file in place,
+        # and not noted yet that it is its own, is no outside edit
+        async with self.config_lock:
+            changed = await asyncio.to_thread(self.store.changed_on_disk)
+        if changed is None or changed == noted:
+            self._outside_edit = (now, noted if changed is not None else -1.0)
+            return
         self._outside_edit = (now, changed)
         if changed == 0.0:
             self.log("WARNING: config.json is gone from the data directory; ser2netweb goes on "
@@ -1463,13 +1495,24 @@ class AppState:
             ok, message = await self._apply_account_request(request)
             await asyncio.to_thread(accounts.answer, self.data_dir, request_id, ok, message)
 
+    def forget_failed_sign_ins(self, username: str) -> None:
+        """An account got a new password, or lost its two-factor sign-in, from an admin or
+        the command line: the failed sign-ins under its name (name_limiter, totp_limiter) say
+        nothing about the new one and don't hold it up."""
+        self.name_limiter.reset(username)
+        self.totp_limiter.reset(username)
+
     async def _apply_account_request(self, request) -> tuple[bool, str]:
         if request is None:
             return False, "the request was unreadable or too old; run the command again"
         if request.get("action") == "reload":  # `ser2netweb --reload`
             from .reload import reload_config
-            return await reload_config(self, "command line", user=accounts.ACTOR)
+            ok, message = await reload_config(self, "command line", user=accounts.ACTOR)
+            return ok, (f"config.json reloaded: {message}" if ok else
+                        f"config.json not reloaded: {message} — the running configuration "
+                        "is kept")
         async with self.config_lock:
+            self._prune_library()  # (nothing an account of that name left goes to a new one)
             try:
                 change = accounts.apply(self.config, request)
             except accounts.AccountError as e:
@@ -1477,11 +1520,13 @@ class AppState:
             try:  # like the command itself: an unrelated bad setting must not block this
                 with changes.acting(accounts.ACTOR, via=changes.VIA_CLI):
                     await self.write_config(validate=False)
-            except OSError as e:
+            except Exception as e:   # (whatever the save raised: the command gets an answer)
                 change.undo()
                 return False, f"could not save config.json: {e}"
         if change.action == "sessions_revoke_all":
             self.revoked_sessions.clear()  # signed with the old key: dead anyway
+        if request.get("action") == "set_password":
+            self.forget_failed_sign_ins(str(request.get("username") or ""))
         if change.first_admin:
             self.first_run_done()
         self.log(f"command line: {change.message}")
@@ -1502,7 +1547,7 @@ class AppState:
 
     async def write_config(self, *, validate: bool = True, backup: bool = True) -> bool:
         """Write config.json: disk_config(), the only thing written to it while ser2netweb
-        runs (tests/test_live_settings.py fails on a ConfigStore.save of the live
+        runs (tests/config/test_live_settings.py fails on a ConfigStore.save of the live
         configuration). The atomic write does blocking file I/O plus two fsyncs, so it runs
         off the event loop. validate, backup and the result: ConfigStore.save, which also
         notes what is still accepted while broken (AppConfig.tolerated), here for the live
@@ -1522,13 +1567,33 @@ class AppState:
 
     async def asave(self, *, backup: bool = True) -> bool:
         """write_config(), with ConfigWriteError (a ConfigError) when config.json can't be
-        written. Changes go through edit_config, which undoes them when this fails. backup
-        and the result: ConfigStore.save."""
+        written, and a ConfigError for text it can't hold (_unstorable). Changes go through
+        edit_config, which undoes them when this fails. backup and the result:
+        ConfigStore.save."""
         try:
             return await self.write_config(backup=backup)
         except OSError as e:
             raise ConfigWriteError(_("Could not save config.json: {0}").format(
                 e.strerror or e)) from e
+        except UnicodeEncodeError as e:
+            raise self._unstorable() from e
+
+    def _unstorable(self) -> ConfigError:
+        """The refusal of a change with text config.json can't hold (half a surrogate pair,
+        which only a JSON escape can make), naming where it is, as an edit of a mapping
+        says it (MappingConfig.validate_input). Before the change is undone."""
+        spot = unstorable_text(self.disk_config().to_dict()) or "config.json"
+        return ConfigError(_("{0} has a character that can't be stored: an unpaired "
+                             "surrogate escape (\\ud800 to \\udfff).").format(spot))
+
+    def _prune_library(self) -> None:
+        """Drop the saved console commands of the accounts that are gone, and of the
+        mappings gone from both the live and the saved configuration."""
+        console_library.prune(self.config.console_library, self._mapping_ids(),
+                              {u.username for u in self.config.users})
+
+    def _mapping_ids(self) -> set[str]:
+        return {m.id for m in self.config.mappings} | {m.id for m in self.saved.mappings}
 
     def _layers(self) -> tuple[list[dict], list[dict]]:
         return ([m.to_dict() for m in self.config.mappings],
@@ -1572,17 +1637,23 @@ class AppState:
                 # with it, in the same save; so do its saved console commands, and those of
                 # a mapping that is gone from the live and the saved configuration
                 self.config.prune_personal_tokens()
-                mapping_ids = {m.id for m in self.config.mappings} | \
-                    {m.id for m in self.saved.mappings}
-                console_library.prune(self.config.console_library, mapping_ids,
-                                      {u.username for u in self.config.users})
+                self._prune_library()
                 # (and a gone mapping's default bootloader environment and board)
-                bootenv_section.prune(self.config.bootenv, mapping_ids)
+                bootenv_section.prune(self.config.bootenv, self._mapping_ids())
+            except UnicodeEncodeError as e:   # (the block measured or wrote such a text)
+                refusal = self._unstorable()
+                undo()
+                raise refusal from e
             except BaseException:
                 undo()
                 raise
-            live = self._layers() != layers
-            written = self.disk_config().to_dict() != before
+            try:
+                live = self._layers() != layers
+                written = self.disk_config().to_dict() != before
+            except BaseException:   # (a value that can't be compared, nested too deeply: kept,
+                if not keep_on_failure:     # it would fail every later change here too)
+                    undo()
+                raise
             if not live and not written:
                 return
             try:  # the live configuration, also when nothing is written

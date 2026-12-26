@@ -40,7 +40,12 @@ timed captures and CAN recordings, which stay as they are.
   says the first deletion and then at most one line a minute. A disk another program filled
   is handled the same way: the history deletes its own oldest segments rather than write
   into the shared floor, and a line pauses (a gap record says how much is missing) only when
-  nothing of the history is left to delete.
+  nothing of the history is left to delete, or when deleting frees nothing. Some file systems
+  (btrfs, ZFS) show the space of a deleted file only seconds later: it counts as free
+  meanwhile, so no more is deleted than is needed. Where it has not shown after a minute
+  (file-system snapshots still hold the files), no more segments are deleted, all.log says
+  so, and the lines go on once the disk has more free space; one more segment is tried every
+  hour.
 - **Hash chain:** each segment carries a SHA-256 chain value over the one before it, and
   every hour each line's chain head goes into `data/history/anchors.log`, whose lines are a
   hash chain of their own; the audit log keeps the hash of its newest line
@@ -67,7 +72,10 @@ to the mapping's **Log** and **Trace files**; *Open on a page of its own* gives
   **Download**. When the size covers less than an hour at the rate written so far (a busy
   CAN bus), a hint says how long it covers, with the size form for admins.
 - **Sessions:** number, kind, who (account or token), address, opened, closed, duration, bytes
-  (frames) in and out, close reason. A click shows that session's events. Next to a user's
+  (frames) in and out, close reason. A click shows that session's events. The list is made
+  from what can be read: while a segment can't be opened, a session that began and ended in it
+  is missing, and one that only ended in it may show as open (the events show a gap there,
+  and downloading the list breaks off). Next to a user's
   name, in the sessions and in the events, is how it acted: *[local account]*, *[LDAP]*,
   *[Single sign-on (OIDC)]*, *[no sign-in]*, *[API token]* or *[cluster node, via hub]* (a
   call another node passed on): an account whose name only reads like another (`ali (via hub)`,
@@ -86,8 +94,9 @@ to the mapping's **Log** and **Trace files**; *Open on a page of its own* gives
 - **Modbus:** a Modbus gateway's frames are shown decoded under their bytes (unit, function,
   address, count, values, an exception and its name, a wrong CRC, the transaction of a
   Modbus/TCP frame) with each request paired with its response and the response time; for
-  another mapping that carries Modbus RTU, tick **Decode Modbus**. Display only: the history
-  keeps the bytes as they are.
+  another mapping that carries Modbus RTU, tick **Decode Modbus** (the master must be on the
+  network side: what goes to the device is read as requests; a serial↔serial bridge is not
+  decoded). Display only: the history keeps the bytes as they are.
 - **Admins** also find the line's size (the default, a size of its own, or off) and **Delete
   this history** on the tab.
 - **Replay:** with the replay of the history there (a mapping: *Replay as a virtual device*;
@@ -101,18 +110,18 @@ to the mapping's **Log** and **Trace files**; *Open on a page of its own* gives
 | Format | For |
 |---|---|
 | Text (`.log`) | the trace format with ms, the UTC offset, the session and its address: `2026-12-12 19:52:07.123+03:00 #3 10.0.0.5:51234 net>ser [8] 01 03 ...`; sessions, line events and gaps on lines of their own, Modbus decoded after ` \| ` |
-| CSV | a row per event: UTC time, epoch ns, record, type, session, its kind, user and address, direction, length, CAN id (as candump writes it: `123`, `18FF50E5x`) and its flags (FD, BRS, ESI, RTR, ERR), hex, text, details. UTF-8 with a BOM, so a spreadsheet reads it as UTF-8. A text cell that begins with `=`, `+`, `-`, `@` (also their full-width forms), a tab or a CR, also after blanks or zero-width characters, gets a `'` in front, so that no spreadsheet runs a device's or a client's bytes as a formula; the hex column keeps the exact bytes |
+| CSV | a row per event: UTC time, epoch ns, record, type, session, its kind, user and address, direction, length, CAN id (as candump writes it: `123`, `18FF50E5x`) and its flags (FD, BRS, ESI, RTR, ERR), hex, text, details. UTF-8 with a BOM, so a spreadsheet reads it as UTF-8. A text cell that begins with `=`, `+`, `-`, `@` (also their full-width forms), a tab or a CR, also after blanks or zero-width characters, gets a `'` in front, also after a `;` within the cell (where a spreadsheet with Turkish or German regional settings splits the line), so that no spreadsheet runs a device's or a client's bytes as a formula; the hex column keeps the exact bytes |
 | JSON Lines | every field, one object a line (scripts, a SIEM); line separators, bidi and other control characters written as `\uXXXX`, as in the text format, so that every record is one line |
-| pcapng | Wireshark: one interface for the line, a packet per data record with its direction and ns time stamp, the session and the line's events in packet comments; a CAN bus as SocketCAN frames, a mapping's bytes as raw payload (`LINKTYPE_USER0`) |
-| candump, ASC, TRC, BLF | a CAN bus's frames for can-utils, Vector and PEAK tools (sessions and events as comments where the format has them; BLF needs python-can). A BLF file is made whole on the data disk before its first byte goes out: at most 500 000 records (take candump or ASC for more), and not when the disk is almost full |
+| pcapng | Wireshark: one interface for the line, a packet per data record with its direction and ns time stamp, the session and the line's events in packet comments (what came after the last one on a packet without data at the end); a CAN bus as SocketCAN frames, a mapping's bytes as raw payload (`LINKTYPE_USER0`) |
+| candump, ASC, TRC, BLF | a CAN bus's frames for can-utils, Vector and PEAK tools (sessions and events as comments where the format has them; BLF needs python-can). A frame of a client that was refused, expired or failed is in the text formats with its result in the comment before it; a BLF file, which has no comments, leaves it out. A BLF file is made whole on the data disk before its first byte goes out: at most 500 000 records (take candump or ASC for more), and not when the disk is almost full |
 | Raw archive (`.zip`) | the segments and `manifest.json` as stored: `ser2netweb history verify <zip>` checks it offline, `ser2netweb history export <zip>` converts it |
-| Sessions (CSV, JSON) | the session list only, without the traffic, in the order the sessions ended (those still open last) |
+| Sessions (CSV, JSON) | the session list only, without the traffic (of the filters the time range and the session apply), in the order the sessions ended (those still open last) |
 
 Every download is recorded in the audit log (`history_export`, `api_history_export`: who, the
 line, the format, the range, the filters). A download that can't be read to its end (a block
-that is damaged, a segment the limit deleted meanwhile) breaks off: the browser or client
-reports an incomplete download, never a whole one, and all.log says `broken off`;
-`ser2netweb history export` exits with 2 and deletes the file it had begun.
+that is damaged, a segment that can't be opened or that the limit deleted meanwhile) breaks
+off: the browser or client reports an incomplete download, never a whole one, and all.log
+says `broken off`; `ser2netweb history export` exits with 2 and deletes the file it had begun.
 
 Reading the history never holds up the bridges: pages, chain checks and downloads run in
 threads of their own, at most 2 reads (pages, chain checks) and 2 downloads per user at a
@@ -165,7 +174,7 @@ nothing else (also `GET /api/v1/info`): for a collector or a SIEM.
 100000 MB, 100 by default), each line's own size or *off* (what it has stays readable), the
 deleted lines' histories, and the disk: what the histories take, what their sizes add up to,
 and a warning when that is more than the disk has room for (above the history's own floor,
-[On disk](#traffic-history)). A line's setting is also on its
+*On disk* above). A line's setting is also on its
 History tab. Sizes are not in the mapping form or the mapping REST calls: an operator who
 changes a mapping can't turn its history off or make it smaller. Every change is written to
 `config.json` at once (not a live change), recorded in the line's history and in the audit
@@ -178,8 +187,8 @@ How long 100 MB lasts (measured; data that compresses lasts longer):
 
 | Traffic on the line | On disk | 100 MB keeps about |
 |---|---|---|
-| A GPS receiver: 2 NMEA sentences a second | 30 B/s | 5 weeks |
-| Modbus RTU: 10 polls a second | 170 B/s | 7 days |
+| A GPS receiver: 2 NMEA sentences a second | 120 B/s | 10 days |
+| Modbus RTU: 10 polls a second | 230–300 B/s | 4–5 days |
 | CAN: 1000 frames a second (about 35 % of 500 kbit/s) | 3.5 KB/s | 8 hours |
 | 115200 baud, half loaded both ways, data that does not compress | 12 KB/s | 2 hours |
 | A line nobody uses | sessions and events only | months |
@@ -204,13 +213,16 @@ ser2netweb history verify plc.zip
 ser2netweb history export plc.zip --format pcapng -o plc.pcapng
 ```
 
-`ser2netweb history verify <folder | data/history | zip> [--anchor TEXT] [--json]` checks one
-line, every line or an archive (with `--anchor`, against a chain head from the audit log;
-`--json` prints the result as JSON; exit status 0 intact, 1 broken, 2 unreadable);
-`ser2netweb history export <folder | zip> --format FMT [--from --to --session --dir --type
---text --hex --can-id --can-mask --modbus --content hex|text|both --encoding ENC --utc --gzip
--o FILE]` writes any download format (`--content` and `--encoding`: the bytes of the text
-format as hex, text or both, and the text's encoding, as a mapping's console has it).
+`ser2netweb history verify <folder | data/history | zip> [--anchor TEXT] [--json]` checks
+one line, every line or an archive (with `--anchor`, against a chain head from the audit
+log; `--json` prints the result as JSON; exit status 0 intact, 1 broken, 2 unreadable or no
+traffic history); `ser2netweb history export <folder | zip> --format FMT [--from --to
+--session --dir --type --text --hex --can-id --can-mask --modbus --content hex|text|both
+--encoding ENC --utc --gzip -o FILE]` writes any download format (`--content` and
+`--encoding`: the bytes of the text format as hex, text or both, and the text's encoding, as
+a mapping's console has it). A file that `-o` names is replaced once the new one is whole,
+and stays as it was when the export fails (the new one is made in the same folder, which
+must be writable); the history that is read can't be the output.
 
 ## Other nodes and All history
 
@@ -256,8 +268,12 @@ Each node keeps its own lines' history; any node shows the others' too, read thr
   (a filtered download that finds nothing for minutes goes on). A download that breaks on the
   way — altered, cut off, the owning node failing half-way — ends broken (the browser shows
   it failed), never as a complete file. At most 8 run through a node at a time, 3 of them for
-  one user or token (then `429`). Both nodes' audit logs have it (`history_export` here names
-  the node).
+  one user or token (then `429`); chain checks of other nodes' lines share these places. Both
+  nodes' audit logs have it (`history_export` here names the node).
+- **Reading a cluster node's line** (its sessions and events) has 2 places per user or token
+  at a time; all requests to cluster nodes for their history together have 6, so they don't
+  hold up the rest of the cluster. A read that finds no place within a few seconds answers
+  `429`: try again in a moment.
 - **A node before 3.6.0** has no history to read: its line's page and All history say
   *History needs 3.6 on <node>* (REST: `501 old_node`).
 
@@ -265,7 +281,7 @@ Each node keeps its own lines' history; any node shows the others' too, read thr
 page before 3.8.0) is every line of every node
 — this one, the cluster's and the remote nodes — with its node, kind, size used of its limit,
 coverage, hash chain state and its **last archive** (the last upload to an [archive
-destination](#traffic-history), where there is one; blank otherwise); deleted lines are
+destination](archives.md), where there is one; blank otherwise); deleted lines are
 marked, and a node that can't be read is named with the reason. A line opens its History
 tab. **Search the sessions** finds sessions on every node by address, user, kind and time
 range — who talked on which line, from where and when, never the traffic itself — newest

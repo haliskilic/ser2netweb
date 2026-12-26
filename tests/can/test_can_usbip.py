@@ -18,7 +18,7 @@ the lease registry, over real TCP connections on 127.0.0.1:
     fault of the registry logged and the connection closed unanswered; the accept loop
     goes on after an aborted connection and ends on a stop.
 
-Run: python3 tests/test_can_usbip.py   (binds 127.0.0.1: use the netns runner)
+Run: python3 tests/can/test_can_usbip.py   (binds 127.0.0.1: use the netns runner)
 """
 from __future__ import annotations
 
@@ -267,8 +267,55 @@ def test_addresses_and_faults():
           "by a stop  OK")
 
 
+def test_limits():
+    """The handshake's time limit is for the whole request, however slowly it comes; an
+    accept() that keeps failing (no file descriptor left) is tried again after a pause."""
+    ours, theirs = socket.socketpair()
+    request = import_request(b"1-2")
+
+    def trickle():
+        try:
+            for i in range(len(request)):
+                time.sleep(0.1)
+                theirs.sendall(request[i:i + 1])
+        except OSError:
+            pass                       # (closed: that is what the test waits for)
+
+    lines: list[str] = []
+    t = threading.Thread(target=trickle, daemon=True)
+    t.start()
+    started = time.monotonic()
+    result = usbip.serve_connection(ours, ("127.0.0.1", 1), FakeRegistry(), lines.append,
+                                    handshake_s=0.5)
+    took = time.monotonic() - started
+    t.join(10)
+    theirs.close()
+    assert result == "failed" and took < 2.5, f"{result} after {took:.1f} s"
+    assert "timed out" in lines[0], lines
+
+    srv = usbip.UsbipServer("127.0.0.1", 0, FakeRegistry(), lines.append)
+    lines.clear()
+    accepts = []
+
+    class Full:
+        def accept(self):
+            accepts.append(1)
+            raise OSError(24, "Too many open files")
+
+    srv._sock = Full()
+    t = threading.Thread(target=srv._accept, daemon=True)
+    t.start()
+    time.sleep(1.2)
+    srv._stop.set()
+    t.join(10)
+    assert not t.is_alive() and 1 <= len(accepts) <= 5, f"{len(accepts)} tries in 1.2 s"
+    assert len(lines) == 1 and "Too many open files" in lines[0], lines
+    print("limits: the time of the whole handshake; a pause after an accept() that fails  OK")
+
+
 if __name__ == "__main__":
     test_bytes()
+    test_limits()
     test_server()
     test_addresses_and_faults()
     print("\nPASS: USB/IP handshake")

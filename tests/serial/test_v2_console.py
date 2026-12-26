@@ -6,7 +6,7 @@ client sends to the device — and opening either is recorded in the audit log, 
 console that wrote to the device too (how many bytes, never what). A WebSocket refused
 (no session, another site's page) gets an all.log line.
 
-Run: python3 tests/test_v2_console.py
+Run: python3 tests/serial/test_v2_console.py
 """
 import asyncio
 import contextlib
@@ -120,6 +120,10 @@ def main():
                 async with websockets.connect(uri) as ws:
                     await asyncio.wait_for(ws.recv(), timeout=2)
                 return False  # should not succeed
+            except asyncio.TimeoutError:   # (taken, and silent)
+                return False
+            except asyncio.TimeoutError:
+                return False
             except Exception:
                 return True
 
@@ -169,6 +173,8 @@ def main():
                 async with websockets.connect(uri) as ws:
                     await asyncio.wait_for(ws.recv(), timeout=2)
                 raise AssertionError("unauthenticated traffic WS accepted")
+            except asyncio.TimeoutError:
+                raise AssertionError("unauthenticated traffic WS accepted") from None
             except AssertionError:
                 raise
             except Exception:
@@ -180,6 +186,8 @@ def main():
                 async with websockets.connect(uri, origin="http://evil.example", additional_headers={
                         "Cookie": f"{SESSION}={session}"}) as ws:
                     await asyncio.wait_for(ws.recv(), timeout=2)
+                return False
+            except asyncio.TimeoutError:
                 return False
             except Exception:
                 return True

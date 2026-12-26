@@ -19,7 +19,7 @@ adapter that fails right after it opens (an interface that is down) is looked fo
 reopen_s, not in a loop, and the log says it once; the reader goes on after settings an
 adapter's driver chokes on and after a set-up of an opened adapter that fails.
 
-Pure Python on the simulated bus (no sockets). Run: python3 tests/test_can_hub.py
+Pure Python on the simulated bus (no sockets). Run: python3 tests/can/test_can_hub.py
 """
 import asyncio
 import json
@@ -139,6 +139,48 @@ def test_own_echoes():
           "the others see it with F_TX and the session as origin  OK")
 
 
+def test_send_audit_while_a_session_ends():
+    """The once-a-second record written while close_session() waits for the delivery lock
+    still names who sent."""
+    name = "hub-audit-race"
+    peer = SimNode(name, "peer", RATE)
+    audit = []
+    hub = _hub(name, audit=lambda *a: audit.append(a))
+    s = hub.open_session("api", "ann", "operator", "10.0.0.8", True, CollectSink())
+    with hub._deliver_lock:
+        hub.submit(s, [_req(0x100, b"\x01")])
+        t = threading.Thread(target=hub.close_session, args=(s,))
+        t.start()
+        assert _wait(lambda: s.closed)
+        hub._flush_tx_audit()
+    t.join(5)
+    sends = [a for a in audit if a[1] == "can_send"]
+    assert sends == [("ann", "can_send", "1 frame(s), ids 100", "10.0.0.8")], sends
+    hub.stop()
+    peer.close()
+    SimBus.discard(name)
+    print("audit: a send record written while its session ends names the user  OK")
+
+
+def test_session_on_a_stopped_hub():
+    """A client that looked the hub up just before it stopped is told so at once."""
+    name = "hub-late"
+    hub = _hub(name)
+    hub.stop()
+    sink = CollectSink()
+    s = hub.open_session("native", "ann", "operator", "", True, sink)
+    assert sink.of_kind("closed") == [{"reason": "stopped"}], sink.events
+    assert s.closed and not hub.sessions()
+    hub.close_session(s, "gone")   # (the caller's own close: nothing more)
+    assert len(sink.of_kind("closed")) == 1
+    hub.start()                    # (started again: sessions stay open)
+    assert _wait(lambda: hub.state == "running")
+    assert not hub.open_session("native", "ann", "operator", "", True, sink).closed
+    hub.stop()
+    SimBus.discard(name)
+    print("a session opened on a stopped hub is closed at once, with the event  OK")
+
+
 def test_send_audit_of_a_session_that_ends():
     name = "hub-audit"
     peer = SimNode(name, "peer", RATE)
@@ -220,6 +262,46 @@ def test_loop_sink_bounds_and_order():
     asyncio.run(consume())
     print("LoopSink: oldest frames dropped and reported in order (merged), shared batches "
           "kept whole, events bounded, one wake-up per pending batch, get() in order  OK")
+
+
+def test_loop_sink_full_costs_no_more():
+    """A client that takes nothing: what comes after its buffer is full costs as much as before
+    (the hub's reader fills it, for every client of the bus)."""
+    from ser2netweb.can.frame import Frame
+    one = [Frame(1, 1, 0, 0x100, 0, 1, b"\x00", 0)]
+
+    def cost(sink, n=300):   # (the thread's own time: the best of a few, a busy computer)
+        best = 1e9
+        for _ in range(5):
+            t0 = time.thread_time_ns()
+            for _ in range(n):
+                sink.event("tx", {"ref": 1})
+                sink.frames(one)
+            best = min(best, (time.thread_time_ns() - t0) / n)
+        return best
+
+    empty = LoopSink(_FakeLoop(), maxlen=20000)
+    full = LoopSink(_FakeLoop(), maxlen=1000)
+    for _ in range(20000):
+        full.event("tx", {"ref": 1})
+    full.frames(one * 1000)
+    before, after = cost(empty), cost(full)
+    assert after < 50 * max(before, 1000), f"{after:.0f} ns each when full, {before:.0f} empty"
+    assert full.pending() == 1000 and full.lost == full.lost_events == 1500, \
+        (full.pending(), full.lost, full.lost_events)
+    assert full.get_nowait() == ("event", "lost", {"count": 1500, "events": 1500})
+    # frames and events stay in their order
+    sink = LoopSink(_FakeLoop(), maxlen=10)
+    sink.frames(one)
+    sink.event("a", {})
+    sink.frames(one)
+    sink.frames(one)
+    sink.event("b", {})
+    items = [sink.get_nowait() for _ in range(5)]
+    assert [x and (x[0], x[1] if x[0] == "event" else len(x[1])) for x in items] == [
+        ("frames", 1), ("event", "a"), ("frames", 2), ("event", "b"), None], items
+    print("LoopSink: a full buffer costs no more per batch and event than an empty one; "
+          "frames and events in their order  OK")
 
 
 def test_backend_drops_and_bad_sinks_counted():
@@ -822,7 +904,10 @@ def main():
     test_fan_out_filters_and_sequence()
     test_own_echoes()
     test_send_audit_of_a_session_that_ends()
+    test_send_audit_while_a_session_ends()
+    test_session_on_a_stopped_hub()
     test_loop_sink_bounds_and_order()
+    test_loop_sink_full_costs_no_more()
     test_backend_drops_and_bad_sinks_counted()
     test_ring_buffer()
     test_statistics_and_ids()

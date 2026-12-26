@@ -12,7 +12,7 @@ systemd unit's user, the Docker image's on the host network). The refused bind s
 - an admin UI port below 1024: a start-up warning in all.log names the cause (the server
   then can't start its web UI); none for a port above, for root or with the capability.
 
-Run: python3 tests/test_bind_hint.py
+Run: python3 tests/ops/test_bind_hint.py
 """
 import asyncio
 import errno

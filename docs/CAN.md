@@ -70,7 +70,9 @@ age; **Flush** drops it. The other python-can interfaces don't confirm what they
 keep the window alone, as before.
 A frame that is not on the bus within its maximum age (2 s by default) is
 given up (`expired`), and a transmit path that has not confirmed a frame for 300 ms is shown
-as **stuck** to everybody, with the frame. Every place that can drop frames counts them and
+as **stuck** to everybody, with the frame. When received frames were lost meanwhile (see
+[Frames lost](#frames-lost)), the confirmation may have been one of them: that frame then ends
+as `failed` (`lost`) and the next one goes. Every place that can drop frames counts them and
 says so (the header's **Lost**, `lost` events, the pcapng drop counts): loss is never silent.
 
 The hub reopens a missing adapter by itself (it looks every 2 seconds): a USB adapter that
@@ -141,9 +143,12 @@ queues, up to their maximum age, and go once it takes them again.
 
 Other adapters through python-can (PCAN, Vector, IXXAT, gs_usb, SLCAN serial adapters …)
 work on any system python-can supports them on; listen-only works only for interfaces with
-a silent mode of their own (for the others the bus must take part). Among python-can's
-interfaces, only Kvaser's CANlib tells the error state, the error counters and the settings
-it runs. The **simulated bus**
+a silent mode of their own (for the others the bus must take part). A Vector, IXXAT or neoVI
+device picked from the list is opened by its serial number (IXXAT: its hardware ID), so the
+right one of several opens. An SLCAN adapter runs CAN FD with a data bit rate of 2 or
+5 Mbit/s; an interface that opens without CAN FD says so in the log and on the bus's page.
+Among python-can's interfaces, only Kvaser's CANlib tells the error state, the error counters
+and the settings it runs. The **simulated bus**
 (backend `sim`) needs no hardware and follows the CAN rules (arbitration, acknowledgement,
 error counters, bus-off): good for trying the pages and clients.
 
@@ -177,13 +182,18 @@ on, the buttons stay at the bottom of the window (3.11.0).
   the simulated bus); picking one fills the fields. A Linux interface name (`can0`) can
   change when adapters are plugged in another order: the **USB serial number** (or the
   **USB port**, `1-2.3`) finds the same adapter whatever it is called; with two adapters of
-  the same kind, one of these tells them apart.
+  the same kind, one of these tells them apart. For an adapter with several channels add
+  `:N` (`014244-27449:1`, or `1-2.3:1` for the port): channel N, counted from 0. Without it the
+  channel is found by the interface name, and by the first channel once that name belongs to
+  another adapter (the log says so). To lend an adapter whose serial number has `:N`, give its
+  USB port too.
 - **Bit timing.** The bit rate (5 kbit/s to 1 Mbit/s), **Classic CAN** or **CAN FD** with the
   data bit rate (up to 15 Mbit/s; the Leaf v3 goes to 8), and the restart time after
   bus-off (100 ms; 0: only by hand). *Advanced bit timing*: sample points, SJW (up to 128),
   the time quantum (up to 1 ms) and segments (up to 256 quanta each) of both phases, whose
   bit rate is checked as the bit rate is, one shot (a frame nobody acknowledges is not tried
-  again), *Report every bus error* (berr-reporting), and **Set the adapter's bit timing and
+  again), *Report every bus error* (berr-reporting; an adapter whose driver lacks it, an
+  MCP2515 for one, is set up without it), and **Set the adapter's bit timing and
   modes**: untick it and ser2netweb never changes the adapter, it only reads what it runs
   (`bus.manage`).
 - **Modes for driver tests** (in *Advanced bit timing*): when a CAN driver is under
@@ -268,7 +278,8 @@ sent frame is `sent` with its sequence number and time stamps.
 **Locks.** An operator takes the **transmit lock** (only their sessions may send; others'
 waiting frames are refused with `locked`) and/or the **settings lock** (only they may
 change the bit timing), for some minutes and with a note everybody sees (Transmit tab,
-`ser2netweb-can lock`, the REST API). A lock ends by itself at its time; admins may break
+`ser2netweb-can lock`, the REST API). A lock ends by itself at its time, also when the bus is
+restarted meanwhile (a restart of ser2netweb itself ends it); admins may break
 one. The holder is a person: the account of a browser or of a personal access token (they
 share a lock), or `api-token:NAME` for an admin-issued token.
 
@@ -371,7 +382,8 @@ ip -details link show can0                                    # what the adapter
 ```
 
 Then give the bus the same settings in its form (bit rate, FD, listen only or take part,
-restart time, bus-error reporting), or untick **Set the adapter's bit timing and modes**:
+restart time, bus-error reporting: the form has it on, `ip link` off unless
+`berr-reporting on` is given), or untick **Set the adapter's bit timing and modes**:
 otherwise the bus page says that the adapter runs other settings than wanted. Don't use
 networkd and the helper for the same interface. By hand, once:
 `sudo ip link set can0 type can bitrate 500000 restart-ms 100 && sudo ip link set can0 up`.
@@ -397,8 +409,9 @@ differences, and *Restore as it was* (admins; a live change, without its MQTT pa
 [guide](user-guide/change-history.md)). `/can/bittiming` is the bit-timing calculator,
 `/can/timeline` the serial + CAN timeline (operators). An operator blinks an adapter's LED
 with **Blink its LED** on its bus's page when the adapter can (`POST
-/api/v1/can/buses/{id}/identify {"seconds": 5}`; a Kvaser through CANlib, or a SocketCAN
-adapter through the helper).
+/api/v1/can/buses/{id}/identify {"seconds": 5}`; a Kvaser through CANlib, or, on Linux
+through the helper, an adapter of the `kvaser_usb` driver from Linux 6.17; the button is not
+there for other SocketCAN drivers, and an older kernel can't blink it).
 
 ![The CAN buses: two adapters on one simulated bus, and a stopped one](screenshots/can-01-buses.png)
 
@@ -539,7 +552,8 @@ import can
 bus = can.Bus(interface="ser2netweb", channel="lab-can")   # url, token: the variables above
 ```
 
-Filters are applied on the server, `send_periodic()` becomes a periodic job of the server,
+Filters are applied on the server, `send_periodic()` becomes a periodic job of the server
+(at most 256 of a client and 1024 of all clients of a bus; one more is refused, `too-many`),
 `bitrate=` / `fd=` / `timing=` change the bus only when you may and when they differ from
 what it runs (otherwise opening fails with the reason). `state` reads the bus: `PASSIVE`
 means listen only, never *error passive* (`bus.link_state` has the controller's state). A
@@ -599,7 +613,8 @@ without the client: `nc lab-pc PORT | wireshark -k -i -`. Wireshark 5 drops
 
 SavvyCAN's socketcand connection (classic CAN) to the bus's socketcand service: host
 `lab-pc`, port 29536, the bus's name. Or run SavvyCAN on Linux on a vcan from
-`ser2netweb-can attach`.
+`ser2netweb-can attach`. (After a break of its connection, `attach` leaves out the bus's frames
+that are older than a second and counts them; `--replay` writes them all the same.)
 
 ### cannelloni
 
@@ -806,7 +821,8 @@ vanished without detaching is noticed by the connection's keepalive within about
 seconds, and the re-attach time runs from then. The helper keeps an attached lease while
 ser2netweb restarts, and ser2netweb takes it over again (not knowing the token it was taken
 with: an account's lease then follows its account, as a web UI one does); a lease that was
-never attached is lost on a restart.
+never attached is lost on a restart. When the server's clock is set, a lease still lasts the
+minutes it was taken for, and its shown end moves along.
 
 ### Security
 
@@ -858,9 +874,13 @@ that.
   `canfdtest -g`), `sequence` (counter check), `id-sweep` (acceptance filters),
   `generator` (cangen-like load, a target bus load, DLC 9..15), `timing-matrix` (bit
   timings in turn, restored after; TDC left to the driver at each CAN FD step),
-  `latency` (request to response on the adapter's clock), `expect` (byte-exact expected
-  frames, also the first 10 000 of a log file), `responder` (triggered and remote-request
-  replies), `bitrate-scan`.
+  `latency` (request to response on the adapter's clock; an estimate where the adapter
+  doesn't confirm what it sends), `expect` (byte-exact expected frames, also the first
+  10 000 of a log file; the result lists the first 200 `missing`, `different`, `extra` and
+  `timing` entries each, and `missing_count`, `different_count`, `extra_count` and
+  `timing_count` have the full numbers; without a stimulus the times count from the first
+  frame that matches), `responder` (triggered and remote-request replies), `bitrate-scan`. A `canfdtest` or `sequence` that ends before its count is reached
+  gives no verdict and says how many frames are missing.
 
 ![The Bit timing tab: the settings for 500 kbit/s and a 2 Mbit/s CAN FD data phase, with TDC](screenshots/can-06-bit-timing.png)
 
@@ -876,25 +896,42 @@ that.
   came, *6.0 s before the latest*: under the pointer, or from the keyboard on a focused
   plot with ← → Home End, Escape hiding it), a traced frame shows its signals, and
   operators send a message by its signal values, with rolling counters and checksums (XOR,
-  CRC-8 SAE J1850, CRC-8 AUTOSAR, sum) filled in from the bus's E2E rules.
+  CRC-8 SAE J1850, CRC-8 AUTOSAR, sum) filled in from the bus's E2E rules. Of a multiplexed
+  message the latest value of every page seen is listed; a value sent chooses the page it
+  is on, and is refused with the multiplexer value it needs when that is not possible.
 - **Rest-bus simulation** (Simulation tab, `.../restbus`): plays chosen nodes of the
   databases: their messages at their cycle times, values changeable live, counters and
   checksums filled in; one job of the operator who starts it, held back above the bus's
-  load ceiling, refused while the bus can't send. `signals.autostart` starts it with the bus.
+  load ceiling, refused while the bus can't send. `signals.autostart` starts it with the bus, or as soon as
+  the bus can send (transmission switched on, a lock released), unless a person stopped it;
+  other nodes chosen meanwhile start it again. Values set live last until a person stops the
+  simulation: the next start begins with the start values.
 - **Alerts** (the form's *Alerts*): bus-off, error passive, a silent bus, a missing
   identifier, a signal above, below, outside, inside, equal to or changing, the error frame
-  rate; with delays, hysteresis and a cap per minute. They are logged and sent as the
+  rate; with delays, hysteresis and a cap per minute. A bus-off counts also when the adapter
+  has restarted by itself before anybody looked (not with a delay). They are logged and sent as the
   notifications *CAN bus alert raised* and *CAN bus alert over* (Settings → Notifications,
-  under *CAN buses*; off until ticked).
+  under *CAN buses*; off until ticked). An alert that was reported ends with a report too: it
+  stays raised while its limits are edited and when the bus starts afresh, and it is reported
+  over when its rule is removed or the alerts are switched off. Switching a bus off or
+  deleting it reports nothing: a bus switched on again goes on with its raised alerts, unless
+  ser2netweb was restarted meanwhile.
 - **MQTT and Sparkplug B** (the form's *MQTT*, needs paho-mqtt): the frames
   (`<base>/frames/<id>` or batched on `<base>/frames`), the decoded signals
-  (`<base>/signals/<message>/<signal>`), the bus's state (`<base>/bus`, retained), and with
+  (`<base>/signals/<message>/<signal>`, at most once per `signals_ms`: the latest values, of a
+  multiplexed message those of every page; 0: every 50 ms), the bus's state (`<base>/bus`, retained), and with
   *commands* frames to send on `<base>/send` (answered on `<base>/send/result`, through the
   transmit policy); or the bus as a Sparkplug B edge node with one device per message. A
   command that names a message (on `<base>/send`, or a DCMD) right after an upload, an attach
   or the bus's start waits up to 10 s for the databases to be read, then goes on as usual;
   the commands that come after it wait behind it and go out in the order they came (500 at
-  most; one more is refused). The MQTT passwords are never in an answer of the API. The
+  most; one more is refused). A frame to send has its `id` and `data` as text and `fd`, `brs`,
+  `rtr` as true or false, as in the REST API; a whole number as `id` or `data` is read by its
+  digits as hex (`123` is `0x123`), and the log says so once. Frames a slow broker
+  connection can't take are dropped, the oldest first, and counted (`frames_dropped`, in the
+  bus's status and in `<base>/bus`). While the broker is away, frames are dropped and counted
+  at QoS 0; at QoS 1 and 2 a limited number is kept for the next connection, and what is
+  beyond it is dropped and counted. The MQTT passwords are never in an answer of the API. The
   connection settings are those of a mapping's MQTT: [MODBUS-MQTT.md](MODBUS-MQTT.md).
 
 ## Recording
@@ -916,7 +953,8 @@ all recordings of a bus together, hourly (and at each new file of the continuous
 files older than `record.keep_days` go (0: Settings' trace age), then the oldest while they
 take more than `record.keep_mb` (1024 MB by default; 0: no limit); files being written or
 replayed stay. Below the free-space floor of the traces a recording pauses, and goes on in a
-new file once there is room.
+new file once there is room. When the clock is set back, an ASC, TRC or BLF recording goes on
+in a new file (their times count from the file's first frame).
 
 **Loss is never silent.** A recording reads the bus through a session of its own; frames it
 could not take in time are read from the ring buffer afterwards, and what the ring no
@@ -937,7 +975,9 @@ data it begins with, with a mask), an error frame (of some classes, or any), a c
 bus state (to error warning, error passive, bus-off, error active again, or any), a
 signal's value (with a database: above, at least, below, at most, equals, is not, inside,
 outside, changes by more than), a text on a serial console (a mapping: plain text or a
-regular expression, in what the device sends, what is sent to it, or both), or *Trigger
+regular expression, in what the device sends, what is sent to it, or both; a match in what is
+sent to the device names the pattern only, since viewers see a bus's captures and its log; a
+regular expression that takes too long on test texts is refused), or *Trigger
 now* (`POST .../captures/{job}/fire`). It then writes the seconds before the trigger, taken
 from the ring as far back as it reaches (the file says when it had less), and the seconds
 after it; or, with something that ends it (the same kinds), up to that and the seconds after
@@ -960,7 +1000,9 @@ and deleted when the replay ends), sent at the file's times as the person who st
 through the bus's transmit policy and locks: refused when the bus can't send (not running,
 listen only, transmission off, somebody else's transmit lock), ended when that changes;
 a frame refused on its own (an identifier the bus may not send, the rate limit) is counted
-and skipped; error frames of the file are never sent. Speed 0.01 to 1000, loops (0: until
+and skipped; error frames of the file are never sent, and lines that can't be read are
+counted. It also ends once whoever started it may not transmit any more (the token revoked,
+the account deleted or below operator), as every job that sends does. Speed 0.01 to 1000, loops (0: until
 stopped), from and to (seconds of the file), only some identifiers or all but them, *Send
 under another ID* (`123=456, 18DAF110x=7E0`), only the frames the file has as received or
 as sent, one bus of a file with several, a fixed gap instead of the file's times, or as
@@ -969,7 +1011,9 @@ fast as the bus takes them (`asap`: the file's times ignored), a gap between loo
 traffic history replays the same way ([Traffic history](#traffic-history)). Frames go at
 absolute times (delays never add up); the card shows how many went, how many were late and
 how long after their time they were on the bus. A file faster than the bus can take (a high
-speed, a lower bit rate) goes out late, at the bus's pace: no frame is dropped for that. A
+speed, a lower bit rate) goes out late, at the bus's pace: no frame is dropped for that. Of
+a recording still being written it plays what the file had when the replay started (a
+compressed or BLF one can be replayed once its file is closed). A
 BLF container that unpacks to more than 4 MB ends the file there (no tool writes such: that
 is a decompression bomb).
 
@@ -982,8 +1026,9 @@ database, a serial row the text. *Cross triggers*: a text on a serial console (`
 the frames before it; a CAN frame, error frame or bus state marks the serial side and,
 optionally, writes a note into the mappings' trace files while they are traced. A trigger
 fires at most once per second by default. A timeline keeps its newest 100 000 items or
-16 MB (the oldest go, counted), runs at most a day, and stays readable after it is stopped
-until it is removed (the server keeps the last ended ones); *Save as* exports what it keeps
+16 MB, which about 30 000 CAN frames take (`max_mb`, up to 512; the oldest go, counted), runs
+at most a day, and stays readable after it is stopped until it is removed (the server keeps
+the last ended ones, for a day). One user may have 4 running at once, all together 16. *Save as* exports what it keeps
 (or a time window, one source) as text, CSV or JSON.
 
 **From a PC:** `ser2netweb-can dump` writes a candump log, `ser2netweb-can pcap -o FILE` a
@@ -1036,7 +1081,8 @@ back to the oldest segment the size keeps. What a CAN bus's history has:
   pcapng client, MQTT bridge and job (replays, captures, driver tests) that uses the bus:
   its kind, user (account or token name), role, address and whether it may send, when it
   opened and closed, why, and its frames in and out, refused (by refusal), expired and
-  failed.
+  failed. The audit log has who sent, too: a `can_send` record at once, then one a minute per
+  user and address with the number of frames since.
 - **What happened to the bus**, each with who did it where a person did and the time it
   happened: started and stopped, the adapter open, missing or failing, the bus state (error active, error warning,
   error passive, bus-off) and the controller's restarts after a bus-off, a restart asked for
@@ -1094,7 +1140,8 @@ played again in a later loop. The frames are read from the history as they go (t
 frame count is an upper estimate until the first loop is over; *Stop* ends it at once, also in
 a large range; with several loops, one loop's frames are kept for the next ones when they fit
 in 8 MB, about 320 000 classic frames, else every loop reads the history again). The
-replay is timed by the steady-clock stamps the history keeps with the frames, so a step of
+replay ends with an error when the history drops part of the range meanwhile (its size limit)
+or is cleared. It is timed by the steady-clock stamps the history keeps with the frames, so a step of
 the computer's clock (forward, back, the first time synchronisation of a computer without a
 battery-backed clock) is neither a pause nor a burst; `from` and `to` are the recorded
 times. As fast as possible, the gap between loops is kept and the card's lag is how long
@@ -1113,7 +1160,7 @@ under `/api/v1/history/c-<bus id>/...`.
 
 - **REST:** `/api/v1/can/...` with a bearer token; the whole list with the bodies and
   answers is in `GET /api/v1/openapi.json` (no token needed), and an overview in the
-  README's *REST API*. `GET /api/v1/info` lists the features `can`, `can-lend`,
+  guide's [*REST API*](user-guide/rest-api.md). `GET /api/v1/info` lists the features `can`, `can-lend`,
   `can-record` and `live-settings`: a bus's answer has `live_change` (`null`, `changed`,
   `added`), a change's `"saved": false`; `GET .../buses/{id}/default` is what `config.json`
   has, `POST .../save-default` and `.../revert` (admin token; also for a bus deleted live)
@@ -1138,7 +1185,9 @@ under `/api/v1/history/c-<bus id>/...`.
   both time stamps, events (results, losses, state, settings, locks), control requests
   (filters, periodic frames, locks, settings, flush, restart), resuming after a reconnect
   from a sequence number (one past the bus's last frame, from before the bus started anew,
-  gets the frames the server keeps and `reset: true`). The messages are defined in
+  gets the frames the server keeps and `reset: true`). A client that gives `subscribe` a name
+  for itself (`client`) ends its own connection before with it, which the server may still take
+  for alive. The messages are defined in
   `ser2netweb/can/stream.py` (the client package has a byte-identical copy). At most 4
   streams per user and bus, 16 per bus, 64 in all.
 - **Metrics** (`/metrics`, only while CAN buses exist): `ser2net_can_buses`,
@@ -1154,7 +1203,7 @@ under `/api/v1/history/c-<bus id>/...`.
   client goes, with the native stream's limits; `POST .../identify` (operators) blinks the
   adapter's LED.
 - **Files:** `can/<bus id>/` (its databases; `replay/`: log files uploaded for a running
-  replay), `logs/can/<bus id>.log`, `traces/can/` (its recordings) in the data directory; backups and the mappings export carry the buses (`can_buses`). A 3.1
+  replay), `logs/can/<bus id>.log`, `traces/can/` (its recordings) in the data directory; backups and an admin's mappings export carry the buses (`can_buses`). A 3.1
   release drops `can_buses` from `config.json` at its first save (the newest backup keeps
   them).
 
@@ -1302,16 +1351,16 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   timing Linux's `kvaser_usb` gives it (the same quanta), so both nodes agree; sample points
   that are given are used as they are on both.
 - **Sending rate through CANlib.** Each frame waits in the window (`tx.window`, 4) until
-  its echo comes back, which takes about 9 ms through CANlib on Windows: a bus there sent
-  about 450 frames/s, whatever the bit rate (about 900 with a window of 8). On Linux the
-  same Leaf sent 3300 frames/s at 1 Mbit/s. Both were measured before 3.12.0: a client
-  sending alone now has up to 8 ms of frames, at most 32, waiting for their echoes together
-  (the burst, `tx.burst_ms`; with SocketCAN up to the interface's `txqueuelen`). By the same
-  arithmetic, through CANlib the bus stays below full at every rate, least at 1 Mbit/s
-  (about half: 32 frames per echo time, about 3500 frames/s), about 85 % at 500 kbit/s and
-  75 % at 125 kbit/s (not measured on the Leaf yet). Rest-bus timing and a 100 frames/s
-  soak are well inside it; for a load test near the bus's limit, generate the load from
-  Linux.
+  its echo comes back. On Windows a bus through CANlib sent about 450 frames/s, whatever the
+  bit rate (about 900 with a window of 8); on Linux the same Leaf sent 3300 frames/s at
+  1 Mbit/s. Both were measured before 3.12.0. Most of the Windows figure was ser2netweb's own
+  wait: up to and including 3.12.0, its transmit thread on Windows noticed an echo up to 10 ms late while
+  frames were waiting. It now goes on within about a millisecond, and a client sending alone
+  has up to 8 ms of frames, at most 32, waiting for their echoes together (the burst,
+  `tx.burst_ms`; with SocketCAN up to the interface's `txqueuelen`). What a Leaf reaches
+  through CANlib now is not measured yet: for a load test near the bus's limit, generate
+  the load from Linux. Rest-bus timing and a 100 frames/s soak were well inside the old
+  rate already.
 - **Bus-off on Windows.** The Leaf leaves bus-off by itself through CANlib. With a restart
   time of 0, ser2netweb takes its handles off the bus at the bus-off, so the bus stays
   bus-off until it is restarted by hand, as on Linux. This holds also when another program
@@ -1329,7 +1378,7 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   drops what waits. The driver counts every start of the interface in its restart counter,
   so the status's "restarts" also counts set-ups and flushes; bus-offs are counted apart.
 - **Time stamps.** Linux 7.0 stamps received and transmitted frames with the adapter's clock.
-- **The LED.** "Blink its LED" works on Linux (`ethtool --identify`) and on Windows, where it
+- **The LED.** "Blink its LED" works on Linux (`ethtool --identify`, from Linux 6.17) and on Windows, where it
   switches the LEDs on and off in turn (one long "on" shows nothing while the channel is on
   bus).
 - **Plugged in later, numbered anew.** CANlib finds an adapter plugged in (or attached over
@@ -1337,7 +1386,8 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   may take the number a virtual channel had. Buses keep their device (Kvaser adapters by serial
   number; virtual channels as `0:0`, `0:1`, their channel on the virtual device).
 - **Its serial number** is `014244-27449` on Linux and in Device Manager (the end of the EAN,
-  then the serial) and `27449` in CANlib; ser2netweb takes either.
+  then the serial) and `27449` in CANlib; through CANlib ser2netweb
+  takes either, on Linux (SocketCAN, and lending the adapter) the long one.
 - **Lending.** usbip-win2 0.9.8.1 (signed, no reboot, no administrator for attaching) runs
   CanKing on a lent Leaf as on a local one; "Blink its LED" from Windows blinks the Leaf at the
   server. A short break in the network (tens of seconds) heals by itself within the lease's

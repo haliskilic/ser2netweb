@@ -13,6 +13,7 @@ config.json still resets all config.
 from __future__ import annotations
 
 import calendar
+import codecs
 import contextlib
 import dataclasses
 import functools
@@ -470,9 +471,15 @@ class FieldNote:
     warning: str = ""
 
     def text(self) -> str:
-        """The note in English, for the log (AppConfig.load_notes)."""
+        """The note in English, for the log (AppConfig.load_notes); without the value of a
+        secret (a password, a key ...)."""
         if self.kind == "unknown":
             return f"{self.path} is not a setting of this version and is ignored"
+        if self.kind in ("invalid", "converted") and _is_secret(self.path.rpartition(".")[2]):
+            if self.kind == "converted":
+                return f"{self.path} (a secret, not shown) is read as text"
+            return (f"{self.path} (a secret, not shown) is not {_EXPECTED[self.expected]}: "
+                    "it can't be used")
         if self.kind == "invalid":
             return (f"{self.path} {_shown(self.value)} is not {_EXPECTED[self.expected]}: "
                     f"{_shown(self.used)} is used")
@@ -503,10 +510,66 @@ def _expected(kind: str) -> str:
             "object": _("a JSON object"), "list": _("a JSON list")}[kind]
 
 
+def _is_secret(name: str) -> bool:
+    """Whether a setting named `name` holds a secret (changes.secret_field)."""
+    from . import changes   # (it imports this module)
+    return changes.secret_field(name)
+
+
+def split_url(url: str) -> urllib.parse.SplitResult:
+    """urllib.parse.urlsplit, with ValueError also for brackets around anything but an IPv6
+    address ("https://[nas]/"): Python before 3.10.16 / 3.11.4 takes those."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.netloc.rpartition("@")[2]
+    if "[" in host or "]" in host:
+        m = re.fullmatch(r"\[([^\[\]]*)\](:.*)?", host, re.DOTALL)
+        if m is None:
+            raise ValueError("Invalid IPv6 URL")
+        ipaddress.IPv6Address(m.group(1))
+    return parts
+
+
+# (the first address wherever it starts, others after a space: a password may hold "://")
+_URL_IN_TEXT = re.compile(r"([a-z][a-z0-9+.-]{0,30}://)(.*?)(?=\s[a-z][a-z0-9+.-]{0,30}://|\Z)",
+                          re.IGNORECASE | re.DOTALL)
+
+
+def _without_login(text: str) -> str:
+    """Text without the user name and password of a URL in it ("https://…@host/"), for
+    messages. A password may hold a "/" or an "@" itself, so everything up to the last "@"
+    counts as them, unless what stands before the path is a host alone ("https://h/a@b")."""
+    def shown(m: re.Match[str]) -> str:
+        _login, at, rest = m.group(2).rpartition("@")
+        first = re.split(r"[/?#]", m.group(2), maxsplit=1)[0]
+        if not at or (first and "@" not in first and ":" not in first):
+            # (a host alone: what follows it may still hold another address, "https://a/,https://…")
+            return m.group(1) + first + _URL_IN_TEXT.sub(shown, m.group(2)[len(first):])
+        return f"{m.group(1)}…@{rest}"
+    return _URL_IN_TEXT.sub(shown, text)
+
+
+def _without_secrets(value: Any, depth: int = 0) -> Any:
+    """`value` for a message: no password or key in it (a JSON object's, by its names), no
+    login in a URL."""
+    if isinstance(value, str):
+        return _without_login(value)
+    if depth < 20 and isinstance(value, dict):
+        return {k: "…" if v and isinstance(k, str) and _is_secret(k)
+                else _without_secrets(v, depth + 1) for k, v in value.items()}
+    if depth < 20 and isinstance(value, list):
+        return [_without_secrets(v, depth + 1) for v in value]
+    return value if not isinstance(value, (dict, list)) else "…"
+
+
 def _shown(value: Any, limit: int = 60) -> str:
-    """A value as JSON writes it, cut to `limit` characters, for messages (escaped where
-    it holds text UTF-8 can't carry, an unpaired surrogate: the message must reach a page,
-    a JSON answer and the log)."""
+    """A value for messages: _json_text, without the secrets in it (_without_secrets)."""
+    return _json_text(_without_secrets(value), limit)
+
+
+def _json_text(value: Any, limit: int) -> str:
+    """A value as JSON writes it, cut to `limit` characters (escaped where it holds text
+    UTF-8 can't carry, an unpaired surrogate: a message must reach a page, a JSON answer
+    and the log)."""
     try:
         text = json.dumps(value, ensure_ascii=False)
         text.encode("utf-8")
@@ -524,6 +587,10 @@ _FALSE_WORDS = ("false", "0", "off", "no", "")
 # never weakens a hand-edited config whose "false" in quotes kept it on; an edit refuses
 # text in it, so a client sending "false" learns it was not taken (_read_fields)
 _PROTECTIVE = {"protective": True}
+# ... and of a switch that is on by default and keeps something safe without being one of
+# those (the serial port for ser2netweb alone, the check for dead connections): null in
+# these and in a protective switch reads as its default, never as off (_read_fields)
+_NULL_IS_DEFAULT = {"null_is_default": True}
 # Field metadata of a switch that is on only for JSON true: what this release added and
 # checked that way from the start (`is True`: a listener that takes both families, MQTT
 # writes to the device, HSTS through a proxy ...). Any other value reads as false, with a
@@ -547,7 +614,8 @@ def _text_number(text: str) -> Any:
 def _coerce(value: Any, hint: Any) -> tuple[bool, Any]:
     """`value` read as a field of type `hint`: (True, the value) — converted from another
     JSON type when that needs no guess — or (False, None) when it can't be. null is an
-    unset value: false, "", [] or {} (a number: _read_fields takes the field's default).
+    unset value: false, "", [] or {} (a number, and a switch that protects something:
+    _read_fields takes the field's default).
     A list of text takes any value: a text is a one-entry list, anything else becomes
     text, so no entry of an allow-list is ever dropped (unusable ones are reported where
     they are used: client_networks)."""
@@ -596,7 +664,7 @@ def _coerce(value: Any, hint: Any) -> tuple[bool, Any]:
         if isinstance(value, str):
             return True, [value] if value.strip() else []
         items = value if isinstance(value, list) else [value]
-        return True, [v if isinstance(v, str) else _shown(v, 200) for v in items]
+        return True, [v if isinstance(v, str) else _json_text(v, 200) for v in items]
     if origin is dict:
         if value is None:
             return True, {}
@@ -648,6 +716,13 @@ def _read_fields(cls, d: dict[str, Any], notes: list[FieldNote], path: str = "",
         if value is None and hint in (int, float):  # a number left unset
             out[f.name] = _field_default(f)
             continue
+        if value is None and hint is bool and (f.metadata.get("protective")
+                                               or f.metadata.get("null_is_default")):
+            # (unset, so never off for that: said when it is on; PATCH reads it so too)
+            out[f.name] = _field_default(f)
+            if out[f.name]:
+                notes.append(FieldNote(path + f.name, "converted", None, True))
+            continue
         if f.metadata.get("only_true") and value is not None and not isinstance(value, bool):
             notes.append(FieldNote(path + f.name, "invalid", value, False, "bool"))
             out[f.name] = False
@@ -675,6 +750,23 @@ def _read_fields(cls, d: dict[str, Any], notes: list[FieldNote], path: str = "",
         if key not in names and key not in keep:
             notes.append(FieldNote(f"{path}{key}", "unknown", value))
     return out
+
+
+def _unknown_keys(d: dict[str, Any], cls, path: str, notes: Optional[list[FieldNote]]) -> None:
+    """Note the keys of the JSON object `d` that are no field of `cls` (for the lists whose
+    entries are not read by _read_fields)."""
+    if notes is not None:
+        names = {f.name for f in dataclasses.fields(cls)}
+        notes.extend(FieldNote(f"{path}{key}", "unknown", d[key]) for key in d
+                     if key not in names)
+
+
+def _left_out(path: str, listed: list, known: Iterable[str], notes: list[FieldNote]) -> None:
+    """Note the entries of the list at `path` that are none of `known`."""
+    known = tuple(known)
+    if odd := [x for x in listed if x not in known]:
+        notes.append(FieldNote(path, "replaced", odd, why=f"{path}: {_shown(odd, 200)} left out "
+                                                          f"(not one of {_choices(known)})"))
 
 
 def _section(d: dict[str, Any], key: str, path: str = "") -> dict[str, Any]:
@@ -833,8 +925,11 @@ def bind_ip_problem(value: Any) -> str:
     address, or it is a multicast address or a reserved one other than the wildcard
     and loopback addresses (0.0.0.0, ::, ::1). An IPv4-mapped IPv6 address is judged by
     its IPv4 address (Python releases differ in how is_reserved reads one). The one rule
-    for a mapping's bind IP and for the console's custom admin UI address."""
+    for a mapping's bind IP and for the console's custom admin UI address. Only text is
+    one (ip_address() would take a number too: 0 as 0.0.0.0)."""
     try:
+        if not isinstance(value, str):
+            raise ValueError
         ip = ipaddress.ip_address(value)
     except ValueError:
         return _("Invalid bind IP: {0}.").format(repr(value))
@@ -896,7 +991,7 @@ class SerialSettings:
     flowcontrol: str = "none"  # none | rtscts | xonxoff | dsrdtr
     rts_on_open: str = "keep"  # on | off | keep
     dtr_on_open: str = "keep"
-    exclusive: bool = True
+    exclusive: bool = field(default=True, metadata=_NULL_IS_DEFAULT)
     advanced: SerialAdvanced = field(default_factory=SerialAdvanced)
 
     @staticmethod
@@ -929,8 +1024,8 @@ class SerialSettings:
             raise ConfigError(_("RS-485 RTS toggling conflicts with RTS/CTS flow control."))
 
     def compact(self) -> str:
-        """ser2net-style compact descriptor, e.g. '9600N81'."""
-        return f"{self.baudrate}{self.parity}{self.bytesize}{int(self.stopbits)}"
+        """ser2net-style compact descriptor, e.g. '9600N81' ('50N51.5': 1.5 stop bits)."""
+        return f"{self.baudrate}{self.parity}{self.bytesize}{self.stopbits:g}"
 
     @property
     def identity(self) -> dict[str, Any]:
@@ -1134,7 +1229,7 @@ class NetworkSettings:
     # after keepalive_count unanswered probes. A client that vanished without a
     # FIN/RST (power cut, cable pull, VPN/NAT drop) is then reaped in about
     # idle + interval * count seconds instead of holding its slot forever.
-    tcp_keepalive: bool = True
+    tcp_keepalive: bool = field(default=True, metadata=_NULL_IS_DEFAULT)
     keepalive_idle_s: int = 60
     keepalive_interval_s: int = 10
     keepalive_count: int = 3
@@ -1329,7 +1424,7 @@ def udp_peer_timeout(net: NetworkSettings) -> float:
 REMOTE_TARGETS_MAX = 8
 FAILOVER_RETURN_RANGE_S = (5, 86400)
 PORT_LINGER_MAX_S = 3600
-_HOST_NAME = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,251}[A-Za-z0-9_.])?")
+_TARGET_HOST = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,251}[A-Za-z0-9_.])?")
 
 
 def remote_target(entry: Any) -> tuple[str, int]:
@@ -1346,7 +1441,7 @@ def remote_target(entry: Any) -> tuple[str, int]:
         if bracketed or ":" in host:  # an IPv6 address, which needs its brackets
             if not bracketed or ipaddress.ip_address(host).version != 6:
                 raise ValueError
-        elif not _HOST_NAME.fullmatch(host):
+        elif not _TARGET_HOST.fullmatch(host):
             raise ValueError
         number = int(port)
         if not 1 <= number <= 65535:
@@ -2218,6 +2313,36 @@ def unstorable_text(value: Any, where: str = "") -> Optional[str]:
     return None
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _storable(d: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """config.json's JSON object with U+FFFD for each unpaired surrogate (unstorable_text),
+    and where they were: with one, no save could write the file."""
+    spots: list[str] = []
+
+    def clean(value: Any, where: str) -> Any:
+        if isinstance(value, str):
+            fixed = _SURROGATE.sub("\ufffd", value)
+            if fixed != value:
+                spots.append(where)
+            return fixed
+        if isinstance(value, dict):
+            return {clean(k, where or "?"): clean(v, f"{where}.{k}" if where else str(k))
+                    for k, v in value.items()}
+        if isinstance(value, list):
+            return [clean(v, f"{where}[{i}]") for i, v in enumerate(value)]
+        return value
+
+    try:
+        if unstorable_text(d) is None:
+            return d, []
+        cleaned = clean(d, "")
+    except RecursionError:   # (nested beyond reason: read as before)
+        return d, []
+    return cleaned, [_SURROGATE.sub("\ufffd", spot) for spot in spots]
+
+
 # ---------------------------------------------------------------------------
 # A single serial<->TCP mapping
 # ---------------------------------------------------------------------------
@@ -2242,8 +2367,8 @@ class MappingConfig:
     input_notes: list[FieldNote] = field(default_factory=list, repr=False, compare=False)
 
     # what a mapping read back from the REST API has besides its settings (never stored;
-    # live_change, saved: ser2netweb/live.py)
-    _READ_ONLY_KEYS = ("status", "warnings", "live_change", "saved")
+    # live_change, saved: ser2netweb/live.py; changed: a PUT's or PATCH's answer)
+    _READ_ONLY_KEYS = ("status", "warnings", "live_change", "saved", "changed")
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> "MappingConfig":
@@ -2313,14 +2438,17 @@ class MappingConfig:
             raise ConfigError(_("Sparkplug B publishes Modbus poll points: add points (and use "
                                 "protocol = modbus), or use the plain MQTT format."))
 
-    def ignored_settings(self) -> list[str]:
-        """Settings this mapping has that do nothing, in the current language: the runner
+    def ignored_settings(self, form: bool = False) -> list[str]:
+        """Settings this mapping has that do nothing, in the current language (`form`: for its
+        own form, which hides a bridge's MQTT settings and keeps them for when the type is
+        changed back, so there they are no warning): the runner
         logs them when it starts (in English), the edit form and the REST API show them.
         validate() accepts them, as earlier versions did."""
         out = []
         if self.mqtt.enabled and self.kind == "serialbridge":
-            out.append(_("MQTT is on, but a serial-to-serial bridge does not publish to MQTT: "
-                         "its MQTT settings are not used."))
+            if not form:
+                out.append(_("MQTT is on, but a serial-to-serial bridge does not publish to "
+                             "MQTT: its MQTT settings are not used."))
         elif (self.mqtt.enabled and self.kind == "net" and self.network.protocol == "modbus"
               and not self.modbus_poll.points):
             out.append(_("MQTT is on, but a Modbus gateway publishes only its poll points, and "
@@ -2438,6 +2566,12 @@ class MappingConfig:
             self._validate_packing()
         if self.kind == "net":
             self._validate_sharing()
+        if self.kind == "net" and self.mqtt.enabled:
+            try:   # (as it is looked up: an empty part between dots, one over 63 characters)
+                self.mqtt.host.strip().encode("idna")
+            except UnicodeError:
+                raise ConfigError(_("MQTT: {0} is not a host name or an IP address.").format(
+                    repr(self.mqtt.host))) from None
         if self.kind == "net" and net.tls and net.mode == "client":
             from .engine.tls import parse_pins
             try:
@@ -2458,7 +2592,7 @@ class MappingConfig:
                                     "seconds.").format(f"{low:g}", f"{high:g}"))
             if self.mqtt.value_format not in MQTT_VALUE_FORMATS:
                 raise ConfigError(_("MQTT value format must be one of {0}.").format(
-                    MQTT_VALUE_FORMATS))
+                    _choices(MQTT_VALUE_FORMATS)))
             umap = self.options.modbus_unit_map
             if not isinstance(umap, dict) or len(modbus_unit_map(self.options)) != len(umap):
                 raise ConfigError(_("The unit map sends unit ids 0-255 to RTU units 1-255, "
@@ -2519,7 +2653,8 @@ class MappingConfig:
         MQTT writes, is checked with every plain-format mapping's (validate_input)."""
         mq = self.mqtt
         if mq.enabled and mq.line_end not in MQTT_LINE_ENDS:
-            raise ConfigError(_("The MQTT line end must be one of {0}.").format(MQTT_LINE_ENDS))
+            raise ConfigError(_("The MQTT line end must be one of {0}.").format(
+                _choices(MQTT_LINE_ENDS)))
         o = self.options
         interval = o.poll_interval_s
         if not _is_number(interval) or not (interval == 0 or 0.1 <= interval <= 86400):
@@ -2955,8 +3090,9 @@ class _MqttIndex:
         for t in use.published:
             self._published.setdefault((b, t), []).append(m)
 
-    def clashes(self, use: _MqttUse) -> list[MqttClash]:
-        """What a mapping with ``use`` shares with these: one clash per other mapping, the
+    def clashes(self, use: _MqttUse, own: str = "") -> list[MqttClash]:
+        """What a mapping with ``use`` (``own``: its id, itself left out when it is one of
+        these) shares with these: one clash per other mapping, the
         most serious one; of the clashes only warned about ("shared"), just the first,
         when there is nothing worse (mappings that share a topic on purpose would
         otherwise say so to each other over and over)."""
@@ -2965,7 +3101,7 @@ class _MqttIndex:
 
         def note(kind: str, others: list[MappingConfig], what: str) -> None:
             for other in others:
-                if other.id not in found:
+                if other.id not in found and other.id != own:
                     found[other.id] = MqttClash(kind, str(other.name), b, what)
 
         if use.client_id:
@@ -2977,10 +3113,12 @@ class _MqttIndex:
         for t in sorted(use.published):
             note("command", self._commands.get((b, t), []), t)
         if not found:  # a shared base topic shows as its status topic
-            topic = min((t for t in use.published if (b, t) in self._published),
+            topic = min((t for t in use.published
+                         if any(m.id != own for m in self._published.get((b, t), ()))),
                         key=lambda t: (not t.endswith("/status"), t), default=None)
             if topic is not None:
-                note("shared", self._published[(b, topic)][:1], topic)
+                note("shared", [m for m in self._published[(b, topic)] if m.id != own][:1],
+                     topic)
         return list(found.values())
 
 
@@ -3000,6 +3138,41 @@ def mqtt_clashes(mapping: MappingConfig, mappings) -> list[MqttClash]:
         if other is not None and other.broker == use.broker:
             index.add(m, other)
     return index.clashes(use)
+
+
+def mapping_clashes(touched: list[MappingConfig], mappings: list[MappingConfig]) -> str:
+    """Why the first of ``touched`` (an import's new and changed mappings, all in
+    ``mappings``, the mappings after it) that can't be enabled next to the others can't: a
+    serial port (serial_conflict), else, once none does that, what its MQTT broker tells
+    clients apart by (mqtt_clashes, those edits refuse); "" when they all can. The same
+    answers as asking one by one, with each mapping looked at once."""
+    ports: dict[str, list[MappingConfig]] = {}
+    index = _MqttIndex()
+    uses: dict[str, _MqttUse] = {}
+    for m in mappings:
+        if not m.enabled:
+            continue
+        for port in {canonical_device(s.port) for s in m.serial_sides() if s.port}:
+            ports.setdefault(port, []).append(m)
+        try:
+            use = _mqtt_use(m)
+        except Exception:  # a hand-edited value of the wrong type: nothing to compare
+            continue
+        if use is not None:
+            uses[m.id] = use
+            index.add(m, use)
+    for m in touched:
+        near = {id(o) for s in m.serial_sides() if s.port
+                for o in ports.get(canonical_device(s.port), ())}
+        if len(near) > 1 or any(id(m) != n for n in near):
+            if clash := serial_conflict(m, [o for o in mappings if id(o) in near]):
+                return clash
+    for m in touched:
+        if m.enabled and m.id in uses:
+            refused = next((c for c in index.clashes(uses[m.id], m.id) if c.refused), None)
+            if refused is not None:
+                return _("Mapping '{0}': {1}").format(m.name, refused.text())
+    return ""
 
 
 def check_mqtt_clashes(mapping: MappingConfig, mappings) -> None:
@@ -3219,7 +3392,7 @@ def login_notice_url_problem(url: Any) -> str | None:
     if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in text):
         return bad
     try:
-        parts = urllib.parse.urlsplit(text)
+        parts = split_url(text)
         parts.port  # noqa: B018 (raises ValueError for a port that is no number)
     except ValueError:
         return bad
@@ -3244,7 +3417,8 @@ def _normalize_login_notice(admin: "AdminUI", notes: list[str]) -> None:
             admin.login_notice = admin.login_notice[:LOGIN_NOTICE_MAX].rstrip()
     url = admin.login_notice_url
     if login_notice_url_problem(url) is not None:
-        notes.append(f"admin_ui.login_notice_url {str(url)[:80]!r} is not an http(s) address; "
+        notes.append(f"admin_ui.login_notice_url {_without_login(str(url))[:80]!r} is not an "
+                     "http(s) address; "
                      "the sign-in notice has no link")
         admin.login_notice_url = ""
     else:
@@ -3266,8 +3440,10 @@ def _normalize_node_name(admin: "AdminUI", notes: list[str]) -> None:
     if value == "":
         return
     if node_name_problem(value) is not None:
+        with i18n.english():  # (the log's language)
+            problem = node_name_problem(value)
         notes.append(f"admin_ui.node_name {str(value)[:80]!r} is not usable "
-                     f"({node_name_problem(value)}); the host name is used")
+                     f"({problem}); the host name is used")
         admin.node_name = ""
     else:
         admin.node_name = value.strip()
@@ -3293,7 +3469,7 @@ def _public_url_parts(value: str):
     if "?" in text or "#" in text:
         return _("The public URL can’t have a query (?…) or a fragment (#…).")
     try:
-        parts = urllib.parse.urlsplit(text)
+        parts = split_url(text)
         port = parts.port
     except ValueError:
         return _("The public URL’s port must be a number from 1 to 65535.")
@@ -3383,8 +3559,10 @@ def _normalize_proxy_settings(admin: "AdminUI", notes: list[str]) -> None:
     admin.trusted_proxies = kept
     url = admin.public_url
     if public_url_problem(url) is not None:
-        notes.append(f"admin_ui.public_url {url!r} is not usable ({public_url_problem(url)}); "
-                     "none is used")
+        with i18n.english():  # (the log's language)
+            problem = public_url_problem(url)
+        notes.append(f"admin_ui.public_url {_without_login(str(url))!r} is not usable "
+                     f"({problem}); none is used")
         admin.public_url = ""
     else:
         admin.public_url = normalize_public_url(url)
@@ -3402,7 +3580,7 @@ _ADMIN_LIMITS = {"max_connections": (256, 16, 65535),
 def _normalize_admin_limits(admin: "AdminUI", notes: list[str]) -> None:
     """Put an admin_ui connection limit that is not a usable whole number back to its
     default (0, no limit, stays 0; a value below the lowest goes up to it), and so an
-    unusable hsts_max_age, with a load note: a hand-edited config.json must not keep the
+    unusable port or hsts_max_age, with a load note: a hand-edited config.json must not keep the
     UI from starting, nor make it unusable."""
     for name, (default, low, high) in _ADMIN_LIMITS.items():
         value = getattr(admin, name)
@@ -3415,6 +3593,12 @@ def _normalize_admin_limits(admin: "AdminUI", notes: list[str]) -> None:
         setattr(admin, name, fixed)
         notes.append(f"admin_ui.{name} {value!r} is not usable (0 = no limit, else "
                      f"{low}-{high}); using {fixed}")
+    value = admin.port
+    if not _is_int(value) or not 1 <= value <= 65535:
+        admin.port = _field_default(next(f for f in dataclasses.fields(admin)
+                                         if f.name == "port"))
+        notes.append(f"admin_ui.port {value!r} is not a port number (1-65535); using "
+                     f"{admin.port}")
     value = admin.hsts_max_age
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= HSTS_MAX_AGE_MAX:
         admin.hsts_max_age = HSTS_MAX_AGE_DEFAULT
@@ -3475,8 +3659,10 @@ class LdapSettings:
 
     @property
     def uses_tls(self) -> bool:
-        """ldaps://, or StartTLS: the bind passwords travel encrypted."""
-        return self.server_uri.strip().lower().startswith("ldaps://") or bool(self.start_tls)
+        """ldaps://, or StartTLS: the bind passwords travel encrypted. A name that begins
+        with "ldaps" typed without a scheme ("ldapserver") is connected to over TLS as well
+        (web/ldap_auth.py)."""
+        return self.server_uri.strip().lower().startswith("ldaps") or bool(self.start_tls)
 
     @property
     def sends_plaintext(self) -> bool:
@@ -3682,6 +3868,11 @@ NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_los
                          "board_power_off")
 WEBHOOK_FORMATS = ("json", "slack", "teams", "discord", "telegram")
 SMTP_SECURITY = ("starttls", "ssl", "none")
+# the servers a mail program signs in to at Microsoft 365 and Outlook.com (the US government
+# clouds' too)
+MICROSOFT_SMTP = ("smtp.office365.com", "smtp-mail.outlook.com", "smtp.outlook.com",
+                  "smtp.live.com", "outlook.office365.com", "outlook.office.com",
+                  "smtp.office365.us", "outlook.office365.us", "smtp.partner.outlook.cn")
 
 
 @dataclass
@@ -3720,6 +3911,7 @@ class NotificationSettings:
         d = dict(d or {})
         notes = [] if notes is None else notes
         n = NotificationSettings(**_read_fields(NotificationSettings, d, notes, path))
+        _left_out(f"{path}events", n.events, NOTIFY_EVENTS, notes)
         n.events = [e for e in (n.events or []) if e in NOTIFY_EVENTS]
         # a hand-edited value other than true is off, as before the setting existed
         n.email_separately = n.email_separately is True
@@ -3728,6 +3920,14 @@ class NotificationSettings:
     @property
     def recipients(self) -> list[str]:
         return [a.strip() for a in self.email_to.replace(";", ",").split(",") if a.strip()]
+
+    @property
+    def microsoft_password(self) -> bool:
+        """E-mail signs in to one of Microsoft's mail servers (MICROSOFT_SMTP) with a user name
+        and password, which Microsoft 365 turns off by default (notify.microsoft_note)."""
+        host = self.smtp_host.strip().rstrip(".").lower()
+        return bool(self.smtp_username) and (
+            host in MICROSOFT_SMTP or host.endswith(".smtp.office365.com"))
 
     def validate(self) -> None:
         if not self.enabled:
@@ -3793,6 +3993,7 @@ class SyslogSettings:
         d = dict(d or {})
         notes = [] if notes is None else notes
         s = SyslogSettings(**_read_fields(SyslogSettings, d, notes, path))
+        _left_out(f"{path}streams", s.streams, SYSLOG_STREAMS, notes)
         seen: list[str] = []
         for item in (s.streams or []):
             if item in SYSLOG_STREAMS and item not in seen:
@@ -3849,6 +4050,7 @@ UPDATE_RING_WAIT_DAYS_RANGE = (0, 60)
 UPDATE_PATH_MAX = 1024
 UPDATE_URL_MAX = 2048
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_WEEKDAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 # a cluster node's id (instance_id) or name, as a peer source names it
 _UPDATE_NODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
 _HHMM = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
@@ -3875,7 +4077,7 @@ def update_url_problem(url: Any) -> Optional[str]:
         return _("An update URL is needed.")
     url = url.strip()
     try:
-        parts = urllib.parse.urlsplit(url)
+        parts = split_url(url)
         host = parts.hostname
     except ValueError:
         parts, host = None, None
@@ -4192,7 +4394,10 @@ def _update_window(raw: Any, path: str, notes: list[FieldNote],
     w = UpdateWindow(**_read_fields(UpdateWindow, raw, notes, where + "."))
     days = [d.strip().lower()[:3] for d in w.days if isinstance(d, str)]
     kept = [d for d in WEEKDAYS if d in days]
-    if not kept or len(set(days)) != len(kept):
+    # ("mon-fri" would be Monday alone: said; "monday", "Tues" are that day)
+    odd = [d for d in w.days if not any(
+        day.startswith(d.strip().lower()) for day in _WEEKDAY_NAMES)]
+    if not kept or len(set(days)) != len(kept) or odd:
         said.append(f"{where}.days {_shown(w.days)} are not days of {_choices(WEEKDAYS)}: "
                     f"{_shown(kept or list(WEEKDAYS))} {'is' if kept else 'are'} used")
     w.days = kept or list(WEEKDAYS)
@@ -4237,7 +4442,7 @@ def fleet_url_problem(url: Any) -> Optional[str]:
         return _("A node needs its address (https://host:port).")
     url = url.strip()
     try:
-        parts = urllib.parse.urlsplit(url)
+        parts = split_url(url)
         host = parts.hostname
         _port = parts.port   # (raises for a port that is no number or out of range)
     except ValueError:
@@ -4256,7 +4461,7 @@ def fleet_url_problem(url: Any) -> Optional[str]:
 def fleet_url(url: str) -> str:
     """A remote node's address as it is kept: the scheme and the host in lower case, no
     trailing slash (fleet_url_problem() said it is usable)."""
-    parts = urllib.parse.urlsplit(url.strip())
+    parts = split_url(url.strip())
     netloc = parts.netloc.rsplit("@", 1)[-1]
     host, sep, port = netloc.rpartition(":") if not netloc.endswith("]") else (netloc, "", "")
     if not sep or not port.isdigit():
@@ -4327,7 +4532,8 @@ class FleetSettings:
     nodes: list[FleetNode] = field(default_factory=list)
 
     @staticmethod
-    def from_dict(d: Any, said: Optional[list[str]] = None) -> "FleetSettings":
+    def from_dict(d: Any, said: Optional[list[str]] = None,
+                  unknown: Optional[list[FieldNote]] = None) -> "FleetSettings":
         """The section as config.json has it: a node that can't be used is left out, with
         a note (in `said`, English, for the log); a value it can do without (a fingerprint
         that is none, a switch that is no boolean) is read as the safe one."""
@@ -4368,7 +4574,12 @@ class FleetSettings:
                     said.append(f"{at}.{flag} {_shown(item[flag])} is not true or false: "
                                 f"{str(getattr(node, flag)).lower()} is used")
             if not node.name:
-                node.name = urllib.parse.urlsplit(node.url).netloc[:FLEET_NAME_MAX] or node.id
+                try:   # (a usable address has no login: an "@" in its path stays out of it)
+                    host = split_url(node.url if fleet_url_problem(node.url) is None
+                                     else _without_login(node.url)).netloc.rpartition("@")[2]
+                except ValueError:   # (no address: left out below)
+                    host = ""
+                node.name = host[:FLEET_NAME_MAX] or node.id
             with i18n.english():  # (the log's language)
                 problem = node.problem()
             if problem:
@@ -4379,6 +4590,7 @@ class FleetSettings:
                             "left out")
                 break
             nodes.append(node)
+            _unknown_keys(item, FleetNode, f"{at}.", unknown)
         return FleetSettings(nodes=nodes)
 
     def to_dict(self) -> dict[str, Any]:
@@ -4419,7 +4631,8 @@ def history_mb(value: Any) -> int:
     """A traffic history size in MB as an edit gives it: a whole number from 1 to
     HISTORY_MB_MAX (also as text). Raises ConfigError."""
     if isinstance(value, str) and value.strip().isdigit():
-        value = int(value.strip())
+        with contextlib.suppress(ValueError):   # ("²" is a digit to isdigit(); 5000 digits)
+            value = int(value.strip())
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= HISTORY_MB_MAX:
         raise ConfigError(_("The traffic history size is a whole number of MB from {0} to "
                             "{1}.").format(1, HISTORY_MB_MAX))
@@ -4567,7 +4780,10 @@ class ArchiveDestination:
             return _("SMB needs a user name and a password (never this computer’s own "
                      "sign-in).")
         if p in ("webdav", "s3"):
-            u = urllib.parse.urlsplit(self.url.strip())
+            try:
+                u = split_url(self.url.strip())
+            except ValueError:   # ("https://[nas]/": brackets hold an IPv6 address only)
+                u = urllib.parse.urlsplit("")
             if u.scheme not in ("https", "http") or not u.hostname or u.query or u.fragment \
                     or u.username or u.password:
                 return _("The address is an https:// URL (user name and password go in their "
@@ -4624,7 +4840,8 @@ class ArchiveSettings:
     allowed_folders: Optional[list[str]] = None
 
     @staticmethod
-    def from_dict(d: Any, said: Optional[list[str]] = None) -> "ArchiveSettings":
+    def from_dict(d: Any, said: Optional[list[str]] = None,
+                  unknown: Optional[list[FieldNote]] = None) -> "ArchiveSettings":
         """The section as config.json has it: a destination that can't be used is left out,
         with a note (in `said`, English, for the log)."""
         from .history.archive import crypto as _crypto
@@ -4692,6 +4909,7 @@ class ArchiveSettings:
                             "destinations: the rest were left out")
                 break
             out.destinations.append(dest)
+            _unknown_keys(item, ArchiveDestination, f"{at}.", unknown)
         return out
 
     def to_dict(self) -> dict[str, Any]:
@@ -4728,7 +4946,8 @@ class HistorySettings:
     archive: ArchiveSettings = field(default_factory=ArchiveSettings)
 
     @staticmethod
-    def from_dict(d: Any, said: Optional[list[str]] = None) -> "HistorySettings":
+    def from_dict(d: Any, said: Optional[list[str]] = None,
+                  unknown: Optional[list[FieldNote]] = None) -> "HistorySettings":
         """The section as config.json has it: a size outside 1..HISTORY_MB_MAX is brought
         into it, an entry that can't be used is left out (the line keeps the default
         size), each with a note (in `said`, English, for the log)."""
@@ -4756,7 +4975,7 @@ class HistorySettings:
         if "default_mb" in d:
             out.default_mb = clamped(d["default_mb"], "history.default_mb", HISTORY_MB_DEFAULT)
         if "archive" in d:
-            out.archive = ArchiveSettings.from_dict(d["archive"], said)
+            out.archive = ArchiveSettings.from_dict(d["archive"], said, unknown)
         for k in sorted(set(d) - {"default_mb", "lines", "archive"}):
             said.append(f"history.{k}: not a setting of this version: left out")
         lines = d.get("lines", {})
@@ -4865,13 +5084,17 @@ class User:
     role is derived from LDAP groups on each login; no local password).
     `totp_secret` (base32, ser2netweb/web/totp.py): a local account that set up two-factor
     sign-in also gives a code from its authenticator app; "" = off (the default). Written
-    to config.json only when set."""
+    to config.json only when set.
+    `no_role` (3.12.1; written only when set): the directory or identity provider said at the
+    last sign-in that this LDAP / OIDC account's groups give no role any more: its access
+    tokens are suspended (AppConfig.token_owner) until a sign-in gives one again."""
     username: str = ""
     password_hash: str = ""
     role: str = "admin"
     pwd_version: int = 0
     source: str = "local"
     totp_secret: str = ""
+    no_role: bool = False
 
     @property
     def totp_on(self) -> bool:
@@ -4883,6 +5106,8 @@ class User:
         d = asdict(self)
         if not d["totp_secret"]:  # a config.json without two-factor sign-in stays as it was
             del d["totp_secret"]
+        if not d["no_role"]:
+            del d["no_role"]
         return d
 
     @property
@@ -4898,10 +5123,20 @@ class User:
         # a hand-edited totp_secret that is no text stays on (and matches no code), as text
         u = User(**_read_fields(User, d, notes, path,
                                 fallback={"totp_secret": str(d.get("totp_secret") or "")}))
-        if u.role not in ROLES:
-            u.role = "viewer"
-        if u.source not in ("local", "ldap", "oidc"):
-            u.source = "local"
+        # (in other letter case or with spaces it is that role or source, as api_token_role)
+        for name, known, used in (("role", ROLES, "viewer"),
+                                  ("source", ("local", "ldap", "oidc"), "local")):
+            value = getattr(u, name)
+            read = value.strip().lower()
+            if read not in known:
+                notes.append(FieldNote(
+                    f"{path}{name}", "replaced", value, used,
+                    why=f"{path}{name} {_shown(value)} is not one of {_choices(known)}: "
+                        f"{used} is used"))
+                read = used
+            elif read != value:
+                notes.append(FieldNote(f"{path}{name}", "converted", value, read))
+            setattr(u, name, read)
         if not isinstance(u.totp_secret, str):  # hand-edited: null is off, anything else
             u.totp_secret = str(u.totp_secret or "")  # stays on (and matches no code)
         # as an app may show it: in groups, lower case, padded
@@ -5021,7 +5256,8 @@ class ScopedToken(ApiToken):
         self.scope = legacy_scope(self.scopes)
 
 
-def _scoped_tokens(raw: Any, taken: list[ApiToken]) -> tuple[list[ScopedToken], list[str]]:
+def _scoped_tokens(raw: Any, taken: list[ApiToken], unknown: Optional[list[FieldNote]] = None
+                   ) -> tuple[list[ScopedToken], list[str]]:
     """scoped_api_tokens from a config file, and notes on what was left out: an entry
     without a valid SHA-256 or with a scope that is not one is ignored (never read as a
     token with more rights); a name `taken` (by api_tokens) or doubled gets a new one."""
@@ -5057,7 +5293,9 @@ def _scoped_tokens(raw: Any, taken: list[ApiToken]) -> tuple[list[ScopedToken], 
             name = new_name
         tokens.append(ScopedToken(id=tid, name=name, sha256=digest.strip().lower(),
                                   role="viewer", created=_epoch(item.get("created")),
-                                  expires=_epoch(item.get("expires")), scopes=scopes))
+                                  expires=_expires(item.get("expires"), "REST API: the API "
+                                                   f"token {name!r}", notes), scopes=scopes))
+        _unknown_keys(item, ScopedToken, f"scoped_api_tokens[{i - 1}].", unknown)
     return tokens, notes
 
 
@@ -5113,7 +5351,8 @@ def scoped_token_dict(t: ScopedToken) -> dict[str, Any]:
             "created": t.created, "expires": t.expires}
 
 
-def _personal_tokens(raw: Any) -> tuple[list[PersonalToken], list[str]]:
+def _personal_tokens(raw: Any, unknown: Optional[list[FieldNote]] = None
+                     ) -> tuple[list[PersonalToken], list[str]]:
     """personal_tokens from a config file, and notes on what was left out: an entry
     without a valid SHA-256 or account, a role that is not one, a name the account uses
     twice (the later one), entries past PERSONAL_TOKENS_MAX. Never more than it was."""
@@ -5152,8 +5391,11 @@ def _personal_tokens(raw: Any) -> tuple[list[PersonalToken], list[str]]:
             tid = new_api_token_id()
         tokens.append(PersonalToken(id=tid, name=name.strip(), sha256=digest.strip().lower(),
                                     role=role, created=_epoch(item.get("created")),
-                                    expires=_epoch(item.get("expires")), user=user,
-                                    source=source))
+                                    expires=_expires(
+                                        item.get("expires"), "Access tokens: the token "
+                                        f"{name.strip()!r} of {user!r}", notes),
+                                    user=user, source=source))
+        _unknown_keys(item, PersonalToken, f"personal_tokens[{i - 1}].", unknown)
     return tokens, notes
 
 
@@ -5190,7 +5432,8 @@ class PortPool:
         return ""
 
 
-def _pools(raw: Any) -> tuple[list[PortPool], list[str]]:
+def _pools(raw: Any, unknown: Optional[list[FieldNote]] = None
+           ) -> tuple[list[PortPool], list[str]]:
     """pools from a config file, and notes on what was left out: an entry that is no pool
     (PortPool.problem), a name used before, entries past POOLS_MAX."""
     if raw is None:
@@ -5218,6 +5461,7 @@ def _pools(raw: Any) -> tuple[list[PortPool], list[str]]:
                          f"out: {problem}")
             continue
         pools.append(pool)
+        _unknown_keys(item, PortPool, f"pools[{i - 1}].", unknown)
     return pools, notes
 
 
@@ -5276,7 +5520,8 @@ def new_api_token_id() -> str:
     return secrets.token_hex(8)
 
 
-def _api_tokens(raw: Any) -> tuple[list[ApiToken], list[str]]:
+def _api_tokens(raw: Any, unknown: Optional[list[FieldNote]] = None
+                ) -> tuple[list[ApiToken], list[str]]:
     """api_tokens from a config file, and notes on what had to be changed. An entry without
     a valid SHA-256 can't match any token and is left out; a role that is not one makes the
     token read-only (viewer), never more; a missing or doubled id or an unusable name gets
@@ -5315,7 +5560,9 @@ def _api_tokens(raw: Any) -> tuple[list[ApiToken], list[str]]:
             role = "viewer"
         tokens.append(ApiToken(id=tid, name=name, sha256=digest.strip().lower(), role=role,
                                created=_epoch(item.get("created")),
-                               expires=_epoch(item.get("expires"))))
+                               expires=_expires(item.get("expires"),
+                                                f"REST API: the API token {name!r}", notes)))
+        _unknown_keys(item, ApiToken, f"api_tokens[{i - 1}].", unknown)
     return tokens, notes
 
 
@@ -5418,7 +5665,7 @@ class AppConfig:
         normalized, with a load note each (_read_fields), never refused: a config that an
         older release wrote or accepted keeps loading. A part that isn't shaped like one
         (a section that is no JSON object, a list that is no list) raises ConfigError."""
-        d = dict(d or {})
+        d, unstorable = _storable(dict(d or {}))
         notes: list[FieldNote] = []
         # read elsewhere: the sections, the values with their own rules, what is never stored
         own = ("admin_ui", "api_token_role", "api_tokens", "personal_tokens", "pools",
@@ -5442,14 +5689,15 @@ class AppConfig:
             users = [User(username="admin", password_hash=d["password_hash"],
                           role="admin", pwd_version=int(d.get("pwd_version", 0)))]
         token_role, token_note = _api_token_role(d)
-        api_tokens, token_notes = _api_tokens(d.get("api_tokens"))
-        personal_tokens, personal_notes = _personal_tokens(d.get("personal_tokens"))
-        scoped_tokens, scoped_notes = _scoped_tokens(d.get("scoped_api_tokens"), api_tokens)
-        pools, pool_notes = _pools(d.get("pools"))
+        api_tokens, token_notes = _api_tokens(d.get("api_tokens"), notes)
+        personal_tokens, personal_notes = _personal_tokens(d.get("personal_tokens"), notes)
+        scoped_tokens, scoped_notes = _scoped_tokens(d.get("scoped_api_tokens"), api_tokens,
+                                                     notes)
+        pools, pool_notes = _pools(d.get("pools"), notes)
         fleet_notes: list[str] = []
-        fleet = FleetSettings.from_dict(d.get("fleet"), fleet_notes)
+        fleet = FleetSettings.from_dict(d.get("fleet"), fleet_notes, notes)
         history_notes: list[str] = []
-        history = HistorySettings.from_dict(d.get("history"), history_notes)
+        history = HistorySettings.from_dict(d.get("history"), history_notes, notes)
         update_notes: list[str] = []
         updates = UpdateSettings.from_dict(d.get("updates"), notes, "updates.", update_notes)
         library_notes: list[str] = []
@@ -5479,6 +5727,8 @@ class AppConfig:
             mappings=[MappingConfig.from_dict(m) for m in _objects(d, "mappings")],
             **top,
         )
+        read_ids = [m.id for m in cfg.mappings]
+        cfg._separate_mapping_ids()
         cfg.secret_key = cfg.secret_key or secrets.token_hex(32)
         cfg.instance_id = cfg.instance_id or secrets.token_hex(8)
         writer = d.get("written_by")
@@ -5489,6 +5739,12 @@ class AppConfig:
                 f"this one ({__version__}): what only {cfg.newer_writer} knows is not used here "
                 "and is left out when this version saves config.json. backups/ keeps the file "
                 f"as {cfg.newer_writer} left it: restore it there after upgrading again")
+        if unstorable:
+            cfg.load_notes.append(
+                "config.json: text with a character that can't be stored (an unpaired "
+                "surrogate escape, \\ud800 to \\udfff) now has U+FFFD in its place: "
+                + ", ".join(unstorable[:10])
+                + (f" and {len(unstorable) - 10} more" if len(unstorable) > 10 else ""))
         cfg._note_fields("config.json", notes)
         for i, m in enumerate(cfg.mappings):
             cfg._note_fields(f"mapping '{m.name}'", m.input_notes)
@@ -5515,6 +5771,12 @@ class AppConfig:
             cfg.log_max_age_days = 0 if days < 0 else LOG_DAYS_MAX
             cfg.load_notes.append(f"log_max_age_days {days} is not 0 (size limits only) or "
                                   f"1..{LOG_DAYS_MAX} days: {cfg.log_max_age_days} is used")
+        raw_timeout = d.get("session_timeout_s")
+        if raw_timeout is not None and (
+                _text_number(str(raw_timeout)) != cfg.session_timeout_s):
+            cfg.load_notes.append(
+                f"session_timeout_s {_shown(raw_timeout)} is not {SESSION_TIMEOUT_MIN_S}.."
+                f"{SESSION_TIMEOUT_MAX_S} seconds: {cfg.session_timeout_s} is used")
         raw_days = d.get("external_users_expire_days")
         if raw_days is not None and raw_days != cfg.external_users_expire_days:
             cfg.load_notes.append(
@@ -5561,12 +5823,20 @@ class AppConfig:
                 "private CA (Active Directory Certificate Services) or a self-signed "
                 "certificate, set Settings → LDAP / Active Directory → CA certificate file "
                 "(ldap.ca_file). Local accounts are not affected.")
-        for raw, m in zip(_objects(d, "mappings"), cfg.mappings, strict=True):
+        uri = cfg.ldap.server_uri.strip()
+        if cfg.ldap.enabled and cfg.ldap.tls_verify and "://" not in uri \
+                and uri.lower().startswith("ldaps"):
+            cfg.load_notes.append(
+                f"LDAP: the server URI {_shown(uri)} has no ldap:// or ldaps:// in front. A name "
+                "that begins with \"ldaps\" is connected to over TLS, and the server's "
+                "certificate is checked: write ldaps:// in front of it, or ldap:// for a "
+                "connection without TLS (Settings → LDAP / Active Directory)")
+        for raw, m, read_id in zip(_objects(d, "mappings"), cfg.mappings, read_ids, strict=True):
             old_id = (raw or {}).get("id")
-            if old_id and old_id != m.id:
+            if old_id and old_id != read_id:
                 cfg.load_notes.append(
                     f"mapping '{m.name}': its id {old_id!r} is not a valid mapping id (1-64 "
-                    f"letters, digits or '_'), so it is now {m.id}: the REST API and /metrics "
+                    f"letters, digits or '_'), so it is now {read_id}: the REST API and /metrics "
                     "use the new id, and its log and traces start afresh under it")
             raw_net = (raw or {}).get("network")
             raw_net = raw_net if isinstance(raw_net, dict) else {}
@@ -5640,25 +5910,51 @@ class AppConfig:
         """serial_conflict of ``m`` next to this config's mappings."""
         return serial_conflict(m, self.mappings)
 
+    def _separate_mapping_ids(self) -> None:
+        """A mapping with the id of one before it (a block copied in config.json) gets one
+        derived from it and its place, with a load note: by its own id only the first would
+        run. The same at every load, as _read_can_buses does it."""
+        taken = {m.id for m in self.mappings}
+        seen: set[str] = set()
+        for i, m in enumerate(self.mappings):
+            if m.id in seen:
+                old, n = m.id, 0
+                while m.id in taken:
+                    m.id = _mapping_id_from(f"mappings[{i}] {old}" + (f" {n}" if n else ""))
+                    n += 1
+                taken.add(m.id)
+                self.load_notes.append(
+                    f"mapping '{m.name}': its id {old} is the id of a mapping before it, so it "
+                    f"is now {m.id}: the REST API and /metrics use the new id, and its log and "
+                    "traces start afresh under it")
+            seen.add(m.id)
+
     def _read_can_buses(self, d: dict[str, Any]) -> None:
         """can_buses of config.json (CanBusConfig.from_dict), with their load notes, as for
         the mappings. An id that is not valid, or that a bus before it has, is replaced by
         one derived from it: the same at every load, so the bus keeps its files even when
         config.json is not saved again."""
-        for i, item in enumerate(_objects(d, "can_buses")):
-            bus = _can.CanBusConfig.from_dict(item)
+        read = [(item, _can.CanBusConfig.from_dict(item)) for item in _objects(d, "can_buses")]
+        taken = {bus.id for _item, bus in read}   # (also those after it: a copy never takes one)
+        seen: set[str] = set()
+        for i, (item, bus) in enumerate(read):
             label = f"CAN bus '{bus.label()}'"
             old_id = item.get("id")
             if old_id and old_id != bus.id:
                 self.load_notes.append(
                     f"{label}: its id {_shown(old_id)} is not a valid id (1-64 letters, digits "
                     f"or '_'), so it is now {bus.id}: its log and files start afresh under it")
-            if any(b.id == bus.id for b in self.can_buses):
-                new_id = _mapping_id_from(f"can_buses[{i}] {bus.id}")
+            if bus.id in seen:
+                new_id, n = _mapping_id_from(f"can_buses[{i}] {bus.id}"), 0
+                while new_id in taken:
+                    n += 1
+                    new_id = _mapping_id_from(f"can_buses[{i}] {bus.id} {n}")
+                taken.add(new_id)
                 self.load_notes.append(
                     f"{label}: its id {bus.id} is the id of a CAN bus before it, so it is now "
                     f"{new_id}: its log and files start afresh under it")
                 bus.id = new_id
+            seen.add(bus.id)
             self._note_fields(label, bus.input_notes)
             self.unknown_keys += [f"can_buses[{i}].{n.path}" for n in bus.input_notes
                                   if n.kind == "unknown"]
@@ -5746,10 +6042,12 @@ class AppConfig:
 
     def token_owner(self, token: PersonalToken) -> Optional[User]:
         """The account a personal token acts as: None when it is gone, has another sign-in
-        method now, or can't sign in (LDAP/OIDC switched off). Whether personal tokens are
-        switched on is the caller's to check (auth.acting_token)."""
+        method now, can't sign in (LDAP/OIDC switched off) or was refused by its directory or
+        identity provider since (User.no_role). Whether personal tokens are switched on is
+        the caller's to check (auth.acting_token)."""
         user = self.get_user(token.user)
-        if user is None or user.source != token.source or not self.source_enabled(user):
+        if user is None or user.source != token.source or not self.source_enabled(user) \
+                or (user.no_role and user.source != "local"):
             return None
         return user
 
@@ -5835,6 +6133,7 @@ class AppConfig:
         elif u.role != role or u.source != source:
             u.role, u.source = role, source
             u.pwd_version += 1
+        u.no_role = False   # (a role again: its access tokens work again)
         return u
 
     def get_mapping(self, mapping_id: str) -> Optional[MappingConfig]:
@@ -5848,8 +6147,9 @@ class AppConfig:
         moved or restored elsewhere (a native install moved to Docker's /data, a Windows
         service given another --data-dir, a backup restored on another machine), taken from
         the tls folder of ``data_dir`` (else ConfigStore's; moved_tls_file): the admin UI's
-        certificate and key (the pair Settings → Admin TLS generates is always there), and
-        a mapping's. A pair is taken only when both of its files are found. Changes the
+        certificate and key (the pair Settings → Admin TLS generates is always there), the
+        Syslog CA, a mapping's, those of its and a CAN bus's MQTT connection, and an archive
+        destination's CA. A pair is taken only when both of its files are found. Changes the
         config (to absolute paths, which older releases read the same) and returns what it
         did, one log line each."""
         base = data_dir or _data_dir
@@ -5869,6 +6169,12 @@ class AppConfig:
                 notes.append(f"{label}{attr}: {old!r} is not there; {new!r} of this data "
                              "directory is used (the data directory was moved or restored)")
 
+        def take_mqtt(mqtt: Any, label: str) -> None:
+            take(mqtt, f"{label}mqtt.", ("ca_file",))
+            # (without a client_key, the key is in client_cert's file)
+            take(mqtt, f"{label}mqtt.", ("client_cert", "client_key") if mqtt.client_key
+                 else ("client_cert",))
+
         take(self.admin_ui, "admin_ui.", ("tls_cert", "tls_key"))
         take(self.syslog, "syslog.", ("ca_file",))
         for m in self.mappings:
@@ -5876,6 +6182,11 @@ class AppConfig:
             take(m.network, label, ("tls_cert", "tls_key"))
             for attr in ("tls_ca", "tls_client_ca"):
                 take(m.network, label, (attr,))
+            take_mqtt(m.mqtt, label)
+        for bus in self.can_buses:
+            take_mqtt(bus.mqtt, f"CAN bus '{bus.label()}': ")
+        for dest in self.history.archive.destinations:
+            take(dest, f"archive destination '{dest.name}': ", ("ca_file",))
         return notes
 
     def admin_key_reuse(self, m: MappingConfig) -> str:
@@ -6408,6 +6719,17 @@ def _epoch(value: Any) -> float:
     return t if math.isfinite(t) and t > 0 else 0.0
 
 
+def _expires(value: Any, token: str, notes: list[str]) -> float:
+    """A token's stored `expires` (_epoch: 0 = never), with a note when it is there and is no
+    time (a date written as text): the token then never expires. `token` names it."""
+    t = _epoch(value)
+    if not t and value not in (None, "", 0) and _text_number(str(value)) != 0:
+        notes.append(f"{token} has the expiry {_shown(value)}, which is not a time in seconds "
+                     "since 1970, so it never expires: make a new one with an expiry, or "
+                     "revoke it")
+    return t
+
+
 def _expire_days(value: Any) -> int:
     """external_users_expire_days from a config file: missing or unreadable -> the
     default (0: never), 0 or less -> 0, anything else clamped into the supported range (a
@@ -6486,6 +6808,10 @@ class NoSuchBackup(ConfigError):
     """A backup name that is not one of the backups there are."""
 
 
+class NotText(OSError):
+    """A backup that is no UTF-8 text."""
+
+
 class KeptLimit(ConfigError):
     """KEPT_MAX backups are kept already."""
 
@@ -6550,7 +6876,66 @@ class _Seen(typing.NamedTuple):
 
 
 def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _strict_text(data: bytes) -> str:
+    """The text of a config.json or a backup: UTF-8, without the byte order mark some
+    Windows editors put in front, its line ends read as \\n. UnicodeDecodeError when it is
+    no UTF-8."""
+    text = data.removeprefix(codecs.BOM_UTF8).decode("utf-8")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _file_text(data: bytes) -> str:
+    """_strict_text, but a file that is no UTF-8 (saved in a Windows code page, UTF-16) is
+    read so that _file_bytes gives back its bytes: to keep it as it was, not to use it."""
+    try:
+        return _strict_text(data)
+    except UnicodeDecodeError:
+        return data.decode("utf-8", "surrogateescape")
+
+
+def _file_bytes(text: str) -> bytes:
+    """What a file of `text` holds (_file_text's bytes, else as a text file)."""
+    try:
+        return text.replace("\n", os.linesep).encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "surrogateescape")
+
+
+def _surrogates_escaped(text: str, data: bytes) -> str:
+    """JSON text made of the file `data` (_file_text) with its unpaired surrogates written
+    as escapes again, as only an escape can give one. In a file that is no UTF-8, U+DC80 to
+    U+DCFF stand for its bytes: they stay."""
+    try:
+        data.decode("utf-8")
+        kept = range(0)
+    except UnicodeDecodeError:
+        kept = range(0xDC80, 0xDD00)
+    return re.sub("[\ud800-\udfff]", lambda m: m.group() if ord(m.group()) in kept
+                  else f"\\u{ord(m.group()):04x}", text)
+
+
+# a temporary file of _replace_file (backups/) or of save() (next to config.json) that a
+# power cut, a full disk or a held file left behind; younger ones may be a save under way
+_LEFTOVER = re.compile(r"\.(bak|cfg)\.[a-z0-9_]{8}\.tmp")
+_LEFTOVER_AGE_S = 600.0
+
+
+def _remove_leftovers(directory: str) -> None:
+    """Remove such files from `directory`: they are copies of config.json, with its
+    secrets. Best effort."""
+    try:
+        names = [n for n in os.listdir(directory) if _LEFTOVER.fullmatch(n)]
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(directory, name)
+        with contextlib.suppress(OSError):
+            # (abs: a clock set back since must not keep one for good)
+            if abs(time.time() - os.lstat(path).st_mtime) > _LEFTOVER_AGE_S:
+                os.remove(path)
 
 
 def _stat_key(st: os.stat_result) -> tuple[int, int]:
@@ -6567,8 +6952,8 @@ class ConfigStore:
     keeps no backups (2.7) and drops what it doesn't know at its first save loses nothing.
     Identical content is not copied twice; the newest BACKUPS_KEPT are kept, and besides
     them the ones an admin keeps (KEPT_FILE, keep(): never pruned, at most KEPT_MAX).
-    Starting and stopping mappings takes no backup of its own (save(backup=False)), so it
-    doesn't push the backups of real changes out, and the newest keeps the time of the
+    A timed capture's begin and end take no backup of their own (save(backup=False)), so they
+    don't push the backups of real changes out, and the newest keeps the time of the
     change that made it (unless it is kept: then the change is a backup of its own). Who
     wrote each backup (the account, how: the web UI, the REST API, a cluster node,
     the command line, ser2netweb itself) is noted next to it as it is written
@@ -6583,7 +6968,9 @@ class ConfigStore:
     The store remembers what config.json held when it last read or wrote it. A save that
     finds something else there replaces an edit made outside ser2netweb (by hand, a tool)
     that was not reloaded: the save goes ahead (sign-ins, starts and stops must not fail
-    for it), the edited file is kept in backups/ first as any replaced version is, and
+    for it), the edited file is kept in backups/ first as any replaced version is (its
+    bytes, also when it is no UTF-8; one this account can't read is moved there under
+    another name: _set_aside), and
     the replacement is reported (replaced_edit, a WARNING via log, on_replaced).
     changed_on_disk() tells of such an edit before a save does."""
 
@@ -6618,6 +7005,9 @@ class ConfigStore:
                     "ser2netweb a folder of its own for the rest (--data-dir <folder> without "
                     "--config; docs/user-guide/configuration.md)")
         self.backup_dir = os.path.join(directory, "backups")
+        _remove_leftovers(self.backup_dir)
+        if self.own_dir:
+            _remove_leftovers(directory)
         # what each backup holds, by name: ((size, mtime_ns), _backup_summary()) - see backups()
         self._backup_summaries: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         self._authors_lock = threading.Lock()   # (saves run in worker threads)
@@ -6661,11 +7051,27 @@ class ConfigStore:
         return config
 
     def read_current(self) -> tuple[str, _Seen]:
-        """config.json's text, and what note_read() remembers of it once it is used."""
-        with open(self.path, "r", encoding="utf-8") as fh:
+        """config.json's text, and what note_read() remembers of it once it is used.
+        UnicodeDecodeError when it is no UTF-8."""
+        return self._read_disk(_strict_text)
+
+    def _read_disk(self, text_of: Any = _file_text) -> tuple[str, _Seen]:
+        """config.json as it is on disk, to keep it or compare it (_file_text)."""
+        with open(self.path, "rb") as fh:
             st = os.fstat(fh.fileno())
-            text = fh.read()
+            text = text_of(fh.read())
         return text, _Seen(_stat_key(st), _digest(text))
+
+    def _read_replaced(self) -> tuple[str, _Seen]:
+        """_read_disk() for a save, tried again while the file is in use (REPLACE_WAIT_S)."""
+        end = time.monotonic() + REPLACE_WAIT_S
+        while True:
+            try:
+                return self._read_disk()
+            except PermissionError:
+                if time.monotonic() >= end:
+                    raise
+                time.sleep(0.05)
 
     def note_read(self, seen: _Seen) -> None:
         """The configuration in use is the one read_current() gave (a load, a reload)."""
@@ -6688,7 +7094,7 @@ class ConfigStore:
         if _stat_key(st) == seen.key:
             return None
         try:
-            text, now_seen = self.read_current()
+            _text, now_seen = self._read_disk()
         except FileNotFoundError:
             return 0.0
         except (OSError, ValueError):
@@ -6703,8 +7109,7 @@ class ConfigStore:
         would change nothing (start-up then leaves the file alone). Which release wrote it
         doesn't count: an upgrade alone doesn't rewrite it."""
         try:
-            with open(self.path, "r", encoding="utf-8") as fh:
-                on_disk = json.load(fh)
+            on_disk = json.loads(self.read_current()[0])
         except (OSError, ValueError):
             return False
         mine = json.loads(json.dumps(config.to_dict()))
@@ -6735,14 +7140,30 @@ class ConfigStore:
         is written (authors()); the replaced file of an edit made outside ser2netweb is noted
         as via "file". None: nothing is noted.
         Returns whether the configuration config.json held before is kept in backups/
-        (False: that backup could not be written; logged)."""
+        (False: that backup could not be written; logged). Raises ConfigError (validate, and
+        text UTF-8 can't carry), OSError: config.json can't be written, or it is an edit made
+        outside ser2netweb that can neither be read nor moved out of the way."""
         still_accepted = config.validate_for_save() if validate else config.tolerated
         data = json.dumps(config.to_dict(), indent=2, ensure_ascii=False)
-        directory = os.path.dirname(self.path)
         try:
-            current, current_seen = self.read_current()
+            data.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ConfigError(_("{0} has a character that can't be stored: an unpaired "
+                                "surrogate escape (\\ud800 to \\udfff).").format(
+                                    unstorable_text(config.to_dict()))) from None
+        directory = os.path.dirname(self.path)
+        current: Optional[str] = None
+        current_seen: Optional[_Seen] = None
+        unread: Optional[_Seen] = None   # (an outside edit this account can't read)
+        try:
+            current, current_seen = self._read_replaced()
+        except FileNotFoundError:
+            pass  # first save: nothing to keep
         except OSError:
-            current, current_seen = None, None  # first save: nothing to keep
+            if os.path.isfile(self.path):
+                unread = _Seen(_stat_key(os.stat(self.path)), "")
+                if self._seen is not None and unread.key == self._seen.key:
+                    unread = None   # (what this store wrote: only its permissions changed)
         if current == data:  # config.json holds this already: nothing to write
             config.tolerated = still_accepted
             self._add_backup(data, author=author)  # (newest already, unless backups/ was emptied)
@@ -6773,7 +7194,22 @@ class ConfigStore:
                 fh.flush()
                 os.fsync(fh.fileno())
                 written = _stat_key(os.fstat(fh.fileno()))
-            replace_when_free(tmp, self.path)
+            aside = self._set_aside() if unread is not None else ""
+            if unread is None and (late := self._edited_since(current_seen, data)) is not None:
+                # (put in place while this save made its backup and wrote its file)
+                text, current_seen = late
+                outside, replaces = True, None
+                kept_as = self._add_backup(text, author={
+                    "via": "file", "time": (current_seen.key[0] / 1e9 if current_seen.key
+                                            else 0.0)} if author is not None else None)
+                kept = kept and bool(kept_as)
+            try:
+                replace_when_free(tmp, self.path)
+            except OSError:
+                if aside and not os.path.lexists(self.path):   # (never without a config.json)
+                    with contextlib.suppress(OSError):
+                        os.replace(os.path.join(self.backup_dir, aside), self.path)
+                raise
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
@@ -6788,13 +7224,55 @@ class ConfigStore:
                 os.remove(os.path.join(self.backup_dir, replaces))
         if outside and current_seen is not None:
             self._replaced(current_seen, kept_as)
+        elif unread is not None:
+            self._replaced(unread, "", aside)
         return kept
 
-    def _replaced(self, edited: _Seen, backup: str) -> None:
-        """Report that a save replaced an edit made outside ser2netweb (see the class doc)."""
+    def _edited_since(self, seen: Optional[_Seen], data: str) -> Optional[tuple[str, _Seen]]:
+        """config.json as it is now (_read_disk), when it holds neither what the save under
+        way read (`seen`; None: there was none) nor `data`, what it is about to write; None
+        otherwise, also when it can't be read. A stat in the usual case."""
+        try:
+            if seen is not None and _stat_key(os.stat(self.path)) == seen.key:
+                return None
+            text, now_seen = self._read_disk()
+        except OSError:
+            return None
+        known = seen or self._seen
+        if text == data or (known is not None and now_seen.digest == known.digest):
+            return None
+        return text, now_seen
+
+    def _set_aside(self) -> str:
+        """Move a config.json this account can't read (put in place by root) into backups/,
+        under a name that is no backup's; that name. OSError when it can't be moved."""
+        os.makedirs(self.backup_dir, exist_ok=True)
+        lock_down_dir(self.backup_dir)
+        stamp, n = time.strftime("%Y%m%dT%H%M%S", time.gmtime(now())), 1
+        name = f"outside-edit-{stamp}Z.json"
+        while os.path.lexists(os.path.join(self.backup_dir, name)):
+            n += 1
+            name = f"outside-edit-{stamp}Z-{n}.json"
+        replace_when_free(self.path, os.path.join(self.backup_dir, name))
+        return name
+
+    def _replaced(self, edited: _Seen, backup: str, aside: str = "") -> None:
+        """Report that a save replaced an edit made outside ser2netweb (see the class doc).
+        `aside`: it could not be read and was moved to that name in backups/."""
         mtime = edited.key[0] / 1e9 if edited.key else 0.0
         when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(mtime)) if mtime else "?"
-        self.replaced_edit = {"edited": mtime, "saved": time.time(), "backup": backup}
+        # ("aside": it is in backups/ under that name, but no backup to restore)
+        self.replaced_edit = {"edited": mtime, "saved": time.time(), "backup": backup,
+                              "aside": aside}
+        if aside:
+            self.log(f"WARNING: config.json had been changed outside ser2netweb ({when}) and "
+                     "this account can't read it; this save replaced it with the "
+                     "configuration in use. The edited file was moved to "
+                     f"{os.path.join(self.backup_dir, aside)}: to use it, put it back as "
+                     "config.json, readable by this account, and reload it")
+            if self.on_replaced is not None:
+                self.on_replaced({**self.replaced_edit, "backup": aside})
+            return
         where = (os.path.join("backups", backup) if backup
                  else "nowhere: its backup could not be written (see above)")
         self.log(f"WARNING: config.json had been changed outside ser2netweb ({when}) and was not "
@@ -6809,8 +7287,8 @@ class ConfigStore:
         """(name, text) of the newest backup, or None."""
         for name in self.backup_names()[:1]:
             try:
-                with open(os.path.join(self.backup_dir, name), encoding="utf-8") as fh:
-                    return name, fh.read()
+                with open(os.path.join(self.backup_dir, name), "rb") as fh:
+                    return name, _file_text(fh.read())
             except OSError:
                 return None
         return None
@@ -6849,12 +7327,7 @@ class ConfigStore:
                     if _backup_order(n)[0] == stamp]
             n = max(same) + 1 if same else 1
             name = f"config-{stamp}Z.json" if n == 1 else f"config-{stamp}Z-{n}.json"
-            fd, tmp = tempfile.mkstemp(dir=self.backup_dir, prefix=".bak.", suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(current)
-                fh.flush()
-                os.fsync(fh.fileno())
-            replace_when_free(tmp, os.path.join(self.backup_dir, name))
+            _replace_file(self.backup_dir, os.path.join(self.backup_dir, name), current)
             if prune:   # (the kept ones neither go nor count)
                 with self._kept_lock:
                     for old in self._unkept_names()[BACKUPS_KEPT:]:
@@ -6879,7 +7352,7 @@ class ConfigStore:
         written (logged). `author`: as save()'s. Blocking."""
         if text is None:
             try:
-                text, _seen = self.read_current()
+                text, _seen = self._read_disk()
             except OSError:
                 return ""
         return self._add_backup(text, author=author)
@@ -6888,10 +7361,12 @@ class ConfigStore:
         return os.path.join(self.backup_dir, AUTHORS_FILE)
 
     def _read_authors(self) -> dict[str, dict[str, Any]]:
+        """AUTHORS_FILE's entries; {} when there is none or it holds something else. OSError
+        when it is there and can't be read now."""
         try:
             with open(self._authors_path(), encoding="utf-8") as fh:
                 doc = json.load(fh)
-        except (OSError, ValueError, RecursionError):   # (nested too deep: as no JSON)
+        except (FileNotFoundError, ValueError, RecursionError):   # (nested too deep: as no JSON)
             return {}
         if not isinstance(doc, dict):
             return {}
@@ -6902,8 +7377,12 @@ class ConfigStore:
         name; a backup written before 3.6.0, or by a call that names nobody, has none.
         Blocking."""
         names = set(self.backup_names())
+        try:
+            noted = self._read_authors()
+        except OSError:
+            return {}
         return {k: ({**v, "time": epoch_or_none(v["time"])} if "time" in v else v)
-                for k, v in self._read_authors().items() if k in names}
+                for k, v in noted.items() if k in names}
 
     def _note_author(self, name: str, author: dict[str, Any]) -> None:
         """Note who wrote backup `name` in AUTHORS_FILE, which keeps only the backups there
@@ -6915,7 +7394,7 @@ class ConfigStore:
     def _rewrite_authors(self, change: Any, what: str) -> int:
         """AUTHORS_FILE with `change` applied ({name: author} -> {name: author}), keeping only
         the backups there are; how many entries it took out. Written only when it differs.
-        Best effort: logged when it can't be written."""
+        Best effort: logged when it can't be written, or read (it then stays as it is)."""
         with self._authors_lock:
             try:
                 names = set(self._listing())   # (not "none" when it can't be listed now)
@@ -7067,7 +7546,8 @@ class ConfigStore:
     def keepers(self) -> set[str]:
         """The account names that kept a version (an access token's account too): what
         Settings offers to remove besides the backups' accounts. Only names an account can
-        have (external_name_problem): no REST API token, no "(no login)"."""
+        have (external_name_problem): no REST API token, no "(no login)". Also the accounts a
+        backup has only saved console commands of (as backups() last read them)."""
         out = set()
         for entry in self.kept().values():
             by = entry["by"]
@@ -7077,6 +7557,10 @@ class ConfigStore:
                 by = by.rpartition(" (token:")[0]
             if external_name_problem(by) is None:
                 out.add(by)
+        # (an account whose saved console commands alone are left in a backup, as backups()
+        # last read them: an older release took it out of the backups without them)
+        out |= {name for _stamp, summary in self._backup_summaries.values()
+                for name in summary["commands_of"] if external_name_problem(name) is None}
         return out
 
     def _write_kept(self, change: Any) -> dict[str, dict[str, Any]]:
@@ -7191,7 +7675,7 @@ class ConfigStore:
         is parsed again. In memory only: the files and their names stay as they are."""
         try:
             with open(self.path, "rb") as fh:
-                current: Optional[str] = hashlib.sha256(fh.read()).hexdigest()
+                current: Optional[str] = _content_digest(fh.read())
         except OSError:
             current = None
         known, kept, out = self._backup_summaries, {}, []
@@ -7212,7 +7696,7 @@ class ConfigStore:
             summary = hit[1] if hit is not None and hit[0] == stamp else _backup_summary(path)
             if summary is not None:
                 kept[name] = (stamp, summary)
-                info.update({k: v for k, v in summary.items() if k != "digest"})
+                info.update({k: v for k, v in summary.items() if k not in ("digest", "commands_of")})
                 info["current"] = current is not None and summary["digest"] == current
             info["size"] = st.st_size
             try:
@@ -7250,6 +7734,7 @@ class ConfigStore:
         how many were deleted. Nothing is deleted when KEPT_FILE can't be read
         (KeptUnreadable) or backups/ can't be listed (OSError)."""
         gone = 0
+        _remove_leftovers(self.backup_dir)
         with self._kept_lock:
             kept = self._kept_or_refuse()
             names = self._listing()
@@ -7277,31 +7762,40 @@ class ConfigStore:
     def remove_account(self, username: str) -> int:
         """Take the account named exactly `username` out of every backup that has it (in
         a backup from before accounts existed, the top-level password_hash is the 'admin'
-        account), rewriting each one atomically under its name with everything else as
-        it was: restoring those backups can't bring the account back (a kept one stays kept);
-        and the notes of what it wrote out of AUTHORS_FILE (remove_author). Who kept a
-        version: remove_keeper. Returns how many backups were changed; KeptUnreadable, before
-        anything changed, while KEPT_FILE can't be read (that one goes next)."""
+        account), with its access tokens and its saved console commands, rewriting each one
+        atomically under its name with everything else as it was: restoring those backups
+        can't bring the account back (a kept one stays kept); and the notes of what it wrote
+        out of AUTHORS_FILE (remove_author). Who kept a version: remove_keeper. Returns how
+        many backups were changed; KeptUnreadable, before anything changed, while KEPT_FILE
+        can't be read (that one goes next)."""
         self._kept_or_refuse()
+        _remove_leftovers(self.backup_dir)
         changed = 0
         for name in self.backup_names():
             path = os.path.join(self.backup_dir, name)
             try:
-                with open(path, encoding="utf-8") as fh:
-                    doc = json.load(fh)
+                with open(path, "rb") as fh:
+                    data = fh.read()
+                doc = json.loads(_file_text(data))
             except (OSError, ValueError, RecursionError):
                 continue
             if isinstance(doc, dict) and _drop_backup_account(doc, username):
-                _replace_file(self.backup_dir, path, json.dumps(doc, indent=2, ensure_ascii=False))
+                text = json.dumps(doc, indent=2, ensure_ascii=False)
+                _replace_file(self.backup_dir, path, _surrogates_escaped(text, data))
                 changed += 1
         self.remove_author(username)   # (and the notes of what it wrote: AUTHORS_FILE)
         return changed
 
     def read_backup(self, name: str) -> str:
         """The text of one backup. Raises ConfigError for an unknown / invalid name
-        (only names this store generated are accepted: no path tricks)."""
-        with open(self._known_backup(name), encoding="utf-8") as fh:
-            return fh.read()
+        (only names this store generated are accepted: no path tricks), OSError when it can't
+        be read (NotText: an edit kept as it was, saved in another encoding than UTF-8)."""
+        with open(self._known_backup(name), "rb") as fh:
+            data = fh.read()
+        try:
+            return _strict_text(data)
+        except UnicodeDecodeError:
+            raise NotText(_("it is not UTF-8 text")) from None
 
 
 def _item_identity(key: str, item: dict) -> str:
@@ -7378,25 +7872,34 @@ def _only_run_state(old: str, new: str) -> bool:
     return a is not None and a == strip(new)
 
 
+def _content_digest(data: bytes) -> str:
+    """The digest that tells whether a backup is what config.json holds (a byte order mark
+    apart: a backup is written without)."""
+    return hashlib.sha256(data.removeprefix(codecs.BOM_UTF8)).hexdigest()
+
+
 def _backup_summary(path: str) -> dict[str, Any] | None:
     """What the backups list shows of one backup's contents: mappings, users, accounts and
     the release that wrote it (no counts and no accounts for a file that isn't a
-    configuration; None itself when it can't be read now), and the digest of its text (is
-    it what config.json holds: ConfigStore.backups)."""
+    configuration; "commands_of": who has saved console commands in it but no account; None
+    itself when it can't be read now), and the digest of its text (is it what config.json
+    holds: ConfigStore.backups)."""
     try:
         with open(path, "rb") as fh:
             data = fh.read()
     except OSError:
         return None
     empty: dict[str, Any] = {"mappings": None, "users": None, "accounts": [], "written_by": None,
-                             "digest": hashlib.sha256(data).hexdigest()}
+                             "digest": _content_digest(data), "commands_of": []}
     try:
-        doc = json.loads(data.decode("utf-8"))
+        doc = json.loads(_strict_text(data))
     except (ValueError, RecursionError):   # (nested too deep: no configuration either)
         return empty
     try:
         accounts = _backup_accounts(doc)
         writer = doc.get("written_by")
+        names = {a["username"] for a in accounts}
+        empty["commands_of"] = [n for n in _backup_commands(doc) if n not in names]
         return {**empty, "mappings": len(doc.get("mappings") or []), "users": len(accounts),
                 "accounts": accounts,
                 "written_by": writer[:40] if isinstance(writer, str) else None}
@@ -7416,34 +7919,51 @@ def _backup_accounts(doc: dict) -> list[dict]:
     return []
 
 
+def _backup_commands(doc: dict) -> dict[str, Any]:
+    """The accounts' own saved console commands in a backup's JSON, by account name."""
+    library = doc.get("console_library")
+    own = library.get("users") if isinstance(library, dict) else None
+    return own if isinstance(own, dict) else {}
+
+
 def _drop_backup_account(doc: dict, username: str) -> bool:
-    """Take the account named `username` out of a backup's JSON; True if it was there."""
+    """Take the account named `username`, its access tokens and its saved console commands
+    out of a backup's JSON (also what is left of it where the account itself is gone); True
+    if any was there."""
+    found = False
     users = doc.get("users")
     if isinstance(users, list) and users:
         kept = [u for u in users if not (isinstance(u, dict) and u.get("username") == username)]
-        if len(kept) == len(users):
-            return False
-        doc["users"] = kept
-        tokens = doc.get("personal_tokens")
-        if isinstance(tokens, list):  # (the account's own access tokens go with it)
-            doc["personal_tokens"] = [t for t in tokens if not (
-                isinstance(t, dict) and t.get("user") == username)]
-            if not doc["personal_tokens"]:
-                del doc["personal_tokens"]
-        return True
-    if username == "admin" and doc.get("password_hash"):
+        if len(kept) != len(users):
+            doc["users"], found = kept, True
+    elif username == "admin" and doc.get("password_hash"):
         doc.pop("password_hash", None)
         doc.pop("pwd_version", None)
-        return True
-    return False
+        found = True
+    tokens = doc.get("personal_tokens")
+    if isinstance(tokens, list):  # (the account's own access tokens go with it)
+        left = [t for t in tokens if not (isinstance(t, dict) and t.get("user") == username)]
+        if len(left) != len(tokens):
+            doc["personal_tokens"], found = left, True
+            if not left:
+                del doc["personal_tokens"]
+    commands = _backup_commands(doc)
+    if username in commands:   # (and its saved commands, by its name)
+        del commands[username]
+        found = True
+        if not commands:
+            del doc["console_library"]["users"]
+            if not doc["console_library"]:
+                del doc["console_library"]
+    return found
 
 
 def _replace_file(directory: str, path: str, text: str) -> None:
     """Write `text` to `path` atomically (a temp file in `directory`, fsync, rename)."""
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".bak.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(_file_bytes(text))
             fh.flush()
             os.fsync(fh.fileno())
         replace_when_free(tmp, path)

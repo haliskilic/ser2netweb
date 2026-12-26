@@ -1,5 +1,5 @@
 """Kitchen-sink mappings for the mapping-form round-trip tests: between them, every
-setting has a value other than its default (tests/test_mapping_form_roundtrip.py checks
+setting has a value other than its default (tests/web/test_mapping_form_roundtrip.py checks
 that, and fills in a setting added later). Plain data, no app imports: also used by
 tests/make_form_fixtures.py under the code of older releases, and by test_ui_layout.
 
@@ -174,7 +174,8 @@ def mappings() -> list[dict]:
          "serial_b": _SERIAL_B,
          "network": _with(_NETWORK, mode="client", protocol="telnet", bind_ip="127.0.0.1",
                           connect_timeout_s=7.5, tcp_keepalive=True, client_queue_max=4096),
-         "options": _with(_OPTIONS, closeon="\x00END\r"),
+         # (a poll string set over the REST API: a real CR LF, not its escapes)
+         "options": _with(_OPTIONS, closeon="\x00END\r", poll_string="P\r\n"),
          "mqtt": _with(_MQTT, tls=False, qos=1, client_id="", clean_start=True),
          "modbus_poll": {"interval_s": 0.5, "points": []}},
         {"id": "sinkudp00001", "name": "UDP", "enabled": True, "kind": "net",
@@ -211,26 +212,3 @@ def mappings() -> list[dict]:
          "network": _with(_NETWORK, mode="client", protocol="telnet", tls=False),
          "options": _OPTIONS, "mqtt": _MQTT, "modbus_poll": {"interval_s": 2.5, "points": []}},
     ])
-
-
-# What an edit through the form may reset because it doesn't apply to the mapping
-# (its block is hidden, and keeping it would not be valid or useful):
-#   kind -> paths (a prefix ends with ".")
-IRRELEVANT = {
-    # a serial↔serial bridge has no network side: the network fieldset is not posted;
-    # the settings that are posted in every Serial ↔ Network form take their defaults
-    "serialbridge": ("network.mode", "network.protocol", "network.read_only",
-                     "mqtt.enabled", "mqtt.host", "mqtt.port", "mqtt.base_topic", "mqtt.qos",
-                     "mqtt.tls", "mqtt.username", "mqtt.password"),
-}
-
-
-def relevant(mappings: list[dict]) -> list[dict]:
-    """Stored mappings (dicts) without the settings an edit may reset (IRRELEVANT)."""
-    out = []
-    for m in copy.deepcopy(mappings):
-        for path in IRRELEVANT.get(m.get("kind", "net"), ()):
-            section, _dot, key = path.partition(".")
-            m.get(section, {}).pop(key, None)
-        out.append(m)
-    return out

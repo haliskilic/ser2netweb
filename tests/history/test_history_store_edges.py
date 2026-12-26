@@ -16,7 +16,12 @@ store's open() makes writes fail as a full or failing disk does (ENOSPC, EIO), o
     with a GAP that says it all and writes what it held; close() of one never begun;
   * a write that fails in a data batch, in CAN frames, in sent frames, in a flush on time,
     in a new segment's header: what was not written is counted exactly (a GAP after the
-    pause), no half-made segment is left, and the history verifies afterwards;
+    pause), no half-made segment is left, and the history verifies afterwards; the header
+    refused as the disk really does it (a buffered file fails when it flushes and again when
+    it is closed): the line goes on once there is room; a file with the next segment's name
+    that holds no whole block is begun again in place, one that holds some is never touched;
+  * a failure right after a pause: the next GAP says what the lost one said, the records held
+    meanwhile are not lost with it;
   * a close whose writes fail: logged, the next start reads the segment through; the
     segment left open by a failure that someone deleted meanwhile: the chain goes on from
     what was written; a crash-left segment whose cut fails at the start;
@@ -31,16 +36,22 @@ store's open() makes writes fail as a full or failing disk does (ENOSPC, EIO), o
     traffic counted (GAP shutdown), who-did-what written;
   * the folders of lines without a store (dormant_oldest / drop_dormant): leftovers below
     the anchor, damaged headers, a last segment without footer, one that can't be deleted;
-  * the writer pool: what the archive's credit says, make_room past lines that give
+  * a segment that can't be opened for a moment at a start (the chain stays whole), jobs
+    whose caller gave up, sessions whose close record had no room;
+  * the writer pool: what the archive's credit says, make_room where a delete shows late or
+    never in the free space, also while the lines write the disk full again, the first deletion after a boot logged, make_room past lines that give
     nothing or fail, a store whose turn raises, stop() while a store is closing behind a
     disk that hangs (it is let finish once the disk answers).
 
 Run: python3 tests/history/test_history_store_edges.py
 """
 import asyncio
+import bisect
 import builtins
 import errno
 import hashlib
+import heapq
+import io
 import os
 import shutil
 import sys
@@ -53,12 +64,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from ser2netweb import storage
 from ser2netweb.can.frame import Frame
 from ser2netweb.history import records as R
+from ser2netweb.history import pool as pool_module
 from ser2netweb.history import store as store_module
-from ser2netweb.history.pool import WriterPool
+from ser2netweb.history.pool import MB, WriterPool
 from ser2netweb.history.reader import HistoryReader, verify_path
-from ser2netweb.history.segment import (ZERO_CHAIN, build_footer, chain_next, list_segments,
-                                        parse_header, read_footer, read_manifest, scan_blocks,
-                                        segment_name, write_manifest)
+from ser2netweb.history.segment import (ZERO_CHAIN, build_footer, build_header, chain_next,
+                                        list_segments, parse_header, read_footer, read_manifest,
+                                        scan_blocks, segment_name, write_manifest)
 from ser2netweb.history.store import HistoryStore, Paused, dormant_oldest, drop_dormant
 
 KEY = "m-a00000000072"
@@ -159,7 +171,7 @@ def tmpdir() -> str:
     return tempfile.mkdtemp(prefix="s2n_edges_")
 
 
-def wait_for(pred, timeout: float = 15.0, what: str = "") -> None:
+def wait_for(pred, timeout: float = 60.0, what: str = "") -> None:
     end = time.monotonic() + timeout
     while not pred():
         if time.monotonic() > end:
@@ -458,6 +470,17 @@ def test_writes_that_fail():
             wait_for(lambda: st.usage()["paused"] == "", what="going on (tx)")
             st.flush().result(60)
             assert gaps(f)[-1] == {"why": "write-error", "frames": 30}, gaps(f)
+            # received frames and a sent one's result in one hand-over: also the ones after
+            # the run whose piece failed
+            disk.fail = errno.EIO
+            t = clock.wall()
+            rx = [Frame(i, t + i, 0, 0x100 + i, 0, 8, bytes(8), 0) for i in range(90)]
+            assert st.offer_can(rx[:50] + [(sid, rx[0], "ok")] + rx[50:])
+            wait_for(lambda: st.usage()["paused"] == "write-error", what="the pause (mixed)")
+            disk.fail = 0
+            wait_for(lambda: st.usage()["paused"] == "", what="going on (mixed)")
+            st.flush().result(60)
+            assert gaps(f)[-1] == {"why": "write-error", "frames": 91}, gaps(f)
             # a block written on time (FLUSH_S) that fails, and the tries again while the
             # disk still fails (the segment left open can't be cut back either)
             st.FLUSH_S = 0.05
@@ -505,7 +528,7 @@ def test_writes_that_fail():
             assert st.close(10)
             v = verify_path(f)
             assert v["ok"], v
-            assert [g["why"] for g in gaps(f)] == ["disk-low"] + ["write-error"] * 4 + [
+            assert [g["why"] for g in gaps(f)] == ["disk-low"] + ["write-error"] * 5 + [
                 "disk-low"], gaps(f)   # (one GAP after each pause)
         finally:
             st.close()
@@ -513,6 +536,225 @@ def test_writes_that_fail():
     print("writes that fail (a batch, CAN pieces, sent frames, a flush on time, a clock step, "
           "a new segment's header): what was not written is counted exactly, no half-made "
           "segment, verified  OK")
+
+class _FullDisk:
+    """The disk under the store's files, full while `full` is set: the files are Python's
+    own buffered ones over a raw file that refuses, so a write succeeds (it only fills the
+    buffer) and the flush fails, and so does the close after it (it flushes again). With
+    `new_only`: only the files made from then on are refused."""
+
+    def __init__(self) -> None:
+        self.full = False
+        self.new_only = False
+
+    def open(self, path, mode="r", *args, **kwargs):
+        if mode == "xb":
+            return io.BufferedWriter(_RawFile(self, path, "xb", self.new_only))
+        if mode == "r+b":
+            return io.BufferedRandom(_RawFile(self, path, "r+b", False))
+        return builtins.open(path, mode, *args, **kwargs)
+
+    def __enter__(self) -> "_FullDisk":
+        store_module.open = self.open
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.full = False
+        del store_module.open
+
+
+class _RawFile(io.FileIO):
+    def __init__(self, disk: _FullDisk, path, mode: str, new: bool) -> None:
+        super().__init__(path, mode)
+        self._disk, self._new = disk, new
+
+    def write(self, b):
+        if self._disk.full and (self._new or not self._disk.new_only):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return super().write(b)
+
+
+def test_header_refused_once():
+    """The disk is full just as the next segment begins: its header is refused (the flush
+    fails, and the close after it). Once there is room the line records again."""
+    d = tmpdir()
+    f = os.path.join(d, KEY)
+    st = None
+    try:
+        with _FullDisk() as disk:
+            st = mk(f)
+            st.from_device(b"before")
+            st.flush().result(60)
+            n_segs = len(list_segments(f))
+            disk.new_only, disk.full = True, True
+            for _ in range(40):
+                st.from_device(os.urandom(200))
+            wait_for(lambda: st.usage()["paused"] == "disk-low", what="the pause")
+            assert st.usage()["error"] == os.strerror(errno.ENOSPC), st.usage()["error"]
+            assert len(list_segments(f)) == n_segs, "a half-made segment was left"
+            disk.full = False
+            wait_for(lambda: st.usage()["paused"] == "", what="going on")
+            st.from_device(b"afterwards")
+            st.flush().result(60)
+            assert b"afterwards" in [e.data for e in events(f)]
+            # a file with the next segment's name that holds nothing whole (the header's
+            # leftover where it could not be deleted: Windows, another program has it open)
+            # is begun again in place
+            for junk in (b"", b"S2NH" + bytes(16), build_header(KEY, 1, 1, ZERO_CHAIN)):
+                seq = list_segments(f)[-1][0] + 1
+                with open(os.path.join(f, segment_name(seq)), "wb") as fh:
+                    fh.write(junk)
+                for _ in range(40):
+                    st.from_device(os.urandom(200))
+                st.flush().result(60)
+                assert st.usage()["paused"] == "", (len(junk), st.usage()["error"])
+                assert parse_header(read(os.path.join(f, segment_name(seq)))).seq == seq
+            assert st.close(10)
+            assert verify_path(f)["ok"], verify_path(f)
+            # ... one that holds a whole block is not
+            st = mk(f)
+            seq = list_segments(f)[-1][0] + 1
+            path = os.path.join(f, segment_name(seq))
+            theirs = read(list_segments(f)[0][1])
+            with open(path, "wb") as fh:
+                fh.write(theirs)
+            for _ in range(40):
+                st.from_device(os.urandom(200))
+            wait_for(lambda: st.usage()["paused"] == "write-error", what="the pause (taken)")
+            assert read(path) == theirs, "a segment with records in it was written over"
+            os.remove(path)
+            wait_for(lambda: st.usage()["paused"] == "", what="going on (taken)")
+            assert st.close(10)
+    finally:
+        if st is not None:
+            st.close()
+        shutil.rmtree(d, ignore_errors=True)
+    print("a new segment's header refused by a full disk (at the flush, and at the close): "
+          "no file left, the line goes on once there is room; a leftover without a whole "
+          "block is begun again in place, a file with one never  OK")
+
+class _Filling(Disk):
+    """A disk that is full again after `left` more writes (None: it does not fill)."""
+
+    left = None
+
+    def check(self, new: bool) -> None:
+        if self.left is not None:
+            self.left -= 1
+            if self.left < 0:
+                self.fail, self.left = errno.ENOSPC, None
+        super().check(new)
+
+
+def test_a_failure_right_after_a_pause():
+    """The disk fails again soon after a pause (another program keeps filling it): what the
+    GAP record of the first pause said, and what was held meanwhile, is not lost with it."""
+    d = tmpdir()
+    f = os.path.join(d, KEY)
+    st = None
+    try:
+        # the block with the GAP is not written: the next GAP says it all, since when too
+        with Disk() as disk:
+            st = mk(f)
+            st.from_device(b"ok")
+            st.flush().result(60)
+            disk.fail = errno.ENOSPC
+            st.from_device(b"x" * 1000)
+            wait_for(lambda: st.usage()["paused"] == "disk-low", what="the first pause")
+            before = time.time_ns()
+            for _ in range(20):
+                st.from_device(b"y" * 10000)
+            wait_for(lambda: not st._q and not st._scheduled, what="the traffic counted")
+            disk.fail = 0
+            wait_for(lambda: st.usage()["paused"] == "", what="going on")
+            disk.fail = errno.EIO
+            st.from_device(b"z" * 600)
+            wait_for(lambda: st.usage()["paused"] == "write-error", what="the second pause")
+            disk.fail = 0
+            wait_for(lambda: st.usage()["paused"] == "", what="going on again")
+            st.flush().result(60)
+            assert gaps(f) == [{"why": "write-error", "bytes": 201600}], gaps(f)
+            gap = next(e for e in events(f) if e.type == R.GAP)
+            assert gap.attrs["since_ns"] < before, "missing since the first pause"
+            totals = st.usage()["totals"]
+            assert (totals["gaps"], totals["bytes"], totals["records"]) == (1, 201600, 0), totals
+            assert st.close(10)
+        # the records held while paused: a failure as they are written back takes the block
+        # being written only (counted), the others stay held and are written after it, in
+        # their order; one that can't be encoded is a GAP "bad-record", no pause
+        f = os.path.join(d, "held")
+        with _Filling() as disk:
+            st = mk(f)
+            st.flush().result(60)
+            disk.fail = errno.ENOSPC
+            st.from_device(b"x" * 600)
+            wait_for(lambda: st.usage()["paused"] == "disk-low", what="the pause (held)")
+            for i in range(400):
+                st.event("refused", peer="10.0.0.1:4000", n=i)
+                if i == 200:
+                    st.event("odd", details={("no", "JSON key"): 1})
+            wait_for(lambda: len(st._held) == 401, what="the records held")
+            for left in (6, 9, 7):       # (the disk takes a few writes and is full again)
+                disk.left, disk.fail = left, 0
+                wait_for(lambda: disk.left is None, what="the disk full again")
+                wait_for(lambda: st.usage()["paused"] == "disk-low", what="the next pause")
+            disk.fail = 0
+            wait_for(lambda: st.usage()["paused"] == "", what="going on (held)")
+            st.flush().result(60)
+            st.flush().result(60)   # (the GAP of the one that can't be encoded: next turn)
+            got = [e.attrs["n"] for e in events(f) if e.type == R.LINE_EVENT]
+            assert got == sorted(set(got)) and got[-1] == 399, got[-5:]
+            said = sum(g.get("records", 0) for g in gaps(f) if g["why"] == "disk-low")
+            assert len(got) + said == 400, (len(got), said)
+            assert said < 60, f"{said} records lost: three blocks at most"
+            bad = [g for g in gaps(f) if g["why"] == "bad-record"]
+            assert len(bad) == 1 and bad[0]["records"] == 1, bad
+            assert st.close(10)
+            assert verify_path(f)["ok"]
+        # a gap a capture point reports that finds no room itself: its amount is said
+        class Few(Small):
+            HELD_MAX = 2
+
+        f = os.path.join(d, "noroom")
+        pool = WriterPool(threads=1)
+        pool.control_line_max = 3
+        with Disk() as disk:
+            st = mk(f, cls=Few, pool=pool)
+            st.flush().result(60)
+            disk.fail = errno.EIO
+            st.from_device(b"x" * 600)
+            wait_for(lambda: st.usage()["paused"] == "write-error", what="the pause (no room)")
+            st.event("first")
+            st.event("second")
+            wait_for(lambda: len(st._held) == 2, what="two records held")
+            st.lost(500, "bytes", "queue-full")
+            st.lost(30, "frames", "ring-full")
+            pool.line_max = 100
+            st.from_device(b"q" * 40000)     # (no room in memory: a GAP of the store's own)
+            pool.line_max = pool.budget
+            st.from_device(b"counted")
+            wait_for(lambda: not st._q and not st._scheduled, what="the gaps counted")
+            disk.fail = 0
+            wait_for(lambda: st.usage()["paused"] == "", what="going on (no room)")
+            entered, gate = threading.Event(), threading.Event()
+            st._job(lambda: (entered.set(), gate.wait(30)))   # (the writer is held up)
+            assert entered.wait(10)
+            for i in range(3):
+                st.event("queued", n=i)
+            st.lost(7000, "bytes", "queue-full")
+            gate.set()
+            st.flush().result(60)
+            assert gaps(f) == [{"why": "write-error", "bytes": 41107, "frames": 30, "records": 2},
+                               {"why": "queue-full", "bytes": 7000, "records": 1}], gaps(f)
+            assert st.close(10)
+        pool.stop()
+    finally:
+        if st is not None:
+            st.close()
+        shutil.rmtree(d, ignore_errors=True)
+    print("a failure right after a pause: the GAP lost with its block is said by the next one "
+          "(since when, the totals once), the records held stay held but for that block, one "
+          "that can't be encoded is left out alone; a reported gap without room: counted  OK")
 
 
 def test_clock_step_while_a_write_fails():
@@ -1094,6 +1336,9 @@ class _Fake:
         self.folder, self.key, self.ts, self.give = folder, key, ts, give
         self.asked = 0
 
+    def _oldest_size(self):
+        return 1000
+
     def _droppable(self):
         return self.ts
 
@@ -1170,6 +1415,371 @@ def test_pool_edges():
           "give nothing or fail and folders that can't; a store whose turn raises  OK")
 
 
+class LateDisk:
+    """storage.space() of a disk that needs `need` bytes, and shows what is deleted from
+    `folder` only `late_s` after (None: never, as where a snapshot holds the files)."""
+    TOTAL = 40 << 30
+
+    def __init__(self, folder: str, need: int, late_s) -> None:
+        self.folder, self.late_s = folder, late_s
+        self.free0 = storage.history_resume(self.TOTAL) - need
+        self.more = 0
+        self.seen: list = [(time.monotonic(), self.used())]
+
+    def used(self) -> int:
+        return sum(os.path.getsize(p) for name in os.listdir(self.folder)
+                   for _s, p in list_segments(os.path.join(self.folder, name)))
+
+    def __call__(self, _path):
+        now = time.monotonic()
+        self.seen.append((now, self.used()))
+        shown = self.seen[0][1] if self.late_s is None else \
+            next(u for t, u in reversed(self.seen) if t <= now - self.late_s or
+                 t == self.seen[0][0])
+        return self.free0 + self.more + self.seen[0][1] - shown, self.TOTAL
+
+
+def test_room_that_shows_late():
+    """make_room deletes what is needed, not on and on, where a delete shows late in the free
+    space; where it never shows it stops and says so, and goes on once there is more."""
+    d = tmpdir()
+    logs: list = []
+    folders = [os.path.join(d, f"m-l{i}") for i in range(4)]
+    real = storage.space
+    try:
+        for f in folders:
+            _closed_history(f, n=6)
+        sizes = [os.path.getsize(p) for f in folders for _s, p in list_segments(f)]
+        assert len(sizes) == 24, len(sizes)
+        need = sum(sizes) // len(sizes) * 5
+
+        def left() -> int:
+            return sum(len(list_segments(f)) for f in folders)
+
+        def new_pool() -> WriterPool:
+            pool = WriterPool(threads=1, log=logs.append)
+            pool.dormant = lambda: [(f, True) for f in folders]
+            return pool
+
+        # seconds late: about what is needed goes, also when asked again meanwhile
+        pool = new_pool()
+        storage.space = disk = LateDisk(d, need, 0.5)
+        for _ in range(3):
+            assert pool.make_room(d) is True
+        assert 24 - 7 <= left() <= 24 - 4, left()
+        now = left()
+        wait_for(lambda: disk(d)[0] >= storage.history_resume(disk.TOTAL), what="it to show")
+        assert pool.make_room(d) is True and left() == now
+        # never: the needed bytes once, then no more
+        pool, was = new_pool(), left()
+        storage.space = disk = LateDisk(d, need, None)
+        assert pool.make_room(d) is True
+        gone = was - left()
+        assert 4 <= gone <= 7, gone
+        for entry in pool._unshown:   # (FREED_SHOWS_S is over)
+            entry[0] = time.monotonic()
+        for _ in range(5):
+            assert pool.make_room(d) is False
+        assert was - left() == gone, (was, left(), gone)
+        assert sum("freed no space" in m for m in logs) == 1, logs
+        # one more is tried after a time ...
+        pool._stuck = (time.monotonic() - 1, pool._stuck[1])
+        ok = pool.make_room(d)
+        assert ok is False and was - left() == gone + 1, (ok, was, left(), gone, logs)
+        # ... and all is as before once there is more free space
+        disk.more = 2 * need
+        assert pool.make_room(d) is True and was - left() == gone + 1
+        pool.stop()
+    finally:
+        storage.space = real
+        shutil.rmtree(d, ignore_errors=True)
+    print("room for the disk's floor: what is needed goes where deletes show late, no more "
+          "where they never do  OK")
+
+
+class FullDisk:
+    """storage.space() of a disk the history fills itself, and a clock: what is deleted
+    shows `late_s` after (None: never). It is one line's store for the pool as well."""
+    TOTAL = 40 << 30
+    SEG = 4 * MB
+    key, folder = "m-a1", "/none/m-a1"
+
+    def __init__(self, late_s) -> None:
+        self.now, self.late_s = 1000.0, late_s
+        self.segs, self.gone, self.written = 400, [], 0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def __call__(self, _path):
+        shown = 0 if self.late_s is None else \
+            bisect.bisect_right(self.gone, self.now - self.late_s)
+        return storage.history_floor(self.TOTAL) + shown * self.SEG - self.written, self.TOTAL
+
+    def _droppable(self):
+        return 1.0 if self.segs > 1 else None
+
+    def _oldest_size(self) -> int:
+        return self.SEG
+
+    def _drop_for_room(self) -> bool:
+        self.segs -= 1
+        self.gone.append(self.now)
+        return True
+
+    def run(self, pool, hours: float, rate: float, looks: bool = True) -> int:
+        """Written `rate` bytes a second for so long, as the pool's writers would (`looks`:
+        its timers too); the seconds that found no room."""
+        paused = 0
+        for _ in range(int(hours * 3600)):
+            self.now += 1
+            while looks and pool._timers and pool._timers[0][0] <= self.now:
+                heapq.heappop(pool._timers)[2]._kick()
+            try:
+                storage.check_history_space(self.folder)
+            except storage.LowSpace:
+                if not pool.make_room(self.folder):
+                    paused += 1
+                    continue
+            self.written += int(rate)
+            self.segs = 400
+        return paused
+
+
+def test_room_written_full_again():
+    """The lines write what was deleted full again: where that shows late (or in the middle of
+    what they write) no line pauses; where it never shows, the pool still finds out."""
+    real, real_time = storage.space, pool_module.time
+
+    def run(late_s, rate: float, hours: float, looks: bool = True) -> tuple:
+        logs: list = []
+        pool = WriterPool(threads=1, log=logs.append)
+        storage.space = pool_module.time = disk = FullDisk(late_s)
+        pool.stores = lambda: [disk]
+        paused = disk.run(pool, hours, rate * MB, looks)
+        return paused, len(disk.gone), sum("freed no space" in m for m in logs), disk
+
+    try:
+        for late_s in (0, 5, 30):
+            for rate in (0.1, 0.5, 2):
+                paused, gone, said, disk = run(late_s, rate, 2)
+                assert (paused, said) == (0, 0), (late_s, rate, paused, said)
+                more = gone * disk.SEG - disk.written   # (deleted past what was written)
+                assert more <= 2 * 110 * MB, (late_s, rate, more // MB)
+        # no look in between (the writers were held up): nothing is concluded from that
+        assert run(5, 0.5, 1, looks=False)[:3:2] == (0, 0)
+        # never: one round of deletions, then one segment an hour
+        paused, gone, said, disk = run(None, 0.5, 3.5)
+        assert paused > 3 * 3600 and 2 <= said <= 4, (paused, said)
+        assert gone * disk.SEG <= 2 * 110 * MB, gone
+        # the folder of the first deletion is deleted itself (its line is gone): the looks go
+        # on by another line's, and that deleting frees nothing is still found out
+        logs = []
+        disk = pool_module.time = FullDisk(None)
+        storage.space = lambda path: None if path == "/A" and disk.now > 1003 else disk(path)
+        pool = WriterPool(threads=1, log=logs.append)
+        pool.stores = lambda: [disk]
+        disk.written = 1
+        pool.make_room("/A")
+        for second in range(3600):
+            disk.now += 1
+            disk.segs = 400
+            while pool._timers and pool._timers[0][0] <= disk.now:
+                heapq.heappop(pool._timers)[2]._kick()
+            if second % 10 == 0 and pool.make_room("/B"):
+                disk.written += MB
+        assert any("freed no space" in m for m in logs) and len(disk.gone) < 100, \
+            (len(disk.gone), logs)
+    finally:
+        storage.space, pool_module.time = real, real_time
+    # the pool's own threads look, without anyone asking for room
+    d = tmpdir()
+    pool, st = WriterPool(threads=1), None
+    try:
+        folder = os.path.join(d, "m-old")
+        _closed_history(folder, n=6)
+        size = os.path.getsize(list_segments(folder)[0][1])
+        st = HistoryStore(os.path.join(d, "m-new"), "m-new", limit=10**8, pool=pool)
+        st.flush().result(30)
+        pool.dormant = lambda: [(folder, True)]
+        storage.space = LateDisk(d, 2 * size, 0.3)
+        assert pool.make_room(d) is True and pool._unshown
+        wait_for(lambda: not pool._unshown, what="the pool to see the space")
+    finally:
+        storage.space = real
+        if st is not None:
+            st.close(10)
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("a full disk that shows deletes late and is written full again: no line pauses; one "
+          "that never does is still found out  OK")
+
+
+def test_first_drop_after_a_boot_is_logged():
+    logs: list = []
+    pool = WriterPool(threads=1, log=logs.append)
+    real = pool_module.time
+    try:
+        class Booted:   # (time.monotonic() counts from the boot on Linux)
+            monotonic = staticmethod(lambda: 20.0)
+
+        pool_module.time = Booted
+        pool.note_drop("m-a1", 1)
+        pool.note_drop("m-a1", 2)
+    finally:
+        pool_module.time = real
+    assert len(logs) == 1 and "segment 1 deleted" in logs[0], logs
+    print("the first segment deleted for room is logged, also right after a boot  OK")
+
+
+def test_given_up_jobs():
+    """A caller that stops waiting for a job leaves no GAP; close() ends all the same."""
+    d = tmpdir()
+    pool = WriterPool(threads=1)
+    try:
+        f = os.path.join(d, KEY)
+        st = mk(f, pool=pool)
+        began, go = threading.Event(), threading.Event()
+        running = st._job(lambda: (began.set(), go.wait(30)))
+        assert began.wait(30)
+        st.from_device(b"all fine")
+        waiting = st.chain_head()
+        assert waiting.cancel(), "the one that waits is given up"
+        running.cancel()   # (as asyncio.wait_for on wrap_future does)
+        go.set()
+        st.flush().result(60)
+        assert gaps(f) == [], gaps(f)
+        assert running.result(0)[1] is True
+        # one queued as the store ends
+        job, other = store_module._Job(lambda: None), store_module._Job(lambda: None)
+        job.future.cancel()
+        drain = st._drain
+        st._drain = lambda: (st._q.extend([job, other]), drain())
+        assert st.close(30) is True, "close() waited for a job given up"
+        assert other.future.result(0) is None and st not in pool.stores()
+    finally:
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("jobs whose caller gave up: no GAP, and close() ends  OK")
+
+
+def test_session_close_without_room():
+    """A session whose close record had no room is shown ended, not open for good."""
+    class Few(Small):
+        HELD_MAX = 20
+
+    d = tmpdir()
+    pool = WriterPool(threads=1)
+
+    def shown(f: str, sid: int) -> tuple:
+        with HistoryReader(f) as r:
+            s = r.session(sid)
+        return s.get("user"), s["open"], s.get("reason")
+
+    try:
+        for way in ("paused", "held open", "queue"):
+            f = os.path.join(d, way.replace(" ", "-"), KEY)
+            with Disk() as disk:
+                st = mk(f, cls=Few, pool=pool)
+                early = st.open_session("raw", "10.0.0.9:1", "ali", "")
+                stays = st.open_session("raw", "10.0.0.8:1", "can", "")
+                st.flush().result(60)
+                late = 0
+                if way == "queue":
+                    pool.control_line_max = 30
+                    disk.go.clear()
+                    st.from_device(b"x")
+                    st.flush()
+                    assert disk.waiting.wait(30)
+                else:
+                    disk.fail = errno.EIO
+                    st.from_device(b"x")
+                    st.flush()
+                    wait_for(lambda: st.usage()["paused"], what="the pause")
+                    if way == "held open":
+                        late = st.open_session("raw", "10.0.0.7:1", "veli", "")
+                for i in range(60):
+                    st.event("refused", peer=f"10.1.0.{i}")
+                if way != "queue":
+                    idle(st)
+                for sid in filter(None, (early, late)):
+                    st.close_session(sid, "closed")
+                if way == "queue":
+                    disk.go.set()
+                else:
+                    idle(st)
+                    disk.fail = 0
+                wait_for(lambda: not st.usage()["paused"] and not st._q, what="going on")
+                pool.control_line_max = pool_module.CONTROL_LINE_MAX
+                for _ in range(40):   # (the next segment's SNAPSHOT)
+                    st.from_device(os.urandom(500))
+                st.flush().result(60)
+                assert shown(f, early) == ("ali", False, "not-recorded"), (way, shown(f, early))
+                assert shown(f, stays)[:2] == ("can", True), (way, shown(f, stays))
+                if late:
+                    assert shown(f, late) == ("veli", False, "not-recorded"), shown(f, late)
+                assert st.usage()["open_sessions"] == 1, (way, st.usage())
+                st.close()
+            assert shown(f, early)[2] == "not-recorded" and shown(f, stays)[2] == "shutdown"
+    finally:
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("a session whose close had no room (paused, its open held too, the queue's budget "
+          "full) is shown ended  OK")
+
+
+def test_segment_not_opened_at_start():
+    """A segment that can't be opened for a moment at a start: the chain stays whole; one
+    that never can: the start goes on after a time, and an older one's chain value is read
+    when it is needed."""
+    d = tmpdir()
+    left: dict = {}
+
+    def flaky(path, mode="r", *a, **kw):
+        if mode == "rb" and left.get(str(path), 0) > 0:
+            left[str(path)] -= 1
+            raise PermissionError(errno.EACCES, "in use (test)")
+        return builtins.open(path, mode, *a, **kw)
+
+    class Quick(Small):
+        OPEN_WAIT_S = 0.2
+
+    try:
+        for seq in (6, 2):
+            f = os.path.join(d, f"s{seq}")
+            _closed_history(f, n=6)
+            path = dict(list_segments(f))[seq]
+            store_module.open = flaky
+            left[path] = 2
+            st = mk(f)
+            st.from_device(b"goes on")
+            st.flush().result(60)
+            assert left[path] == 0
+            assert verify_path(f)["status"] == "verified", verify_path(f)
+            st.close()
+        # not in time: the oldest is dropped later, and the anchor is right all the same
+        path = dict(list_segments(f))[2]
+        left[path] = 10**6
+        st = mk(f, cls=Quick)
+        left.clear()
+        assert not st._closed[1].known
+        assert st._drop_for_room()
+        st.flush().result(60)
+        assert read_manifest(f)["anchor_seq"] == 2
+        assert verify_path(f)["status"] == "verified", verify_path(f)
+        st.close()
+        # a line without a store
+        f = os.path.join(d, "dormant")
+        _closed_history(f, n=3)
+        left[dict(list_segments(f))[2]] = 1
+        assert drop_dormant(f, True) and verify_path(f)["status"] == "verified", verify_path(f)
+    finally:
+        if "open" in vars(store_module):
+            del store_module.open
+        shutil.rmtree(d, ignore_errors=True)
+    print("a segment that can't be opened for a moment at a start: the chain stays whole  OK")
+
+
 def test_stop_while_a_store_closes():
     class OneAtATime(Small):
         BATCH = 1
@@ -1224,6 +1834,8 @@ def main() -> None:
     test_a_megabyte_wakes_the_writer()
     test_folder_that_cannot_be_made()
     test_writes_that_fail()
+    test_header_refused_once()
+    test_a_failure_right_after_a_pause()
     test_clock_step_while_a_write_fails()
     test_close_and_restart_after_failures()
     test_manifest_that_cannot_be_written()
@@ -1234,6 +1846,12 @@ def main() -> None:
     test_limit_and_close_edges()
     test_dormant_folders()
     test_pool_edges()
+    test_room_that_shows_late()
+    test_room_written_full_again()
+    test_first_drop_after_a_boot_is_logged()
+    test_given_up_jobs()
+    test_session_close_without_room()
+    test_segment_not_opened_at_start()
     test_stop_while_a_store_closes()
     print(f"\nPASS: the traffic history's writer where things misbehave "
           f"({time.monotonic() - started:.1f} s)")

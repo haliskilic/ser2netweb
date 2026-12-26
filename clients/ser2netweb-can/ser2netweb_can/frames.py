@@ -203,7 +203,10 @@ class TxResult(NamedTuple):
 class Event(NamedTuple):
     """Something the stream says besides frames. kind: "lost" {count, where: "server" |
     "client"}, "gap" {after_seq, first_seq, missed} (frames that could not be fetched again
-    after a reconnect), "disconnected" {reason}, "reconnected" {after_seq}, "state",
+    after a reconnect; reset: the bus started anew; filtered: `missed` counts frames the
+    filter would have left out too, so it is "at most"), "periodic" {can_id, state, error} (a
+    periodic frame after a reconnect: "waiting" to be taken again, "running" again,
+    "dropped"), "disconnected" {reason}, "reconnected" {after_seq}, "state",
     "settings", "lock" (as the server sends them), "closed" {reason} (no more frames)."""
     kind: str
     data: dict

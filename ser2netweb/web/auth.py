@@ -139,6 +139,18 @@ def is_password_hash(stored: str) -> bool:
     return _parse(stored) is not None
 
 
+def unchanged(now: User | None, user: User, checked: str, version: int) -> User | None:
+    """The account as it is now (`now`), when it is still the one whose password was
+    checked: `user`, against the hash `checked`, with the pwd_version `version` it had then
+    - else None (another password was set, its sessions were ended or it was removed while
+    the check ran). A hash renewed with today's cost is no other password: the version
+    stays. (A reload or a restore replaces the objects: the hash decides then.)"""
+    if now is None or now.source != "local" or now.pwd_version != version \
+            or not (now is user or now.password_hash == checked):
+        return None
+    return now
+
+
 def needs_rehash(stored: str) -> bool:
     """Was `stored` made with another cost than new hashes get (an older version's)?"""
     parsed = _parse(stored)
@@ -383,15 +395,20 @@ def _claimed_hosts(headers: Mapping[str, str]) -> list[str]:
     """Every host name the request claims: Host, plus X-Forwarded-Host / Forwarded
     host= when a reverse proxy sets them. All must be this machine for open access
     (requiring more names to match can only narrow it, so a client-supplied header
-    can't widen anything)."""
+    can't widen anything): every line of these headers, as a proxy may add one of its own
+    after the client's."""
     hosts = [headers.get("host") or ""]
-    xfh = headers.get("x-forwarded-host")
-    if xfh:
+    for xfh in _lines(headers, "x-forwarded-host"):
         hosts += [h.strip() for h in xfh.split(",")]
-    fwd = headers.get("forwarded")
-    if fwd:
+    for fwd in _lines(headers, "forwarded"):
         hosts += _FORWARDED_HOST.findall(fwd)
     return hosts
+
+
+def _lines(headers: Mapping[str, str], name: str) -> list[str]:
+    """The values of every line of a header that has any (a plain mapping has one)."""
+    getlist = getattr(headers, "getlist", None)
+    return [v for v in (getlist(name) if getlist else [headers.get(name)]) if v]
 
 
 def claims_own_host(headers: Mapping[str, str]) -> bool:
@@ -423,7 +440,9 @@ def _host_port(netloc: str, scheme: str) -> tuple[str, str] | None:
         host, rest = n.split(":")[0], n[n.find(":"):]
     else:
         host, rest = ("", "") if ":" in n else (n, "")
-    if not host or (rest and not (rest[0] == ":" and rest[1:].isascii() and rest[1:].isdigit())):
+    # (no port has more than 5 digits; int() refuses more than 4300)
+    if not host or (rest and not (rest[0] == ":" and len(rest) <= 6 and rest[1:].isascii()
+                                  and rest[1:].isdigit())):
         return None
     return host, str(int(rest[1:])) if rest else _DEFAULT_PORTS.get(scheme, "")
 
@@ -548,7 +567,8 @@ def lower_role(a: str, b: str) -> str:
 def acting_token(cfg: AppConfig, token: ApiToken) -> ApiToken | None:
     """The token as a request acts with it: an admin-issued one as it is; a personal one
     (config.PersonalToken) with its account's role now, at most the token's own role, or
-    None when its account can't act any more (gone, or LDAP/OIDC switched off) or an admin
+    None when its account can't act any more (gone, LDAP/OIDC switched off, or its groups gave
+    no role at its last sign-in) or an admin
     switched personal tokens off (personal_tokens_off)."""
     from ..config import PersonalToken
 

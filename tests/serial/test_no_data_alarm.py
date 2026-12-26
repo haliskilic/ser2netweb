@@ -4,7 +4,7 @@ A running mapping whose device sends nothing past its alarm is logged and notifi
 (no_data), and data_back once the device sends again; in reply-only mode, only a request
 sent to the device that gets no answer counts, and the answer ends it.
 
-Run: python3 tests/test_no_data_alarm.py
+Run: python3 tests/serial/test_no_data_alarm.py
 """
 import asyncio
 import os

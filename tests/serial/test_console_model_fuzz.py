@@ -546,7 +546,7 @@ def test_resolve_and_compile():
                                                           "text": "abc\nxyş\r\nend"}]})
     _refused(lambda v: model.compile_sequence(later, v, "iso-8859-1"), {}, "steps[0].text",
              "'ş' can't be sent in the encoding iso-8859-1")
-    assert model.substitute("{{a}} {a} }}", {"a": "x"}) == "{a} x }"
+    assert model.substitute("{{a}} {a} }}", {"a": "x"}) == "{a} x }}"
     assert model.substitute("{a}{b}", {"a": "."}, quote=lambda v: f"<{v}>",
                             missing=lambda n: n.upper()) == "<.><B>"
     try:
@@ -573,6 +573,7 @@ def main() -> None:
     test_hex_fuzz()
     test_refusals()
     test_resolve_and_compile()
+    print("\nPASS: the console's sequence model, fuzzed")
 
 
 if __name__ == "__main__":

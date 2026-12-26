@@ -40,7 +40,7 @@ port did not take.
     every reopen), and the dashboard shows them under the state.
 Ports are PTYs (POSIX) and stand-ins; nothing needs serial hardware.
 
-Run: python3 tests/test_serial_diagnostics.py
+Run: python3 tests/serial/test_serial_diagnostics.py
 """
 import asyncio
 import contextlib
@@ -753,7 +753,7 @@ async def _uucp(pty, folder):
     try:
         lock = os.path.join(locks, f"LCK..{name}")
         with open(lock, "w") as fh:
-            fh.write(f"{holder.pid:10d}\n")  # HDB, as minicom writes it
+            fh.write(f"{holder.pid:05d} minicom tester\n")  # HDB, as minicom writes it
         settings = SerialSettings.from_dict({"port": alias,
                                              "advanced": {"respect_uucp_locks": True}})
         with mock.patch.object(portdiag, "LOCK_DIRS", (locks, locks)):

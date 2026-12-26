@@ -21,7 +21,7 @@ IAC SE) has a size limit, MAX_SUBNEGOTIATION. Checked here:
   - the pyserial internals the RFC 2217 parser builds on are there (pyserial is pinned:
     a version that renames them fails here first).
 
-Run: python3 tests/test_protocol_parsers.py
+Run: python3 tests/serial/test_protocol_parsers.py
 """
 import asyncio
 import os
@@ -498,11 +498,8 @@ def test_pump_yields_when_nothing_is_written():
 
 
 async def _endless_subnegotiation():
-    import socket
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
+    from tests._server import free_port
+    port = free_port()
     logs = []
     m = MappingConfig.from_dict({
         "name": "tn", "serial": {"port": "/dev/does-not-exist"},
@@ -520,6 +517,8 @@ async def _endless_subnegotiation():
                 await w.drain()
                 await asyncio.sleep(0.01)
             closed = not await asyncio.wait_for(r.read(64), timeout=2)
+        except asyncio.TimeoutError:   # (an OSError since Python 3.11: it is open still)
+            closed = False
         except (ConnectionError, OSError):
             closed = True
         assert closed, "the client was not disconnected"

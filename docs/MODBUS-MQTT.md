@@ -93,7 +93,7 @@ points as fields**):
 | `scale` | published value = raw × scale (0 or 1: not scaled) | 1 |
 | `writable` | MQTT may write it (coils and holding registers; not a string, not a bit) | false |
 | `min`, `max`, `allowed` | what MQTT may write (in the point's units, as published); a write outside them is refused | no limit |
-| `poll` | `false`: a write-only point (a command register), never read, a write not read back | true |
+| `poll` | `false`: a write-only point (a command register), never polled, a write not read back (its address is read only to [notice an adapter that echoes](user-guide/modbus-mqtt.md)) | true |
 | `pulse_ms` | a writable coil: a write of true is followed by a write of false this many milliseconds later, 50–600000 (see *Pulses*) | — |
 | `safe_value`, `safe_after_s` | a writable point: the value written once the broker (or the Sparkplug primary host) has been away for that many seconds, 1–86400 (see *Safe values*) | — |
 
@@ -122,8 +122,9 @@ registers between two points).
 | `json` | `{"value": 21.5, "ts": 1767225600000, "quality": "good"}`: `ts` is the read time in ms since the epoch, a bit is `true` / `false`, NaN or infinity is `null` |
 
 A read that fails publishes nothing with `text`; with `json`, the point (and every point of
-a unit that went offline) is published once with `"value": null, "quality": "bad"`, then
-again when it reads.
+a unit that went offline) is published once with `"value": null, "quality": "bad"`
+(once more after a reconnect to the broker while it still fails, with QoS 0), then again
+when it reads.
 
 ## Writes
 
@@ -205,7 +206,8 @@ nobody can command it any more:
 - The time also runs from the mapping's start: a gateway that starts (or is saved, which
   restarts it) and does not reach its broker, or does not see its primary host online,
   within `safe_after_s` writes the safe values.
-- Each point is written once per outage, in its turn in the write queue (read back like
+- Each point is written once per outage (once more when a command changed it in a connection
+  too short to end the outage: `safe_after_s` after the next loss), in its turn in the write queue (read back like
   any write). The value has to be one the point takes: of its type and range (after the
   scale) and within its `min` / `max` / `allowed` (an edit refuses another; a stored one is
   not used, with a warning in the log at start). A write that fails (the unit does
@@ -282,8 +284,10 @@ the MQTT connection's state and the safe values' (`safe`).
 ## Limits
 
 - One broker per mapping, no broker list to walk; nothing is stored while the broker or
-  the Sparkplug primary host is away (no store and forward), and a command published
-  while ser2netweb is not connected is not delivered later.
+  the Sparkplug primary host is away (no store and forward). A command published while
+  ser2netweb is not connected is not delivered later, with two exceptions you turn on
+  yourself: a kept MQTT 5 session (**Clean start** off, see *MQTT version*) and a retained
+  `/set` with **Re-apply a retained /set after every connect**.
 - Plain values are published at every poll, changed or not; only Sparkplug B reports by
   exception.
 - A text float is Python's shortest repr of the scaled value, not rounded to the device's

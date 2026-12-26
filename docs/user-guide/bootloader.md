@@ -103,7 +103,8 @@ For U-Boot and other it shows:
 
 **Secret fields** are never shown: the form says whether one is **set**, a blank field keeps
 it, **Remove the stored value** clears it. These settings are **saved at once** when the
-mapping is applied — **Apply** or **Apply and save as default**, of a new mapping too — and
+mapping is applied — **Apply** or **Apply and save as default**, for a new
+mapping **Create mapping** or **Create and save as default** — and
 are **no part of the mapping's live and default settings** ([Live and default
 settings](live-settings.md)): *Back to default* and a restart keep them. Each
 change of them is a version of the [change history](change-history.md), shown under the
@@ -135,7 +136,8 @@ profile is written by hand, imported from a text (`fw_printenv` output as it is;
 `printenv` — recognised by its last line, "Environment size" — and `env export -t` escape a
 backslash as `\\`: the latter needs the export format) or saved from a snapshot or a text — then its values mean exactly what they say
 (their braces are written `{{…}}`); a text or file applied as it is has no parameters. Its options say how it is written: the method, the RAM address
-for method A (default `${loadaddr}`; without one, `${kernel_addr_r}`, `${scriptaddr}`), the
+for method A (default `${loadaddr}`; without one, `${kernel_addr_r}`, `${scriptaddr}`,
+`${pxefile_addr_r}`), the
 protected variables, saveenv and the check after a reset. **How the board is reached is the
 mapping's** (3.8.0, mapping → **More** → **Edit** → **Bootloader**, above; up to 3.7 a profile's):
 the prompt (learnt when empty), pauses per character and line, the echo
@@ -152,7 +154,8 @@ Linux password, the webhooks' URLs and header line — are kept like the other p
 `config.json` (`bootenv.boards.<mapping id>.credentials`), never shown (REDACTED in the pages,
 the REST API and the change history; an empty field keeps the stored one). A webhook's
 body is no secret field and operators see it: put an outlet's API key in the header line
-or the URL. Parameters in a webhook's URL (its path and query only: never its scheme or
+or the URL. A URL has no user name and password in it (`http://user:password@…` is refused
+when it is saved): put them in the header line, as `Authorization: Basic …`. Parameters in a webhook's URL (its path and query only: never its scheme or
 host) and body are the **mapping's default environment's values** — an admin's, never an
 operator's, who would choose the outlet that is switched — URL-encoded in the URL, as JSON
 strings in a JSON body (whose parameters must be inside its strings), URL-encoded in
@@ -184,7 +187,8 @@ the queue. A two-step reset queues its power-off and power-on requests separatel
 board's wait is outside the queue, so other boards' requests go out meanwhile. Two mappings
 whose resets switch the same outlet (the same resolved URLs: one board with two consoles)
 never get in each other's way: a job on a mapping whose bootloader settings reset it by
-webhook holds that outlet for its **whole run**, so a job on the other
+webhook holds that outlet for its **whole run** (in a bulk by serial# not while it waits for
+the other boards' serial numbers), so a job on the other
 mapping waits until it ended ("another job on a mapping that switches the same outlet is
 running") and can't cut the power while the first one writes or saves. (A mapping whose
 reset is no webhook holds nothing: give both consoles' mappings the same webhook reset.)
@@ -309,7 +313,10 @@ and the URL are secrets).
    (an exact apply leaves them, a factory reset deletes them: they are in the backup). U-Boot
    prints its environment escaped (a backslash as `\\`, a line break as a backslash at the
    end of the line) and ends it with "Environment size": both are read so, and a printenv
-   without that line (cut short) stops the job before anything is written.
+   without that line (cut short) stops the job before anything is written. The line also says
+   how long the list is: when characters were lost on the way it is read once more, and when
+   some are missing again the job stops there. So does an apply whose backup can't be kept
+   on this computer's disk (full, not writable).
 4. **Checks**, before anything is written: the environment's size after the apply, the
    board's identity (an expected `serial#`), protected and write-once variables, the RAM
    address inside DRAM and below U-Boot's own memory (method A only with a known DRAM or an
@@ -435,8 +442,9 @@ waited for), and two boards that report the same one both stop (cloned environme
 | Read a mapping's bootloader settings (no secret fields; the REST API) | – | yes | yes |
 | A mapping's bootloader settings (type, reset, autoboot, login, secret fields) | – | – | yes |
 
-A REST API token with the scope **Bootloader: apply** (Settings → API tokens, made by an
-admin) reaches only these calls and applies there as an admin does, in every mode — for
+A REST API token with the scope **Bootloader: apply** (Settings → REST API token →
+More tokens, made by an admin) reaches only these calls and applies there as an admin does, in
+every mode — for
 provisioning scripts; it doesn't edit profiles, defaults or a mapping's bootloader
 settings. An operator's `expect` adds to the identity an admin gave a default environment,
 never replaces it. Every job uses the mapping's own bootloader settings (its reset, webhook

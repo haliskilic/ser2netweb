@@ -16,13 +16,12 @@ supervision (serial_link.SerialLink), so both must report the outage and reopen:
     holds open (os.openpty), which a close by the bridge doesn't take away, as a real
     adapter's port stays when its peer goes away.
 
-Run: python3 tests/test_serial_reconnect.py
+Run: python3 tests/serial/test_serial_reconnect.py
 """
 import asyncio
 import os
 import select
 import shutil
-import socket
 import sys
 import tempfile
 import time
@@ -31,6 +30,7 @@ from contextlib import suppress
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from tests._server import free_port
 from ser2netweb import notify
 from ser2netweb.config import MappingConfig, SerialSettings
 from ser2netweb.engine import modbus, serial_io
@@ -40,14 +40,6 @@ REPLY_PDU = bytes([0x03, 0x02, 0x12, 0x34])  # read holding registers: one word
 READ_PDU = bytes([0x03, 0x00, 0x00, 0x00, 0x01])
 UNAVAILABLE_PDU = bytes([0x83, modbus.GATEWAY_PATH_UNAVAILABLE])
 LOST = ("reconnecting", "device-missing")
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 class Device:

@@ -18,7 +18,7 @@ It writes what the AUR's git repository holds (ssh://aur@aur.archlinux.org/ser2n
                           PyInstaller executable carries its archive after the ELF part).
   .SRCINFO                what makepkg --printsrcinfo says of it (the AUR reads this)
   ser2netweb.service      the release's ser2netweb-standalone.service (checked against
-                          SHA256SUMS) made into the .deb's unit (tools/build_packages.py
+                          SHA256SUMS) made into the .deb's unit (tools/build/build_packages.py
                           unit()), with Arch's group of the serial ports, uucp, instead of
                           dialout (Arch has no dialout group)
   ser2netweb.sysusers     the tag's packaging/sysusers.conf, the account ser2netweb

@@ -146,7 +146,7 @@ _NOT_SETTINGS = ("version", "written_by", "secret_key", "instance_id")
 _INTERNAL = frozenset({"load_notes", "ids_created", "tolerated", "unknown_keys",
                        "newer_writer", "bootenv_migrated"})
 # names and words of a field that holds a secret (secret_field); a name ending in "_key"
-# holds one too, but for these, which name a file (tests/test_change_history.py fails on
+# holds one too, but for these, which name a file (tests/config/test_change_history.py fails on
 # a field that looks like a secret and is in neither list)
 _SECRET_NAMES = frozenset({"key", "previous_key", "sha256", "webhook_url"})
 _SECRET_WORDS = frozenset({"password", "passwd", "secret", "passphrase", "hash",
@@ -1210,11 +1210,13 @@ def _run_pass_process(state: AppState, folder: str, jobs: list[tuple[str, str]],
     """The pass in a process of its own, its results to `emit` as they come. False when
     that process could not be started or gave nothing back (the caller does the pass
     itself). Blocking."""
-    err = tempfile.TemporaryFile()
+    err = None
     try:   # (a bare environment, the temp folder, a kill-on-close job on Windows)
+        err = tempfile.TemporaryFile()   # (no temp folder can be used: an OSError too)
         proc = workerproc.popen(worker_command(), stderr=err)
     except OSError as e:
-        err.close()
+        if err is not None:
+            err.close()
         state.log(f"change history: the summaries' process could not be started ({e}): "
                   "they are worked out in a thread")
         return False
@@ -1893,6 +1895,10 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
     found = next((x for x in source if x.id == item_id), None)
     if found is None:
         raise NotInVersion(item_id)
+    # TLS files of a data directory that moved since: this one's tls folder has them, as at
+    # start-up, a reload and a whole restore
+    moved = (await asyncio.to_thread(cfg.find_moved_tls_files, state.data_dir)
+             if kind == MAPPING else [])
     version_d = found.to_dict()
     item = copy.deepcopy(found)
     name = (item.name or item.id) if kind == MAPPING else item.label()
@@ -1988,8 +1994,10 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
         # what runs follows, as a revert's (only this one changed: the others stay as
         # they are)
         applied = await reload.apply_changes(state, before)
-        mine = f"{name}: " if kind == MAPPING else f"CAN bus {name}: "
-        out.failed = [f for f in applied.failed if f.startswith(mine)]
+        out.failed = applied.failed_of([(kind, item_id)])
+        for note in moved:
+            if note.startswith(f"mapping '{found.name}': "):
+                state.log(note)
     what = "mapping" if kind == MAPPING else "CAN bus"
     when = backup_time(version)
     parts = [(" as a new one" if out.as_new else "") + " (live)"] if before is not None else []

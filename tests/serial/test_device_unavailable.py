@@ -15,7 +15,7 @@ which an unplug breaks); the mappings listen on OS-assigned ports.
   - the form: a checkbox for TCP raw / telnet / RFC 2217 mappings with a presence marker
     (absent: the stored value is kept, a new mapping gets off).
 
-Run: python3 tests/test_device_unavailable.py
+Run: python3 tests/serial/test_device_unavailable.py
 """
 import asyncio
 import contextlib

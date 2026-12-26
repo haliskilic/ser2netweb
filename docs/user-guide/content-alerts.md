@@ -21,11 +21,11 @@ and network lines](line-history.md)). CAN buses have their own alerts ([CAN buse
   **Text** (the text as it is, letter case counts), **Regular expression** (Python syntax;
   `(?i)` at the start ignores letter case) or **Hex bytes** (`02 FF 10`, `02:ff:10`,
   `0x02 0xFF`, `02ff10`; up to 64 bytes) —, where to look (**What the device sends**, **What
-  is sent to the device** — by a client, the web console, MQTT or the poll string — or **Both
-  directions**; on a serial-to-serial bridge the device is port A: what port A sends, what
-  port B sends), **Notify at most every** so many seconds (1–86400, 60 by default) and an
-  **On** box. A text or regular expression has at most 256 characters (a hex pattern at
-  most 320).
+  is sent to the device** — by a client, the web console, MQTT, the poll string or the
+  mapping's open and close strings — or **Both directions**; on a serial-to-serial bridge
+  the device is port A: what port A sends, what port B sends), **Notify at most every** so
+  many seconds (1–86400, 60 by default) and an **On** box. A text or regular expression has
+  at most 256 characters (a hex pattern at most 320).
 - **How it matches:** text and regular expressions are matched in the traffic decoded with
   the mapping's *Console text encoding* (bytes it can't decode read as `�`), line by line: a
   CR or an LF ends a line, so `^` and `$` are a line's start and end, and no match spans
@@ -47,7 +47,9 @@ and network lines](line-history.md)). CAN buses have their own alerts ([CAN buse
   parts as it arrives. A regular expression reads at most 1024 characters per search: a
   longer line is searched in windows of 1024 characters, 512 apart, each seeing a few
   characters of the line around it (so `\b` and a lookbehind work at a window's edge), and
-  a match of up to 512 characters is found anywhere in it. Hex bytes are matched in the raw
+  a match of up to 512 characters is found anywhere in it. One that runs on (`ERROR.*`) is
+  found where it begins and counted once, as far as it goes; `$` and what else needs the
+  line's end are sure in lines of up to 4096 characters. Hex bytes are matched in the raw
   bytes, each occurrence once. A pattern that arrives split over several reads is found all
   the same. The matching runs in a thread of its own and reads what came at most ten times a
   second; text and hex rules search each batch with the C code of Python's string search (in

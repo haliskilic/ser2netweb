@@ -12,7 +12,9 @@ date at its path) or its mapping is deleted). What was read last is also what /m
 (ser2net_tls_certificate_expiry_seconds) and GET /api/v1/status (certificates) answer.
 
 Only reads the files; renewing one is the operator's (or certbot's), followed by a reload
-of the configuration or a new upload in Settings.
+of the configuration or a new upload in Settings. A listener serves the certificate it
+loaded: when its file holds another one by now, that is logged with a WARNING and sent as
+cert_expiring too, once per run, as the one in use may be about to end (not_loaded).
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ import threading
 import time
 from typing import Any, Optional
 
+from .engine import tls
 from .web import certinfo
 
 THRESHOLD_DAYS = (30, 7, 1)   # a notification when fewer days than each are left ...
@@ -169,6 +172,21 @@ def _write_notices(path: str, notices: dict[str, list]) -> None:
     os.replace(tmp, path)
 
 
+def not_loaded(state, c: Certificate) -> bool:
+    """Whether the listener that uses the certificate file `c` was given another certificate
+    than the file holds now (renewed, but not reloaded). False when that can't be told."""
+    if c.info is None or not c.info.sha256:
+        return False
+    if c.key == "admin":
+        context = getattr(getattr(state, "admin_guard", None), "ssl", None)
+    else:
+        runner = getattr(state, "supervisor", None)
+        runner = runner.get_runner(c.key) if runner is not None else None
+        context = getattr(getattr(runner, "listener", None), "ssl", None)
+    served = tls.served_certificate(context)
+    return bool(served) and served != c.info.sha256
+
+
 class CertWatch:
     """The certificates in use as last read, and which thresholds were said already."""
 
@@ -178,6 +196,8 @@ class CertWatch:
         self._read_at: Optional[float] = None    # time.monotonic() of the last read
         self._logged: dict[str, tuple] = {}      # key -> (not_after, threshold) logged
         self._save_failed = False                # logged once
+        self._stale: dict[str, str] = {}         # name -> the file's certificate, said not loaded
+        self._checked: set[str] = set()          # "<key>|<path>" read at an earlier check
 
     @property
     def notices_path(self) -> str:
@@ -198,7 +218,8 @@ class CertWatch:
         emit("cert_expiring", key, mapping name, detail, sent=..., channels=...) -> bool for
         a notification, to every channel (channels None) or to those that did not take
         that threshold's notice before; remembered in cert-notices.json once a channel
-        took it, with those that did not (Notifier.emit's sent). Returns how many were
+        took it, with those that did not (Notifier.emit's sent). What was said while the
+        clock was wrongly ahead is forgotten once it is right again. Returns how many were
         queued."""
         now = time.time() if now is None else now
         certificates = await self.current(max_age=0)
@@ -214,7 +235,24 @@ class CertWatch:
                 continue
             if name in notices and notices[name][0] == c.info.not_after:
                 kept[name] = notices[name]
+            if not not_loaded(self.state, c):
+                self._stale.pop(name, None)
+            elif self._stale.get(name) != c.info.sha256:
+                self._stale[name] = c.info.sha256
+                text = (f"{c.label} certificate {c.path}: the file holds another certificate "
+                        "than the one in use, which new connections still get: reload "
+                        "ser2netweb (ser2netweb --reload) to use it")
+                self.state.log(f"WARNING: TLS certificate: {text}")
+                emit("cert_expiring", f"{name}|not loaded", c.mapping, text)
             reached = threshold(c.info, now)
+            # a record of a tighter threshold than the certificate is past now was made by a
+            # clock that was ahead: forgotten, or it would hold back every later notice. (Not
+            # at the first look of a run: the clock of a machine without an RTC may still be
+            # behind then, until time sync sets it.)
+            if name in self._checked and name in kept and (
+                    reached is None or kept[name][1] < reached):
+                del kept[name]
+            self._checked.add(name)
             if reached is None:
                 continue
             text = message(c, c.info, now)

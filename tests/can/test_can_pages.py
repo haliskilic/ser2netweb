@@ -45,7 +45,7 @@ bus, "quiet" listens on it, "off" is switched off).
 
 It binds 127.0.0.1: run it inside a network namespace locally.
 
-Run: python3 tests/test_can_pages.py
+Run: python3 tests/can/test_can_pages.py
 """
 from __future__ import annotations
 
@@ -541,6 +541,63 @@ def test_trace_candump_js() -> None:
           "(a remote request's raw DLC too; node)  OK")
 
 
+def test_page_status() -> None:
+    """What the header and the list say of an adapter that is away and of a lease."""
+    import types
+
+    from ser2netweb import i18n
+    from ser2netweb.web.routes.can_pages import page_status
+    bus = types.SimpleNamespace(id="b1")
+
+    def shown(st):
+        return page_status(types.SimpleNamespace(can=types.SimpleNamespace(
+            status=lambda _bid: st)), bus)
+    token = i18n.set_language("tr")
+    try:
+        for error, text, down in (
+                ("There is no network interface can0 (the adapter is unplugged, or its driver "
+                 "is not loaded).", "can0 ağ arayüzü yok (adaptör takılı değil ya da sürücüsü "
+                                    "yüklü değil).", False),
+                ("No CAN adapter with serial number A1:0 is plugged in.",
+                 "Seri numarası A1:0 olan bir CAN adaptörü takılı değil.", False),
+                ("The network interface can0 went down.", "can0 ağ arayüzü kapalı (down).", True),
+                ("something else {0}", "something else {0}", False), ("", "", False)):
+            st = shown({"error": error})
+            assert (st["error_text"], st["down"], st["error"]) == (text, down, error), st
+        lend = {"text": "lent to hk from 10.0.0.5 until 14:30",
+                "lease": {"user": "hk", "client": "10.0.0.5", "until_text": "14:30"}}
+        raw = {"lend": lend}
+        assert shown(raw)["lend"]["text"] == \
+            "hk kullanıcısına 10.0.0.5 adresinden 14:30 saatine kadar ödünç verildi"
+        assert raw["lend"]["text"].startswith("lent to"), "the REST API's text stays"
+    finally:
+        i18n.reset(token)
+    print("an adapter that is away and a lease in the page's language  OK")
+
+
+def test_end_texts_js() -> None:
+    """can-record.js: why a capture or timeline ended, in words of the page."""
+    got = node_run("can-record.js", (r"\n  var ENDS = .*?\};\n", r"\n  function endText\(.*?\n  \}\n",
+                                     r"\n  function detailText\(.*?\n  \}\n"), """
+function t(key, text, a) { return key + "|" + text.replace("{0}", a); }
+process.stdout.write(JSON.stringify([DATA[0].map(endText), DATA[1].map(detailText)]));
+""", [["max_s reached", "stopped by adm", "stopped", "a new reason"],
+      [{"detail": "started"}, {"detail": "bus state bus-off"}, {"kind": "serial"}]])
+    if got is None:
+        print("SKIP: node is not installed: can-record.js's end texts are not run")
+        return
+    assert got == [["end_max_s|the longest time is over", "end_by|stopped by adm",
+                    "end_stopped|stopped", "a new reason"],
+                   ["cap_start_now|at once", "cap_t_state|bus state bus-off", "serial"]], got
+    # every reason the engine gives has its words
+    from ser2netweb.can import record, timeline
+    src = "".join(open(m.__file__, encoding="utf-8").read() for m in (record, timeline))
+    js = open(os.path.join(STATIC, "can-record.js"), encoding="utf-8").read()
+    for why in set(re.findall(r'_finish\("([^"]+)"|end_reason = "([^"]+)"', src)):
+        assert f'"{why[0] or why[1]}": [' in js, why
+    print("captures and timelines: why they ended, in the page's words (node)  OK")
+
+
 def test_service_host() -> None:
     import types
 
@@ -562,6 +619,8 @@ def main() -> None:
     test_service_host()
     test_offer_modes_js()
     test_trace_candump_js()
+    test_end_texts_js()
+    test_page_status()
     test_pages()
     print("\nPASS: the CAN pages")
 

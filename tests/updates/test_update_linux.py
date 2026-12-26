@@ -34,8 +34,9 @@ whatever is in it must not decide anything.
 Who writes result.json is one parameter (Box.result): here the test does, in the place of
 the new version's self-check.
 
-Run: python3 tests/test_update_linux.py   (Linux)
+Run: python3 tests/updates/test_update_linux.py   (Linux)
 """
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -47,6 +48,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 
 if not sys.platform.startswith("linux"):
     print("SKIP: the updater of the Linux binary runs on Linux")
@@ -1639,6 +1641,66 @@ def test_install_release():
           "root staged; the request id is pending.json's  OK")
 
 
+@contextlib.contextmanager
+def one_file_build(exe: str):
+    """This process as PyInstaller's one-file build of `exe`: its reader of the modules in
+    it, and what its launcher left in the environment. Yields the reader."""
+    reader = types.SimpleNamespace(_filename=exe, extract=lambda _name: None)
+    module = types.ModuleType("pyimod02_importers")
+    module.pyz_archive = reader    # type: ignore[attr-defined]
+    kept = os.environ.get("_PYI_ARCHIVE_FILE")
+    sys.modules["pyimod02_importers"] = module
+    os.environ["_PYI_ARCHIVE_FILE"] = exe
+    try:
+        yield reader
+    finally:
+        linux._replaced.clear()
+        del sys.modules["pyimod02_importers"]
+        os.environ.pop("_PYI_ARCHIVE_FILE", None)
+        if kept is not None:
+            os.environ["_PYI_ARCHIVE_FILE"] = kept
+
+
+def test_running_modules():
+    """The binary run by hand goes on after it was replaced: it reads the modules it loads
+    later from the file it was started from, under its new name, and what it starts by its
+    own path is no part of it."""
+    with FakeGitHub() as gh:
+        every = gh.publish(NEW)
+        box = Box(gh)
+        try:
+            exe = os.path.join(box.tmp, "opt", "ser2netweb")
+            write(exe, OLD_PROGRAM, 0o755)
+            inst = linux.installer(dataclasses.replace(box.system, executable=exe, frozen=True))
+            request = box.ask()
+            ok, why = inst.available()     # (no such reader: another kind of build)
+            assert not ok and "can't replace its program file while it runs" in why, why
+            with one_file_build(exe) as reader:
+                staged = os.path.join(install.staged_dir(box.data, NEW), NAME)
+                write(staged, b"x" * len(every[NAME]))
+                try:
+                    inst.begin(box.data, request)
+                except install.InstallError:
+                    pass
+                assert reader._filename == exe == os.environ["_PYI_ARCHIVE_FILE"], "as it was"
+                write(staged, every[NAME])
+                assert inst.begin(box.data, request) is None
+                assert reader._filename == exe + ".previous", reader._filename
+                assert read(reader._filename) == OLD_PROGRAM and read(exe) == every[NAME]
+                assert os.environ["_PYI_ARCHIVE_FILE"] == exe + ".previous"
+                # another one would take that file away: after the restart
+                ok, why = inst.available()
+                assert not ok and f"ser2netweb {NEW} is in place already" in why, why
+            with one_file_build(exe) as reader:   # (a launcher's variable of another file)
+                os.environ["_PYI_ARCHIVE_FILE"] = staged
+                inst.begin(box.data, request)
+                assert os.environ["_PYI_ARCHIVE_FILE"] == staged
+        finally:
+            box.close()
+    print("the binary run by hand reads its modules from the replaced file under its new "
+          "name; one replacement until the restart  OK")
+
+
 def test_installer():
     with FakeGitHub() as gh:
         every = gh.publish(NEW)
@@ -1717,60 +1779,63 @@ def test_installer():
             by_hand = dataclasses.replace(box.system, executable=other, frozen=True)
             assert linux.installer(by_hand).kind == install.LINUX_EXE
 
-            # a binary run by hand: replaced in place, "restart to finish"
-            inst = linux.installer(by_hand)
-            assert (inst.kind, inst.restarts) == (install.LINUX_EXE, False)
-            assert inst.available() == (True, "")
-            os.remove(box.path(install.REQUEST_FILE))
-            request = box.ask()
-            assert inst.begin(box.data, request) is None
-            assert read(other) == every[NAME] and read(other + ".previous") == OLD_PROGRAM
-            assert stat.S_IMODE(os.stat(other).st_mode) == 0o755
-            assert sorted(os.listdir(os.path.dirname(other))) == ["ser2netweb",
-                                                                  "ser2netweb.previous"]
-            assert box.calls == [] and box.program() == OLD_PROGRAM, "no systemctl, no other file"
-            # ... only the file the request was made for; nothing changes otherwise
-            write(other, OLD_PROGRAM, 0o755)
-            os.remove(other + ".previous")
-            staged = os.path.join(install.staged_dir(box.data, NEW), NAME)
-            for spoil, why in ((lambda: write(staged, b"x" * len(every[NAME])), "SHA-256"),
-                               (lambda: os.remove(staged), "could not be put in place")):
-                spoil()
-                try:
-                    inst.begin(box.data, request)
-                except install.InstallError as e:
-                    assert why in str(e), e
-                else:
-                    raise AssertionError("a staged file that is not the request's was installed")
-                assert read(other) == OLD_PROGRAM and os.listdir(os.path.dirname(other)) == [
-                    "ser2netweb"], os.listdir(os.path.dirname(other))
-            for bad in ({**request, "asset": {**request["asset"], "name": "../../x"}},
-                        {**request, "version": "3.3"}, {}):
-                try:
-                    inst.begin(box.data, bad)
-                except install.InstallError as e:
-                    assert "does not name a release file" in str(e), e
-                else:
-                    raise AssertionError("a request that names no release file was accepted")
-            # ... and only where its folder can be written, or it is a file of its own
-            assert linux.installer(dataclasses.replace(by_hand, frozen=False)).available() == (
-                False, "this is not the standalone binary")
-            if os.getuid() != 0:
-                os.chmod(os.path.dirname(other), 0o555)
-                try:
-                    ok, why = inst.available()
-                    assert not ok and "can't write" in why and "by hand" in why, why
-                    script = linux.installer(dataclasses.replace(
-                        by_hand, binary=other, cgroup_file=cgroup + ".none"))
-                    ok, why = script.available()
-                    assert script.kind == install.LINUX_EXE and not ok and \
-                        "sudo ser2netweb --update" in why and "ser2netweb-install.sh" in why, why
-                finally:
-                    os.chmod(os.path.dirname(other), 0o755)
-            os.rename(other, other + ".real")
-            os.symlink(other + ".real", other)
-            ok, why = inst.available()
-            assert not ok and "is not a regular file" in why, why
+            with one_file_build(other) as reader:
+                # a binary run by hand: replaced in place, "restart to finish"
+                inst = linux.installer(by_hand)
+                assert (inst.kind, inst.restarts) == (install.LINUX_EXE, False)
+                assert inst.available() == (True, "")
+                os.remove(box.path(install.REQUEST_FILE))
+                request = box.ask()
+                assert inst.begin(box.data, request) is None
+                assert read(other) == every[NAME] and read(other + ".previous") == OLD_PROGRAM
+                assert stat.S_IMODE(os.stat(other).st_mode) == 0o755
+                assert sorted(os.listdir(os.path.dirname(other))) == ["ser2netweb",
+                                                                      "ser2netweb.previous"]
+                assert box.calls == [] and box.program() == OLD_PROGRAM, "no systemctl, no other file"
+                # ... only the file the request was made for; nothing changes otherwise
+                write(other, OLD_PROGRAM, 0o755)
+                os.remove(other + ".previous")
+                linux._replaced.clear()     # (ser2netweb was restarted)
+                reader._filename = other
+                staged = os.path.join(install.staged_dir(box.data, NEW), NAME)
+                for spoil, why in ((lambda: write(staged, b"x" * len(every[NAME])), "SHA-256"),
+                                   (lambda: os.remove(staged), "could not be put in place")):
+                    spoil()
+                    try:
+                        inst.begin(box.data, request)
+                    except install.InstallError as e:
+                        assert why in str(e), e
+                    else:
+                        raise AssertionError("a staged file that is not the request's was installed")
+                    assert read(other) == OLD_PROGRAM and os.listdir(os.path.dirname(other)) == [
+                        "ser2netweb"], os.listdir(os.path.dirname(other))
+                for bad in ({**request, "asset": {**request["asset"], "name": "../../x"}},
+                            {**request, "version": "3.3"}, {}):
+                    try:
+                        inst.begin(box.data, bad)
+                    except install.InstallError as e:
+                        assert "does not name a release file" in str(e), e
+                    else:
+                        raise AssertionError("a request that names no release file was accepted")
+                # ... and only where its folder can be written, or it is a file of its own
+                assert linux.installer(dataclasses.replace(by_hand, frozen=False)).available() == (
+                    False, "this is not the standalone binary")
+                if os.getuid() != 0:
+                    os.chmod(os.path.dirname(other), 0o555)
+                    try:
+                        ok, why = inst.available()
+                        assert not ok and "can't write" in why and "by hand" in why, why
+                        script = linux.installer(dataclasses.replace(
+                            by_hand, binary=other, cgroup_file=cgroup + ".none"))
+                        ok, why = script.available()
+                        assert script.kind == install.LINUX_EXE and not ok and \
+                            "sudo ser2netweb --update" in why and "ser2netweb-install.sh" in why, why
+                    finally:
+                        os.chmod(os.path.dirname(other), 0o755)
+                os.rename(other, other + ".real")
+                os.symlink(other + ".real", other)
+                ok, why = inst.available()
+                assert not ok and "is not a regular file" in why, why
         finally:
             if kept_id is not None:
                 os.environ["INVOCATION_ID"] = kept_id
@@ -1799,6 +1864,7 @@ def main():
     test_updates_folder_is_a_link()
     test_systemctl_program()
     test_install_release()
+    test_running_modules()
     test_installer()
     print("\nPASS: root's updater of the Linux binary")
 

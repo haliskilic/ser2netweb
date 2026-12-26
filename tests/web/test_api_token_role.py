@@ -10,7 +10,7 @@ operator/admin tokens may also create/modify. Spawns the real server. Also:
   * "Change the role only" gives the token another role and keeps it (audited); there
     is nothing to change without a token; Regenerate (with a token) and Revoke ask first.
 Run:
-    python3 tests/test_api_token_role.py
+    python3 tests/web/test_api_token_role.py
 """
 import copy
 import http.cookiejar

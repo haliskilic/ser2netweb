@@ -17,11 +17,10 @@
     {} once stopped, and /metrics has ser2net_mqtt_connected and
     ser2net_mqtt_messages_dropped_total for it.
 
-Run: python3 tests/test_mqtt_link.py
+Run: python3 tests/mqtt/test_mqtt_link.py
 """
 import asyncio
 import os
-import socket
 import sys
 import time
 
@@ -31,6 +30,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._mqtt_broker import MqttBroker
 from tests._optional import need
+from tests._server import free_port
 
 from ser2netweb.config import MappingConfig, MqttSettings
 from ser2netweb.engine.mqtt_pub import MqttPublisher
@@ -218,12 +218,6 @@ def test_publish_problems():
                         logger=logs.append, client=FakeClient(), birth=False)
     assert pub.connect() is True
     print("a base topic with '+' or '#': MQTT off, said once  OK")
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 async def until(predicate, timeout=10.0):

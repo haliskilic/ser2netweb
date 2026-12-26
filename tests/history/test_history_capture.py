@@ -26,7 +26,7 @@ bytes are in a resumed session of their own, never session 0. A UDP mapping give
 UDP_NEW_SESSIONS_PER_S new senders a second a session of their own (the others share one);
 refusals held back past the line's cap are said when the minute is over.
 
-Run: python3 tests/test_history_capture.py
+Run: python3 tests/history/test_history_capture.py
 """
 import asyncio
 import contextlib
@@ -769,11 +769,17 @@ def t_refusal_limit() -> None:
     """Refusals from many addresses can't fill a line's history: at most PER_MINUTE a
     minute in all; the next one after the minute says how many were held back (no
     summary without a loop to time it: a later refusal says it)."""
+    now = [1000.0]   # (a clock of its own: 30000 calls take a while on a busy machine)
+    with mock.patch.object(capture, "time", mock.Mock(wraps=time, monotonic=lambda: now[0])):
+        _refusal_limit(now)
+
+
+def _refusal_limit(now) -> None:
     gate = capture.RefusalLimiter(per_minute=20, every_s=0.3)
     let = [gate((f"10.0.{i // 250}.{i % 250}", "allow-list")) for i in range(30000)]
     through = [d for d in let if d is not None]
     assert len(through) == 20, len(through)
-    time.sleep(0.35)
+    now[0] += 0.35
     after = gate(("10.9.9.9", "allow-list"))
     assert after == {"held": 29980, "addresses": 4096}, after   # (addresses counted to 4096)
     assert gate(("10.9.9.9", "allow-list")) is None              # (per address: once a minute)

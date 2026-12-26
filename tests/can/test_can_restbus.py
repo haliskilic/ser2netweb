@@ -21,11 +21,21 @@ Checked:
     and not again after a user stopped it until the settings change; a change that comes
     while a start is under way is tried after it; once it runs, the status no longer
     shows why an earlier attempt failed (even while the start is not over yet);
+  * it starts by itself soon after transmission is switched on, the adapter takes part or
+    a transmit lock is released, though the bus's state says nothing of these; the attempts
+    before that open no session;
+  * a change of signals.simulate starts the automatic simulation again with the new nodes
+    (one a user started keeps his); new start values reach a running one, not the signals
+    set live;
+  * a stop that comes while the simulation starts (by itself, or again after a database
+    was replaced) ends it;
+  * an event message the bus can't send is listed as left out, a node with nothing else is
+    refused;
   * the hub's periodic jobs with a source: the data of each beat from it (None, an error
     or data that is no frame skip the beat; an error is logged once).
 
 The hub runs on the simulated bus (no sockets); starts parser processes.
-Run: python3 tests/test_can_restbus.py
+Run: python3 tests/can/test_can_restbus.py
 """
 import json
 import os
@@ -275,6 +285,199 @@ def test_autostart():
           "holds until the settings change  OK")
 
 
+def _changed(hub, **over):
+    return CanBusConfig.from_dict(dict(hub.bus.to_dict(), **over))
+
+
+def _live_signals(hub, sig, rb, **signals):
+    """A live change of the signals' settings, as extras.BusExtras.update() hands it on."""
+    cfg = _changed(hub, signals={**hub.bus.to_dict()["signals"], **signals})
+    assert hub.update(cfg)
+    sig.configure(cfg)
+    rb.configure()
+
+
+def test_autostart_once_it_can_transmit():
+    import dataclasses
+    auto = {"simulate": ["SIM"], "autostart": True}
+    name = "rb-can-send"
+    peer, hub, sig, rb = _setup(name, tx={"enabled": False}, signals=auto)
+    opened = []
+    real_open = hub.open_session
+    hub.open_session = lambda *a, **kw: opened.append(a[:2]) or real_open(*a, **kw)
+    for _ in range(5):                  # (state events while it can't)
+        rb.maybe_autostart()
+        time.sleep(0.02)
+    assert wait(lambda: "tx-disabled" in rb.error, 3), rb.error
+    assert opened == [], "a refused attempt opens no session"
+    # transmission switched on: the bus's state does not change, nobody calls configure()
+    assert hub.update(_changed(hub, tx={"enabled": True}))
+    assert wait(lambda: rb.running, 5), ("transmission on", rb.error)
+    assert opened == [("job", AUTOSTART_USER)] and not rb.error, (opened, rb.error)
+    _done(hub, sig, name, rb)
+    # a transmit lock released
+    name = "rb-lock-gone"
+    peer, hub, sig, rb = _setup(name, signals={"simulate": ["SIM"]})
+    hub.lock_take("carol", "tx", 60)
+    _live_signals(hub, sig, rb, autostart=True)
+    assert wait(lambda: "locked" in rb.error, 3), rb.error
+    hub.lock_release("carol")
+    assert wait(lambda: rb.running, 5), ("lock released", rb.error)
+    _done(hub, sig, name, rb)
+    # the adapter takes part
+    name = "rb-takes-part"
+    peer, hub, sig, rb = _setup(name, bus={"listen_only": True}, signals=auto)
+    rb.maybe_autostart()
+    assert wait(lambda: "listen-only" in rb.error, 3), rb.error
+    admin = hub.open_session("api", "ann", "admin", "", True, None)
+    hub.settings_set(admin, dataclasses.replace(hub.link().settings, listen_only=False))
+    assert wait(lambda: rb.running, 5), ("takes part", rb.error)
+    _done(hub, sig, name, rb)
+    assert wait(lambda: not any(t.name == "can-restbus-start" for t in threading.enumerate()),
+                5), "its thread ends with it"
+    print("autostart: starts by itself once transmission is on, a lock is released or the "
+          "adapter takes part; no session before that  OK")
+
+
+def _raw(rb, message, signal):
+    return next(m for m in rb.snapshot()["messages"]
+                if m["name"] == message)["signals"][signal]["raw"]
+
+
+def test_live_settings():
+    name = "rb-live-settings"
+    peer, hub, sig, rb = _setup(name, signals={"simulate": ["SIM"], "autostart": True})
+    rb.maybe_autostart()
+    assert wait(lambda: rb.running, 5), rb.error
+    rb.set_value("Medium", "Level", 10)
+    _live_signals(hub, sig, rb, start_values={"Fast.Speed": 99, "Medium.Level": 50})
+    assert _raw(rb, "Fast", "Speed") == 990, "the new start value"
+    assert _raw(rb, "Medium", "Level") == 20, "set live: kept"
+    db = load_db()
+    assert wait(lambda: any(dbc.decode_message(db.message("Fast"), f.data)["Speed"] == 99
+                            for f in _of(peer, 0x100)), 5), "in the frames too"
+    _live_signals(hub, sig, rb, simulate=["DUT"])
+    assert wait(lambda: rb.running and rb.snapshot()["nodes"] == ["DUT"], 5), rb.snapshot()["nodes"]
+    assert [m["name"] for m in rb.snapshot()["messages"]] == ["DutStatus"]
+    assert len([s for s in hub.sessions() if s.kind == "job"]) == 1
+    # one a user started keeps his nodes
+    rb.stop("alice")
+    rb.start("alice", nodes=["SIM"])
+    _live_signals(hub, sig, rb, simulate=["SIM", "DUT"])
+    time.sleep(0.2)
+    snap = rb.snapshot()
+    assert snap["user"] == "alice" and snap["nodes"] == ["SIM"], snap["nodes"]
+    _done(hub, sig, name, rb)
+    print("live settings: other nodes start the automatic simulation again, new start values "
+          "reach the frames (not signals set live); a user's nodes stay  OK")
+
+
+def test_stop_during_a_start():
+    name = "rb-stop-start"
+    peer, hub, sig, rb = _setup(name, signals={"simulate": ["SIM"], "autostart": True})
+    making, go_on = threading.Event(), threading.Event()
+    real_make = rb._make
+
+    def slow_make(messages):
+        making.set()
+        assert go_on.wait(10)
+        return real_make(messages)
+
+    def stop_meanwhile():
+        """The answer of a stop() that comes while a start is under way."""
+        assert making.wait(5), "no start under way"
+        answer = []
+        t = threading.Thread(target=lambda: answer.append(rb.stop("alice")))
+        t.start()
+        t.join(0.2)
+        go_on.set()
+        t.join(10)
+        making.clear()
+        go_on.clear()
+        return answer
+
+    rb._make = slow_make
+    rb.maybe_autostart()                                   # it starts by itself
+    assert stop_meanwhile() == [True], "stopped while it started"
+    time.sleep(0.3)
+    assert not rb.running, "it runs on after the stop"
+    rb._make = real_make
+    rb.start("bob", nodes=["SIM"])
+    rb._make = slow_make
+    sig.attach_models([("bus.dbc", load_db())])            # it starts again
+    assert stop_meanwhile() == [True], "stopped while it started again"
+    assert sig.wait_loaded(10)
+    time.sleep(0.3)
+    assert not rb.running, "it runs on after the stop"
+    _done(hub, sig, name, rb)
+    print("a stop during a start (automatic, or again with a replaced database) ends it  OK")
+
+
+def test_a_users_stop():
+    # an automatic start that still waits for the bus is stopped too
+    name = "rb-stop-waiting"
+    peer, hub, sig, rb = _setup(name, tx={"enabled": False},
+                                signals={"simulate": ["SIM"], "autostart": True})
+    rb.maybe_autostart()
+    assert wait(lambda: rb.error_code == "tx-disabled", 3), (rb.error, rb.error_code)
+    assert rb.stop("alice") is False
+    assert hub.update(_changed(hub, tx={"enabled": True}))
+    time.sleep(1.5)
+    assert not rb.running, "started all the same"
+    # the next one begins with the start values, not with what alice set
+    rb.start("alice")
+    start = _raw(rb, "Fast", "Speed")
+    rb.set_value("Fast", "Speed", 90)
+    assert _raw(rb, "Fast", "Speed") != start
+    rb.stop("alice")
+    rb.start("bob")
+    assert _raw(rb, "Fast", "Speed") == start
+    _done(hub, sig, name, rb)
+    print("a user's stop: also of a start that waits, and the values set live go  OK")
+
+
+def test_values_all_or_none():
+    name = "rb-values"
+    peer, hub, sig, rb = _setup(name)
+    rb.start("alice", nodes=["SIM"])
+    before = _raw(rb, "Fast", "Speed")
+    try:
+        rb.set_values([("Fast", "Speed", 90), ("Medium", "Nope", 1)])
+        raise AssertionError("not refused")
+    except sg.SignalsError as e:
+        assert e.code == "unknown-signal", e.code
+    assert _raw(rb, "Fast", "Speed") == before and not rb._edits
+    assert rb.set_values([("Fast", "Speed", 90), ("Medium", "Level", 10),
+                          ("Fast", "Mode", 1)]) == [900, 20, 1]
+    assert (_raw(rb, "Fast", "Speed"), _raw(rb, "Fast", "Mode")) == (900, 1)
+    s = rb.summary()
+    assert s["running"] and s["user"] == "alice" and s["nodes"] == ["SIM"] and \
+        s["messages"] == len(rb.snapshot()["messages"]), s
+    _done(hub, sig, name, rb)
+    print("several values: all or none; summary() for the bus's status  OK")
+
+
+EVENT_DBC = DBC.replace("BO_ 259 Event: 2 SIM", "BO_ 259 Event: 2 GW")
+
+
+def test_event_messages_left_out():
+    name = "rb-event"
+    peer, hub, sig, rb = _setup(name, tx={"allow_ids": "100-102"})
+    snap = rb.start("alice", nodes=["SIM"])
+    assert [m["name"] for m in snap["messages"]] == ["Fast", "Medium", "Slow"], snap["messages"]
+    assert {k["message"]: k["why"] for k in snap["skipped"]}["Event"] == "id-not-allowed", \
+        snap["skipped"]
+    rb.stop("alice")
+    _done(hub, sig, name, rb)
+    name = "rb-event-only"
+    peer, hub, sig, rb = _setup(name, db=load_db(EVENT_DBC), tx={"allow_ids": "100-102"})
+    _refused(lambda: rb.start("alice", nodes=["GW"]), "nothing-to-send")
+    assert not [s for s in hub.sessions() if s.kind == "job"], "no session left behind"
+    _done(hub, sig, name, rb)
+    print("an event message the bus can't send: left out, with the reason; a node with "
+          "nothing else is refused  OK")
+
+
 SIMLESS_DBC = """VERSION ""
 
 NS_ :
@@ -394,6 +597,12 @@ def main():
     test_max_load_holds_back()
     test_database_replaced_while_running()
     test_autostart()
+    test_autostart_once_it_can_transmit()
+    test_live_settings()
+    test_stop_during_a_start()
+    test_a_users_stop()
+    test_values_all_or_none()
+    test_event_messages_left_out()
     test_no_database_and_restarts()
     print("\nPASS: CAN rest-bus simulation")
 

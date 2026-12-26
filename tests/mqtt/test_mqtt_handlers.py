@@ -22,6 +22,7 @@ import sys
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from tests._optional import need
 
 from ser2netweb.config import MqttSettings
 from ser2netweb.engine.mqtt_pub import MqttPublisher, PollSelect
@@ -184,11 +185,7 @@ async def test_v5_expiry_without_property_classes():
             else:
                 sys.modules[n] = mod
     assert fake.published[-1] == ("p/temp", b"21.5", 0, True, {}), fake.published[-1]
-    try:
-        import paho.mqtt.properties  # noqa: F401
-    except ImportError:
-        print("SKIP: retained data with the expiry property (no paho-mqtt here)")
-    else:
+    if need("paho.mqtt.properties", what="retained data with the expiry property"):
         pub.publish_value("temp", b"21.6")
         options = fake.published[-1][4]
         assert options["properties"].MessageExpiryInterval == 60, options

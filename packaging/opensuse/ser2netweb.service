@@ -6,7 +6,7 @@
 #   sudo systemctl enable --now ser2netweb
 # An upgrade of the package replaces this file: put changes into a drop-in
 # (sudo systemctl edit ser2netweb), which stays. The unit of ser2netweb's own .deb / .rpm
-# (systemd/ser2netweb-standalone.service with /usr/bin/ser2netweb), unchanged but for
+# (packaging/systemd/ser2netweb-standalone.service with /usr/bin/ser2netweb), unchanged but for
 # these comments.
 Description=ser2netweb — serial-to-network bridge with web config UI
 After=network-online.target
@@ -55,7 +55,9 @@ ProtectControlGroups=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectKernelLogs=true
-ProtectClock=true
+# No ProtectClock= here: it puts the clock's device into DeviceAllow=, and a systemd that
+# then allows only the devices listed would keep the serial ports closed. The clock is out
+# of reach anyway: no capability, and the call filter below leaves out @clock (@privileged).
 ProtectHostname=true
 RestrictNamespaces=true
 RestrictRealtime=true

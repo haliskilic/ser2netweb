@@ -58,8 +58,9 @@ if not sys.platform.startswith("linux"):
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._fake_github import FakeGitHub
-from tests.updates.test_update_linux import (NAME, NEW, OLD, OLD_PROGRAM, Box, mirror, read,
-                                             refused, rolled_back, sha, write)
+from tests.updates.test_update_linux import (NAME, NEW, OLD, OLD_PROGRAM, Box, mirror,
+                                             one_file_build, read, refused, rolled_back,
+                                             sha, write)
 
 from ser2netweb.updates import MANIFEST, SUMS, github, install
 from ser2netweb.updates.install import linux
@@ -275,6 +276,42 @@ def test_program_file():
           "refuses; free space or fsync that can't be had stop nothing  OK")
 
 
+def test_fsync_fails():
+    """The folder's fsync fails once its names are changed (a worn SD card): the change is
+    there, so the update goes on, and the way back too."""
+    real = os.fsync
+
+    def folders_fail(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode) and names_changed():
+            raise OSError(errno.EIO, "Input/output error")
+        real(fd)
+    with FakeGitHub() as gh:
+        every = gh.publish(NEW)
+        for result in ("ok", "not-ok"):
+            box = Box(gh, result=result)
+
+            def names_changed(box=box):
+                return os.path.lexists(box.bin + ".previous") or "restart " \
+                    + linux.SERVICE in box.calls
+            try:
+                box.ask()
+                with patched(os, "fsync", folders_fail):
+                    code = box.apply()
+                state = (box.outcome() or {}).get("state")
+                if result == "ok":
+                    assert (code, state) == (0, "installed"), (code, box.outcome())
+                    assert box.program() == every[NAME]
+                else:
+                    assert (code, state) == (1, "rolled-back"), (code, box.outcome())
+                    assert box.program() == OLD_PROGRAM and box.names() == ["ser2netweb"]
+                    assert box.calls.count(f"restart {linux.SERVICE}") == 2, box.calls
+                assert box.note() is None
+            finally:
+                box.close()
+    print("an fsync of the program's folder that fails after the renames: installed, or "
+          "rolled back and restarted, as without it  OK")
+
+
 # ---------------------------------------------------------------------------- trust, sources
 def test_trust_file():
     with FakeGitHub() as gh:
@@ -330,7 +367,22 @@ def test_sources():
                 raise FetchError("HTTP 502", status=502)
             with patched(github, "manifest_and_sums", unreachable):
                 box.ask()
-                refused(box, f"GitHub's files of v{NEW} could not be fetched (HTTP 502)")
+                out = refused(box, f"GitHub's files of v{NEW} could not be fetched (HTTP 502)")
+                assert out["retry"] is True, out
+            for status in (403, None):   # (GitHub's limit of requests, no connection)
+                def limited(tag, api=None, status=status):
+                    raise FetchError("not now", status=status)
+                with patched(github, "release", limited):
+                    box.ask()
+                    assert refused(box, "try again later")["retry"] is True
+            real_attestation = github.attestation
+            for state, retry in (("unknown", True), ("missing", None)):
+                def attestation(sha, tag, api=None, state=state):
+                    return dataclasses.replace(real_attestation(sha, tag, api=api),
+                                               state=state)
+                with patched(github, "attestation", attestation):
+                    box.ask()
+                    assert refused(box, "no attestation").get("retry") is retry, state
             # the API lists the file's SHA-256, but another size than the manifest's
             real = github.release
 
@@ -358,7 +410,7 @@ def test_sources():
             url = f"{gh.url}/files/v9.9.9"
             box.trust({"sources": [{"kind": "url", "url": url}]})
             box.ask()
-            refused(box, f"the web server {url}: HTTP 404")
+            assert "retry" not in refused(box, f"the web server {url}: HTTP 404")
 
             # an https:// server root trusts without the comparison: its manifest and
             # SHA256SUMS alone, nothing sent to GitHub
@@ -377,6 +429,12 @@ def test_sources():
                 box.ask()
                 assert box.apply() == 0, box.log
             assert asked == [f"{server}/{MANIFEST}", f"{server}/{SUMS}"], asked
+            # (the name goes behind the path; letters outside ASCII are encoded)
+            del asked[:]
+            with patched(linux, "fetch", served), contextlib.suppress(KeyError):
+                linux._from_url("https://mirror.example/güncel?key=a", NEW, "linux-x64",
+                                linux.Trust(sources=[], require_github_match=False), OLD)
+            assert asked[0] == f"https://mirror.example/g%C3%BCncel/{MANIFEST}?key=a", asked
             assert gh.requests == [], "nothing is sent to GitHub"
             assert box.program() == every[NAME] and box.outcome()["state"] == "installed"
             assert any(f"the web server {server} has {NEW}" in line and
@@ -694,7 +752,7 @@ def test_systemctl_and_exe():
             assert str(e) == "this is not the standalone binary", e
             if permissions_hold("a program folder that can't be read"):
                 inst = linux.ExeInstaller(system=by_hand)
-                with mode(os.path.dirname(other), 0o300):
+                with mode(os.path.dirname(other), 0o300), one_file_build(other):
                     assert inst.available() == (True, "")
                     e = raises(install.InstallError, inst.begin, box.data, request)
                 assert str(e) == f"{other}: Permission denied", e
@@ -709,6 +767,7 @@ def test_systemctl_and_exe():
 def main():
     test_names_and_lines()
     test_program_file()
+    test_fsync_fails()
     test_trust_file()
     test_sources()
     test_lock_and_folders()

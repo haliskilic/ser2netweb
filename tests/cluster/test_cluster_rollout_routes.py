@@ -1,7 +1,7 @@
 """A fleet rollout's routes (web/routes/cluster.py, web/routes/rollout.py), in this process
 (tests/_asgi.py): the cluster is a stand-in where the rollout asks peers, this node's
 UpdateChecker's peer_install is a stand-in where a peer asks this node (its rules are
-tests/test_update_auto.py's), and the rollout's clock is virtual (it never moves here: a
+tests/updates/test_update_auto.py's), and the rollout's clock is virtual (it never moves here: a
 rollout that is started stays where it is).
 
   * the peer route POST /api/cluster/update/install: no key or another key 403; the raw key
@@ -21,7 +21,7 @@ rollout that is started stays where it is).
     openapi.json and the feature update-rollout;
   * node_updates: what the fleet view reads of an older node and of a new one.
 
-Run: python3 tests/test_cluster_rollout_routes.py
+Run: python3 tests/cluster/test_cluster_rollout_routes.py
 """
 import json
 import os
@@ -199,7 +199,7 @@ def stand_in(a: App, nodes_of) -> tuple:
 
 
 def markup(page: str, where: str) -> None:
-    """The tables' contract of the polled panels (tests/test_ui_markup.py), and an id on
+    """The tables' contract of the polled panels (tests/web/test_ui_markup.py), and an id on
     every control (htmx gives the focus back by id after a refresh)."""
     from tests.web.test_ui_markup import check_table_contract, parse
 
@@ -302,6 +302,71 @@ def test_browser_routes():
           "stop  OK")
 
 
+def test_browser_choices():
+    alpha, bravo = "aaaa000000000001", "bbbb000000000002"
+
+    def able(clock):
+        return [Node(clock, alpha, "alpha", "10.0.0.2"), Node(clock, bravo, "bravo", "10.0.0.3")]
+
+    def many(clock):
+        return [Node(clock, f"cccc{i:012x}", f"n{i}", f"10.0.1.{i}") for i in range(1, 102)]
+
+    # "First" stays on the node that was unticked: the first node chosen goes first
+    with App(config()) as a:
+        stand_in(a, able)
+        h = {"Cookie": sign_in(a, "admin"), "X-CSRF-Token": CSRF}
+        # (a refusal draws the form again: "First" is then on a node that is ticked)
+        st, _h, page = a.call("POST", "/api/cluster/rollout", headers=h, fields={
+            "version": X, "node": bravo, "canary": alpha, "batch": "9"})
+        first = [ln for ln in page.splitlines() if 'name="canary"' in ln and " checked" in ln]
+        assert st == 400 and len(first) == 1 and f'value="{bravo}"' in first[0], first
+        st, _h, page = a.call("POST", "/api/cluster/rollout", headers=h, fields={
+            "version": X, "node": bravo, "canary": alpha, "batch": "1"})
+        assert st == 200, ("refused", page[page.find("banner"):][:300])
+        got = a.state.rollout.status()
+        assert [(n["id"], n["canary"]) for n in got["nodes"]] == [(bravo, True)], got
+        a.loop.run_until_complete(a.state.rollout.stop_task())
+    # this node alone
+    with App(config()) as a:
+        stand_in(a, able)
+        own = a.state.rollout.own()
+        a.state.rollout.own = lambda: {**own, "available": True, "offered": X, "updates": {
+            **own["updates"], "mode": "notify", "state": "available", "restarts": True}}
+        h = {"Cookie": sign_in(a, "admin"), "X-CSRF-Token": CSRF}
+        started = []
+
+        async def start(version, ids, *, canary, **kw):
+            started.append((ids, canary))
+            return {}
+        a.state.rollout.start = start
+        st, _h, page = a.call("POST", "/api/cluster/rollout", headers=h, fields={
+            "version": X, "node": ME, "canary": alpha, "batch": "1"})
+        assert st == 200 and started == [([ME], None)], (st, started)
+    # more nodes than a rollout takes: said so, on both pages
+    with App(config()) as a:
+        stand_in(a, many)
+        h = {"Cookie": sign_in(a, "admin"), "X-CSRF-Token": CSRF,
+             "Content-Type": "application/x-www-form-urlencoded"}
+        nodes = [("node", f"cccc{i:012x}") for i in range(1, R.NODES_MAX + 2)]
+        for path in ("/api/cluster/rollout", "/api/fleet/action"):
+            st, _h, page = a.call("POST", path, headers=h, raw_body=urllib.parse.urlencode(
+                [("action", "rollout"), ("version", X), ("batch", "5"), *nodes]).encode())
+            assert st == 400 and f"Choose at most {R.NODES_MAX} nodes at a time." in page, (
+                path, st, page[page.find("banner"):][:300])
+    # a node that left meanwhile, in the page's language
+    with App(config()) as a:
+        stand_in(a, able)
+        h = {"Cookie": sign_in(a, "admin") + "; ser2net_lang=tr", "X-CSRF-Token": CSRF}
+        for action, why in (("rollout", "artık düğümlerden biri değil"),
+                            ("install", "Düğüm artık bu sayfada değil")):
+            st, _h, page = a.call("POST", "/api/fleet/action", headers=h, fields={
+                "action": action, "version": X, "node": "dddd000000000009", "batch": "1"})
+            assert st == 400 and why in page and "not a node" not in page, (
+                action, st, page[page.find("banner"):][:300])
+    print("the rollout form: First on an unticked node, this node alone, more than 100 nodes, "
+          "a node that left (in Turkish)  OK")
+
+
 # ---------------------------------------------------------------------------- REST
 def test_rest_routes():
     with App(config()) as a:
@@ -389,6 +454,7 @@ def test_node_updates():
 if __name__ == "__main__":
     test_peer_route()
     test_browser_routes()
+    test_browser_choices()
     test_rest_routes()
     test_node_updates()
     print("\nPASS: the fleet rollout's routes")

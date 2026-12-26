@@ -335,6 +335,8 @@ def test_retry_loop():
                 await power.retry("m1", {})
             except powermod.PowerOnFailed as e:
                 assert str(e) == "no answer (OSError)", e
+            else:
+                raise AssertionError("power.retry: not refused")
             assert env.store.get("m1")["tries"] == 2
             # a record replaced while its try was under way: the new one is left as it is
             pdu.error = None
@@ -502,16 +504,22 @@ def test_admin_actions():
                 await power.adopt("m1", "other", "d")
             except powermod.PowerOnStale as e:
                 assert "replaced meanwhile" in str(e)
+            else:
+                raise AssertionError("power.adopt: not refused")
             env.set_board("m1", {"vars": {}})
             try:
                 await power.adopt("m1", token, "d")
             except powermod.PowerOnFailed as e:
                 assert "no two-step webhook reset any more" in str(e), e
+            else:
+                raise AssertionError("power.adopt: not refused")
             env.set_board("m1", two_step("/on-new"))
             try:
                 await power.adopt("m1", token, "d")
             except powermod.PowerOnStale as e:
                 assert "changed since the page showed them" in str(e), e
+            else:
+                raise AssertionError("power.adopt: not refused")
             digest = power.pending("m1", admin=True)["current_digest"]
             old, new = await power.adopt("m1", token, digest)
             assert old == new == "http://pdu.test:8080", (old, new)
@@ -520,6 +528,28 @@ def test_admin_actions():
             pdu.status = 200
             assert await power.retry("m1", {}) == 200 and env.store.get("m1") is None
             assert pdu.urls[-1] == PDU + "/on-new", pdu.urls
+            await until(lambda: not power._loops, what="the loops' end")
+            # the store can't be written (a full disk): a request under review is sent all
+            # the same, a re-target says why it was not made
+            env.store.arm("m2", record("m2", state="review", review="power-on.json.bad-1"))
+            env.set_board("m2", two_step("/on-new"))
+            p = power.pending("m2", admin=True)
+            real, sent = env.store._write, len(pdu.urls)
+
+            def full(items):
+                if items:   # (its last record's file is removed: no space needed)
+                    raise OSError(28, "No space left on device")
+                real(items)
+            env.store._write = full
+            try:
+                await power.adopt("m2", p["token"], p["current_digest"])
+            except powermod.PowerOnFailed as e:
+                assert "could not be written" in str(e) and "No space" in str(e), e
+            else:
+                raise AssertionError("a re-target that was not kept")
+            assert len(pdu.urls) == sent and env.store.get("m2")["gen"] == 1
+            assert await power.retry("m2", {}) == 200 and env.store.get("m2") is None
+            assert pdu.urls[sent:] == [PDU + "/on"], pdu.urls
             await until(lambda: not power._loops, what="the loops' end")
     asyncio.run(main())
     print("admins: sent again (also from review), owned records refused, re-target refusals "
@@ -600,6 +630,7 @@ def main():
     test_admin_actions()
     test_server_stop()
     test_outlet_locks()
+    print("\nPASS: power-on requests of two-step webhook resets")
 
 
 if __name__ == "__main__":

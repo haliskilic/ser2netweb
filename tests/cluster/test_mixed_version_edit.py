@@ -19,7 +19,7 @@ post the same). With them, without running the old code:
 
 Pure in-process test (no sockets).
 
-Run: python3 tests/test_mixed_version_edit.py
+Run: python3 tests/cluster/test_mixed_version_edit.py
 """
 from __future__ import annotations
 
@@ -93,7 +93,8 @@ BLOCK_FIELDS = {"usb_match": {"serial_usb_match_shown"}, "trace_rotation": {"opt
                                     "network_port_linger_s"},
                 "pool": {"network_pool"},
                 "failover": {"network_remote_targets", "network_failover_return_s"},
-                "content_rules": {"opt_content_rules_shown"}}
+                "content_rules": {"opt_content_rules_shown"},
+                "usb_rebind": {"serial_usb_match_anew", "serial_b_usb_match_anew"}}
 # fields of every older version's form that its own posts in the fixtures leave out
 # (boxes no kitchen-sink mapping ticks, a custom baud box not in use), and the MQTT
 # client ID, which every version's save reads although only 2.9.0's form shows it

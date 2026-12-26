@@ -17,7 +17,7 @@ Checks:
   * a trace that can't be written (here: a file where the traces folder should be) is
     named in the table and in the trace panel.
 
-Run: python3 tests/test_dashboard.py
+Run: python3 tests/web/test_dashboard.py
 """
 import os
 import re

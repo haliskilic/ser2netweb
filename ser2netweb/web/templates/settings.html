@@ -91,7 +91,7 @@
       <tr>
         <td class="mono">{{ t.name }}{% if t.expired %} <span class="tag">{{ _("expired") }}</span>{% endif %}<br><span class="muted">{{ _("created %(date)s", date=t.created) }} · {% if t.expires %}{{ _("expires %(date)s", date=t.expires) }}{% else %}{{ _("never expires") }}{% endif %} · {{ _("last used: %(time)s", time=t.last_used) }}</span></td>
         {% if show_user %}<td class="mono">{{ t.user }}</td>{% endif %}
-        <td class="mono">{{ t.role }}{% if t.acts_as and t.acts_as != t.role %} <span class="muted">({{ _("acts as %(role)s", role=t.acts_as) }})</span>{% endif %}</td>
+        <td class="mono">{{ t.role }}{% if t.suspended %} <span class="tag" title="{{ _('The directory or identity provider gave this account no role at its last sign-in: the token works again once a sign-in gives it one.') }}">{{ _("suspended") }}</span>{% endif %}{% if t.acts_as and t.acts_as != t.role %} <span class="muted">({{ _("acts as %(role)s", role=t.acts_as) }})</span>{% endif %}</td>
         <td>
           <form method="post" action="{{ base }}/settings/access-tokens/revoke" class="inline"
                 data-confirm="{{ _('Revoke the token “%(name)s”? Everything that uses it gets 401.', name=t.name) }}">
@@ -346,7 +346,8 @@
   <ul class="archive-summary">
     {% for d in archive_view.destinations %}
     <li><a href="{{ base }}/settings/archive/{{ d.id }}">{{ d.name|softbreak }}</a> <span class="muted mono">{{ d.where }}</span>
-      {% if not d.enabled %}<span class="tag">{{ _("switched off") }}</span>{% elif d.status.state in ['failing', 'host-key', 'unavailable'] %}<span class="tag-warn">⚠ {{ archive_reason(d.status.error) }}</span>{% elif d.status.last_ok %}<span class="tag-ok">{{ _("last upload %(ago)s ago", ago=d.status.last_ok|since) }}</span>{% endif %}</li>
+      {% if not d.enabled %}<span class="tag">{{ _("switched off") }}</span>{% elif d.status.state in ['failing', 'host-key', 'unavailable'] %}<span class="tag-warn">⚠ {{ archive_reason(d.status.error) }}</span>{% else %}{% set warn = d.status.state == 'partial' or d.status.behind %}{% if d.status.state == 'partial' %}<span class="tag-warn">⚠ {{ _("some lines failed") }}</span> {% endif %}{% if d.status.last_ok %}<span class="{{ 'muted' if warn else 'tag-ok' }}">{{ _("last upload %(ago)s ago", ago=d.status.last_ok|since) }}</span>{% endif %}{% endif %}
+      {%- if d.enabled and d.status.behind %}<div class="warn-small">⚠ {{ _("About to drop history this destination has not got yet: %(lines)s", lines=d.status.behind|join(', ')) }}</div>{% endif %}</li>
     {% endfor %}
   </ul>
   {% endif %}
@@ -603,7 +604,7 @@
       <textarea name="peers" rows="3" placeholder="10.0.5.12:8080&#10;https://plc-gw.example:8443">{{ cluster_peers_text }}</textarea></label>
     <div class="row-actions start">
       <button class="btn primary" type="submit">{{ _("Save cluster") }}</button>
-      <button class="btn" type="submit" name="then" value="generate">{{ _("Generate a new key and save") }}</button>
+      <button class="btn" type="submit" name="then" value="generate"{% if cluster_key_set %} data-confirm="{{ _('Generate a new cluster key? Every other node needs it too. It is shown once, on the next page: copy it there.') }}"{% endif %}>{{ _("Generate a new key and save") }}</button>
     </div>
   </form>
   {% endwith %}
@@ -765,6 +766,9 @@
       </div>
       {% if notify.smtp_security == 'none' and notify.smtp_username %}
       <div class="banner warn">{{ _("With security “none”, the user name and password go to the mail server unencrypted. Choose STARTTLS or TLS unless the network to it is trusted.") }}</div>
+      {% endif %}
+      {% if notify.microsoft_password %}
+      <div class="banner warn">{{ microsoft_note() }}</div>
       {% endif %}
     </fieldset>
     <div class="row-actions start">
@@ -975,9 +979,10 @@
   {% set cert = tls_certificate %}
   {% if cert and cert.problem == 'unreadable' %}<div class="banner warn">{{ _("The certificate file can’t be read (%(error)s): ser2netweb can’t start with TLS until it can.", error=cert.detail) }}</div>
   {% elif cert and cert.problem == 'not_pem' %}<div class="banner warn">{{ _("The certificate file holds no PEM certificate: ser2netweb can’t start with TLS like this.") }}</div>
+  {% elif cert and cert.problem == 'undecodable' %}<div class="banner warn">{{ _("The certificate’s details can’t be shown: %(error)s", error=cert.detail) }}</div>
   {% elif cert and cert.problem %}<p class="muted mb-sm">{{ _('Install the <span class="mono">cryptography</span> package to see the certificate’s details here.') }}</p>
   {% elif cert %}
-  <p class="mb-sm">{{ _('Certificate: <span class="mono">%(subject)s</span>', subject=cert.subject|softbreak) }}{% if cert.self_signed %} <span class="tag">{{ _("self-signed") }}</span>{% endif %}
+  <p class="mb-sm">{{ _('Certificate: <span class="mono">%(subject)s</span>', subject=(cert.subject or _("(name not readable)"))|softbreak) }}{% if cert.self_signed %} <span class="tag">{{ _("self-signed") }}</span>{% endif %}
     {% if cert.state == 'expired' %}<span class="tag tag-danger">{{ _("expired") }}</span>{% elif cert.state == 'not_yet_valid' %}<span class="tag tag-danger">{{ _("not valid yet") }}</span>{% elif cert.state == 'expiring' %}<span class="tag tag-warn">{{ ngettext("ends in %(num)s day", "ends in %(num)s days", cert.days) }}</span>{% else %}<span class="tag">{{ ngettext("%(num)s day left", "%(num)s days left", cert.days) }}</span>{% endif %}<br>
     <span class="muted">{{ _("Valid from %(start)s to %(end)s UTC", start=cert.start, end=cert.end) }}{% if cert.names %} · {{ _("names: %(names)s", names=cert.names|softbreak) }}{% endif %}</span>
     {%- if cert.sha256 %}<br><span class="muted" id="tls-fingerprint">{{ _("SHA-256 fingerprint (what another node’s Fleet updates page asks to confirm):") }} <span class="mono">{{ cert.sha256|softbreak }}</span></span>{% endif %}</p>
@@ -999,7 +1004,7 @@
   </form>
   {% endwith %}
   <form method="post" action="{{ base }}/settings/tls/generate" class="inline mt-sm"{% if admin.tls_cert %}
-        data-confirm="{{ _('Replace the certificate %(cert)s with a new self-signed one, from the next restart? Browsers warn about a new certificate until they are told to trust it.', cert=admin.tls_cert) }}"{% endif %}>
+        data-confirm="{{ _('Replace the certificate %(cert)s with a new self-signed one? New connections to this UI use it at once, and browsers warn about it until they are told to trust it.', cert=admin.tls_cert) }}"{% endif %}>
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <button class="btn" type="submit">{{ _("Generate a self-signed certificate") }}</button>
   </form>
@@ -1047,7 +1052,7 @@
   <div class="panel-head"><h2>{{ _("REST API token") }}</h2></div>
   {{ feedback('api-token') }}
   <p class="muted mb-sm">{{ _('A bearer token for the JSON API at <span class="mono">/api/v1</span> (automation, Ansible, fleet tools). Send it as <span class="mono">Authorization: Bearer &lt;token&gt;</span>. Spec: <a href="%(url)s">openapi.json</a>.', url=base ~ '/api/v1/openapi.json') }}</p>
-  <p class="muted mb-sm">{{ _('These tokens belong to no account and are viewer or operator at most. A token that acts as you, admin included (scripts, the ser2netweb-can client), is made under <a href="#access-tokens">Access tokens</a>.') }}</p>
+  <p class="muted mb-sm">{{ _('The token here has the role you choose, admin unless you pick another; the ones under More tokens are viewer or operator at most. None of them belongs to an account. A token that acts as you, admin included (scripts, the ser2netweb-can client), is made under <a href="#access-tokens">Access tokens</a>.') }}</p>
   {% if new_api_token %}
   <div class="banner ok">{{ _("New token (copy now — shown only once):") }}
     <div class="mono token-box">{{ new_api_token }}</div>
@@ -1189,7 +1194,7 @@
   <div class="panel-head"><h2>{{ _("Mappings export / import") }}</h2></div>
   {{ feedback('import') }}
   <p><a class="btn" href="{{ base }}/settings/config/export">{{ _("⤓ Export mappings (JSON)") }}</a></p>
-  <p class="muted mb-sm">{{ _("The export holds each mapping’s MQTT broker password in plain text: keep the file as safe as a password.") }} {{ _("It also holds each mapping’s bootloader settings and default environment, with the profiles those use, never the bootloader’s secret fields; only an admin’s import takes them.") }}</p>
+  <p class="muted mb-sm">{{ _("The export holds each mapping’s MQTT broker password in plain text: keep the file as safe as a password.") }} {% if is_admin %}{{ _("An admin’s export also holds the CAN buses, with their MQTT passwords.") }} {% endif %}{{ _("It also holds each mapping’s bootloader settings and default environment, with the profiles those use, never the bootloader’s secret fields; only an admin’s import takes them.") }}</p>
   {% if import_preview %}
   {% set p = import_preview %}
   <h3>{{ _("Import preview") }} <span class="muted">— {{ ngettext("%(num)s mapping from a %(source)s, mode: %(mode)s", "%(num)s mappings from a %(source)s, mode: %(mode)s", p.count, source=p.source, mode=_("merge") if p.mode == 'merge' else _("replace")) }}</span></h3>
@@ -1289,6 +1294,7 @@
   {% if outside_edit %}<div class="banner warn">{{ _('config.json was changed outside ser2netweb (%(time)s) and is not in use: reload it to apply it. A change saved here before that replaces it; the edited file is then kept in the backups below.', time=outside_edit) }}</div>{% endif %}
   {% if outside_gone %}<div class="banner warn">{{ _('config.json is gone from the data folder: ser2netweb goes on with the configuration in use and writes it again at the next change.') }}</div>{% endif %}
   {% if replaced_edit and replaced_edit.backup %}<div class="banner warn">{{ _('A change saved at %(saved)s replaced a config.json edited outside ser2netweb (%(edited)s). The edited file is kept as <span class="mono">%(backup)s</span>: <a href="%(link)s">restore it</a> to use it.', saved=replaced_edit.saved, edited=replaced_edit.edited, backup=replaced_edit.backup, link=base ~ '/settings?restore=' ~ replaced_edit.backup ~ '#backups') }}</div>
+  {% elif replaced_edit and replaced_edit.aside %}<div class="banner warn">{{ _('A change saved at %(saved)s replaced a config.json edited outside ser2netweb (%(edited)s) that this account can’t read. It was moved to <span class="mono">backups/%(name)s</span>: to use it, put it back as config.json, readable by this account, and reload it.', saved=replaced_edit.saved, edited=replaced_edit.edited, name=replaced_edit.aside) }}</div>
   {% elif replaced_edit %}<div class="banner warn">{{ _('A change saved at %(saved)s replaced a config.json edited outside ser2netweb (%(edited)s); its backup could not be written (all.log says why).', saved=replaced_edit.saved, edited=replaced_edit.edited) }}</div>{% endif %}
   <form method="post" action="{{ base }}/settings/config/reload" class="authform mb-sm">
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
@@ -1329,7 +1335,7 @@
     {% for bk in backups %}
       <tr>
         <td class="mono">{{ bk.time }}</td>
-        <td>{{ _("%(mappings)s mappings, %(users)s users", mappings=bk.mappings if bk.mappings is not none else '?', users=bk.users if bk.users is not none else '?') }}<br><span class="muted">{{ _("written by ser2netweb %(version)s", version=bk.written_by) if bk.written_by else _("written by 2.8.1 or older") }}</span>{% if bk.file_time %}<br><span class="muted">{{ _("saved at %(time)s UTC, when the clock was behind the newest backup", time=bk.file_time) }}</span>{% endif %}{% if bk.current %} <span class="tag">{{ _("in use") }}</span>{% endif %}{% if bk.kept %} <span class="tag tag-ok">{{ _("kept") }}</span>{% if bk.kept.note %}<br><span>{{ bk.kept.note }}</span>{% endif %}{% endif %}
+        <td>{{ ngettext("%(num)s mapping", "%(num)s mappings", bk.mappings) if bk.mappings is not none else _("%(num)s mappings", num='?') }}, {{ ngettext("%(num)s user", "%(num)s users", bk.users) if bk.users is not none else _("%(num)s users", num='?') }}<br><span class="muted">{{ _("written by ser2netweb %(version)s", version=bk.written_by) if bk.written_by else _("written by 2.8.1 or older") }}</span>{% if bk.file_time %}<br><span class="muted">{{ _("saved at %(time)s UTC, when the clock was behind the newest backup", time=bk.file_time) }}</span>{% endif %}{% if bk.current %} <span class="tag">{{ _("in use") }}</span>{% endif %}{% if bk.kept %} <span class="tag tag-ok">{{ _("kept") }}</span>{% if bk.kept.note %}<br><span>{{ bk.kept.note }}</span>{% endif %}{% endif %}
           {% if bk.accounts %}<details class="muted"><summary>{{ _("Accounts") }}</summary><span class="mono">{% for a in bk.accounts %}{{ a.username }} ({{ a.role }}{% if a.source != 'local' %}, {{ a.source|upper }}{% endif %}){% if not loop.last %}, {% endif %}{% endfor %}</span></details>{% endif %}</td>
         <td class="col-actions">
           <div class="row-actions">

@@ -21,7 +21,7 @@ Fleet updates enrolment (POST /api/v1/fleet/enroll, web/routes/fleet.py), in thi
     have, 429 also with the right password; only application/json (415); a name taken:
     409; the credentials are in no answer, log line or audit record.
 
-Run: python3 tests/test_fleet_tokens.py
+Run: python3 tests/updates/test_fleet_tokens.py
 """
 import asyncio
 import json
@@ -319,6 +319,10 @@ def test_enroll():
         records = [r for r in a.state.read_audit() if r["action"] == "api_token_enroll"]
         assert len(records) == 1 and records[0]["detail"] == "fleet-hq:fleet-update" and \
             records[0]["user"] == "admin" and records[0]["ip"] == "10.0.0.9", records
+        # the change history names whose account made it
+        st, got = api(a, "GET", "/api/v1/config/versions", TOKENS["admin"])
+        authors = [(v["author"] or {}).get("user") for v in got["versions"]]
+        assert st == 200 and "admin" in authors, authors
         # the name taken: 409
         st, doc2 = enroll(a, body, client="10.0.0.10")
         assert st == 409 and doc2["error"] == "conflict", (st, doc2)

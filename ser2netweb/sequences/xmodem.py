@@ -12,7 +12,8 @@ Protocols (PROTOCOLS):
 
 Each block is sent again when the receiver answers NAK or nothing within BLOCK_TIMEOUT_S,
 at most RETRIES times, then the transfer is cancelled. Two CANs from the receiver cancel
-it; cancelling from here sends CAN CAN (CANCEL). The receiver must start (its first NAK or
+it; cancelling from here sends a run of CANs (CANCEL: U-Boot's loadx / loady quit after
+three in a row, other receivers after two). The receiver must start (its first NAK or
 "C") within START_TIMEOUT_S. The data is read from a Source as it goes (FileSource: a
 file, in chunks, off the event loop).
 
@@ -50,7 +51,7 @@ from .engine import Session, StepFailed
 
 SOH, STX, EOT, ACK, NAK, CAN, SUB = 0x01, 0x02, 0x04, 0x06, 0x15, 0x18, 0x1A
 CRC_C = 0x43  # "C"
-CANCEL = bytes([CAN, CAN])
+CANCEL = bytes([CAN]) * 8
 PROTOCOLS = ("xmodem", "xmodem-1k", "ymodem")
 START_TIMEOUT_S = 60.0
 BLOCK_TIMEOUT_S = 10.0
@@ -239,7 +240,7 @@ class Transfer:
             self.progress(self.status())
 
     async def cancel(self) -> None:
-        """Tell the receiver the transfer ends (CAN CAN)."""
+        """Tell the receiver the transfer ends (CANCEL)."""
         with contextlib.suppress(Exception):
             await self.s.link.write(CANCEL)
 
@@ -344,7 +345,7 @@ class Transfer:
 
     async def run(self) -> dict[str, Any]:
         """Send the files; the final status. Raises StepFailed (cancelled, timeout,
-        transfer, mapping_stopped, stopped) — after CAN CAN to the receiver when it was
+        transfer, mapping_stopped, stopped) — after CANCEL to the receiver when it was
         under way."""
         s = self.s
         try:

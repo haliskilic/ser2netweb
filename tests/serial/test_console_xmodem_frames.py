@@ -9,10 +9,10 @@ failures tests/serial/test_console_xmodem.py doesn't reach, against its pure-Pyt
     mtime) per file and the empty one that ends the batch, the EOTs; the receiver gets
     each file whole;
   * the constructor's refusals (protocol, file count) and the block 0 header;
-  * failures: an EOT never acknowledged (CAN CAN), a YMODEM receiver that does not ask
+  * failures: an EOT never acknowledged (CANs), a YMODEM receiver that does not ask
     for the data ("C"), a file that ended early, the receiver cancelling during the
     pause after a block that went twice, CAN CAN instead of a start, the mapping stopping
-    before the start and in the middle, a job stopped before any block (CAN CAN);
+    before the start and in the middle, a job stopped before any block (CANs);
   * FileSource read in several chunks, an empty file.
 
 Run: python3 tests/serial/test_console_xmodem_frames.py
@@ -332,12 +332,12 @@ def test_failures():
             raise AssertionError("not stopped")
         except StepFailed as e:
             assert e.reason == "stopped", e.reason
-        assert bytes(wire.written) == xmodem.CANCEL, "a stop before any block: CAN CAN"
+        assert bytes(wire.written) == xmodem.CANCEL, "a stop before any block: CANs"
         await s.close()
     asyncio.run(main())
     print("failures: EOT never ACKed, no C after block 0, the receiver cancelling after a "
           "block sent twice, CAN CAN before the start, the mapping stopping (before, during), "
-          "a stop before any block (CAN CAN)  OK")
+          "a stop before any block (CANs)  OK")
 
 
 def test_file_source():
@@ -390,6 +390,7 @@ def main() -> None:
     test_constructor_and_header()
     test_failures()
     test_file_source()
+    print("\nPASS: XMODEM / YMODEM framing and failures")
 
 
 if __name__ == "__main__":

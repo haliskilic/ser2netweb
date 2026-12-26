@@ -21,8 +21,10 @@ klasörünü verin:
 - `backups/` — her değişikliğin yazdığı `config.json` ve henüz saklanmamışsa yerini aldığı
   hâli (son 50 ve bunların yanında bir adminin [Değişiklik geçmişi](change-history.md)'nde
   koruduğu en fazla 10 sürüm): en yeni yedek her zaman güncel `config.json`'dur. Bir eşlemeyi başlatmak ya
-  da durdurmak yeni bir yedek eklemez, en yeni yedeği günceller; böylece gerçek
-  değişikliklerin yedekleri listeden itilmez. Saat geri alınsa da yeni yedeğin adı en üstte
+  da durdurmak canlı bir değişikliktir: varsayılan olarak kaydedilene kadar ne
+  `config.json`'u ne de bir yedek yazar. Bir eşlemenin zamanlı yakalamasının başı ve sonu
+  yeni bir yedek eklemez, en yeni yedeği günceller; böylece gerçek değişikliklerin yedekleri
+  listeden itilmez. Saat geri alınsa da yeni yedeğin adı en üstte
   sıralanır (en yeni yedeğin zamanını ve bir sonraki numarayı alır; listede gerçek kayıt
   zamanı da gösterilir). Liste her yedeği hangi
   sürümün yazdığını gösterir. Ayarlar → *Yapılandırma yedekleri*'nden indirilir ya da geri
@@ -52,7 +54,9 @@ klasörünü verin:
   `backups/kept.json` kalıcı olarak korunan sürümleri (not, onları kimin ne zaman koruduğu)
   sayar; 3.9.0'dan önceki bir sürüm dosyayı olduğu gibi bırakır.
 - `all.log` — global etkinlik (boyutla döner): `/status`, `/health`, `/ports`, `/metrics` ve
-  `/openapi.json`'ın başarılı sorguları dışında her REST API isteği de, token'ın adıyla;
+  `/openapi.json`'ın ve CAN hatlarının (`/can/buses` ile bir hattın betiklerce sorgulanan canlı
+  durumu: `status`, `ids`, `frames`, `periodic`, `signals`, `jobs`, `captures` ve benzerleri)
+  başarılı sorguları dışında her REST API isteği de, token'ın adıyla;
   web sunucusunun ve diğer kütüphanelerin uyarı ve hataları da (yönetim arayüzünün
   kullanamadığı bir adres, çözemediği bir istek, başarısız bir isteğin traceback'i; her mesaj
   dakikada en fazla bir kez). Windows'ta başka bir program onu açık tuttuğu için
@@ -62,8 +66,8 @@ klasörünü verin:
   günlüğüne bir kayıt ekler;
   `audit.log` — girişler ve başarısız girişler, config değişiklikleri, konsol / hex görünümü
   açılışları, cihaza yazan konsollar, trace indirmeleri, eşleme ve denetim kaydı dışa
-  aktarmaları ve reddedilen REST API token'ları: kim/nereden/ne (döner). Ayarlar → *Audit
-  log*'da aranabilir (panodaki gibi büyük/küçük harfe ve aksanlara bakılmaz), CSV (UTF-8,
+  aktarmaları ve reddedilen REST API token'ları: kim/nereden/ne (döner). Ayarlar → *Denetim
+  kaydı*'nda aranabilir (panodaki gibi büyük/küçük harfe ve aksanlara bakılmaz), CSV (UTF-8,
   virgüllü, betikler için) ya da *Excel için CSV* (sekmeli UTF-16: bölge ayarları ne olursa
   olsun Excel'de çift tıklayınca Türkçe harfler ve sütunlar bozulmadan açılır) olarak
   indirilebilir. `all.log`'un her satırı stdout'a da
@@ -162,8 +166,13 @@ klasörünü verin:
   doğrulandığı, doğrulanamayan bir sürümü kimin onayladığı) bulunur; bir kurulum sürerken
   ayrıca süreçlerinin birbirine verdiği küçük dosyalar (`request.json`, `pending.json`,
   `result.json`, `outcome.json`) ve iki güncellemeyi birbirinden ayıran `update.lock`.
-  İndirilmiş tek bir sürüm tutulur; o ve devir dosyaları güncelleme bitince silinir. Güncelleme
-  yokken silinirse sürüm, kurulurken yeniden indirilir.
+  İndirilmiş tek bir sürüm tutulur; o ve devir dosyaları güncelleme bitince silinir. Şunlar da
+  buradadır: `previous/`, bir pip / pipx güncellemesinden önceki sürümün wheel'i ([geri dönüş
+  yolu](updates.md)); `rollout.json`, kümeye yapılan son dağıtım; `relay/<sürüm>/`, kümenin
+  diğer düğümleri için tutulan dosyalar; Windows'ta `update.log`, servis güncellemesinin
+  adımları. Güncelleme yokken silinirse sürüm, kurulurken yeniden indirilir; ama `previous/`
+  bir sonraki güncellemeye kadar yeniden oluşmaz: o olmadan pip'in geri döneceği saklanmış bir
+  sürüm kalmaz.
 - `jobs/` — konsolun biten işleri (komutlar, diziler, dosya aktarımları): her iş için durumu
   ve sonucu (`<bitiş>-<kimlik>.json`) ile dökümü (`<bitiş>-<kimlik>.transcript.gz`); son 500
   iş ya da 200 MB, en eskiler önce silinir; bir iş çalışırken `running-<kimlik>.json` (geride
@@ -189,11 +198,13 @@ klasörünü verin:
 
 **Gizli değerler:** `config.json` LDAP bind parolasını, OIDC client secret'ı, SMTP
 parolasını, webhook URL'sini (çoğu zaman içinde bir token vardır), her eşlemenin MQTT broker
-parolasını ve MQTT istemci anahtarı parolasını, TLS anahtar parolalarını (bir eşlemenin ve
+parolasını ve MQTT istemci anahtarı parolasını, CAN hatlarınınkileri (`can_buses[].mqtt`), TLS anahtar parolalarını (bir eşlemenin ve
 yönetim arayüzünün), cluster
 anahtarını (tüm düğümlerin eşlemelerini okumaya ve değiştirmeye yeter) ve oturum anahtarı
-`secret_key`'i (aynı dosyadaki hesaplarla birlikte geçerli bir oturum üretmeye yeter) ve
-iki adımlı giriş kullanan her hesabın anahtarını ve *Filo güncellemeleri*'nin uzak
+`secret_key`'i (aynı dosyadaki hesaplarla birlikte geçerli bir oturum üretmeye yeter),
+iki adımlı giriş kullanan her hesabın anahtarını, trafik geçmişinin arşiv hedeflerinin kimlik
+bilgilerini (`history.archive`), kartların otomatik açılışı durduran metinlerini, Linux
+parolalarını ve sıfırlama webhook'larını (`bootenv.boards.<id>.credentials`) ve *Filo güncellemeleri*'nin uzak
 düğümlerinin REST API token'larını (`fleet.nodes[].token`: bu düğüm onları gönderir) açık
 metin olarak tutar. Yerel parolalar scrypt hash'i, bu düğümün kendi REST API token'ları da
 yalnızca hash'leri olarak saklanır. `backups/` aynı dosyanın önceki kopyalarını tutar (indirilen bir yedekte oturum
@@ -250,18 +261,23 @@ istemcileriyle çalışmayı sürdürür (çalışması gerekip çalışmayan ba
 başlar, kaldırılan durur, yeni olan başlar; küme yalnızca ayarları değiştiyse yeniden başlar.
 Yönetim arayüzünün ve değişmeyen TLS eşlemelerinin sertifika dosyaları yeni bağlantılar için
 yeniden okunur (yenilenen bir sertifika: örn. certbot'un
-`--deploy-hook "systemctl reload ser2netweb"` seçeneği). Yönetim arayüzünün adresi ancak bir
+`--deploy-hook "systemctl reload ser2netweb"` seçeneği; yeniden yüklenmezse eskisi
+kullanılmaya devam eder, günlük sertifika denetimi bunu loglar ve *TLS sertifikasının süresi
+dolmak üzere* bildirimiyle gönderir). Yönetim arayüzünün adresi ancak bir
 sonraki açılışta geçerli olur (log, yanıt ve Ayarlar bunu söyler); `--data-dir` / `--config`
 ve ortam değişkenleri de öyle. Terminalde, terminal kapanınca gelen SIGHUP ser2netweb'i yine
 (düzgünce) kapatır. Log satırı ve denetim kaydı (`config_reload`) neyin değiştiğini söyler;
 uygulanan dosya `backups/`'ta, [değişiklik geçmişinin](change-history.md) bir sürümü olarak
 saklanır.
 Yeniden yüklenmeyen bir düzenleme birkaç saniye içinde fark edilir (`all.log`'da bir WARNING,
-Ayarlar'da bir uyarı). Bu arada kaydedilen bir değişiklik — arayüzde, bir başlatma ya da
-durdurma, bir LDAP/OIDC girişi — reddedilmez, ama kullanılan yapılandırmayı yazar: düzenlenen
+Ayarlar'da bir uyarı). Bu arada kaydedilen bir değişiklik — arayüzde, varsayılan olarak
+kaydetme, bir LDAP/OIDC girişi — reddedilmez, ama kullanılan yapılandırmayı yazar: düzenlenen
 dosya önce `backups/`'a alınır; `all.log`, denetim kaydı (`config_outside_edit_replaced`) ve
-Ayarlar o yedeğin adını, geri yükleme bağlantısıyla birlikte verir. Bu yüzden başka bir şey
-kaydetmeden önce yeniden yükleyin.
+Ayarlar o yedeğin adını, geri yükleme bağlantısıyla birlikte verir. (ser2netweb'in çalıştığı
+hesabın okuyamadığı, örneğin root'un koyduğu düzenlenmiş bir dosya
+`backups/outside-edit-<UTC zamanı>.json` adıyla taşınır; adını `all.log` verir. Listedeki
+yedeklerden biri değildir: o hesabın okuyabileceği biçimde yeniden `config.json` yapın ve
+yeniden yükleyin.) Bu yüzden başka bir şey kaydetmeden önce yeniden yükleyin.
 
 **Sıfırdan başlamak:** ser2netweb'i durdurun, sonra veri dizinini (ya da içindeki her şeyi)
 silin; üretilmiş sertifikayı yeniden kullanmak için `tls/`'i bırakın. Yalnızca `config.json`'u
@@ -315,18 +331,24 @@ Oturum sona erdiğinde pano eski durumları göstermeye devam etmek yerine bunu 
 yeniden yüklemez, açık bir form değişikliklerini korur; kaydedilmemiş değişiklik varken
 bağlantı girişi yeni sekmede açar) ve yeniden giriş yapınca bulunduğunuz sayfaya dönülür.
 Bir işlemin ne yaptığı ya da neden başarısız olduğu (sunucunun verdiği nedenle) pencerenin
-altında görünür; yenilemeleri başarısız olan panel *güncel değil* diye işaretlenir. Eşleme
+altında görünür; yenilemeleri başarısız olan ya da 20 saniye yanıt alamayan panel, bir hattın
+Geçmiş sekmesi de, *güncel değil* diye işaretlenir. Eşleme
 formu kaydedilmemiş değişiklikleri atmadan önce sorar. Konsolda **Shift+Tab** klavye odağını
 konsoldan çıkarır (Tab cihaza gider).
 **İçe aktarma:** önce önizleme gösterilir; *birleştir* (aynı adlı eşlemeleri güncelle,
 yenileri ekle) ya da *Değiştir* seçilir. Daha eski bir sürümün dışa aktarımında
 olmayan ayarlar (ör. 2.7'nin Modbus noktalarında `writable`, trace rotasyonu, Sparkplug B)
 önizlemede adlarıyla gösterilir; birleştirmede mevcut değerlerini korur, *Değiştir*
-ile varsayılanları alır. 2.7 betiklerinin tek adımlı içe aktarması (`step=preview` olmadan
+ile varsayılanları alır. Bir eşlemenin içerik uyarıları da böyle korunur: dışa aktarma onları
+yalnızca varsa yazar; birleştirerek kaldırmak için dosyaya `"content_rules": []` yaz. Dosyada
+yalnızca `********` olarak duran bir parola (REST API'nin bir yanıtı) kayıtlı olanı korur.
+2.7 betiklerinin tek adımlı içe aktarması (`step=preview` olmadan
 gelen POST) JSON dosyasıyla yine bütün eşlemeleri değiştirir; klasik ser2net dosyası
 yalnızca önizlemeyle alınır.
 **Dışa aktarma** eşlemeleri UTF-8 bir JSON dosyası olarak verir (Türkçe adlar ve topic'ler
 kaçışsız, `config.json` gibi); içe aktarma onu (ve eski sürümlerin kaçışlı dosyalarını) okur.
+Bir yöneticinin dışa aktarması CAN hatlarını da MQTT parolalarıyla birlikte içerir; bir
+operatörünkinde, içe aktarmasında olduğu gibi, bunlar yoktur.
 **Önyükleyiciler eşlemeleriyle birlikte taşınır** (3.9.0): dışa aktarma, dışa aktarılan her
 eşlemenin önyükleyici ayarlarını (eşleme → **Diğer** → **Düzenle** → **Önyükleyici**) ve varsayılan
 ortamını, bunların adını verdiği profillerle birlikte de içerir; bunlar `config.json`'dakiyle

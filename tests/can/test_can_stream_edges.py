@@ -16,13 +16,15 @@ bus-off and transmission the test steers):
     session closed and the stream count given back;
   * where the server can't send an HTTP refusal, a refused stream is closed (1008);
   * the stream counts: per user and bus, per bus and in all, given back on leave;
-    access_holds for a session cookie; which frames a session takes (_wants).
+    access_holds for a session cookie; which frames a session takes (_wants);
+  * a bus restarted between the connection's accept and its session closes it (4001).
 
 Calls the web app in this process (no socket). Run: python3 tests/can/test_can_stream_edges.py
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import os
 import sys
@@ -80,11 +82,14 @@ class Sock:
         self.closed: int | None = None
         self.reason = ""
         self.fail = False
+        self.gate = asyncio.Event()     # cleared: the client takes nothing
+        self.gate.set()
 
     async def receive(self) -> dict:
         return await self.inbox.get()
 
     async def send(self, message: dict) -> None:
+        await self.gate.wait()
         if self.first is None:
             self.first = message
         if self.fail and message["type"] == "websocket.send":
@@ -211,6 +216,74 @@ def test_messages_and_controls(lab: Lab):
           "bus-off; a failed send's tx event with its detail  OK")
 
 
+def test_numbers_no_float_holds(lab: Lab):
+    async def run():
+        sock, task = await opened(lab)
+        frame = {"id": "123", "data": "01"}
+        for period in (float("inf"), float("nan"), 10 ** 400, -1):
+            r = await control(sock, "periodic_add", frame=frame, period_ms=period)
+            assert r["ok"] is False and r["error"] == "bad-request", (period, r)
+        r = await control(sock, "lock", kinds=["tx"], seconds=float("nan"))
+        assert r["error"] == "bad-request" and "a number above 0" in r["detail"], r
+        r = await control(sock, "lock", kinds=["tx"], seconds=10 ** 400)
+        assert r["ok"] is True, "as long as the bus allows"
+        assert (await control(sock, "unlock", kinds=["tx"]))["ok"] is True
+        sock.put(b"")
+        await ended(sock, task)
+    lab.run(run())
+    print("streams: a period or lock time no float holds is a bad request  OK")
+
+
+def test_replaced_by_its_next_connection(lab: Lab):
+    async def run():
+        frame = {"id": "123", "data": "01"}
+        old, old_task = await opened(lab)
+        assert (await control(old, "subscribe", client="abc"))["ok"]
+        other, other_task = await opened(lab)
+        assert (await control(other, "subscribe", client="xyz"))["ok"]
+        for s in (old, other):
+            assert (await control(s, "periodic_add", frame=frame, period_ms=1000))["ok"]
+        new, new_task = await opened(lab)
+        assert (await control(new, "subscribe", client="abc"))["ok"]
+        mine = other.events("hello")[0]["session"]
+        assert [j["session"] for j in lab.hub(LAB).periodic_list()] == [mine], "its jobs went"
+        await until(lambda: old_task.done(), what="the old stream's end")
+        assert old.events("closed")[0]["reason"] == "replaced" and not other_task.done()
+        assert (await control(new, "subscribe", client="abc"))["ok"], "itself: nothing ends"
+        assert (await control(new, "subscribe", client=7))["error"] == "bad-request"
+        for s, t in ((other, other_task), (new, new_task)):
+            s.put(b"")
+            await ended(s, t)
+    lab.run(run())
+    print("streams: a client's next connection ends the one before, nobody else's  OK")
+
+
+def test_answers_not_taken(lab: Lab):
+    """A client that sends without taking the answers is not read meanwhile."""
+    async def run():
+        sock, task = await opened(lab)
+        sock.gate.clear()
+        batch = stream.encode_send([stream.WireRequest(i + 1, 0x123, 0, 1, 0, 0, b"\x01")
+                                    for i in range(4000)])
+        session = next(iter(lab.hub(LAB).sessions()))
+        for _ in range(8):
+            sock.put(batch)
+        await until(lambda: session.sink.pending_events() > can_stream.ANSWERS_WAITING,
+                    what="more answers waiting than the limit")
+        await asyncio.sleep(0.5)        # (and no more of its messages is read)
+        waiting = session.sink.pending_events()
+        assert waiting <= can_stream.ANSWERS_WAITING + 4000 and sock.inbox.qsize() >= 4, (
+            waiting, sock.inbox.qsize())
+        sock.gate.set()
+        await until(lambda: sock.inbox.qsize() == 0, 60, "the rest read")
+        assert session.sink.lost_events == 0
+        task.cancel()
+        with contextlib.suppress(BaseException):
+            await task
+    lab.run(run())
+    print("streams: many answers waiting hold the client's next messages back  OK")
+
+
 def test_access_rechecks(lab: Lab):
     saved = can_stream.ACCESS_RECHECK_S
     can_stream.ACCESS_RECHECK_S = 0.05
@@ -315,14 +388,36 @@ def test_counts_and_helpers(lab: Lab):
           "session; _wants: error frames, own echoes, filters  OK")
 
 
+def test_bus_restarted_while_connecting(lab: Lab):
+    class Restarts(Sock):
+        async def send(self, message: dict) -> None:
+            await super().send(message)
+            if message["type"] == "websocket.accept":
+                await lab.state.can.restart(LAB)
+
+    async def run():
+        sock = Restarts()
+        task = asyncio.ensure_future(lab.app.app(scope(LAB), sock.receive, sock.send))
+        assert await ended(sock, task) == can_stream.CLOSE_STOPPED, sock.closed
+        assert [e["reason"] for e in sock.events("closed")] == ["stopped"], sock.events()
+
+    lab.run(run())
+    print("a bus restarted while a client connects: the stream closes (4001), the client can "
+          "connect again  OK")
+
+
 def main():
     t0 = time.monotonic()
     with Lab(backend=StreamBackend) as lab:
         test_messages_and_controls(lab)
+        test_numbers_no_float_holds(lab)
+        test_replaced_by_its_next_connection(lab)
+        test_answers_not_taken(lab)
         test_access_rechecks(lab)
         test_failing_connection(lab)
         test_counts_and_helpers(lab)
-    print(f"ALL OK ({time.monotonic() - t0:.1f} s)")
+        test_bus_restarted_while_connecting(lab)
+    print(f"\nPASS: the CAN stream at its edges ({time.monotonic() - t0:.1f} s)")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,12 @@ Checked:
   * a test that runs past the timeout is killed with everything it started (servers,
     socat): run_all kills its process group (POSIX) or its process tree (Windows
     taskkill /T), so nothing is left holding ports, devices or the output pipes;
+  * a test file passes only when it also reached its end: its last line starts with PASS (or
+    SKIP), so one ended half-way by a sys.exit(0) of the code under test fails;
+  * -v shows the end of a passing file's stderr, and the summary names a pass with an error
+    there (a background task or a thread that died);
+  * (POSIX) what an ended file left running is killed and named, and SIGTERM / SIGHUP stop
+    the running tests with what they started, as Ctrl+C does;
   * -j N: files run N at a time (two that wait for each other both pass), each one's
     PASS / FAIL block (stdout and stderr) printed whole, failures and skips collected; the
     longest first (DURATIONS), the SERIAL ones apart, every name there a listed file; -j
@@ -15,9 +21,15 @@ Checked:
     is noticed, and the server started again on another free port;
   * _server.Server cleans up (the process, its temp folder) when its start fails, and
     show_log_on_failure prints the server's log only while a test fails;
+  * _server.Server fails a test whose server does not stop within the product's own limits
+    (and shows its log); the tests' MQTT broker and LDAP directory serve nobody once closed;
   * no test starts the server with its output on a pipe it never reads;
+  * no test says it skips something in a line that doesn't start with SKIP (run_all lists
+    only those);
   * no test listens on a fixed port in 1024-65535 (free_port() / free_udp_port() / port 0
     instead), unless a "# fixed port: <why>" comment says why (fixed_ports below);
+  * no test file picks a free port by itself: _server's helpers claim it (own_port_pickers);
+  * every tests/...py path a test file names (its "Run:" line, a pointer to another) exists;
   * tests/flake_hunt.py (the weekly flake hunt): every round runs whatever the ones before
     did, the failing rounds' logs are kept (the passing ones removed), the summary (stdout
     and $GITHUB_STEP_SUMMARY) names the files that failed in each round and a round that
@@ -48,6 +60,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from tests import run_all
 from tests import _server
 from tests import flake_hunt
+from tests._optional import need
 from tests._server import Server, show_log_on_failure
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -132,7 +145,7 @@ while not os.path.exists(os.path.join(here, other + ".started")):
     if time.monotonic() > end:
         sys.exit("the other never ran next to me")
     time.sleep(0.05)
-print("met", other)
+print("PASS: met", other)
 """
 
 
@@ -140,7 +153,8 @@ def test_parallel_runs():
     d = tempfile.mkdtemp(prefix="s2n_harness_")
     scripts = {
         "meet_x.py": _MEETS, "meet_y.py": _MEETS,
-        "skips.py": 'print("one part")\nprint("SKIP: the other part (no such tool)")\n',
+        "skips.py": 'print("one part")\nprint("SKIP: the other part (no such tool)")\n'
+                    'print("PASS: the rest")\n',
         "fails.py": ('import sys\nprint("what it printed")\n'
                      'sys.stderr.write("Traceback: the reason\\n")\nsys.exit(3)\n'),
     }
@@ -174,6 +188,167 @@ def test_parallel_runs():
     assert by_name["gone.py"].startswith("FAIL  gone.py  (missing"), text
     print("run_all -j: files side by side, each one's block whole (stdout + stderr), failures "
           "and skipped parts collected  OK")
+
+
+# a "test" that ends and leaves a helper process running, whose output goes nowhere; {tail}:
+# how it goes on
+_LEAVES = """
+import subprocess, sys, time
+p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)  # left-by-a-test"],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+open(__file__ + ".pids", "w").write(str(p.pid))
+{tail}
+"""
+
+
+def _gone(pid: int, wait: float = 10.0) -> bool:
+    """The process has ended (a zombie nobody waits for has too) within ``wait`` seconds."""
+    import psutil
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        try:
+            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                return True
+        except psutil.NoSuchProcess:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _posix_with_psutil(what: str) -> bool:
+    if os.name != "posix":
+        print(f"SKIP {what}: POSIX process groups and signals")
+        return False
+    return need("psutil", what=what)
+
+
+def test_what_a_file_left_running():
+    if not _posix_with_psutil("what an ended test file left running"):
+        return
+    d = tempfile.mkdtemp(prefix="s2n_harness_")
+    try:
+        for name, tail, ok in (("passes.py", 'print("PASS")', True),
+                               ("fails.py", 'sys.exit("the reason")', False)):
+            script = os.path.join(d, name)
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write(_LEAVES.format(tail=tail))
+            out = io.StringIO()
+            with mock.patch.object(run_all, "HERE", d), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(out):
+                assert run_all.run_one(name) is ok, out.getvalue()
+            with open(script + ".pids", encoding="utf-8") as fh:
+                pid = int(fh.read())
+            assert _gone(pid), f"{name}: the process it started still runs"
+            assert "      (left running, killed: " in out.getvalue(), out.getvalue()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("run_all: what an ended file left running is killed and named in its block  OK")
+
+
+def test_sigterm_stops_the_running_tests():
+    if not _posix_with_psutil("SIGTERM / SIGHUP to run_all"):
+        return
+    import signal
+    d = tempfile.mkdtemp(prefix="s2n_harness_")
+    script = os.path.join(d, "waits.py")
+    try:
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(_LEAVES.format(tail="time.sleep(300)"))
+        # (SIGHUP as in a terminal, also when this test itself runs under nohup)
+        runner = ("import signal, sys; signal.signal(signal.SIGHUP, signal.SIG_DFL); "
+                  "from tests import run_all; run_all.HERE = sys.argv[1]; "
+                  "run_all.PORTABLE[:] = ['waits.py']; sys.exit(run_all.main(sys.argv[2:]))")
+        # as coverage's handler, there before run_all's: it ends the process it is in, alone
+        own = ("import os, signal\n"
+               "def ends(sig, _frame):\n"
+               "    signal.signal(sig, signal.SIG_DFL)\n"
+               "    os.kill(os.getpid(), sig)\n"
+               "signal.signal(signal.SIGTERM, ends)\n")
+        for sig, args, before in ((signal.SIGTERM, [], ""), (signal.SIGTERM, ["-j", "2"], ""),
+                                  (signal.SIGTERM, [], own), (signal.SIGHUP, [], "")):
+            log = os.path.join(d, "run.log")
+            with open(log, "wb") as fh:
+                proc = subprocess.Popen([sys.executable, "-c", before + runner, d, *args],
+                                        cwd=os.path.dirname(HERE), stdin=subprocess.DEVNULL,
+                                        stdout=fh, stderr=fh)
+            try:
+                pid, end = 0, time.monotonic() + 60
+                while not pid and time.monotonic() < end and proc.poll() is None:
+                    with contextlib.suppress(OSError, ValueError):
+                        with open(script + ".pids", encoding="utf-8") as fh:
+                            pid = int(fh.read())
+                    time.sleep(0.05)
+                assert pid, "the test never started: " + open(log, encoding="utf-8").read()
+                proc.send_signal(sig)
+                assert proc.wait(timeout=30) != 0, "a stopped run is no pass"
+                assert _gone(pid), f"{sig.name} {args}: what the running test started goes on"
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+            os.remove(script + ".pids")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("run_all: SIGTERM / SIGHUP stop the running tests with what they started  OK")
+
+
+def _run_scripts(scripts: dict, verbose: bool = False, **lists) -> tuple[dict, str]:
+    """run_all.run_one() on each of ``scripts`` (name -> text, in a folder of their own):
+    ({name: passed}, all it wrote on stdout and stderr)."""
+    d = tempfile.mkdtemp(prefix="s2n_harness_")
+    out = io.StringIO()
+    try:
+        for name, text in scripts.items():
+            with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        with mock.patch.object(run_all, "HERE", d), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(out):
+            passed = {name: run_all.run_one(name, verbose, **lists) for name in scripts}
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return passed, out.getvalue()
+
+
+def test_ends_at_its_last_line():
+    """Status 0 alone is no pass: something under test may have ended the process."""
+    passed, text = _run_scripts({
+        "whole.py": 'print("one  OK")\nprint("\\nPASS: all of it")\n',
+        "skips_all.py": 'print("SKIP: POSIX only")\nraise SystemExit(0)\n',
+        "ends_early.py": ('import sys\nprint("one  OK")\nsys.exit(0)\n'
+                          'print("PASS: never reached")\n'),
+        "early_pass.py": 'print("PASS: part one")\nprint("two  OK")\nraise SystemExit\n',
+        "silent.py": "",
+        "fails_late.py": 'print("PASS: all of it")\nraise SystemExit(2)\n',
+    })
+    assert passed == {"whole.py": True, "skips_all.py": True, "ends_early.py": False,
+                      "early_pass.py": False, "silent.py": False, "fails_late.py": False}, passed
+    assert re.search(r"(?m)^FAIL  ends_early\.py  \([\d.]+s, status 0, but its last line is no "
+                     r"PASS or SKIP line: ended early\?\)\none  OK$", text), text
+    assert re.search(r"(?m)^FAIL  fails_late\.py  \([\d.]+s\)$", text), text
+    print("run_all: a file that ends with status 0 before its last line (PASS / SKIP) fails  OK")
+
+
+def test_unnoticed_errors_are_named():
+    """A background task or a thread that dies next to checks that pass."""
+    scripts = {
+        "task.py": ('import asyncio, gc, sys\nasync def dies():\n    raise RuntimeError("task died")\n'
+                    'async def main():\n    t = asyncio.create_task(dies())\n'
+                    '    await asyncio.sleep(0)\n    del t\n    gc.collect()\n'
+                    'asyncio.run(main())\nsys.stderr.write("later line\\n" * 1000)\nprint("PASS")\n'),
+        "thread.py": ('import threading\ndef check():\n    assert 1 == 2, "in a thread"\n'
+                      't = threading.Thread(target=check)\nt.start()\nt.join()\nprint("PASS")\n'),
+        "quiet.py": 'import sys\nsys.stderr.write("only a note\\n")\nprint("PASS")\n',
+    }
+    unnoticed: list = []
+    passed, text = _run_scripts(scripts, verbose=True, unnoticed=unnoticed)
+    assert all(passed.values()) and unnoticed == ["task.py", "thread.py"], (passed, unnoticed)
+    for said in ("exception was never retrieved", "RuntimeError: task died", "later line",
+                 "AssertionError: in a thread", "only a note"):
+        assert re.search(f"(?m)^      .*{said}", text), (said, text[-1500:])
+    unnoticed.clear()
+    _passed, text = _run_scripts(scripts, unnoticed=unnoticed)
+    assert "died" not in text and unnoticed == ["task.py", "thread.py"], (text, unnoticed)
+    print("run_all: -v shows a passing file's stderr; one with an error there is named  OK")
 
 
 def test_parallel_plan_and_jobs():
@@ -310,6 +485,75 @@ def test_server_cleans_up_a_failed_start():
           "shown when a test fails  OK")
 
 
+def test_a_server_that_hangs_at_its_stop():
+    from ser2netweb import runtime
+    limits = (runtime.SHUTDOWN_HTTP_TIMEOUT_S + runtime.SHUTDOWN_ENGINE_TIMEOUT_S
+              + runtime.SHUTDOWN_HISTORY_TIMEOUT_S)
+    assert limits + 5 <= _server.STOP_S <= 60, (limits, _server.STOP_S)
+    if os.name != "posix":
+        print("SKIP a server that hangs at its stop: SIGTERM (Windows ends it at once)")
+        return
+    code = ("import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "print('its last words', flush=True)\ntime.sleep(300)\n")
+
+    def hangs() -> Server:
+        srv = Server({})
+        srv.log_path = os.path.join(srv.tmp, "server.log")
+        srv._log = open(srv.log_path, "wb")
+        srv.proc = subprocess.Popen([sys.executable, "-c", code], stdout=srv._log,
+                                    stderr=subprocess.STDOUT)
+        end = time.monotonic() + 30
+        while "its last words" not in srv.output():
+            assert time.monotonic() < end, "the stand-in never started"
+            time.sleep(0.05)
+        return srv
+
+    for failing in (None, RuntimeError("the test's own failure")):
+        srv = hangs()
+        proc = srv.proc
+        out = io.StringIO()
+        raised = None
+        with mock.patch.object(_server, "STOP_S", 0.5), contextlib.redirect_stdout(out):
+            try:
+                try:
+                    if failing:
+                        raise failing
+                finally:
+                    srv.__exit__()
+            except (AssertionError, RuntimeError) as e:
+                raised = e
+        if failing:
+            assert raised is failing, raised
+        else:
+            assert "did not stop within" in str(raised), raised
+        assert "its last words" in out.getvalue(), out.getvalue()
+        assert proc.poll() is not None and srv.proc is None and not os.path.exists(srv.tmp)
+    print("_server: a server that hangs at its stop is killed, its log shown, the test fails  OK")
+
+
+def test_closed_helpers_serve_nobody():
+    """The MQTT broker and the LDAP directory once closed: not one more client."""
+    from tests._mqtt_broker import MqttBroker
+    connect = b"\x10\x0d\x00\x04MQTT\x04\x02\x00\x3c\x00\x01c"
+    bind = b"\x30\x0c\x02\x01\x01\x60\x07\x02\x01\x03\x04\x00\x80\x00"
+    helpers = [("broker", MqttBroker(), connect)]
+    if need("ldap3", what="the LDAP directory, closed"):
+        from tests._ldap_server import FakeDirectory
+        helpers.append(("directory", FakeDirectory({}, {}), bind))
+    for what, helper, request in helpers:
+        with helper:
+            with socket.create_connection(("127.0.0.1", helper.port), timeout=10) as c:
+                c.sendall(request)
+                assert c.recv(16), f"the {what} doesn't answer while it is open"
+        got = b""
+        with contextlib.suppress(OSError):   # refused, or reset
+            with socket.create_connection(("127.0.0.1", helper.port), timeout=10) as c:
+                c.sendall(request)
+                got = c.recv(16)
+        assert got == b"", f"the {what} answered after it was closed: {got!r}"
+    print("the MQTT broker and the LDAP directory of the tests: closed means closed  OK")
+
+
 def _is_pipe(node) -> bool:
     return isinstance(node, ast.Attribute) and node.attr == "PIPE"
 
@@ -334,6 +578,92 @@ def test_no_unread_server_pipes():
     assert not found, ("a server started with its output on a pipe (use _server.Server or "
                        f"_server.server_log): {found}")
     print("no test starts the server with its output on an unread pipe  OK")
+
+
+def _said(node) -> str:
+    """The text a print's first argument begins with, a value in it as {}."""
+    if isinstance(node, ast.Constant):
+        return str(node.value)
+    if isinstance(node, ast.JoinedStr):
+        return "".join(str(v.value) if isinstance(v, ast.Constant) else "{}" for v in node.values)
+    if isinstance(node, ast.BinOp):
+        return _said(node.left) + _said(node.right)
+    return "{}"
+
+
+def hidden_skips(src: str) -> list[int]:
+    """The lines of ``src`` that print that something is skipped in a way run_all doesn't
+    see: not at the start of the line, in a line that is no result (its end is no OK) and
+    not the file's last one (PASS: ..., after a SKIP line)."""
+    return [n.lineno for n in ast.walk(ast.parse(src))
+            if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "print" and n.args
+            and re.search(r"(?i)\bskip(ped)?\b", text := _said(n.args[0]))
+            and not re.match(r"\s*(SKIP|PASS)\b", text) and not text.rstrip().endswith("OK")]
+
+
+def test_skips_are_seen():
+    found = []
+    for name, full in _py_files():
+        if os.path.basename(name).startswith("test_"):
+            with open(full, encoding="utf-8") as fh:
+                found += [f"{name}:{line}" for line in hidden_skips(fh.read())]
+    assert not found, ("a skipped part whose line doesn't start with SKIP (run_all doesn't "
+                       f"list it): {found}")
+    sample = ('print("SKIP: no PTYs")\nprint("skipped: no PTYs")\nprint(f"links: {x}, skipped")\n'
+              'print("  (SKIP the client)")\nprint("a line skipped, one kept  OK")\n'
+              'print("\\nPASS: helper (skipped)")\n')
+    assert hidden_skips(sample) == [2, 3, 4], hidden_skips(sample)
+    print("every skipped part is said in a line run_all sees (SKIP first)  OK")
+
+
+def test_paths_named_in_tests_exist():
+    """"Run: python3 tests/<area>/test_x.py" and the like still name a file after a move."""
+    root, gone = os.path.dirname(HERE), []
+    for name, full in _py_files():
+        with open(full, encoding="utf-8") as fh:
+            for number, line in enumerate(fh, 1):
+                gone += [f"{name}:{number}: {path}"
+                         for path in re.findall(r"(?<![\w/.-])tests/[\w/]+\.py\b", line)
+                         if not os.path.exists(os.path.join(root, path))]
+    assert not gone, "test files name paths that are not there:\n  " + "\n  ".join(gone)
+    print("every tests/...py path the test files name exists  OK")
+
+
+def own_port_pickers(src: str) -> list[str]:
+    """Functions of ``src`` that bind port 0, let it go and return the number."""
+    out = []
+    for f in ast.walk(ast.parse(src)):
+        if not isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        calls = {n.func.attr: n for n in ast.walk(f)
+                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+        bind = calls.get("bind")
+        any_port = (bind is not None and bind.args and isinstance(bind.args[0], ast.Tuple)
+                    and len(bind.args[0].elts) >= 2
+                    and isinstance(bind.args[0].elts[1], ast.Constant)
+                    and bind.args[0].elts[1].value == 0)
+        lets_go = "close" in calls or any(isinstance(n, ast.With) for n in ast.walk(f))
+        returns = any(isinstance(n, ast.Return) and n.value is not None for n in ast.walk(f))
+        if any_port and lets_go and returns and "getsockname" in calls and "listen" not in calls:
+            out.append(f"{f.name} (line {f.lineno})")
+    return out
+
+
+def test_ports_come_from_the_shared_helpers():
+    """A port a file picks by itself is not claimed: under run_all -j another file can be
+    given the same one before it is bound."""
+    found = []
+    for name, full in _py_files():
+        # (not the scripts run by themselves: tests/*_smoke.py)
+        if os.path.basename(name).startswith(("test_", "_")) and name != "_server.py":
+            with open(full, encoding="utf-8") as fh:
+                found += [f"{name}: {what}" for what in own_port_pickers(fh.read())]
+    assert not found, ("a port picked without a claim; use _server.free_port() / "
+                       f"free_udp_port(): {found}")
+    with open(os.path.join(HERE, "_server.py"), encoding="utf-8") as fh:
+        seen = [what.split()[0] for what in own_port_pickers(fh.read())]
+    assert seen == ["free_port", "free_udp_port"], seen   # (the check finds such functions)
+    print("free ports come from _server's helpers, which claim them  OK")
 
 
 # What makes a test function one that listens: it starts mappings, a server or a process
@@ -620,12 +950,21 @@ if __name__ == "__main__":
     test_every_test_is_registered()
     test_timeout_kills_what_the_test_started()
     test_parallel_runs()
+    test_ends_at_its_last_line()
+    test_unnoticed_errors_are_named()
+    test_what_a_file_left_running()
+    test_sigterm_stops_the_running_tests()
     test_parallel_plan_and_jobs()
     test_port_claims()
     test_server_moves_off_a_taken_port()
     test_server_cleans_up_a_failed_start()
+    test_a_server_that_hangs_at_its_stop()
+    test_closed_helpers_serve_nobody()
     test_no_unread_server_pipes()
+    test_skips_are_seen()
     test_no_fixed_listening_ports()
+    test_ports_come_from_the_shared_helpers()
+    test_paths_named_in_tests_exist()
     test_flake_hunt()
     test_coverage_helper_limits()
     print("\nPASS: the test harness (run_all, shared helpers)")

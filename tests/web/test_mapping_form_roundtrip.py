@@ -12,7 +12,7 @@ the stored value (ser2netweb/web/routes/forms.py: _OPTIONAL_FORM_FIELDS, _UNMANA
     a browser posts it (tests/_formsubmit.py: app.js show-when rules, disabled blocks,
     unticked boxes, one-line inputs; the browser must accept every value: min, max,
     step) and parsed as a save parses it: it comes back
-    identical, but for the settings that don't apply to its kind (_form_cases.IRRELEVANT);
+    identical, the settings of hidden blocks (a serial bridge's network side) too;
   * the same through the form shown again after an error, locally and in the fleet view,
     and through the fleet view's edit of a peer's mapping (what peer-save forwards);
   * every form field the save reads is in the form, every presence marker too, and no
@@ -21,7 +21,7 @@ the stored value (ser2netweb/web/routes/forms.py: _OPTIONAL_FORM_FIELDS, _UNMANA
 A setting added without a form field or a rule that keeps it fails here, by name.
 Pure in-process test (no sockets).
 
-Run: python3 tests/test_mapping_form_roundtrip.py
+Run: python3 tests/web/test_mapping_form_roundtrip.py
 """
 from __future__ import annotations
 
@@ -118,10 +118,6 @@ def other_value(f: dataclasses.Field):
     raise AssertionError(f"no value to try for a setting of type {type(d).__name__}")
 
 
-def irrelevant(m: MappingConfig, path: str) -> bool:
-    return any(path == p or path.startswith(p) for p in cases.IRRELEVANT.get(m.kind, ()))
-
-
 def sinks() -> list[MappingConfig]:
     """The kitchen-sink mappings, with a value for any setting none of them covers."""
     dicts = cases.mappings()
@@ -211,8 +207,7 @@ def diff(a: dict, b: dict, path="") -> list[str]:
 
 
 def assert_kept(stored: MappingConfig, edited: MappingConfig, how: str) -> None:
-    changed = [d for d in diff(stored.to_dict(), edited.to_dict())
-               if not irrelevant(stored, d.split(":")[0])]
+    changed = diff(stored.to_dict(), edited.to_dict())
     assert not changed, (f"{stored.name}, {how}: an unchanged save changed settings — show "
                          "them in _mapping_form.html or keep them in forms.py "
                          "(_OPTIONAL_FORM_FIELDS / _UNMANAGED_FIELDS):\n  " + "\n  ".join(changed))
@@ -224,7 +219,7 @@ def test_every_setting_covered(all_sinks):
     missing = []
     for path, f in settings():
         default = default_of(f)
-        if not any(v != default for m in all_sinks if not irrelevant(m, path)
+        if not any(v != default for m in all_sinks
                    for v in values_at(m.to_dict(), path)):
             missing.append(path)
     assert not missing, f"settings no kitchen-sink mapping exercises: {missing}"

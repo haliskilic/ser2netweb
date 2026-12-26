@@ -17,7 +17,7 @@ serial device is a stand-in.
     stored entry that is no target is left out and named in the log;
   - the form fields have a presence marker.
 
-Run: python3 tests/test_connect_failover.py
+Run: python3 tests/serial/test_connect_failover.py
 """
 import asyncio
 import contextlib
@@ -215,6 +215,8 @@ def test_settings():
     assert remote_target("plc.example:4001") == ("plc.example", 4001)
     assert remote_target(" 10.0.0.9:502 ") == ("10.0.0.9", 502)
     assert remote_target("[fd00::9]:2002") == ("fd00::9", 2002)
+    for name in ("PLC2", "Server-A.local", "SRV_01.CORP.EXAMPLE.COM"):   # (kept as written)
+        assert remote_target(f"{name}:4001") == (name, 4001), name
     for bad in ("plc.example", "plc:0", "plc:65536", "fd00::9:2002", "[plc]:1", ":4001",
                 "a b:1", "plc:4001x", "", 7, "[10.0.0.1]:5"):
         try:

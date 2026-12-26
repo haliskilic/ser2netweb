@@ -21,11 +21,11 @@ vardır ([CAN hatları](can.md)).
   (metin olduğu gibi, büyük/küçük harf fark eder), **Düzenli ifade** (Python sözdizimi; başa
   `(?i)` büyük/küçük harfi yok sayar) ya da **Hex baytlar** (`02 FF 10`, `02:ff:10`,
   `0x02 0xFF`, `02ff10`; en fazla 64 bayt) —, nereye bakılacağı (**Cihazın gönderdikleri**,
-  **Cihaza gönderilenler** — bir istemci, web konsolu, MQTT ya da sorgu dizesi — veya
-  **İki yön**; seriden seriye bir köprüde cihaz A portudur: A portunun ve B portunun
-  gönderdikleri), **En sık bildirim aralığı** (1–86400 saniye, varsayılan 60) ve bir
-  **Açık** kutusu. Bir metin ya da düzenli ifade en fazla 256 karakterdir (bir hex desen en
-  fazla 320).
+  **Cihaza gönderilenler** — bir istemci, web konsolu, MQTT, sorgu dizesi ya da
+  eşlemenin açılış ve kapanış dizgeleri — veya **İki yön**; seriden seriye bir köprüde
+  cihaz A portudur: A portunun ve B portunun gönderdikleri), **En sık bildirim aralığı**
+  (1–86400 saniye, varsayılan 60) ve bir **Açık** kutusu. Bir metin ya da düzenli ifade en
+  fazla 256 karakterdir (bir hex desen en fazla 320).
 - **Nasıl eşleşir:** metin ve düzenli ifadeler, eşlemenin *Konsol metin kodlaması* ile
   çözülen trafikte (çözülemeyen baytlar `�` olarak okunur) satır satır eşleştirilir: bir CR
   ya da LF satırı bitirir, yani `^` ve `$` bir satırın başı ve sonudur ve hiçbir eşleşme iki
@@ -46,7 +46,9 @@ vardır ([CAN hatları](can.md)).
   düzenli ifade bir aramada en fazla 1024 karakter okur: daha uzun bir satır 512 karakter
   arayla 1024 karakterlik pencerelerde aranır, her pencere satırın çevresindeki birkaç
   karakteri de görür (böylece `\b` ve geriye bakış pencere kenarında da çalışır) ve 512
-  karaktere kadar bir eşleşme satırın her yerinde bulunur. Hex baytlar ham baytlarda
+  karaktere kadar bir eşleşme satırın her yerinde bulunur. Sürüp giden bir eşleşme
+  (`ERROR.*`) başladığı yerde bulunur ve uzandığı yere kadar bir kez sayılır; `$` ve satırın
+  sonuna bakan diğer ifadeler 4096 karaktere kadar olan satırlarda kesindir. Hex baytlar ham baytlarda
   eşleştirilir, her geçişi bir kez. Birkaç okumaya bölünerek gelen bir desen de bulunur.
   Eşleştirme kendi iş parçacığında çalışır ve gelenleri saniyede en fazla on kez okur; metin
   ve hex kuralları her toplu işi Python'un metin aramasının C koduyla arar (uzunluğu sınırlı

@@ -88,7 +88,8 @@ dependencies = [
 # The features that need an optional package (requirements/optional.txt, which the
 # executables and the image bundle; each feature says what is missing without it):
 #   pipx install "ser2netweb[all]", or pipx inject ser2netweb paho-mqtt
-# The floors as above (requirements/min.pins has them too); no upper bounds.
+# The floors as above (requirements/min.pins has them too); an upper bound only where a
+# coming release has to be tested first.
 [project.optional-dependencies]
 mqtt = ["paho-mqtt>=1.6.1"]                  # MQTT publishing, Sparkplug B (1.x and 2.x)
 ldap = ["ldap3>=2.9.1"]                      # LDAP / Active Directory sign-in (its last release)
@@ -97,7 +98,8 @@ tls = ["cryptography>=43.0.0"]               # self-signed certificates in-proce
 # CAN buses: SocketCAN adapters on Linux need neither; python-can opens the adapters that
 # have no Linux driver (Windows: Kvaser CANlib), cantools reads ARXML, KCD and SYM
 # databases (DBC files need neither: ser2netweb reads them itself)
-can = ["python-can>=4.6.1"]                  # 4.6.0: slcan refuses a classic bit rate
+# 4.6.0: slcan refuses a classic bit rate; 4.7: not tested with ser2netweb yet
+can = ["python-can>=4.6.1,<4.7"]
 dbc = ["cantools>=40.0.0"]
 # the traffic history's archive destinations over SFTP and SMB (a folder, FTPS, WebDAV and
 # S3 need neither)

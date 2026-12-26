@@ -10,6 +10,11 @@
 {#- a serial side's essentials: its device and its format #}
 {% macro serial_basic(s, prefix, ports) %}
   {{ device_field(s.port, prefix, ports, not remote, links) }}
+  {%- set moved = (usb_moved or {}).get(prefix) %}
+  {%- if moved and 'usb_rebind' not in hide %}
+  {#- the port name belongs to another adapter than the one the mapping is bound to #}
+  <p class="warn-small port-hint">⚠ {% if moved.socket %}{{ _("The adapter this mapping is bound to is in another USB socket now (%(here)s): it isn’t opened there until you apply, which binds the mapping to it there.", here=moved.here) }}{% else %}{% if moved.device %}{{ _("%(port)s is another USB adapter now (%(here)s). This mapping is bound to %(bound)s, which is %(device)s now: that one is opened.", port=s.port, here=moved.here, bound=identity_text(s.match), device=moved.device) }}{% else %}{{ _("%(port)s is another USB adapter now (%(here)s): it isn’t opened, because this mapping is bound to %(bound)s.", port=s.port, here=moved.here, bound=identity_text(s.match)) }}{% endif %} {{ _("To bind it to the adapter at %(port)s instead, untick “Find this device by its USB identity” (Serial line), tick it again and apply.", port=s.port) }}{% endif %}</p>
+  {%- endif %}
   <div class="grid4">
     <label>{{ _("Baud rate") }}
       <select name="{{ prefix }}baudrate" data-custom="{{ prefix }}custom_baud">
@@ -36,7 +41,11 @@
 {% macro serial_more(s, prefix) %}
   {% if 'usb_match' not in hide %}
   <input type="hidden" name="{{ prefix }}usb_match_shown" value="1">
-  <label class="chk"><input type="checkbox" name="{{ prefix }}usb_match" {% if s.identity %}checked{% endif %}> <span class="chk-text">{{ _("Find this device by its USB identity if its name changes") }}<span class="hint">{{ _("Follows the adapter when its COMx / ttyUSBx name changes after re-plugging (by VID:PID and serial number).") }}{% if s.identity %} {{ _("Bound to:") }} <span class="mono">{{ identity_text(s.match) }}</span>{% endif %}</span></span></label>
+  {%- if 'usb_rebind' not in hide %}
+  {#- app.js: "1" once the box below is changed (ticked anew: bound to the adapter there now) #}
+  <input type="hidden" name="{{ prefix }}usb_match_anew" value="{{ '1' if prefix in (usb_anew or []) else '' }}">
+  {%- endif %}
+  <label class="chk"><input type="checkbox" name="{{ prefix }}usb_match" {% if s.identity or prefix in usb_match_ticked|default(()) %}checked{% endif %}> <span class="chk-text">{{ _("Find this device by its USB identity if its name changes") }}<span class="hint">{{ _("Follows the adapter when its COMx / ttyUSBx name changes after re-plugging (by VID:PID and serial number).") }}{% if s.identity %} {{ _("Bound to:") }} <span class="mono">{{ identity_text(s.match) }}</span>{% endif %}</span></span></label>
   {% endif %}
   <div class="grid3">
     <label>{{ _("Flow control") }}
@@ -110,11 +119,14 @@
 {% set bind_choice = '*' if mapping.network.both_families else mapping.network.bind_ip %}
 {% set bind_is_custom = bind_choice not in ip_values %}
 <form class="mform mapping-form" hx-post="{{ base }}{{ '/api/cluster/peer-save' if remote else '/api/mappings/save' }}" hx-target="#form-panel" hx-swap="innerHTML show:top"
-      hx-disabled-elt="find button[type=submit]"{% if error %} data-dirty="1"{% endif %} data-sections data-defaults="{{ (form_defaults or {}) | tojson | forceescape }}">
+      hx-disabled-elt="find button[type=submit]"{% if error %} data-dirty="1"{% endif %} data-sections data-defaults="{{ (form_defaults() if form_defaults else {}) | tojson | forceescape }}">
   <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
   {% if remote %}
   <input type="hidden" name="host" value="{{ remote.host }}">
   <input type="hidden" name="port" value="{{ remote.port }}">
+  {#- what the form was made for, not sent to the peer: shown again when it doesn't answer #}
+  <input type="hidden" name="peer_version" value="{{ remote.version }}">
+  {% if remote.live_settings %}<input type="hidden" name="peer_live_settings" value="1">{% endif %}
   {% endif %}
   {% if not is_new %}<input type="hidden" name="id" value="{{ remote.id if remote else mapping.id }}">{% endif %}
   {% if rev and not is_new %}<input type="hidden" name="rev" value="{{ rev }}">{% endif %}
@@ -128,7 +140,7 @@
   </div>
   {% if remote and remote.version_note %}<div class="banner warn">{{ remote.version_note }}</div>{% endif %}
   {% if error %}<div class="banner error" role="alert" tabindex="-1">{{ error }}</div>{% endif %}
-  {% for note in mapping.ignored_settings() %}<div class="banner warn">{{ note }}</div>{% endfor %}
+  {% for note in mapping.ignored_settings(true) %}<div class="banner warn">{{ note }}</div>{% endfor %}
   {% if live and not is_new %}{% set live_box = live %}{% include "_live_box.html" %}{% endif %}
 
   <div class="form-layout">
@@ -180,7 +192,7 @@
             {% for ip in ips %}<option value="{{ ip.value }}" {% if ip.value == bind_choice %}selected{% endif %}>{{ ip.label }}</option>{% endfor %}
             <option value="custom" {% if bind_is_custom %}selected{% endif %}>{{ _("Custom…") }}</option>
           </select>
-          <input type="text" name="network_bind_ip_custom" class="custom-input"
+          <input type="text" required name="network_bind_ip_custom" class="custom-input"
                  value="{{ mapping.network.bind_ip if bind_is_custom else '' }}"
                  placeholder="{{ _('e.g. %(example)s', example='10.0.0.5') }}" {% if not bind_is_custom %}hidden disabled{% endif %}>
           {% if 'dual_stack' not in hide %}<span class="hint">{{ _("0.0.0.0 takes IPv4 clients only; :: takes IPv6 clients only.") }}</span>{% endif %}
@@ -449,7 +461,7 @@
     <div data-show-when="network_protocol=raw,telnet,rfc2217">
       <div class="grid3">
         <label>{{ _("Poll string") }}
-          <input type="text" name="opt_poll_string" value="{{ mapping.options.poll_string }}" placeholder="{{ _('e.g. %(example)s', example='P\\r\\n') }}" autocapitalize="none" autocorrect="off" spellcheck="false">
+          <input type="text" name="opt_poll_string" value="{{ mapping.options.poll_string | escaped_text }}" placeholder="{{ _('e.g. %(example)s', example='P\\r\\n') }}" autocapitalize="none" autocorrect="off" spellcheck="false">
           <span class="hint">{{ _("Sent to the device on an interval; these stand for bytes:") }} <span class="mono">\r \n \t \\ \xHH</span>.</span></label>
         <label>{{ _("Poll interval (s)") }}
           <input type="number" name="opt_poll_interval_s" min="0" max="86400" step="any" value="{{ '%g'|format(mapping.options.poll_interval_s) }}">
@@ -663,7 +675,7 @@
     </div>
     {% endif %}
     <label>{{ _("Points — JSON array") }}
-      <span class="muted">[{"name","unit","fn":1 coils|2 discrete inputs|3 holding|4 input,"address","dtype":"uint16|int16|uint32|int32|float32|{% if 'point_options' not in hide %}int64|uint64|float64|string|{% endif %}bool","scale","writable":true}] — {{ _('writable points (coils, holding registers) take values from MQTT <span class="mono">&lt;topic&gt;/&lt;point&gt;/set</span> or a Sparkplug DCMD to their unit’s device (<span class="mono">unit&lt;N&gt;</span>)') }}{% if 'point_options' not in hide %}; {{ _('optional: <span class="mono">"min"</span>, <span class="mono">"max"</span> and <span class="mono">"allowed": [ … ]</span> limit what MQTT may write to a point, <span class="mono">"poll": false</span> makes a writable point write-only (never read)') }}; {{ _('<span class="mono">"word_order"</span>: <span class="mono">"CDAB"</span> (low register first), <span class="mono">"BADC"</span> (bytes swapped) or <span class="mono">"DCBA"</span> for a device that does not send ABCD; <span class="mono">"bit": 0–15</span> with <span class="mono">"dtype": "bool"</span> reads one bit of a register; a <span class="mono">"string"</span> takes <span class="mono">"length"</span> registers') }}{% endif %}{% if 'point_safety' not in hide %}; {{ _('<span class="mono">"pulse_ms"</span> on a writable coil: a write of true is followed by false after that many milliseconds; <span class="mono">"safe_value"</span> with <span class="mono">"safe_after_s"</span> on a writable point: written once the broker (Sparkplug B with a primary host: that host) has been away for that many seconds') }}{% endif %}</span>
+      <span class="muted">[{"name","unit","fn":1 coils|2 discrete inputs|3 holding|4 input,"address","dtype":"uint16|int16|uint32|int32|float32|{% if 'point_options' not in hide %}int64|uint64|float64|string|{% endif %}bool","scale","writable":true}] — {{ _('writable points (coils, holding registers) take values from MQTT <span class="mono">&lt;topic&gt;/&lt;point&gt;/set</span> or a Sparkplug DCMD to their unit’s device (<span class="mono">unit&lt;N&gt;</span>)') }}{% if 'point_options' not in hide %}; {{ _('optional: <span class="mono">"min"</span>, <span class="mono">"max"</span> and <span class="mono">"allowed": [ … ]</span> limit what MQTT may write to a point, <span class="mono">"poll": false</span> makes a writable point write-only (never polled)') }}; {{ _('<span class="mono">"word_order"</span>: <span class="mono">"CDAB"</span> (low register first), <span class="mono">"BADC"</span> (bytes swapped) or <span class="mono">"DCBA"</span> for a device that does not send ABCD; <span class="mono">"bit": 0–15</span> with <span class="mono">"dtype": "bool"</span> reads one bit of a register; a <span class="mono">"string"</span> takes <span class="mono">"length"</span> registers') }}{% endif %}{% if 'point_safety' not in hide %}; {{ _('<span class="mono">"pulse_ms"</span> on a writable coil: a write of true is followed by false after that many milliseconds; <span class="mono">"safe_value"</span> with <span class="mono">"safe_after_s"</span> on a writable point: written once the broker (Sparkplug B with a primary host: that host) has been away for that many seconds') }}{% endif %}</span>
       {% if 'point_options' not in hide %}<input type="hidden" name="modbus_point_options_shown" value="1">{% endif %}
       {% if 'point_safety' not in hide %}<input type="hidden" name="modbus_point_safety_shown" value="1">{% endif %}
       <textarea name="modbus_points" rows="5" spellcheck="false"

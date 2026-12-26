@@ -10,7 +10,7 @@ Checks:
     audit records are logged whatever it says; an unknown value loads as "all" with a note;
   * Settings -> Audit log saves it (admin only, audited).
 
-Run: python3 tests/test_activity_log.py
+Run: python3 tests/ops/test_activity_log.py
 """
 import logging
 import os
@@ -27,6 +27,7 @@ from tests._server import Browser, Server
 from ser2netweb import state as st
 from ser2netweb.config import AppConfig, ConfigStore
 from ser2netweb.web.auth import hash_password
+from ser2netweb.web import server
 from ser2netweb.web.server import logs_request
 
 PW = "activity-pass-1"
@@ -107,7 +108,28 @@ def test_request_log_modes():
         ("GET", "/api/can/buses/x/send/0123abcd", 200, (False, False, False)),
         ("GET", "/api/can/buses/x/send/0123abcd", 404, (True, True, False)),
         ("DELETE", "/api/can/buses/x/send/0123abcd", 200, (True, True, False)),
+        # what an open History tab doesn't poll, and a refused poll
+        ("GET", "/api/history/m-x/export", 200, (True, False, False)),
+        ("GET", "/api/history/m-x/replay", 200, (True, False, False)),
+        ("GET", "/api/history/overview", 200, (True, False, False)),
+        ("GET", "/api/history/m-x/events", 403, (True, True, False)),
+        ("DELETE", "/api/history/m-x", 200, (True, True, False)),
+        ("GET", "/api/console/jobs/x/transcript", 200, (True, False, False)),
+        ("POST", "/api/bootenv/jobs/x/stop", 200, (True, True, False)),
     ]
+    # the polls of the scripts (history.js, console-commands.js, bootenv.js) ...
+    polls = ["/api/history/m-x", "/api/history/m-x/events", "/api/history/c-x/events",
+             "/api/history/nodes/n1/m-x", "/api/history/nodes/n1/m-x/events",
+             "/api/console/jobs", "/api/console/bulks/x",
+             "/api/bootenv/jobs", "/api/bootenv/jobs/x", "/api/bootenv/bulks/x"]
+    # ... and of the templates: every hx-get with an hx-trigger "every Ns"
+    folder, found = server.TEMPLATES_DIR, []
+    for name in sorted(os.listdir(folder)):
+        with open(os.path.join(folder, name), encoding="utf-8") as fh:
+            found += re.findall(r'hx-get="\{\{ base \}\}([^"]+)"\s+hx-trigger="[^"]*\bevery ', fh.read())
+    assert len(found) >= 12, found
+    polls += [re.sub(r"\{\{.*?\}\}", "m-x", p.replace("{{ q }}", "")).split("?")[0] for p in found]
+    cases += [("GET", path, 200, (False, False, False)) for path in polls]
     for method, path, status, want in cases:
         got = tuple(logs_request(m, method, path, status) for m in ("all", "changes", "off"))
         assert got == want, (method, path, status, got, want)

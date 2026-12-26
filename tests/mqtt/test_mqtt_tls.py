@@ -22,7 +22,7 @@
 
 Needs cryptography (test certificates); the broker parts need paho-mqtt.
 
-Run: python3 tests/test_mqtt_tls.py
+Run: python3 tests/mqtt/test_mqtt_tls.py
 """
 import asyncio
 import os
@@ -141,6 +141,8 @@ def test_edits(pki):
         m.check_mqtt_tls_files()
     except ConfigError as e:
         assert str(e).startswith(f"MQTT CA dosyası {missing} okunamıyor: "), e
+    else:
+        raise AssertionError("m.check_mqtt_tls_files: not refused")
     finally:
         i18n.reset(token)
     for change in ({"tls": False}, {"enabled": False}):
@@ -319,8 +321,13 @@ async def broker_checks(pki):
         pub = MqttPublisher(settings(port=plain.port, ca_file=missing, username="u",
                                      password="secret"), logger=logs.append)
         assert pub.connect() is False
-        assert logs == [f"MQTT publishing disabled: TLS can't be set up: the CA file "
-                        f"{missing!r} can't be read: No such file or directory"], logs
+        try:   # (what this system says of a file that is not there)
+            os.stat(missing)
+            raise AssertionError(f"{missing} is there")
+        except FileNotFoundError as e:
+            why = e.strerror
+        assert why and logs == [f"MQTT publishing disabled: TLS can't be set up: the CA file "
+                                f"{missing!r} can't be read: {why}"], logs
         assert pub.state["state"] == "off" and pub.state["error"].startswith("TLS: "), pub.state
         await asyncio.sleep(0.5)
         assert plain.connects == [], "a plaintext CONNECT went out"

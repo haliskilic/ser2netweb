@@ -10,22 +10,30 @@ exist on the peer. The form never holds the peer's MQTT password: the peer is se
 password to store (its own when the field was left blank), so a 2.8 peer, which stores
 what it gets, keeps it. A peer's mapping this node can't read (it, or a section of it,
 is not a JSON object) is refused by the edit form and its save, and nothing is posted to
-the peer. No sockets: the routes run in this process (tests/_asgi.py) with a stand-in for
-the peer; the two-node proxy path is in tests/test_cluster.py.
+the peer. The certificate files are looked for on the peer only; a save the peer does not
+answer shows the form again with all it had (its revision, too); a mapping changed on the peer
+meanwhile is said before any other refusal; a USB identity only the peer can tell is not called
+lost. No sockets: the routes run in this process (tests/_asgi.py) with a stand-in for
+the peer; the two-node proxy path is in tests/cluster/test_cluster.py.
 
-Run: python3 tests/test_cluster_peer_save.py
+Run: python3 tests/cluster/test_cluster_peer_save.py
 """
 import html
+import json
 import os
 import sys
+import tempfile
+import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from tests._asgi import App, cookies
+from tests._asgi import App, cookies, header
+from tests._formsubmit import Form
 from starlette.datastructures import FormData
 
+from ser2netweb import __version__
 from ser2netweb.config import MappingConfig
 from ser2netweb.web.auth import hash_password
 from ser2netweb.web.routes.cluster import _peer_below_2_8, _peer_save_fields, not_kept
@@ -186,7 +194,7 @@ class FakeCluster:
     async def fetch_peer(self, peer, timeout=2.5):
         return {"version": "3.1.0"}
 
-    async def post_peer(self, target, path, fields, timeout=6.0, actor=""):
+    async def post_peer(self, target, path, fields, timeout=6.0, actor="", *, late=False):
         self.posted.append(path)
         return {"ok": True, "name": "m"}
 
@@ -229,6 +237,223 @@ def test_odd_peer_mapping_routes():
           "the reason, nothing posted to the peer  OK")
 
 
+def sign_in(a):
+    st, h, _ = a.call("POST", "/login", headers={"Cookie": f"ser2net_csrf={CSRF}"},
+                      fields={"username": "admin", "password": PW, "_csrf": CSRF})
+    assert st == 303, st
+    return {"Cookie": f"ser2net_csrf={CSRF}; ser2net_session={cookies(h)['ser2net_session'][0]}",
+            "X-CSRF-Token": CSRF, "HX-Request": "true", "Accept-Language": "en"}
+
+
+def users():
+    return [{"username": "admin", "password_hash": hash_password(PW), "role": "admin",
+             "pwd_version": 1}]
+
+
+class Peer(FakeCluster):
+    """A peer of this version: `rev` and `ports` in its answer, `up` False: no answer.
+    A save is kept as posted in `saved` and stored as `after`."""
+
+    def __init__(self, mapping, ports=()):
+        super().__init__(mapping)
+        self.up, self.rev, self.ports = True, "rev-1", list(ports)
+        self.saved, self.after = [], None
+        self.answer, self.forgot = None, 0   # (a save's or an action's own answer)
+
+    async def get_peer(self, target, path, query=None, timeout=3.0):
+        if not self.up:
+            return None
+        if path == "/api/cluster/mapping-data":
+            return {"mapping": self.mapping, "ports": self.ports, "ips": [], "links": {},
+                    "version": __version__, "caps": ["control", "edit", "live-settings"],
+                    "rev": self.rev, "live_change": None, "default": None}
+        return {"version": __version__}
+
+    async def post_peer(self, target, path, fields, timeout=6.0, actor="", *, late=False):
+        self.saved.append(dict(fields))
+        if self.answer is not None:
+            return dict(self.answer)
+        self.mapping = self.after or self.mapping
+        return {"ok": True, "name": "m"}
+
+    async def control_peer(self, target, mapping_id, action, actor=""):
+        return dict(self.answer)
+
+    def forget(self, peer=None):
+        self.forgot += 1
+
+
+def stored(**parts):
+    return MappingConfig.from_dict({
+        "id": "abc", "name": "m", "serial": {"port": "/dev/ttyS0", **parts.pop("serial", {})},
+        "network": {"bind_ip": "127.0.0.1", "port": 4001, **parts.pop("network", {})},
+        **parts}).to_dict()
+
+
+def open_form(a, h):
+    st, _h, page = a.call("GET", f"/api/cluster/peer-form?host={PEER['ip']}&port={PEER['port']}"
+                                 "&mid=abc", headers=h)
+    assert st == 200, (st, page[:300])
+    return Form(page).run_app_js().data()
+
+
+def save(a, h, fields):
+    st, hdrs, page = a.call("POST", "/api/cluster/peer-save", headers={
+        **h, "Content-Type": "application/x-www-form-urlencoded"},
+        raw_body=urllib.parse.urlencode(fields).encode())
+    return st, hdrs, page
+
+
+def typed(fields, **values):
+    """The form's fields with these typed or ticked."""
+    out = [(k, values.pop(k, v)) for k, v in fields]
+    return out + list(values.items())
+
+
+def test_tls_files_are_the_peers():
+    # the certificate and key are on the peer: this node has no such files
+    mapping = stored(network={"tls": True, "tls_cert": "tls/only-there.pem",
+                              "tls_key": "/etc/ssl/only-there.key"})
+    with App({"users": users()}) as a:
+        h = sign_in(a)
+        a.state.cluster = peer = Peer(mapping)
+        st, _h, page = save(a, h, typed(open_form(a, h), serial_baudrate="19200"))
+        assert st == 200, ("refused", st, html.unescape(page)[:600])
+        sent = peer.saved[0]
+        assert sent["network_tls_cert"] == "tls/only-there.pem" and \
+            sent["network_tls_key"] == "/etc/ssl/only-there.key", sent
+    print("a TLS mapping's files are the peer's: not looked for here, its names sent  OK")
+
+
+def test_no_answer_keeps_the_form():
+    with App({"users": users()}) as a:
+        h = sign_in(a)
+        a.state.cluster = peer = Peer(stored(
+            serial={"match": {"vid": "0403", "pid": "6001"}},
+            network={"tls": True, "tls_cert": "c.pem", "tls_key": "k.pem",
+                     "tls_key_password": "kp"},
+            mqtt={"password": "mp"}))
+        opened = open_form(a, h)
+        posted = typed(opened, serial_baudrate="19200", opt_no_data_alarm_s="45",
+                       opt_pack_gap_ms="20", network_writer_client_ips="10.1.2.3",
+                       network_tls_key_password_clear="on")
+        assert ("rev", "rev-1") in posted, posted
+        peer.up = False
+        st, _h, page = save(a, h, posted)
+        assert st == 400 and "was unreachable" in page, (st, page[:400])
+        again = Form(page).run_app_js().data()
+        lost = sorted(set(posted) - set(again)), sorted(set(again) - set(posted))
+        assert lost == ([], []), lost
+        assert 'name="save_default"' in page, "Apply and save as default is offered still"
+        # it answers again, the mapping changed meanwhile: said, nothing sent
+        peer.up, peer.rev = True, "rev-2"
+        st, _h, page = save(a, h, again)
+        assert st == 400 and "was changed after this form was opened" in page, (st, page[:400])
+        assert peer.saved == [], peer.saved
+        # and applied then: with all that was typed, nothing of the form's own fields
+        st, _h, page = save(a, h, Form(page).run_app_js().data())
+        assert st == 200 and len(peer.saved) == 1, (st, page[:400])
+        sent = peer.saved[0]
+        assert (sent["opt_no_data_alarm_s"], sent["opt_pack_gap_ms"],
+                sent["network_writer_client_ips"], sent["serial_baudrate"], sent["rev"]) == (
+                    "45", "20", "10.1.2.3", "19200", "rev-2"), sent
+        assert not {"peer_version", "peer_live_settings", "host", "port"} & set(sent), sent
+    print("a peer that does not answer the save: the form again with every field and its "
+          "revision; a change made there meanwhile is said, then all is sent  OK")
+
+
+def test_change_said_first():
+    # the mapping changed on the peer and the form has a value this node refuses: the change
+    # is said first (the form shown again has the new revision)
+    with App({"users": users()}) as a:
+        h = sign_in(a)
+        for values in ({"opt_poll_string": "\\xZZ"}, {}):
+            a.state.cluster = peer = Peer(stored())
+            fields = typed(open_form(a, h), **values)
+            peer.rev = "rev-2"
+            st, _h, page = save(a, h, fields)
+            assert st == 400 and "was changed after this form was opened" in page, (
+                "not said", values, st)
+            assert peer.saved == [] and ("rev", "rev-2") in Form(page).data(), values
+        # not changed: the value's own refusal
+        a.state.cluster = peer = Peer(stored())
+        st, _h, page = save(a, h, typed(open_form(a, h), opt_poll_string="\\xZZ"))
+        assert st == 400 and "was changed after" not in page and peer.saved == [], st
+    print("a mapping changed on the peer is said before a value this node refuses  OK")
+
+
+def test_usb_identity_of_a_link():
+    # the port is a udev name of the peer's own: only the peer knows the adapter behind it
+    usb = {"vid": "0403", "pid": "6001", "serial_number": "A1"}
+    with tempfile.TemporaryDirectory() as tmp, App({"users": users()}) as a:
+        h = sign_in(a)
+        link = os.path.join(tmp, "plc1")   # (nothing here)
+        for port, listed, lost in ((link, "/dev/ttyUSB0", False),
+                                   ("/dev/ttyUSB0", "/dev/ttyUSB0", True)):
+            peer = Peer(stored(serial={"port": port}), [{
+                "device": listed, "by_id": None, "by_path": None, **usb}])
+            # (stored with the adapter found; in the second case the peer lost it)
+            peer.after = stored(serial={"port": port, "match": {} if lost else usb})
+            a.state.cluster = peer
+            st, hdrs, page = save(a, h, typed(open_form(a, h), serial_usb_match="on"))
+            assert st == 200 and len(peer.saved) == 1, (st, page[:400])
+            assert ("serial.match" in page) == lost, (port, page)
+            assert json.loads(urllib.parse.unquote(header(hdrs, "x-notice")))["kind"] == "ok"
+    print("a USB identity found through a link of the peer's own is not called lost; one of a "
+          "port in its list that it didn't keep is  OK")
+
+
+def test_usb_box_after_a_refusal():
+    """The box newly ticked for a port that is a link of the peer's own stays ticked when
+    the peer refuses the save, or its answer does not come."""
+    with App({"users": users()}) as a:
+        h = sign_in(a)
+        for answer in ({"ok": False, "error": "not that"}, {"ok": False, "unanswered": True}):
+            a.state.cluster = peer = Peer(stored(serial={"port": "/dev/plc1"}), [{
+                "device": "/dev/ttyUSB0", "by_id": None, "by_path": None, "vid": "0403",
+                "pid": "6001", "serial_number": "A1"}])
+            peer.answer = answer
+            st, _h, page = save(a, h, typed(open_form(a, h), serial_usb_match="on"))
+            assert st == 400 and len(peer.saved) == 1, (st, page[:400])
+            assert dict(Form(page).data()).get("serial_usb_match"), ("unticked", answer)
+    print("a USB box ticked for a link of the peer's own stays ticked after a refusal  OK")
+
+
+def test_outcome_not_known():
+    """A request the peer got but did not answer in time: said so, in the audit log, and the
+    fleet view asks that peer again."""
+    with App({"users": users()}) as a:
+        h = sign_in(a)
+        a.state.cluster = peer = Peer(stored())
+        fields = open_form(a, h)
+        peer.answer = {"ok": False, "unanswered": True}
+        st, _h, page = save(a, h, fields)
+        assert st == 400 and "it may have applied the change" in page, (st, page[:400])
+        assert "rejected the change" not in page and peer.forgot == 1
+        st, hdrs, page = a.call("POST", "/api/cluster/control-peer", headers=h, fields={
+            "host": PEER["ip"], "port": str(PEER["port"]), "mid": "abc", "action": "stop"})
+        assert st == 504 and "it may have done it" in page, (st, page[:400])
+        assert header(hdrs, "hx-trigger") == "refreshCluster" and peer.forgot == 2
+        said = {r["action"]: r["detail"] for r in a.state.read_audit()}
+        for action in ("cluster_edit", "cluster_control_stop"):
+            assert "no answer in time" in said.get(action, ""), (action, said)
+    print("no answer in time: said as not known, audited, the fleet view asks again  OK")
+
+
+def test_what_the_save_reset():
+    """The peer's own notes of what it put back to its default are in the notice."""
+    with App({"users": users()}) as a:
+        h = sign_in(a)
+        a.state.cluster = peer = Peer(stored())
+        fields = open_form(a, h)
+        peer.answer = {"ok": True, "name": "m", "replaced": ["TLS was turned off.", 5]}
+        st, hdrs, page = save(a, h, fields)
+        note = json.loads(urllib.parse.unquote(header(hdrs, "x-notice")))
+        assert st == 200 and note["kind"] == "warn" and "TLS was turned off." in json.dumps(
+            note), (st, note)
+    print("what the peer's save reset is said in the notice  OK")
+
+
 def test_not_kept():
     # what a fleet-view save sent, against what the peer stores afterwards (read back):
     # only the settings the peer has are compared, the trace and the id never
@@ -259,6 +484,13 @@ def main():
     test_older_peer_keeps_what_the_form_leaves_out()
     test_odd_peer_mapping()
     test_odd_peer_mapping_routes()
+    test_tls_files_are_the_peers()
+    test_no_answer_keeps_the_form()
+    test_change_said_first()
+    test_usb_identity_of_a_link()
+    test_usb_box_after_a_refusal()
+    test_outcome_not_known()
+    test_what_the_save_reset()
     test_not_kept()
     print("\nPASS: fleet-view edit proxy forwards only known, validated fields")
 

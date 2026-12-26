@@ -29,7 +29,7 @@ simulated U-Boot boards (tests/_uboot_sim.py as tests/_device.py devices: any OS
     variable with a POST; the scope reaches only its routes (not a POST to
     .../bootenv); the dirty mark is an admin's to clear.
 
-Run: python3 tests/test_bootenv_rest.py
+Run: python3 tests/bootenv/test_bootenv_rest.py
 """
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from tests._asgi import App, cookies
 from tests._bootenv_boards import boards
 from tests._device import _fast_pause
+from tests._server import free_port
 from tests._uboot_sim import UBootSim, device_sim
 
 from ser2netweb.config import REDACTED
@@ -64,19 +65,6 @@ A, B, C = "map_a", "map_b", "map_c"
 def token(tid, name, raw, role):
     return {"id": tid, "name": name, "sha256": hash_token(raw), "role": role,
             "created": time.time(), "expires": 0}
-
-
-def free_ports(n):
-    import socket
-    out, socks = [], []
-    for _ in range(n):
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        out.append(s.getsockname()[1])
-        socks.append(s)
-    for s in socks:
-        s.close()
-    return out
 
 
 def config(ports):
@@ -166,7 +154,7 @@ def test_bootenv_rest():
             raise OSError(2, f"could not open port {settings.port}")
         return await dev.open(settings)
 
-    with App(config(free_ports(3))) as a, \
+    with App(config([free_port() for _ in range(3)])) as a, \
             mock.patch.object(serial_io, "open_serial", open_any), \
             mock.patch.object(serial_link.Backoff, "pause", _fast_pause):
         for sim in sims.values():
@@ -722,3 +710,4 @@ def _checks(a, sims):
 
 if __name__ == "__main__":
     test_bootenv_rest()
+    print("\nPASS: the bootloader environment through the REST API and the pages")

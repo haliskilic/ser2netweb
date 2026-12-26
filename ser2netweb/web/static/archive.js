@@ -12,24 +12,13 @@
   var texts = {};
   try { texts = JSON.parse(root.getAttribute("data-texts") || "{}"); } catch (e) { texts = {}; }
 
-  function csrf() {
-    var m = document.querySelector('meta[name="csrf-token"]');
-    return m ? m.getAttribute("content") : "";
-  }
-
+  // a promise of the answer's data; null when the call itself was refused or had no answer:
+  // that is said in the feedback area (app.js 7), not as the destination's answer
   function call(method, path, body) {
-    var headers = {"Accept": "application/json"};
-    if (method !== "GET") headers["X-CSRF-Token"] = csrf();
-    if (body !== undefined) headers["Content-Type"] = "application/json";
-    return fetch(base + "/api/history/archive" + path, {
-      method: method, headers: headers, credentials: "same-origin",
-      body: body === undefined ? undefined : JSON.stringify(body)
-    }).then(function (r) {
-      return r.json().catch(function () { return {ok: false, detail: "HTTP " + r.status}; })
-        .then(function (data) {
-          if (!r.ok && data && data.detail && data.ok === undefined) data.ok = false;
-          return data;
-        });
+    return feedback.call(method, base + "/api/history/archive" + path, body).then(function (r) {
+      if (r.ok && r.data) { feedback.drop("archive"); return r.data; }
+      feedback.show("archive", "error", feedback.why(r));
+      return null;
     });
   }
 
@@ -72,18 +61,18 @@
       box.textContent = texts.testing;
       btn.disabled = true;
       call("POST", "/" + encodeURIComponent(id) + "/test").then(function (data) {
+        box.hidden = !data;
+        if (!data) return;
         // (a changed key is confirmed only in the destination's form)
         showResult(box, data, data.changed ? null : function (key) {
           call("PUT", "/" + encodeURIComponent(id) + "/host-key", {host_key: key})
-            .then(function () { window.location.reload(); });
+            .then(function (saved) { if (saved) window.location.reload(); });
         });
         if (data.changed) {
           var note = document.createElement("div");
           note.textContent = texts.changed_edit;
           box.appendChild(note);
         }
-      }).catch(function (e) {
-        showResult(box, {ok: false, detail: String(e)});
       }).then(function () { btn.disabled = false; });
     });
   });
@@ -157,23 +146,51 @@
     return d;
   }
 
+  // The SFTP host key the form sends is that of the server in it: with another server name
+  // or port typed the field is empty (Test connection then shows that server's key as one to
+  // confirm, and a save leaves it to be confirmed), back at the one before it is there again.
+  var keyField = form.querySelector("[data-archive-host-key]");
+  var confirmedField = form.querySelector("[data-archive-host-key-confirmed]");
+  var keys = {};   // a server -> its key, and "1" when it was confirmed in this form
+  function server(host, port) { return String(host).trim() + " " + (parseInt(port, 10) || 0); }
+  function raw(name) {   // (also of a field the chosen kind hides and switches off)
+    var el = form.querySelector('[name="' + name + '"]');
+    return el ? el.value : "";
+  }
+  function pickKey() {
+    var k = keys[server(raw("host"), raw("port"))] || {key: "", confirmed: ""};
+    if (keyField) keyField.value = k.key;
+    if (confirmedField) confirmedField.value = k.confirmed;
+  }
+  if (keyField) {
+    try {
+      var stored = JSON.parse(keyField.getAttribute("data-pinned") || "null");
+      if (stored) keys[server(stored.host, stored.port)] = {key: stored.key, confirmed: ""};
+    } catch (e) { /* (none) */ }
+    if (keyField.value) {
+      keys[server(raw("host"), raw("port"))] = {
+        key: keyField.value, confirmed: confirmedField ? confirmedField.value : ""};
+    }
+  }
+
   var testBtn = form.querySelector("[data-archive-test-form]");
   var testBox = form.querySelector("[data-archive-test-result]");
   if (testBtn && testBox) {
     testBtn.addEventListener("click", function () {
+      var tested = server(raw("host"), raw("port"));
       testBox.hidden = false;
       testBox.textContent = texts.testing;
       testBtn.disabled = true;
       call("POST", "/test", destination()).then(function (data) {
+        testBox.hidden = !data;
+        if (!data) return;
         showResult(testBox, data, function (key, box) {
-          var hidden = form.querySelector("[data-archive-host-key]");
-          if (hidden) hidden.value = key;
+          keys[tested] = {key: key, confirmed: "1"};
+          pickKey();
           var note = document.createElement("div");
           note.textContent = texts.confirmed_new;
           box.appendChild(note);
         });
-      }).catch(function (e) {
-        showResult(testBox, {ok: false, detail: String(e)});
       }).then(function () { testBtn.disabled = false; });
     });
   }
@@ -191,10 +208,11 @@
     var chosen = form.querySelector('[data-archive-lines-mode][value="chosen"]');
     if (chosen && chosen.checked && lines.length) q += "&line=" + encodeURIComponent(lines[0].value);
     call("GET", "/preview" + q).then(function (data) {
+      if (!data) { out.textContent = ""; return; }
       out.textContent = data.error ? texts.preview_error + " " + data.error :
         (data.path || "") + (data.changes ? "" : "  — " + texts.no_change);
       out.className = data.error || !data.changes ? "mono warn-small" : "mono";
-    }).catch(function () { out.textContent = ""; });
+    });
   }
   function later() {
     if (timer) clearTimeout(timer);
@@ -208,6 +226,7 @@
   form.addEventListener("input", function (e) {
     var n = e.target && e.target.name;
     if (n === "template" || n === "format" || n === "gzip" || n === "lines") later();
+    if (n === "host" || n === "port") pickKey();
   });
   form.addEventListener("change", function (e) {
     var n = e.target && e.target.name;
@@ -215,5 +234,5 @@
   });
   showFields();
   showLines();
-  preview();
+  document.addEventListener("DOMContentLoaded", preview);   // (app.js, which it calls through, has run by then)
 })();

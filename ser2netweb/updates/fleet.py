@@ -50,7 +50,7 @@ from ..engine.cluster import peer_addr
 from . import fleetnet
 from . import howto as _howto
 from .fleetnet import NodeError
-from .rollout import CAP, PEER_PATH, REMOTE, offers, read_updates
+from .rollout import AUDIT_MAX, CAP, PEER_PATH, REMOTE, names_in, offers, read_updates
 from .service import InstallRefused
 from .version import parse
 
@@ -74,7 +74,8 @@ class FleetRefused(Exception):
     "exists", "full", "not-found", "busy", "plain-http", "tls-unconfirmed" /
     "tls-mismatch" (`fingerprint`: the certificate the node presents, `ca_valid`),
     "unreachable", "token-refused", "not-ser2netweb", "credentials", "too-many", "old",
-    "forbidden", "scan"."""
+    "forbidden", "scan", "save-failed" (config.json could not be written: nothing
+    changed)."""
 
     def __init__(self, code: str, text: str, *, fingerprint: str = "",
                  ca_valid: bool = False) -> None:
@@ -91,6 +92,33 @@ def _text(value: Any, limit: int = _TEXT_MAX) -> str:
 def _obj(value: Any) -> dict[str, Any]:
     """`value` when it is a JSON object, else {}."""
     return value if isinstance(value, dict) else {}
+
+
+def _not_saved(e: Exception, missing: bool = False) -> FleetRefused:
+    """Why a change of the nodes was not saved (ConfigError); `missing`: the node it is
+    about is not there."""
+    from ..config import ConfigWriteError
+
+    code = "save-failed" if isinstance(e, ConfigWriteError) else \
+        "not-found" if missing else "invalid"
+    return FleetRefused(code, str(e))
+
+
+def _askable(url: str) -> str:
+    """`url`, when a request can be made to it (fleetnet.where()); else FleetRefused
+    ("invalid")."""
+    try:
+        fleetnet.where(url)
+    except NodeError as e:
+        raise FleetRefused("invalid", str(e)) from None
+    return url
+
+
+def token_problem(token: str) -> str:
+    """Why this can't be a node's REST API token ("" when it can), in English."""
+    if not token or len(token) > 512 or any(not 33 <= ord(c) <= 126 for c in token):
+        return "the node's REST API token is needed (printable characters, no spaces)"
+    return ""
 
 
 def addr_of(url: str) -> str:
@@ -143,9 +171,13 @@ class Fleet:
         self._pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
         self._seen: dict[str, dict[str, Any]] = {}       # remote id -> its last answers
         self._looking: dict[str, asyncio.Task] = {}      # remote id -> the look under way
+        # remote id -> the installation a rollout asked it for: {"version", "at" (as
+        # ask_install answered), "last": its last installation before that}
+        self._asked: dict[str, dict[str, Any]] = {}
         self._peer_seen: dict[str, float] = {}           # cluster node id -> last answer
         self._action: Optional[dict[str, Any]] = None
         self._task: Optional[asyncio.Task] = None
+        self._starting = False                           # act() looks at the nodes first
         self._scan: Optional[dict[str, Any]] = None
         self._scan_task: Optional[asyncio.Task] = None
         self._gate: Optional[asyncio.Semaphore] = None
@@ -186,12 +218,15 @@ class Fleet:
 
     async def _call(self, node: Any, method: str, path: str,
                     body: Optional[dict] = None, limit: int = fleetnet.REPLY_MAX,
-                    headers: Optional[dict[str, str]] = None) -> fleetnet.Reply:
-        """One REST call to a remote node (fleetnet.call, in a worker thread)."""
+                    headers: Optional[dict[str, str]] = None,
+                    wait: Optional[float] = None) -> fleetnet.Reply:
+        """One REST call to a remote node (fleetnet.call, in a worker thread). `wait`: a
+        longer wait for its answer (a check of its sources)."""
+        more = {"wait": wait} if wait is not None else {}
         async with self._limit():
             return await self.offload(fleetnet.call, node.url, method, path, token=node.token,
                                       pin=node.tls_sha256, plain_ok=node.plain_http_trusted,
-                                      body=body, limit=limit, headers=headers)
+                                      body=body, limit=limit, headers=headers, **more)
 
     async def get(self, node: Any, path: str, limit: int = fleetnet.REPLY_MAX,
                   headers: Optional[dict[str, str]] = None,
@@ -222,9 +257,9 @@ class Fleet:
     async def look(self, node: Any, fresh: bool = True) -> dict[str, Any]:
         """What a remote node says now (or said within FRESH_S, unless `fresh`): its
         GET /api/v1/info and /api/v1/updates, and what its token may do there. One look at
-        a node at a time."""
+        a node at a time. (An answer from the future: the clock was set back since.)"""
         seen = self._seen.get(node.id)
-        if not fresh and seen is not None and self.clock() - seen["at"] < FRESH_S \
+        if not fresh and seen is not None and 0 <= self.clock() - seen["at"] < FRESH_S \
                 and seen.get("url") == node.url:
             return seen
         task = self._looking.get(node.id)
@@ -235,6 +270,8 @@ class Fleet:
 
             def done(_t: asyncio.Future) -> None:
                 self._looking.pop(node_id, None)
+                if self.node(node_id) is None:   # (removed meanwhile)
+                    self._seen.pop(node_id, None)
             task.add_done_callback(done)
         return await asyncio.shield(task)
 
@@ -255,12 +292,13 @@ class Fleet:
                 raise NodeError("not-ser2netweb", f"GET /api/v1/info answered {info.status}"
                                 if info.status != 200 else "not a ser2netweb answer",
                                 status=info.status)
+            features = info.data.get("features")
             out["info"] = {"version": _text(info.data["version"], 40),
                            "api": _text(info.data.get("api"), 20),
                            "name": _text(info.data.get("name"), 64),
                            "id": _text(info.data.get("id"), 64),
-                           "features": [f for f in info.data.get("features") or []
-                                        if isinstance(f, str)][:64]}
+                           "features": [f for f in features if isinstance(f, str)][:64]
+                           if isinstance(features, list) else []}
             out["token"] = await self._token_power(node, info.data, before)
             upd = await self._call(node, "GET", "/api/v1/updates")
             if upd.status == 200 and isinstance(upd.data, dict):
@@ -273,6 +311,10 @@ class Fleet:
             out["status"] = e.code if e.code in STATUSES else "error"
             out["detail"] = _text(str(e))
             out["fingerprint"] = e.fingerprint or out["fingerprint"]
+        except Exception as e:  # (one node's odd answer must not hide the others)
+            out["status"], out["detail"] = "error", _text(f"{type(e).__name__}: {e}")
+            self.state.log(f"WARNING: fleet: the answer of {node.name} ({addr_of(node.url)}) "
+                           f"could not be read: {out['detail']}")
         self._seen[node.id] = out
         return out
 
@@ -344,8 +386,24 @@ class Fleet:
         seen = await self.look(node, fresh=True)
         if seen.get("status") != "ok" or seen.get("updates") is None:
             return None
+        updates = summary_of(seen["updates"], can_install=self.can_install(node, seen))
+        self._since_asked(node.id, updates)
         return {"id": REMOTE + node.id, "version": (seen.get("info") or {}).get("version", ""),
-                "updates": summary_of(seen["updates"], can_install=self.can_install(node, seen))}
+                "updates": updates}
+
+    def _since_asked(self, node_id: str, updates: dict[str, Any]) -> None:
+        """A rollout takes a node's last installation for the one it asked for when it is
+        not older than the request. The request's time is the answer's Date header, which a
+        reverse proxy sets by its own clock, the installation's is the node's: so an entry
+        that was not there before the request counts as made after it, and the one that was
+        is left out."""
+        asked, last = self._asked.get(node_id), updates.get("last")
+        if asked is None or last is None or last["to"] != asked["version"]:
+            return
+        if last == asked["last"]:
+            updates["last"] = None
+        else:
+            last["at"] = max(last["at"] or 0.0, asked["at"])
 
     async def ask_install(self, node_id: str, version: str, *, force: bool,
                           by: str) -> Optional[dict[str, Any]]:
@@ -364,14 +422,24 @@ class Fleet:
                     "detail": "added monitor only, or its token may not install updates"}
         try:
             if offers(summary_of(seen.get("updates"), can_install=True)) != version:
-                await self._call(node, "POST", "/api/v1/updates", {})
+                await self._call(node, "POST", "/api/v1/updates", {},
+                                 wait=fleetnet.CHECK_S)
+            body = {"version": version, "force": force}
+            # (as a cluster node's: live changes not saved as default don't hold it up)
             r = await self._call(node, "POST", "/api/v1/updates/install",
-                                 {"version": version, "force": force})
+                                 {**body, "drop_live": True}, wait=fleetnet.DEADLINE_S)
+            if r.status == 400 and "drop_live" in str(_obj(r.data).get("detail")):
+                # (a node before 3.12.1 does not know it)
+                r = await self._call(node, "POST", "/api/v1/updates/install", body,
+                                     wait=fleetnet.DEADLINE_S)
         except NodeError:
             return None
         data = r.data if isinstance(r.data, dict) else {}
         if r.status in (200, 202):
-            return {"ok": True, "at": r.date if r.date is not None else self.clock() - 5.0}
+            at = r.date if r.date is not None else self.clock() - 5.0
+            self._asked[node.id] = {"version": version, "at": at, "last": summary_of(
+                seen.get("updates"), can_install=True)["last"]}
+            return {"ok": True, "at": at}
         code = {"busy": "busy", "not_found": "not-found", "approval_needed": "approval-needed",
                 "updates_off": "off", "not_installable": "not-installable",
                 "forbidden": "not-allowed"}.get(str(data.get("error")), "refused")
@@ -386,7 +454,8 @@ class Fleet:
         remote nodes; each a rollout row (Rollout.survey) with what the page shows."""
         rows = await self.state.rollout.survey(fresh=fresh, remote=True)
         now = self.clock()
-        ids ={r["id"]: r for r in rows if not r.get("remote")}
+        # (a node whose id is not known is no other one's)
+        ids = {r["id"]: r for r in rows if not r.get("remote") and r["id"]}
         out = []
         for r in rows:
             view = dict(r)
@@ -396,6 +465,8 @@ class Fleet:
                 view["seen_at"] = now
             elif r.get("remote"):
                 node = self.node(r["remote"])
+                if node is None:   # (removed while the nodes were asked)
+                    continue
                 seen = self._seen.get(r["remote"]) or {}
                 view.update(self._remote_extras(node, seen))
                 same = ids.get(r.get("instance") or "")
@@ -496,7 +567,8 @@ class Fleet:
         return copy.deepcopy(self._action)
 
     def running(self) -> bool:
-        return self._action is not None and self._action.get("state") == "running"
+        return self._starting or (
+            self._action is not None and self._action.get("state") == "running")
 
     async def act(self, action: str, keys: list[str], *, version: str = "",
                   force: bool = False, by: str, ip: str) -> dict[str, Any]:
@@ -513,6 +585,15 @@ class Fleet:
             raise FleetRefused("invalid", "choose one or more nodes")
         if self.running():
             raise FleetRefused("busy", "an action on the fleet is under way: wait for its end")
+        self._starting = True   # (the survey takes a while: no other action begins meanwhile)
+        try:
+            return await self._start(action, chosen, version, force, by, ip)
+        finally:
+            self._starting = False
+
+    async def _start(self, action: str, chosen: list[str], version: str, force: bool,
+                     by: str, ip: str) -> dict[str, Any]:
+        """act()'s action on the nodes `chosen`, once nothing else is under way."""
         rows = {r["key"]: r for r in await self.survey(fresh=False) if r["key"]}
         unknown = [k for k in chosen if k not in rows]
         if unknown:
@@ -528,13 +609,14 @@ class Fleet:
             if same is not None:
                 r["twice"] = same["name"]
         plan.sort(key=_this_node)   # (this node last: an install restarts it)
-        self._action = {"id": secrets.token_hex(8), "action": action, "version": version,
-                        "force": bool(force), "by": _text(by, 100), "started_at": now,
-                        "ended_at": None, "state": "running",
-                        "nodes": [{"key": r["key"], "name": _text(r["name"], 64),
-                                   "addr": r["addr"], "state": "waiting", "detail": ""}
-                                  for r in plan]}
-        self._task = asyncio.ensure_future(self._run(action, plan, version, force, by, ip))
+        self._action = d = {"id": secrets.token_hex(8), "action": action, "version": version,
+                            "force": bool(force), "by": _text(by, 100), "started_at": now,
+                            "ended_at": None, "state": "running",
+                            "nodes": [{"key": r["key"], "name": _text(r["name"], 64),
+                                       "addr": r["addr"], "state": "waiting", "detail": ""}
+                                      for r in plan]}
+        self._task = asyncio.ensure_future(self._run(
+            d, action, plan, version, force, by, ip))
         self._task.add_done_callback(self._said_if_failed)
         if action != "refresh":
             self.state.log(f"fleet: {by} asks {len(plan)} node(s) to {action}"
@@ -569,11 +651,9 @@ class Fleet:
             if pool is not None:   # (a request under way ends by its deadline)
                 pool.shutdown(wait=False, cancel_futures=True)
 
-    async def _run(self, action: str, plan: list[dict[str, Any]], version: str, force: bool,
-                   by: str, ip: str) -> None:
-        d = self._action
-        if d is None:
-            return
+    async def _run(self, d: dict[str, Any], action: str, plan: list[dict[str, Any]],
+                   version: str, force: bool, by: str, ip: str) -> None:
+        """The action `d` (status()'s) on the rows `plan`."""
         entries = {n["key"]: n for n in d["nodes"]}
         others = [r for r in plan if not _this_node(r)]
         mine = [r for r in plan if _this_node(r)]
@@ -595,13 +675,15 @@ class Fleet:
             await one(r)
         d["state"], d["ended_at"] = "done", self.clock()
         if action != "refresh":
-            tally = ", ".join(f"{n['name']}: {n['state']}" + (
-                f" ({n['detail'][:80]})" if n["state"] != "ok" and n["detail"] else "")
-                for n in d["nodes"])
             audit = getattr(self.state, "audit", None)
             if audit is not None:
-                audit(ip, f"fleet_{action}", (f"{version}: " if version else "") + tally[:1500],
-                      user=by)
+                head = ", ".join(filter(None, [
+                    version, "forced" if force and action == "install" else ""]))
+                head += ": " if head else ""
+                audit(ip, f"fleet_{action}", head + names_in(
+                    [f"{n['name']}: {n['state']}" + (
+                        f" ({n['detail'][:80]})" if n["state"] != "ok" and n["detail"] else "")
+                     for n in d["nodes"]], AUDIT_MAX - len(head)), user=by)
 
     async def _one(self, action: str, row: dict[str, Any], version: str, force: bool,
                    by: str, ip: str, action_id: str) -> tuple[str, str]:
@@ -711,13 +793,15 @@ class Fleet:
             return "skipped", "removed meanwhile"
         try:
             if action == "check":
-                r = await self._call(node, "POST", "/api/v1/updates", {})
+                r = await self._call(node, "POST", "/api/v1/updates", {},
+                                     wait=fleetnet.CHECK_S)
             elif action == "approve":
                 r = await self._call(node, "POST", "/api/v1/updates/approve",
                                      {"version": version})
             else:
                 r = await self._call(node, "POST", "/api/v1/updates/install",
-                                     {"version": version, "force": force})
+                                     {"version": version, "force": force},
+                                     wait=fleetnet.DEADLINE_S)
         except NodeError as e:
             return "failed", f"{e.code}: {e}"
         self._seen.pop(node.id, None)   # (the page asks it again)
@@ -748,7 +832,7 @@ class Fleet:
             problem = fleet_url_problem(url)
         if problem:
             raise FleetRefused("invalid", problem)
-        url = fleet_url(url)
+        url = _askable(fleet_url(url))
         https = url.startswith("https://")
         if not https and not plain_http_trusted:
             raise FleetRefused("plain-http", "an http:// address needs \"I trust this "
@@ -863,13 +947,11 @@ class Fleet:
             problem = fleet_url_problem(url)
         if problem:
             raise FleetRefused("invalid", problem)
-        url = fleet_url(url)
+        url = _askable(fleet_url(url))
         name = " ".join(str(name or "").split())[:FLEET_NAME_MAX]
         token = str(token or "").strip()
-        if not token or len(token) > 512 or any(c.isspace() or ord(c) < 33 or ord(c) > 126
-                                                for c in token):
-            raise FleetRefused("invalid", "the node's REST API token is needed (printable "
-                               "characters, no spaces)")
+        if problem := token_problem(token):
+            raise FleetRefused("invalid", problem)
         if any(n.url == url for n in self.nodes):
             raise FleetRefused("exists", f"{url} is a remote node already")
         if len(self.nodes) >= FLEET_NODES_MAX:
@@ -914,7 +996,7 @@ class Fleet:
                 self.state.config.fleet.nodes.append(node)
         except ConfigError as e:
             self._seen.pop(node.id, None)
-            raise FleetRefused("invalid", str(e)) from None
+            raise _not_saved(e) from None
         power = seen_now.get("token") or {}
         self.state.log(f"fleet: {by} added the remote node {node.name} ({url}, "
                        f"{'may install' if node.may_install else 'monitor only'}"
@@ -927,7 +1009,8 @@ class Fleet:
         return node
 
     async def remove(self, node_id: str, *, by: str, ip: str) -> Any:
-        """Remove a remote node (and its token). Raises FleetRefused ("not-found")."""
+        """Remove a remote node (and its token). Raises FleetRefused ("not-found",
+        "save-failed")."""
         from ..config import ConfigError
 
         gone = None
@@ -938,8 +1021,9 @@ class Fleet:
                     raise ConfigError("no such remote node (it may have been removed already)")
                 self.state.config.fleet.nodes.remove(gone)
         except ConfigError as e:
-            raise FleetRefused("not-found", str(e)) from None
+            raise _not_saved(e, missing=gone is None) from None
         self._seen.pop(node_id, None)
+        self._asked.pop(node_id, None)
         self.state.log(f"fleet: {by} removed the remote node {gone.name} ({gone.url})")
         self.state.audit(ip, "fleet_node_remove", f"{gone.name} {gone.url}", user=by)
         return gone
@@ -947,7 +1031,8 @@ class Fleet:
     async def confirm(self, node_id: str, fingerprint: str, *, by: str, ip: str) -> Any:
         """An admin confirms the certificate a remote node presents now (`fingerprint`,
         as the page showed it): it is pinned. Raises FleetRefused ("not-found",
-        "invalid", "unreachable", "tls-mismatch": it presents another one now)."""
+        "invalid", "unreachable", "save-failed", "tls-mismatch": it presents another one
+        now)."""
         from ..config import ConfigError, tls_fingerprint
 
         node = self.node(node_id)
@@ -963,7 +1048,7 @@ class Fleet:
         if seen != pin:
             raise FleetRefused("tls-mismatch", "the node presents another certificate now",
                                fingerprint=seen)
-        old = node.tls_sha256
+        old, current = node.tls_sha256, None
         try:
             async with self.state.edit_config():
                 current = self.state.config.fleet.get(node_id)
@@ -971,7 +1056,7 @@ class Fleet:
                     raise ConfigError("no such remote node")
                 current.tls_sha256 = pin
         except ConfigError as e:
-            raise FleetRefused("not-found", str(e)) from None
+            raise _not_saved(e, missing=current is None) from None
         self._seen.pop(node_id, None)
         self.state.log(f"fleet: {by} confirmed the certificate of {node.name} ({node.url}): "
                        f"{pin}" + (f" (was {old})" if old else ""))

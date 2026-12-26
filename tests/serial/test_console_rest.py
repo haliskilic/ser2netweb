@@ -18,7 +18,7 @@ whose serial ports are tests/_device.py devices (a U-Boot-like prompt, an XMODEM
   * a repeating command ends with its user's console; the hooks (start, sent, end);
   * XMODEM upload through the REST API to a device that receives it; the panel's markup.
 
-Run: python3 tests/test_console_rest.py
+Run: python3 tests/serial/test_console_rest.py
 """
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App, cookies
 from tests._device import FakeDevice, _fast_pause
+from tests._server import free_port
 from tests.serial.test_console_xmodem import Receiver
 
 from ser2netweb.engine import serial_io, serial_link
@@ -163,19 +164,6 @@ class Client:
             return st, text
 
 
-def free_ports(n):
-    import socket
-    out, socks = [], []
-    for _ in range(n):
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        out.append(s.getsockname()[1])
-        socks.append(s)
-    for s in socks:
-        s.close()
-    return out
-
-
 SEQ = {"kind": "sequence", "name": "Set IP", "echo": True,
        "params": [{"name": "ip", "kind": "ipv4"}, {"name": "tag", "default": "lab"}],
        "steps": [{"type": "send", "text": ""}, {"type": "wait", "text": "=> ", "timeout_s": 3},
@@ -212,7 +200,7 @@ def _bind_failed(a: App, mid: str) -> bool:
 
 def started(a: App, devices, timeout=15.0) -> bool:
     """Every device opened: True. False when a mapping could not listen on its port:
-    another program took it between free_ports() and the bind (the caller starts again on
+    another program took it between free_port() and the bind (the caller starts again on
     other ports)."""
     end = time.monotonic() + timeout
     while not all(d.is_open for d in devices.values()):
@@ -227,7 +215,7 @@ def test_console_rest():
     for attempt in range(3):
         devices = {f"/dev/{A}": PromptDevice(), f"/dev/{B}": PromptDevice(),
                    f"/dev/{RO}": PromptDevice(), f"/dev/{X}": ReceiverDevice()}
-        ports = free_ports(5)
+        ports = [free_port() for _ in range(5)]
 
         async def open_any(settings, devices=devices):
             dev = devices.get(settings.port)
@@ -422,7 +410,7 @@ def _checks(a, devices, ports):
         assert st == 409 and body["reason"] == why, (mid, body)
     tr = Client(a, user="op", lang="tr")
     st, body = tr.call("POST", "/run", {"command": {"name": "x", "text": "x"}, "mapping": MB})
-    assert st == 409 and "Modbus geçidi" in body["detail"], body
+    assert st == 409 and "Modbus ağ geçidi" in body["detail"], body
     st, body = op.call("GET", "/mappings")
     states = {m["id"]: m["reason"] for m in body["mappings"]}
     assert states[A] == "" and states[MB] == "modbus" and states[RO] == "read_only", states
@@ -693,3 +681,4 @@ def _checks(a, devices, ports):
 
 if __name__ == "__main__":
     test_console_rest()
+    print("\nPASS: the console's commands, sequences and transfers over REST")

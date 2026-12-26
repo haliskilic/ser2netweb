@@ -158,12 +158,14 @@ adapter (the kernel's or CANlib's receive time; the adapter's own clock is in `h
 `--format json`); `--clock local` moves them onto this computer's clock (by the measured
 offset between the two). Filters are candump's `ID:MASK` (hex; an identifier of 8 digits,
 or with a trailing `x`, is a 29-bit one) and are applied by the server, so only matching
-frames travel. Error frames are shown unless `--no-errors`. Frames lost on the way (a slow
+frames travel. The interface name in the lines is the bus's name, cut to the 15 characters
+canplayer takes (`--interface NAME`: another one). Error frames are shown unless `--no-errors`. Frames lost on the way (a slow
 network, a slow reader) and frames the server no longer had (after a reconnect, or of
 `--after`: one request replays at most 50 000) are never left out silently: a `# lost N
 frame(s)` or `# the server no longer had N frame(s) after #SEQ` line goes to standard
 error (with `--format json`: an `{"event": "lost", ...}` or `{"event": "gap", ...}`
-line). When the bus started anew in between (restarted, or its adapter or stored settings
+line). Behind a filter the number is "up to N": the server counts every frame of the bus.
+When the bus started anew in between (restarted, or its adapter or stored settings
 changed), its frames are numbered from 1 again: the line says so, and the dump goes on
 with everything the new run still has. A dump the server ends for good (the token revoked,
 the bus deleted) ends with exit status 3 (see below), never 0.
@@ -185,9 +187,10 @@ cc-len8-dlc, see `set`). Each frame's result is printed: `sent (#seq)`, or why n
 (`tx-disabled`, `locked`, `not-allowed`, `fd-on-classic-bus`, `raw-dlc-off`, `queue-full`,
 `expired`, ...). The exit status is 1 when a frame was not sent. With
 `--gap`, each frame may wait as long as the gaps before it take, on top of the bus's own
-limit (`max_age_ms`), and the command waits that long plus `--timeout` (5 s) for the
-results. A frame not confirmed by then is dropped as the command ends, unless the adapter
-already has it.
+limit (`max_age_ms`). A long series (`--repeat 5000`) is handed over in parts, as the server
+keeps only so many frames of a client waiting. The command ends early when no frame went
+out for `--timeout` (5 s) longer than those handed over take: they are dropped then, unless
+the adapter already has them, and the rest is `not-tried`.
 
 ### pcap (Wireshark)
 
@@ -219,7 +222,8 @@ ser2netweb-can set lab-can --normal             # takes part in the bus
 ```
 
 Also `--sample-point`, `--data-sample-point`, `--one-shot` / `--no-one-shot`,
-`--restart-ms`. What is not named stays as the bus has it. Changing a shared bus needs the
+`--restart-ms`. What is not named stays as the bus has it, except that a new bit rate or
+sample point drops the time segments set for the old one. Changing a shared bus needs the
 right to (an admin, or an operator where the bus allows it) and nobody else holding its
 settings lock. The answer shows what the adapter really runs.
 
@@ -255,7 +259,8 @@ While you hold it, only your user's sessions may send (`--kind tx`) and change t
 settings (`--kind config`); `all`, the default, is both. Your user is your account with
 your own access token (your browser shares the lock), `api-token:NAME` with a token an
 admin issued. Everybody sees who holds it, until when, and why. A lock ends by itself at
-its time.
+its time. `unlock` gives back your own lock only: while somebody else's stays, it names the
+holder and ends with 1.
 
 ### attach (a local CAN interface)
 
@@ -275,10 +280,25 @@ vcan0, error frames included (`candump -e vcan0`); a classic frame's DLC of 9 to
 both ways (`cansend vcan0 123#1122334455667788_C`, for a bus that runs cc-len8-dlc). Nothing is sent twice: the bridge never
 reads back what it wrote, and the server does not send your own frames back. When a program
 writes frames with small gaps (ISO-TP separation time, a flasher), the gaps go along, so the
-server keeps them even when the network delivered the frames in one burst (`--no-pacing`
-turns that off). The bit rate set on vcan0 means nothing: the bus's settings are changed
+server keeps them even when the network delivered the frames in one burst. A program that
+never pauses (a frame every 10 ms, all day) is sent about 0.3 s late that way, so that a
+transfer in between keeps its spacing; `--no-pacing` leaves the gaps out and sends every
+frame at once. The bit rate set on vcan0 means nothing: the bus's settings are changed
 with `ser2netweb-can set`. `--stats 10` prints the counters every 10 seconds; Ctrl+C ends
-the bridge.
+the bridge. Frames written to vcan0 faster than they can be read here are counted and
+warned about.
+
+When the connection breaks, the bridge connects again by itself. The frames the bus carried
+meanwhile are then not written to vcan0 any more once they are older than a second: programs
+there would take them for new ones, and might answer them onto the bus. They are counted as
+lost. `--replay` writes them all the same, those the server still has. In the other
+direction, frames the network holds back longer than their maximum age (and a second) are
+dropped instead of being sent onto the bus late.
+
+One bus is attached to an interface once: a second `attach` of the same bus to it is
+refused, as the two would send each other's frames onto the bus without end. For the same
+reason the bridge ends when the interface turns out to be the server's own adapter (both on
+one computer). Two different buses on one vcan are fine: that joins them.
 
 **Kvaser virtual channel (Windows; Linux with Kvaser's linuxcan), for CanKing:**
 
@@ -340,7 +360,8 @@ Without `url` and `token` they come from `SER2NETWEB_URL` / `SER2NETWEB_TOKEN` o
 
 How python-can's model maps onto a bus that others share:
 
-- `can_filters` are applied by the server; only matching frames travel.
+- `can_filters` are applied by the server; only matching frames travel. With more than 64
+  of them (what the server takes) every frame travels and the bus object picks them.
 - `receive_own_messages=True` returns the echoes of this bus object's frames
   (`is_rx=False`); frames of other clients of the server come as received frames.
   `receive_error_frames=False` leaves error frames out.
@@ -348,6 +369,10 @@ How python-can's model maps onto a bus that others share:
   somebody else, sending is off, ...) is logged and raised as `CanOperationError` at the
   next `send()`. `tx_confirm=True` (or `send(msg, timeout=...)`) waits for each frame's
   result and raises at once.
+- `preserve_gaps=True` (the default) sends the time between two `send()` calls, below
+  100 ms, along with the frame, as `attach` does: the server keeps the spacing of a burst
+  however the network delivers it. A program that sends all the time without a longer pause
+  is about 0.3 s late that way; `preserve_gaps=False` sends every frame at once.
 - `send_periodic()` becomes a periodic job of the server, sent next to the adapter on the
   server's own timer (absolute deadlines, no drift) whatever the network does; with a
   `modifier_callback` (or several messages) python-can's own thread sends instead. The
@@ -364,7 +389,8 @@ How python-can's model maps onto a bus that others share:
 - `bitrate`, `fd`, `data_bitrate`, `timing` (`can.BitTiming` / `can.BitTimingFd`),
   `listen_only` (or `state=can.BusState.PASSIVE`) change the bus only when given and
   different from what it runs, and only when your user may; otherwise opening the bus fails
-  with the reason. `apply_settings=False` never changes the bus (a difference is logged).
+  with the reason, also when the adapter ends up on another bit rate than asked.
+  `apply_settings=False` never changes the bus (a difference is logged).
 - `msg.timestamp` is in epoch seconds on this computer's clock: the server's stamp (taken
   when the frame came in from the adapter) moved by the measured clock offset.
 - `flush_tx_buffer()` drops what waits in the server's adapter (operator).
@@ -414,7 +440,8 @@ thread): `recv(timeout)`, `send(frames)`, `submit(frames, callback)`,
 `subscribe(filters=..., errors=..., own=...)`, `periodic_add(frame, period, count)`,
 `periodic_update(job, frame)`, `periodic_remove(job)`,
 `lock(minutes, note)`, `unlock()`, `settings(bitrate=..., ...)`, `flush()`,
-`busrestart()`, `sync_clock()`; `snapshot`, `clock`, `stats`. `settings()` takes the bus's
+`busrestart()`, `sync_clock()`, `status()`; `snapshot`, `clock`, `stats`. A client takes at
+most 64 filters. `settings()` takes the bus's
 bit timing and modes, also those for driver tests (`fd_non_iso`, `cc_len8_dlc`,
 `loopback`, `presume_ack`, `triple_sampling`, `tdc_mode` with `tdcv`, `tdco`, `tdcf`);
 `fd=False` takes non-ISO and TDC back to not asked for. `outgoing(0x123, data, dlc=12)`
@@ -426,14 +453,19 @@ server clock), the adapter's own time stamp when it has one, the identifier with
 adapter) and, for the echo of a transmission, the session that sent it. Events (`Event`)
 say what else happened: `lost` (frames dropped by the server or by this client because
 nobody read them), `gap` (frames the server no longer had: after a reconnect, or after
-`after_seq`; `reset` when the bus started anew), `disconnected` / `reconnected`, `state`,
-`settings`, `lock`, `closed`.
+`after_seq`; `reset` when the bus started anew; `filtered` when the number also counts
+frames your filter leaves out), `disconnected` / `reconnected`, `periodic` (see below),
+`state`, `settings`, `lock`, `closed`.
 
 The client connects again by itself after a broken connection and asks for the frames
-after the last one it got; periodic jobs are added again. When the bus started anew in
+after the last one it got; periodic jobs are added again. One the server does not take at
+that moment (the bus is still starting, somebody holds the lock, sending is off) waits and is
+tried again: `periodic` events say `waiting`, then `running`, or `dropped` for one it will
+not take (an identifier that may not be sent). When the bus started anew in
 between (a restart; its status' `since` changed), its frames are numbered from 1 again:
 the client takes everything the new run still has, after a `gap` event with `reset`. When
-the server ends the stream for good (the token revoked, the bus deleted), `closed_error`
+the server ends the stream for good (the token revoked, the bus deleted; not a reverse
+proxy's own 404 while the server is away), `closed_error`
 says why (`AuthError`, `NotFound`, ...). It measures the server's clock (the median of
 several round trips) when it connects and every minute.
 

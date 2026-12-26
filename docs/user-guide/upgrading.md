@@ -50,6 +50,7 @@ Each release's row applies also when you skip it (3.5 to 3.12: every row from 3.
 
 | Release | What its first start changes |
 |---|---|
+| 3.12.1 | nothing in the data; a note names saved console commands and sequences with doubled braces, which are now sent as typed ([Console](console.md)) |
 | 3.12.0 | nothing in the data; every CAN bus on an adapter that confirms each frame sends with *Burst for a lone sender* at 8 ms (`tx.burst_ms`, written at the next save of `config.json`): `0` keeps the earlier scheduling ([CAN bus](../CAN.md)) |
 | 3.11.0 | nothing in the configuration or the data |
 | 3.10.0 | nothing in the configuration or the data |
@@ -76,7 +77,7 @@ version:
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/info
-# {"version": "3.12.0", "api": "1.13.0", "features": ["warnings", "changed", …], "preview": ["bootloader-env", "bootloader-board"], …}
+# {"version": "3.12.1", "api": "1.13.0", "features": ["warnings", "changed", …], "preview": ["bootloader-env", "bootloader-board"], …}
 ```
 
 | Release | REST API | Features it added |

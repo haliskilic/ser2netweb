@@ -31,6 +31,7 @@ Checked:
 Run: python3 tests/history/test_history_archive_edges.py
 """
 import asyncio
+import codecs
 import datetime
 import io
 import json
@@ -225,6 +226,20 @@ def test_decrypt_command_edges():
             assert not os.path.exists(os.path.join(tmp, "eof.json"))
         finally:
             crypto.getpass.getpass = real_getpass
+        # a passphrase file as Windows' tools write it: a byte order mark, UTF-16, CRLF
+        pw = os.path.join(tmp, "pass.txt")
+        for data_ in ((PASS + "\n").encode("utf-8-sig"), (PASS + "\r\n").encode("utf-16"),
+                      codecs.BOM_UTF16_BE + (PASS + "\r\nmore").encode("utf-16-be"),
+                      PASS.encode()):
+            with open(pw, "wb") as fh:
+                fh.write(data_)
+            code, said = _decrypt_main(["decrypt", enc, "-o", os.path.join(tmp, "win.json"),
+                                        "--force", "--passphrase-file", pw])
+            assert code == 0, (code, data_[:4], said)
+        with open(pw, "wb") as fh:
+            fh.write(b"p\xe9ss\n")
+        code, said = _decrypt_main(["decrypt", enc, "--passphrase-file", pw])
+        assert code == 2 and "is not text" in said, (code, said)
         code, said = _decrypt_main(["decrypt", enc, "-o", os.path.join(tmp, "x.json"),
                                     "--passphrase-file", os.path.join(tmp, "no-such-file")])
         assert code == 2 and "no passphrase" in said, (code, said)
@@ -595,21 +610,21 @@ def test_watcher_decisions():
                     "digest": arch._config_digest()}
                 assert loop.run_until_complete(arch._backup_changed(dest.id)) is False
             # a line whose history can't be read: measured as empty, the others go on
-            real_reader = a.state.history.reader
+            real_look = arch._look
 
-            def reader(key):
+            def look(key):
                 if key == MKEY2:
                     raise OSError("no file descriptor left")
-                return real_reader(key)
+                return real_look(key)
 
             _traffic(a, MKEY2, 5)
-            a.state.history.reader = reader
+            arch._look = look
             real_folders = a.state.history._folders
             a.state.history._folders = lambda: (_ for _ in ()).throw(OSError("gone"))
             try:
                 got = arch._measure([arch.destination(dest.id)])[dest.id]
             finally:
-                a.state.history.reader = real_reader
+                del arch._look
                 a.state.history._folders = real_folders
             assert got[MKEY2]["unsent"] == 0 and got[MKEY2]["last_seq"] == 0, got[MKEY2]
             assert got[MKEY]["unsent"] > 0
@@ -787,7 +802,7 @@ def test_round_failures():
             # an error of no known kind in the round: the destination fails with its name
             real_pending = arch._pending
 
-            async def strange(dest_, conn):
+            async def strange(dest_, conn, waiting=()):
                 raise KeyError("strange")
 
             arch._pending = strange
@@ -1009,12 +1024,12 @@ def test_names_and_sidecars():
             st = arch.status(dest.id)
             assert "longer than" in st["error"], st
             # a deleted line's name comes from its manifest, or is its key
-            real_reader = a.state.history.reader
-            a.state.history.reader = lambda key: (_ for _ in ()).throw(OSError("gone"))
-            try:
-                assert arch._label("m-a000000000aa") == "m-a000000000aa"
-            finally:
-                a.state.history.reader = real_reader
+            assert arch._label("m-a000000000aa") == "m-a000000000aa"
+            folder = os.path.join(arch.folder, "m-a000000000aa")
+            os.mkdir(folder)
+            with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump({"anchor": "00" * 32, "anchor_seq": 1, "label": "Old PLC"}, fh)
+            assert arch._label("m-a000000000aa") == "Old PLC"
         finally:
             loop.run_until_complete(arch.close())
             loop.run_until_complete(a.state.history.close())

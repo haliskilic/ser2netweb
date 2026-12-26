@@ -29,8 +29,10 @@ komut satırından kontrol eder (çıkış 0: güncel, 2: daha yeni bir sürüm 
 başarısız ya da sürüm reddedildi), mod *Kapalı* iken ve ser2netweb çalışırken de. Bir kontrol
 GitHub'ın API'sine en son sürümü `User-Agent: ser2netweb` ve önceki yanıtın ETag'iyle sorar,
 bu kurulum hakkında hiçbir şey göndermez; GitHub'ın adres başına saatte 60 API isteği sınırına
-uyulur (sınıra takılan bir kontrol GitHub'ın verdiği zamana kadar bekler). Tam olarak neyin
-gönderildiği: [PRIVACY.md](../PRIVACY.md#host-dışına-neler-çıkar). *Kapalı*
+uyulur (sınıra takılan bir kontrol GitHub'ın verdiği zamana kadar bekler). Bulunan bir sürüm,
+sonraki bir kontrol onun kaynağına ulaşamasa da önerilmeye devam eder. Kaynaklar ya da
+GitHub'la karşılaştırma değiştirilince önceki ayarlarla bulunan ve indirilen artık önerilmez,
+kurulmaz; kaynaklara birkaç saniye içinde yeniden sorulur. Tam olarak neyin gönderildiği: [PRIVACY.md](../PRIVACY.md#host-dışına-neler-çıkar). *Kapalı*
 (`"updates": {"mode": "off"}`): hiçbir şey kontrol edilmez, gönderilmez, dosya yazılmaz.
 Hiçbir zaman önerilmez: bir ön sürüm, daha yeni olmayan bir sürüm.
 
@@ -53,8 +55,10 @@ geçerlidir):
   makinede `ser2netweb --make-update-mirror KLASÖR` ile doldurun (en son sürüm ya da
   `--version X`): manifestoyu, `SHA256SUMS`'u ve kurulabilir her dosyayı indirir; manifestoyu
   ikisiyle ve her dosyanın GitHub onayıyla, her dosyanın boyutunu ve SHA-256'sını kontrol eder;
-  zaten orada olanı korur, manifestoyu en son yazar ve yerini aldığı sürümün dosyalarını
-  kaldırır (klasördeki başka hiçbir şeyi değil). Sonraki sürüm için yeniden çalıştırın
+  zaten orada olanı korur ve yerini aldığı sürümün dosyalarını kaldırır (klasördeki başka
+  hiçbir şeyi değil). Yeni dosyalar adlarını ancak hepsi indikten sonra alır (o zamana kadar
+  `<ad>.new`), manifesto en son yazılır: klasör dolarken, iş yarıda kesilse bile, önceki sürüm
+  olarak kalır; sonraki çalıştırma kaldığı yerden sürer. Sonraki sürüm için yeniden çalıştırın
   (zamanlanmış bir görev ya da cron);
 - `url <adres>` — aynı dosyalar bir web sunucusunda (`https://mirror.lan/ser2netweb/`);
 - `peer <düğüm>` — LAN cluster'ın doğruladığı bir sürümü aktaran başka bir düğümü (kimliği
@@ -69,14 +73,14 @@ penceresi* (günler, başlangıç, süre), *Otomatik* modun bir sürümü kurdu�
 [*Otomatik kurulumlar*](fleet-updates.md#otomatik-kurulumlar)).
 
 **Başka bir küme düğümünden.** Bir LAN cluster'da (Ayarlar → *LAN cluster*, her düğümde aynı
-anahtar), *Mod*'u *İndir* olan ve GitHub'a, bir klasöre ya da bir web sunucusuna ulaşan bir
+anahtar), *Mod*'u *İndir* ya da *Otomatik* olan ve GitHub'a, bir klasöre ya da bir web sunucusuna ulaşan bir
 düğüm, doğruladığını diğer düğümlere aktarır; böylece internet erişimi olmayan ya da her biri
 GitHub'a gitmemesi gereken makineler ondan güncellenir. Kontrolü bir sürüm bulunca, eşlerinin
 ihtiyaç duyduğu dosyaları da indirir — her düğüm, kurulumunun bir sürümün hangi dosyasını
 aldığını ve güncellemeyi kendisi kurup kurmadığını cluster'a söyler —, her birini sürümün
 manifestosuyla karşılaştırır (GitHub'dan, kendi dosyası gibi onayıyla) ve veri klasöründe
 `updates/relay/<sürüm>/` içinde saklar: yalnızca en yeni sürüm, en çok 1 GiB; daha yeni bir
-sürüm geldiğinde, mod artık *İndir* olmadığında ya da cluster kapandığında silinir. Diğer
+sürüm geldiğinde, mod artık *İndir* ya da *Otomatik* olmadığında ya da cluster kapandığında silinir. Diğer
 düğümlere `peer <düğüm>` kaynağını verin (aktaran düğümün Ayarlar → *LAN cluster*'da görünen
 kimliği ya da adı). Onların kontrolü o düğüme sürümün manifestosunu ve `SHA256SUMS`'unu sorar;
 dosya ondan indirilir ve yalnızca manifestodaki boyut ve SHA-256 ile tutarsa saklanır. GitHub'a
@@ -87,7 +91,10 @@ doğrulanmış sayılır; karşılaştırmamış bir düğüm (karşılaştırma
 *doğrulanamadı* olarak bırakır, bir admin'in onayına. Yalnızca cluster anahtarı olan düğümler
 sorabilir (istekleri ve yanıtlar onunla imzalanır); bir oturum ya da API token'ı hiçbir şey
 alamaz. Aktaran düğüm dosyasını edinmeden soran bir düğüme bu söylenir; aktaran düğüm dosyayı o
-zaman indirir ve soran düğüm beş dakika sonra yeniden kontrol eder. **systemd altındaki Linux
+zaman indirir ve soran düğüm beş dakika sonra yeniden kontrol eder (en çok altı kez, sonra
+*Kontrol aralığı*na göre). Kendisi güncel olduğu için aktaracak bir şeyi olmayan bir düğüm de
+yanıt vermiş sayılır: başka bir kaynağında daha yeni bir sürüm yoksa soran düğüm de günceldir.
+**systemd altındaki Linux
 ikili dosyası** başka bir düğümden gelen sürümü sözüne güvenerek almaz: root'un kurulum
 programı onu ancak güvendiği kaynaklardan birinde (`/etc/ser2netweb/update-trust.json` başka
 kaynak saymıyorsa GitHub) aynı sürüm varsa kurar ve düğümden gelen dosyayı o kaynağın
@@ -112,7 +119,8 @@ değil) sayfa nedenini söyler ve onun yerine komutu gösterir. Tıklamadan sonr
 
 1. **Önceki adım.** Sayfa bir kurulumun neleri yarıda keseceğini listeler: USB/IP üzerinden
    ödünç verilmiş bir CAN hattı adaptörü, süren bir yakalama, oynatma, test işi ya da zaman
-   çizelgesi kaydı, bir eşlemenin süreli kaydı, onay bekleyen yüklenmiş bir eşleme içe
+   çizelgesi kaydı, bir eşlemenin süreli kaydı, bir konsol dizisi ya da dosya aktarımı
+   (yalnızca tekrarlanan bir komut değil), bir önyükleyici işi, onay bekleyen yüklenmiş bir eşleme içe
    aktarması, varsayılan olarak kaydedilmemiş canlı değişiklikler (yeniden başlatma onları
    düşürür). Ancak *Yine de kur* (`"force": true`) ile devam eder. Kaç istemcinin
    bağlantısının kesileceğini de söyler.
@@ -159,12 +167,15 @@ hiçbir şey.
 `waiting-restart`, `installed`, `failed`, `rolled-back`) ile onun `version`, `detail` ve
 `progress` alanları, `staged` (indirilmiş sürüm) ve `last` (son kurulum). Bu yanıtı her
 token okuyabildiği için içinde klasör, adres ya da başka bir yol bulunmaz: yerlerinde `…`
-durur (ayrıntılar Ayarlar → *Güncellemeler*'de ve `all.log`'da). Admin token'ıyla
+durur (ayrıntılar Ayarlar → *Güncellemeler*'de ve `all.log`'da; yalnızca elle nasıl
+güncelleneceğini söyleyen `how`'un komutları bir admin token'ına ve bir Filo kapsamı olan
+token'a bütün olarak verilir). Admin token'ıyla
 `POST /api/v1/updates/install` `{"version": "X.Y.Z"}` (ayrıca `"force"`,
-`"approve_unverified"`) kurulum başlayınca 202, aksi halde 409 döner: `busy` (bir kurulum
+`"approve_unverified"` ve 3.12.1'den beri `"drop_live"`: varsayılan olarak kaydedilmemiş
+canlı değişiklikler onu bekletmez) kurulum başlayınca 202, aksi halde 409 döner: `busy` (bir kurulum
 sürüyor, ya da `busy` neyi yarıda keseceğini listeler), `not_found` (önerilen sürüm bu
-değil), `not_installable` (nedeni `detail`'de), `approval_needed`, `updates_off`. REST API
-sürümü 1.6.0'dır, özellikleri `update-install` ve `update-auto` (`install.auto` ve
+değil), `not_installable` (nedeni `detail`'de), `approval_needed`, `updates_off`. REST API'de
+1.6.0'dan beri vardır (özellikler `update-install` ve `update-auto`; `install.auto` ve
 `POST /api/v1/updates/approve`: [*Otomatik kurulumlar*](fleet-updates.md#otomatik-kurulumlar)).
 
 **Komut satırı.** `ser2netweb --update` aynı kurallarla kontrol eder, indirir, doğrular ve
@@ -230,7 +241,13 @@ yeni bir `config.json` ile ne yaptığı:
 dönmek*). Elle çalıştırılan bir exe, klasörüne yazılabiliyorsa kendi dosyasını değiştirir:
 çalışan exe `ser2netweb.exe.previous` olarak yeniden adlandırılır, yenisi onun adını alır ve
 ser2netweb yeniden başlatılana kadar eski sürüm olarak çalışmayı sürdürür; geri dönmek için
-onu durdurup iki dosyaya eski adlarını verin.
+onu durdurup iki dosyaya eski adlarını verin. Elle çalıştırılan Linux binary'si aynısını
+`ser2netweb.previous` ile yapar. O dosyayı yeniden başlatana kadar yerinde bırakın (çalışan
+program hâlâ ondan okur); başka bir sürüm ancak ondan sonra kurulur.
+
+**Elle geri dönmek ve Otomatik mod.** Burada kurulmuş bir sürüm, yerinde daha eski bir sürüm
+çalışıyorsa kendiliğinden yeniden kurulmaz: *Otomatik* mod bunu söyler ve bir adminin
+*Kur*'unu ya da bir sonraki sürümü bekler.
 
 **pip / pipx: geri dönüş yolu.** pip onu değiştirmeden önce çalışan sürüm, veri klasöründe
 `updates/previous/` içinde bir wheel olarak saklanır; wheel, pip'in kurduğu haliyle sürümün
@@ -290,13 +307,16 @@ kendi güncelleme kontrolünün önerdiği ve kendisinin doğruladığı sürüm
   `update_install` kaydı kimin istediğini adlandırır (`KULLANICI@DÜĞÜM (rollout KİMLİK)`).
 - **Sıra.** *İlk* olarak seçilen düğüm (yoksa ilki) tek başına güncellenir; yeni sürümü
   çalıştırıp kendi kontrolü iyi geçince diğerleri panelin sırasıyla, *İlkinden sonra aynı
-  anda düğüm sayısı* (1 ile 5) kadarı birlikte, bu düğüm en son gelir. Bir kurulumun yarıda
+  anda düğüm sayısı* (1 ile 5) kadarı birlikte, bu düğüm en son gelir. İlk düğüm atlanırsa
+  yerini sıradaki alır: bir düğüm yeni sürümü çalıştırana kadar aynı anda yalnızca bir düğüme
+  sorulur. Bir kurulumun yarıda
   keseceği bir şeyin çalıştığı bir düğüme (bir kayıt, bir oynatma, ödünç verilmiş bir CAN
   adaptörü) yarım saat boyunca her dakika yeniden sorulur, sonra atlanır — ya da *Bir
   düğümde kurulumun yarıda keseceği bir şey çalışıyorsa da* ile yine de güncellenir. Sırası
   geldiğinde çevrimdışı olan, reddeden (nedeniyle) ya da meşgul kalan bir düğüm *atlanır*;
-  bu bir başarısızlık değildir. Güncellemesi başarısız olan, geri alınan ya da 20 dakika
-  boyunca bir şey söylemeyen bir düğüm dağıtımı durdurur: başka hiçbir düğüme sorulmaz ve
+  bu bir başarısızlık değildir. İsteğe yanıtı gelmeyen bir düğüme birkaç dakika boyunca
+  (bir sürüm indiriyorsa en çok yarım saat) bakılır ve yeniden sorulur; isteği almışsa o da
+  diğerleri gibi beklenir. Güncellemesi başarısız olan, geri alınan ya da 20 dakika boyunca bir şey söylemeyen bir düğüm dağıtımı durdurur: başka hiçbir düğüme sorulmaz ve
   isteğe bağlı *Güncelleme başarısız* (`update_failed`) bildirimi onu adlandırır.
 - **İlerleme.** Panel her düğümün durumunu — bekliyor, soruldu, kuruluyor, kuruldu,
   başarısız, geri alındı, atlandı — ve nedenini, dağıtım sürerken ve sonra gösterir.
@@ -312,7 +332,8 @@ kendi güncelleme kontrolünün önerdiği ve kendisinin doğruladığı sürüm
   Ayarlar → *LAN cluster*; bu düğümün kendisi için kendi ID'si) —, 202 ya da 409
   `cluster_off`, `busy` (biri sürüyor), `not_found` (hiçbir düğümün kontrolü o sürümü
   bulmadı), `not_eligible` (`nodes`: her birinin nedeni); `POST
-  /api/v1/updates/rollout/stop`. REST API 1.6.0'ın `update-rollout` özelliği vardır.
+  /api/v1/updates/rollout/stop`. REST API'de 1.6.0'dan beri vardır
+  (özellik `update-rollout`).
 
 ## Linux binary'si: güncelleyici
 

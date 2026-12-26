@@ -19,7 +19,8 @@ from ser2netweb_can.config import config_file, load_settings, read_file
 from ser2netweb_can.frames import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD,
                                    F_RAW_DLC_SHIFT, F_TX, Frame, Outgoing, outgoing, parse_id)
 from ser2netweb_can.rest import parse_url, stream_url
-from ser2netweb_can.tls import check_peer, fingerprint_of, format_fingerprint, parse_fingerprint
+from ser2netweb_can.tls import (TlsOptions, check_peer, fingerprint_of, format_fingerprint,
+                                parse_fingerprint)
 
 SERVER_STREAM = os.path.join(PACKAGE_ROOT, "..", "..", "ser2netweb", "can", "stream.py")
 
@@ -92,6 +93,11 @@ class Frames(unittest.TestCase):
         line = candump.format_line(Frame(5, 1_700_000_000_123_456_789, 0, 0x123, F_TX, 1,
                                          b"\x01", 7), "lab can", 1_700_000_000.123456789)
         self.assertEqual(line, "(1700000000.123457) lab_can 123#01 T")
+        # an interface name canplayer takes: ASCII, at most 15 characters
+        for name, want in (("gearbox-test-bench-3", "gearbox-test-be"),
+                           ("\u015fasi-can", "_asi-can"), ("", "can")):
+            line = candump.format_line(raw, name, 0.0)
+            self.assertEqual(line.split()[1], want)
 
     def test_python_can_reads_the_log(self) -> None:
         try:
@@ -299,6 +305,27 @@ class Config(unittest.TestCase):
                           env={"SER2NETWEB_FINGERPRINT": "AB" * 32})
         self.assertEqual((s.url, s.fingerprint), ("", "AB" * 32))
         self.assertEqual(s.tls().fingerprint, "AB" * 32)
+
+    def test_values_are_stripped_wherever_they_come_from(self) -> None:
+        s = load_settings(path=os.path.join(self.dir, "missing.ini"), url=" http://arg:2\n",
+                          env={"SER2NETWEB_TOKEN": "s2n_x\r\n"})
+        self.assertEqual((s.url, s.token), ("http://arg:2", "s2n_x"))
+        s = load_settings(path=self.path, env={"SER2NETWEB_TOKEN": " \n"})
+        self.assertEqual(s.token, "file-token")
+
+    def test_file_with_a_byte_order_mark(self) -> None:
+        with open(self.path, encoding="utf-8") as fh:
+            text = fh.read()
+        with open(self.path, "w", encoding="utf-8-sig") as fh:
+            fh.write(text)
+        self.assertEqual(load_settings(path=self.path, env={}).token, "file-token")
+
+    def test_ca_file_that_is_none(self) -> None:
+        missing = os.path.join(self.dir, "none.pem")
+        for path in (missing, self.path):
+            with self.assertRaises(ValueError) as e:
+                TlsOptions(ca_file=path).context()
+            self.assertIn(path, str(e.exception))
 
     def test_paths(self) -> None:
         self.assertEqual(config_file({"APPDATA": r"C:\Users\x\AppData\Roaming"}, "win32"),

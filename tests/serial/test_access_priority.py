@@ -1,6 +1,6 @@
 """Access control, max-connections, kick_old_user (oldest-first), and the new
 high-priority-client kick behavior. Uses loopback source IPs (127.0.0.1 vs
-127.0.0.2) to distinguish clients. Run: python3 tests/test_access_priority.py
+127.0.0.2) to distinguish clients. Run: python3 tests/serial/test_access_priority.py
 """
 import asyncio
 import os

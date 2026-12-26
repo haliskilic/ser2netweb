@@ -25,7 +25,7 @@
     Turkish names unescaped.
 Cross-platform (the server part binds 127.0.0.1 only).
 
-Run: python3 tests/test_modbus_points.py
+Run: python3 tests/modbus/test_modbus_points.py
 """
 import json
 import types
@@ -436,8 +436,8 @@ def test_server():
         st, _, frag = b.post("/api/mappings/aaaaaaaaaaa2/modbus-read", {"modbus_points": typed},
                              htmx=True)
         assert st == 200 and "data-modbus-read" in frag, (st, frag[:600])
-        assert ("the serial port is down" in frag or "no reply from unit 1" in frag), frag[:800]
-        assert "not read: unit 0 (broadcast) or write-only" in frag, frag[:800]
+        assert ("The serial port is down" in frag or "No reply from unit 1" in frag), frag[:800]
+        assert "Not read: unit 0 (broadcast) or a write-only point" in frag, frag[:800]
         st, _, frag = b.post("/api/mappings/nosuchmap/modbus-read", {"modbus_points": typed},
                              htmx=True)
         assert st == 404

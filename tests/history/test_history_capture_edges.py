@@ -489,7 +489,7 @@ def main() -> None:
     test_modbus_fields()
     test_modbus_decoder_pieces_and_pairs()
     test_modbus_fuzz()
-    print(f"all capture / Modbus edge tests passed in {time.monotonic() - t0:.1f} s")
+    print(f"\nPASS: capture / Modbus edges ({time.monotonic() - t0:.1f} s)")
 
 
 if __name__ == "__main__":

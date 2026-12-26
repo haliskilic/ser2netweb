@@ -325,7 +325,8 @@ class ModbusDecoder:
 
     feed(event) gives the frames that event completes, as [(record number of the event,
     decoded frame)]: an event whose bytes are one RTU frame (its length as the function
-    code says, any CRC) or one or more Modbus/TCP ADUs is decoded alone; bytes that are
+    code says, any CRC), several RTU frames back to back (right CRCs) or one or more
+    Modbus/TCP ADUs is decoded alone; bytes that are
     less than a frame (a serial port's read cut a frame in pieces) wait for the next
     event of the same direction that came within PIECE_GAP_NS and are decoded with it
     (the frame then belongs to the last of them, `pieces`: how many). Bytes that never
@@ -372,9 +373,7 @@ class ModbusDecoder:
             self._pieces.pop(direction, None)
             found = [decode_tcp(a, request) for a in adus]
         else:
-            frame = self._rtu(direction, data, event.ts, request, good)
-            if frame is not None:
-                found = [frame]
+            found = self._rtu(direction, data, event.ts, request, good)
         out = []
         for f in found:
             self._pair(f, event, request)
@@ -407,7 +406,9 @@ class ModbusDecoder:
         return "none", b"", b"", False           # (more than one frame, the first not one)
 
     def _rtu(self, direction: str, data: bytes, ts: int, request: bool,
-             good: bool) -> Optional[dict[str, Any]]:
+             good: bool) -> list[dict[str, Any]]:
+        """The RTU frames this record completes: usually one, more when several went back to
+        back (what follows a frame is one when its CRC says so)."""
         held = self._pieces.pop(direction, None)
         alone = self._verdict(data, request, good)
         if good:   # (this record is a whole frame: what came before it was no frame)
@@ -424,15 +425,21 @@ class ModbusDecoder:
                     continue
                 if kind != "frame":
                     self._pieces[direction] = (buf, ts, pieces)
-                    return None
-                if rest:   # (the beginning of the next frame)
-                    self._pieces[direction] = (bytearray(rest), ts, 1)
+                    return []
                 frame = decode_rtu(frame_bytes, request, crc_good=ok)
                 if pieces > 1:
                     frame["pieces"] = pieces
                     frame["summary"] = summary(frame)
-                return frame
-        return None
+                out = [frame]
+                while rest:
+                    kind, frame_bytes, more, ok = self._verdict(rest, request)
+                    if kind != "frame" or not ok:   # (the beginning of the next frame)
+                        self._pieces[direction] = (bytearray(rest), ts, 1)
+                        break
+                    out.append(decode_rtu(frame_bytes, request, crc_good=True))
+                    rest = more
+                return out
+        return []
 
     def _pair(self, frame: dict[str, Any], event: Any, request: bool) -> None:
         if frame.get("error") == "too short":

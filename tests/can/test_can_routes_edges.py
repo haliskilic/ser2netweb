@@ -456,7 +456,7 @@ def main():
         test_stopped_and_identify(lab)
         test_adapters_in_use(lab)
         test_history_store_fails(lab)
-    print("ALL OK")
+    print("\nPASS: the CAN routes at their edges")
 
 
 if __name__ == "__main__":

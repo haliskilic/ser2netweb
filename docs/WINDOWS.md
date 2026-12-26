@@ -114,8 +114,12 @@ Manage it with `sc stop ser2netweb` / `sc start ser2netweb`, or *Services*
 (`services.msc`, where it is listed as *ser2netweb*). Run several instances side by side
 with `--service-name NAME`: from the standalone exe a named service gets
 `C:\Program Files\ser2netweb\NAME.exe` and `C:\ProgramData\ser2netweb\NAME` by itself
-(from a source checkout give each its own `--data-dir`). Remove one with
-`--uninstall-service` (the data directory is kept; without a ser2netweb service it removes
+(from a source checkout give each its own `--data-dir`). A name the default service uses for
+a folder of its own (`can`, `logs`, `traces`, ...) is refused, unless you give a
+`--data-dir`. A `--data-dir` must be a folder of its own too: one with other files in it is
+refused, as everything in it is restricted to SYSTEM and Administrators. Remove a service with
+`--uninstall-service` (the data directory is kept: the last line names it, and other
+services' data in it; a service that doesn't run ser2netweb is left alone; without a ser2netweb service it removes
 2.x's `ser2net` one):
 
 ```bat
@@ -128,7 +132,7 @@ The service is *Starting* until its mappings were started and its admin UI liste
 *Running* from then on, so `--install-service` waits for that and reports a service that
 stops while it starts (its exit code, and where to look) instead of success. A service
 whose event loop is stuck for 90 s writes `hang.log` and exits, and is started again 5 s
-later (`SER2NETWEB_LOOP_WATCHDOG`, a system environment variable, sets the limit; `0` = off).
+later (`SER2NETWEB_LOOP_WATCHDOG`, a system environment variable, sets the limit, at least 10; `0` = off).
 
 Look in the data directory (`C:\ProgramData\ser2netweb\` by default):
 
@@ -155,7 +159,8 @@ ser2netweb-windows-x64.exe --install-service
 It stops the service, replaces the copy in `C:\Program Files\ser2netweb\`, and starts it
 again — **in place**, keeping the service name and the data directory the service uses
 (read from its registration, so leave out `--data-dir`). If the new version doesn't start,
-the previous one is put back and started again.
+the previous one is put back and started again. It waits up to 3 minutes for the service to
+stop and up to 5 minutes for the new version to start.
 
 When other accounts can rename a folder above that data directory (as with a folder made at
 the root of `C:\`), the upgrade warns: they could swap it for one of their own. Move it to
@@ -185,8 +190,9 @@ ser2netweb-windows-x64.exe --install-service
   admin-only permissions go along) when that folder doesn't exist yet. A data directory
   anywhere else (a 2.8.0 install's `C:\ser2net\data`, a `--data-dir` of yours) stays where
   it is, and so does `C:\ProgramData\ser2net\` while it also holds the folder of a named
-  service (`C:\ProgramData\ser2net\NAME`): upgrade the named services first (next point),
-  then the default one.
+  service (`C:\ProgramData\ser2net\NAME`). Upgrading such a named service (next point) makes
+  `C:\ProgramData\ser2netweb\`, so beside one the default service's data stays in the old
+  folder in either order; nothing is lost, and the new service uses it there.
 - **Named services** (`--service-name NAME`, *ser2net (NAME)* in the Services list) keep
   their name: run `--install-service --service-name NAME` for each. Each is upgraded in
   place, to `C:\Program Files\ser2netweb\NAME.exe` and, when its data was in
@@ -225,7 +231,8 @@ and the cluster's UDP discovery port (41750). Local access on the same machine s
 works, which is why this isn't obvious at first.
 
 `--install-service` prints the exact command when anything listens beyond loopback. One
-program-scoped rule covers the admin UI, every mapping port and the cluster:
+program-scoped rule covers the admin UI, every mapping, pool and CAN service port and the
+cluster:
 
 ```bat
 netsh advfirewall firewall add rule name="ser2netweb" dir=in action=allow program="C:\Program Files\ser2netweb\ser2netweb.exe" enable=yes
@@ -263,8 +270,8 @@ channel numbers can change when it is plugged in again.
 
 CANlib gives a channel's bit rate and modes to the program that opened it first: with
 CanKing or another CANlib tool already on the channel, the bus says that its settings did
-not take (close the other program or set the same bit rate there, then restart the bus, or
-start ser2netweb first).
+not take. Close the other program: the bus then sets the channel up with its own settings by
+itself within about 5 s. Or set the same bit rate there, or start ser2netweb first.
 
 A bus's network services listen like the mapping ports and need the same firewall rule
 ([Windows Firewall](#windows-firewall)). Lending the adapter over USB/IP needs a Linux

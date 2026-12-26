@@ -124,7 +124,10 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json
 changing and deleting a bus takes an admin token), `GET/PUT/PATCH/DELETE /can/buses/{id}`,
 `POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/default`,
 `POST /can/buses/{id}/{save-default|revert}`, `GET /can/buses/{id}/status`, `.../ids`,
-`.../frames?after=SEQ&limit=N` (the ring buffer), `POST .../send` (one frame or a list,
+`.../frames?after=SEQ&limit=N` (the ring buffer; ask again with its `next`: a bus that started
+anew numbers its frames from 1 again, and a `SEQ` past its last frame then gives the ring from
+its start, with a `last_seq` below that `SEQ`; another `since` than before says that it started
+anew), `POST .../send` (one frame or a list,
 `{"id": "123", "data": "0102"}`; each frame's result once its echo came, within a second, or
 `?wait=` 0 to 30 seconds; the answer's `batch` names the send and `done` says whether every
 frame has its result; API 1.13.0, feature `can-send-batch`), `GET .../send/{batch}` (what became of each frame: `state` `running` or
@@ -180,7 +183,9 @@ pcapng&last_s=60` (the recent frames as a file), `POST .../captures {"start": {"
 or the log file as the body), `/can/timelines` (operator tokens); a live pcapng stream:
 `GET .../pcap`; `POST .../identify` blinks the adapter's LED. A bus's `alerts` and `mqtt` sections are
 settings (`PATCH /can/buses/{id}`); the MQTT passwords are never in an answer (`********`),
-and a blank or masked one sent back keeps the stored one (`null` removes it). The web UI's own endpoints
+and a blank or masked one sent back keeps the stored one (`null` removes it);
+a token or password among an adapter's python-can `args` is masked too, and kept when it is sent
+back masked. The web UI's own endpoints
 (`/api/status`, the dashboard's table, which answers `204` or only the changed counters to a
 page that sends back its `X-Content-Hash`) are for the browser: scripts use `/api/v1`.
 
@@ -224,6 +229,9 @@ mapping, change it and `PUT` all of it back, or use **`PATCH`**: an RFC 7396 JSO
 that changes only what the body names. An object merges into the stored one
 (`{"network":{"port":4002}}` keeps the bind address and the allow-list), a list or a value
 replaces it, and `null` resets a field to its default (`{"network":{"allowed_client_ips":null}}`).
+In a `POST` or `PUT`, `null` leaves a setting unset; a number, a protective switch
+(`mqtt.tls_check_hostname`), `serial.exclusive` and `network.tcp_keepalive` then have their
+default.
 The result is checked like any edit; a refused patch changes nothing (HTTP 400). A change
 is live until it is saved as default (above); a save as default keeps the previous
 configuration in `backups/`.
@@ -257,25 +265,32 @@ MQTT `tls_check_hostname`) keeps it on unless empty, as before 2.9.0, with a sta
 JSON `true` (`dual_stack`, `udp_broadcast`, `disconnect_without_device`, `open_on_connect`, `poll_with_clients`,
 the MQTT `tx_enabled`, `proxy_hsts`, `email_separately`) refuse text as
 well; in a hand-edited `config.json` it leaves them off, with a start-up note. Keys that are
-not settings are ignored and named in the response's `warnings` list. An unexpected server error is a JSON `500` too.
+not settings are ignored and named in the response's `warnings` list. Every call refuses with
+`400`, before it changes anything, a JSON body nested more than 64 levels deep (`invalid_json`)
+and one with an unpaired surrogate escape anywhere in it, in a key too (`validation`: a text cut
+in the middle of an emoji, `"\ud83d"` without its second half, which can't be stored;
+`POST /import` names a key with one in `warnings` and ignores it). An unexpected server error
+is a JSON `500` too, an unknown path a `404` (`not_found`), a method the path doesn't have a
+`405` (`method_not_allowed`, the ones it has in `Allow`).
 A mapping's content rules are `options.content_rules` (a list of `{"name", "match",
 "pattern", "direction", "min_interval_s", "enabled", "disabled_reason"}`; the API feature
 `content-alerts`; left
 out of an answer when there are none): one that can't be used is refused with `400` and
-the reason (`Content rule 1: its search took longer than 100 ms on a test text, ...`), one
+the reason (`Content rule 1: one search of a test text took longer than 1 s on this machine ...`), one
 whose regular expression may take long is taken with a `warnings` entry; see
 [Content alerts](content-alerts.md).
 A change that can't be saved changes nothing: `400` (`validation`) when the configuration
 would not validate — a start that would share a serial port, an MQTT client ID, a
 Sparkplug B edge node or a command topic with another enabled mapping, for example — and `500` (`save_failed`) when `config.json` can't be written (a full or
-read-only disk; now that a change is live, only a save as default writes it). A stop
-always stops.
+read-only disk; now that a change is live, only a save as default writes it, and an import
+that brings port pools or bootloaders). A stop always stops.
 
 **Many mappings in one change:** `POST /import` takes what **Settings → Mappings export / import**
 writes or `GET /mappings` answers (`{"mappings": [...]}`), a whole `config.json` (only its
 mappings are used) or a classic `ser2net.yaml` / `ser2net.conf`. `?mode=merge` (the default)
 updates a mapping with the same id, else the same name, and adds the others (a mapping it
-updates keeps the settings the body doesn't have);
+updates keeps the settings the body doesn't have, and the stored password where the body has
+the mask `********`; a mapping it adds then has none);
 `?mode=replace` makes the body's mappings the only ones. It is one save — one backup, all
 or nothing: a result that isn't valid (two mappings on one port, ...) is refused whole
 (HTTP 400) and nothing changes. The CAN buses of an export or a `config.json` (`can_buses`)
@@ -369,7 +384,8 @@ newer page of the same token on the line: go on with `next`), `full` (the page e
 limit or size), `cancelled` (a newer page ended it), `last` (where a tail goes on with
 `order=asc`) and the page's `sessions`. The newest page shows what was written, a second old
 at most. `GET /history/{key}/export?format=` text, csv, jsonl,
-pcapng, candump, asc, trc, blf, raw, sessions-csv or sessions-json, with the same filters,
+pcapng, candump, asc, trc, blf, raw, sessions-csv or sessions-json, with the same filters (a
+session list: `from`, `to` and `session`; the others are ignored),
 `gzip=1`, `utc=1`, `content=hex|text|both` (text) and `modbus=1`, streams the file (audited
 as `api_history_export`; `HEAD` answers the headers only and is not audited; `400` for a BLF
 of more than 500 000 records, `501` for BLF without python-can, `507` without room for it).
@@ -393,11 +409,14 @@ whose page makes the same calls under `/api/history/archive/...` (an admin's ses
 `X-CSRF-Token` header), audited. The `GET`s take an admin token (the REST API token with the
 admin role, an admin's own access token; `403` for operator, viewer and scoped tokens):
 `GET /history/archive` lists the destinations with their `status` (`state`: idle, uploading,
-ok, failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`,
+ok, waiting (a raw archive that has everything but the segments still being written: nothing
+is wrong), partial (some lines failed: `line_errors` has each with why), failing, host-key,
+unavailable, off; `last_ok`, `error`, `failures`, `next_try`,
 `next_due`, `files`, `bytes`, `missed` and `missed_acknowledged` (the records dropped before
 they were sent, and of them what an admin acknowledged), `last_file`, `unsent` per line,
-`behind`, `lines`:
-each line's watermark `no` and file number `seq`), what kinds there are (and which miss their
+`waiting` (the lines whose rest is in the segment being written), `behind`, `lines`:
+each line's watermark `no` and file number `seq`, `backup_at`: when the last configuration
+backup went (Unix time; `null`: none)), what kinds there are (and which miss their
 package), the formats, schedules and template fields; `GET /history/archive/{id}` one
 destination; `GET /history/archive/preview?template=&line=&format=&gzip=` the name a file
 would get now. A destination's answer has its secrets as `********` where set. The web UI's
@@ -422,7 +441,8 @@ as `line_next_try`, records of a block that can't be read as `damaged`.
 **Other nodes' history** (feature `history-fleet`; [Other nodes and All
 history](traffic-history.md#other-nodes-and-all-history)): `GET /history/overview` lists every node
 (`node`: this node's and a cluster node's node ID, `fleet:<id>` for a remote node of *Fleet
-updates*; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` / `unreachable` /
+updates*, `""` for a cluster node added by hand that has not answered yet; `name`,
+`kind` `self` / `peer` / `remote`, `status` `ok` / `old` / `unreachable` /
 `forbidden` / `busy` / `error`, `detail`; `addr`, `url`, `version` and `detail` of the other nodes for
 an admin's token only, empty for any other) with its `lines` (as `GET /history`, plus
 `archived`: the last upload to an archive destination, epoch seconds, or `null`);
@@ -430,14 +450,21 @@ an admin's token only, empty for any other) with its `lines` (as `GET /history`,
 searches the sessions of every node's lines (metadata only, newest first; `nodes`: `all`,
 `local` or node IDs; `truncated`: more matched than `limit` (at most 1000); `complete: false`
 (at the top and in that node's `nodes` entry): a node's search stopped at its 3-second budget,
-or it did not run there - `status` `busy` (no place for it there now) or `error` (no answer);
-one search per user at a time). `GET /history/nodes/{node}`, `/history/nodes/{node}/{key}` and
+or it did not run there - `status` `busy` (no place for it now), `error` (no answer) or
+`unreachable` (the node is down, or `nodes` has an ID that no node has now); one search
+per user at a time). `GET /history/nodes/{node}`, `/history/nodes/{node}/{key}` and
 its `/sessions`, `/events`, `/export`, `/verify` are the calls above for another node's line,
 through this node: the token's role applies here too (a viewer token gets no traffic), and that
 node's rules there. A node before 3.6.0 answers `501` `old_node` ("history needs 3.6 on
 <node>"), one that does not answer `502`; a remote node whose token has no History: read there
 `403`; an answer of another node larger than this node takes `413` (ask for fewer records);
-more than 8 downloads through this node at a time, or more than 3 of one user or token, `429`.
+one without room on its data disk for a download `507`. More than 8 downloads and chain checks
+(`/verify`) through this node at a time, or more than 3 of one user or token, answer `429`; so
+do reads of cluster nodes' lines (`/sessions`, `/events`) that find no place within a few
+seconds: 2 at a time per user or token, 6 for all requests to cluster nodes for their history.
+A chain check takes as long as it takes there, minutes for a line of several GB; a node of an
+older release may not answer in time (`502` `timeout`): its check goes on there, and the
+line's `chain` has the result.
 A `HEAD` of `/export` is a `HEAD` there: the headers, nothing made, not audited.
 The `detail` of another node's error is that node's own text for an admin's token, a plain
 one ("<node> does not answer") for any other.
@@ -463,7 +490,7 @@ stops it, `GET /console/bulks/<id>` and `POST /console/bulks/<id>/stop` do it fo
 run. `GET /console/mappings/<id>/writers` says whether a job can run there, who else writes
 now and which job holds the port. A refusal: 409 `unsupported` (`reason`: `kind`, `modbus`,
 `read_only`, `stopped`) or `busy` (`job`: the id of the job that holds the port), 400
-`validation` (`path`: the part that is wrong; `rows` for a bulk run), 429 `limit`.
+`validation` (`path`: the part that is wrong) or, for a bulk run, `invalid` (`rows`), 429 `limit`.
 ```bash
 # run a saved sequence with its values, and wait up to 60 s for the result
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -489,7 +516,8 @@ the body (or a multipart form with `file` parts: several for YMODEM), 64 MB at m
 /bootenv/profiles/<name>` (credentials REDACTED; a `PUT` that sends REDACTED keeps them;
 `POST` with `"text"` or `"from_snapshot"`; admins). A board: `GET
 /mappings/<id>/bootenv` (or `POST .../bootenv/pull`) reads it into a snapshot,
-`GET/PUT/DELETE /mappings/<id>/bootenv/<name>` (also `.../bootenv/vars/<name>`; a name
+`GET/PUT/DELETE /mappings/<id>/bootenv/<name>` (also `.../bootenv/vars/<name>`, the only way for the names
+`apply`, `factory`, `pull`, `default`, `vars`, `dirty` and `power-on` and for one with a `/`; a name
 that is no strict name answers 400; the pages read with `POST .../vars/<name>/read`) one
 variable,
 `POST /mappings/<id>/bootenv/apply` a profile (`{"profile", "values", "mode": merge | exact |
@@ -500,7 +528,9 @@ settings, and none is made after an unknown `saveenv` without `ack_unsaved`), a
 text — a multipart form with
 `file` and the same fields, a `text/plain` body with them in the query, or `"text"` in
 JSON — written exactly as it is, without parameters (`"profile"` then names the profile whose profile-only options — method, protected variables, … — are used,
-`"save_as_profile"` keeps it) — or, with neither, the mapping's default environment;
+`"save_as_profile"` keeps it; a file is UTF-8) — or, with neither, the mapping's default
+environment (a request that then carries something else — a misspelt field, `values`, another
+`mode` than the default environment's — is refused, 400, and nothing is written);
 `POST .../bootenv/factory` a factory reset. `GET/PUT/DELETE /mappings/<id>/bootenv/default`
 the default environment (its difference with the last snapshot, `dirty` and
 `power_on_pending` — a two-step reset's power-on request not answered yet — in `GET`; the
@@ -541,7 +571,11 @@ after snapshots, `verify` with the read-back's differences, `persistent`, warnin
 ```bash
 # provisioning: apply a text in exact mode with a token of the scope bootenv-apply
 curl -X POST -H "Authorization: Bearer $TOKEN" -F file=@env.txt -F mode=exact \
-  -F 'values={"serial":"A1234"}' "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
+  "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
+# apply a saved profile with this board's parameter values
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"profile": "factory", "values": {"serial": "A1234"}}' \
+  "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
 # return a board to its default environment (an operator token)
 curl -X POST -H "Authorization: Bearer $TOKEN" \
   "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"

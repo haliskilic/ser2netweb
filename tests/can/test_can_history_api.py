@@ -17,7 +17,7 @@ take part on one simulated bus, "quiet" listens on it), read back from data/hist
     404; the preview counts what would go.
 
 It binds 127.0.0.1: run it inside a network namespace locally.
-Run: python3 tests/test_can_history_api.py
+Run: python3 tests/can/test_can_history_api.py
 """
 from __future__ import annotations
 

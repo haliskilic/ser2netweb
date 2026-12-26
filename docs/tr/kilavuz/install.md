@@ -122,7 +122,7 @@ maskeleyin. `ser2netweb --licenses` binary'nin içindeki her bileşenin lisans m
 (sürümlere `*.THIRD-PARTY-LICENSES.txt` olarak da eklenir).
 
 Kendin derlemek için:
-- Windows: `pwsh tools\build_standalone_windows.ps1` (sürümlerde çalışan derleme: sabitlenmiş
+- Windows: `pwsh tools\build\build_standalone_windows.ps1` (sürümlerde çalışan derleme: sabitlenmiş
   python-build-standalone yorumlayıcısı, hash kilitli paketler, lisans metinleri ve SBOM) ya
   da kendi Python 3.12'nizle
   `pip install --require-hashes --only-binary=:all: -r requirements/lock.txt -r requirements/build.txt && pyinstaller packaging/pyinstaller/ser2netweb.spec`
@@ -132,8 +132,9 @@ Kendin derlemek için:
 
 İlk çalıştırmada:
 1. **Konsolda** arayüzün hangi IP'den erişileceği sorulur (makine IP'leri; IPv4, IPv6 ya
-   da ikisi için tüm arayüzler; veya custom) ve port (varsayılan 8080). Başsız/servis
-   ortamında güvenli varsayılan **127.0.0.1**.
+   da ikisi için tüm arayüzler; veya custom) ve port (varsayılan 8080). Enter mevcut adresi
+   korur: ilk çalıştırmada bu, başsız/servis ortamının da varsayılanı olan güvenli
+   **127.0.0.1**'dir.
 2. Tarayıcıda açılan adrese gidin; **ilk ekranda admin parolasını belirleyin**. Sayfayı
    makinenin IP adresiyle ya da `localhost` ile açın: başka bir host adıyla (reverse proxy,
    Docker host'unun adı) gelindiğinde kurulum sayfası ayrıca `data/setup-code.txt`
@@ -205,6 +206,12 @@ paket (dosyasıyla `apt install` / `dnf install`) çalışan servisi yeniden ba�
 kaldırmak (`sudo apt remove ser2netweb`, `sudo dnf remove ser2netweb`) servisi durdurup
 devre dışı bırakır, `/var/lib/ser2netweb`'i ve hesabı bırakır (onları elle silin). Klasik
 ser2net daemon'unun `ser2net` paketiyle ilgisi yoktur: ikisi birlikte kurulabilir.
+`/tmp`'nin `noexec` ile bağlı olduğu yerde paket, iki servisin de binary'yi `/tmp` yerine
+`/var/cache/ser2netweb` ve `/var/cache/ser2netweb-helper` altına açmasını sağlar (paket
+kaldırılınca silinen bir drop-in, `tmpdir.conf`). `/tmp` sonradan `noexec` yapıldıysa aynı
+paketi yeniden kurun (`apt install --reinstall`, `dnf reinstall`).
+Elle çalıştırılan bir komuta da böyle bir klasör gerekir; servis onu oluşturduktan sonra:
+`sudo -u ser2netweb env TMPDIR=/var/cache/ser2netweb ser2netweb --set-password admin`.
 `gh attestation verify ser2netweb_X.Y.Z_amd64.deb -R haliskilic/ser2netweb` nerede
 derlendiğini denetler. Paket 2.9.x kurulumunu (`ser2net.service`, `/var/lib/ser2net`) taşımaz;
 bunu `ser2netweb-install.sh` yapar (*Servis olarak çalıştırma* altında [*2.9.x'ten
@@ -262,7 +269,9 @@ bu yüzden ağ ya da bir paket deposu aynası gerekir; `vendor/wheels` altındak
 kurulum içindir. `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls` (cryptography:
 süreç içinde kendinden imzalı sertifika), `can` (python-can: Linux sürücüsü olmayan CAN
 adaptörleri), `dbc` (cantools: ARXML, KCD ve SYM veritabanları; DBC dosyaları için
-gerekmez) ve `all` ekleri isteğe bağlı paketleri ekler (sonradan:
+gerekmez), trafik geçmişinin SFTP ve Windows ya da Samba paylaşımı üzerindeki
+[arşiv hedefleri](archives.md) için `sftp` (asyncssh) ile `smb` (smbprotocol) ve `all` ekleri isteğe bağlı
+paketleri ekler (sonradan:
 `pipx inject ser2netweb paho-mqtt`). pip / pipx kurulumu verisini paketin yanında değil,
 kullanıcının veri klasöründe tutar:
 
@@ -372,8 +381,11 @@ Her wheel'in sha256'sı `vendor/wheels/SHA256SUMS`'ta kayıtlıdır; listedeki b
 ilk açılış o setten kurulum yapmaz (CI her wheel'i PyPI'ın yayımladığı dosyayla karşılaştırır).
 Kendi eklediğiniz wheel'ler listede olmadığı için olduğu gibi kurulur.
 Opsiyonel özellikleri (MQTT/LDAP/OIDC) offline kaynak kurulumunda etkinleştirmek için
-wheel'lerini de indirip kurun: `pip download -r requirements/optional.txt -d vendor/wheels`
-ardından `pip install --no-index --find-links vendor/wheels -r requirements/optional.txt`.
+wheel'lerini de indirip kurun: `python3 -m pip download -r requirements/optional.txt -d
+vendor/wheels`, ardından ser2netweb'in klasöründe ve çalıştığı hesapla `python3 -m pip install
+--target lib --no-index --find-links vendor/wheels -r requirements/optional.txt` (internet
+varsa `--no-index --find-links vendor/wheels` olmadan; `lib/` içine, çünkü dağıtımın yönettiği
+bir Python paket kabul etmez).
 (Standalone binary bunları zaten içerir.)
 
 ## Kaynak kurulumu yükseltmek
@@ -408,7 +420,7 @@ komutunu kullanın (hazır imaj, `--restart unless-stopped`, `--init`, eşleme p
 `/dev/serial/by-id` cihaz yolu, log sınırı).
 Hazır imaj (her sürümde; amd64, arm64 ve 32-bit Raspberry Pi OS gibi 32-bit ARM için
 arm/v7): `docker pull ghcr.io/haliskilic/ser2netweb:latest`
-(ya da `:3.2`, `:3.2.0`); `docker-compose.yml` bunu kullanır. 2.9.x'e kadar imaj
+(ya da `:X.Y`, `:X.Y.Z`); `docker-compose.yml` bunu kullanır. 2.9.x'e kadar imaj
 `ghcr.io/haliskilic/ser2net` idi: o imaj artık yok (2026-11-13'ten beri `docker pull`
 başarısız olur, 2.x imajları da GHCR'da değildir); imajı `ghcr.io/haliskilic/ser2netweb`
 olarak değiştirin.

@@ -36,7 +36,7 @@ ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve b
     ```bash
     sudo useradd --system --user-group --home-dir /opt/ser2netweb -M -s /usr/sbin/nologin ser2netweb
     sudo git clone https://github.com/haliskilic/ser2netweb.git /opt/ser2netweb
-    sudo cp /opt/ser2netweb/systemd/ser2netweb.service /etc/systemd/system/
+    sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb.service /etc/systemd/system/
     sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb
     ```
     İlk açılış `data/` ve `lib/` dizinlerini `ser2netweb` kullanıcısı için oluşturur ve
@@ -59,8 +59,9 @@ ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve b
     servisi etkinleştirip başlatır ve yanıt verene kadar bekler. Bir admin'in Ayarlar →
     *Güncellemeler*'de seçtiği yeni sürümü kuran güncelleyicinin unit'leri de onunla gelir
     (*Güncellemeler*, *Linux binary'si: güncelleyici*; `--no-self-update` onları kurmaz).
-    Yükseltmek için yeni sürümle yeniden çalıştırın (veri kalır); `--uninstall` servisi,
-    güncelleyiciyi ve binary'yi kaldırır (veri ve kullanıcı kalır). Başka bir
+    Yükseltmek için yeni sürümle yeniden çalıştırın (veri kalır; CAN hatlarının çalışan root
+    yardımcısı `ser2netweb-helper.service` de yeniden başlatılır); `--uninstall` servisi,
+    güncelleyiciyi, bu yardımcıyı ve binary'yi kaldırır (veri ve kullanıcı kalır). Başka bir
     `ser2netweb.service`'i (bir paketinkini, `/opt/ser2netweb`'teki
     bir kaynak kurulumunkini) siz onu durdurup `--replace-unit` vermedikçe gizlemez; `/tmp`'nin
     `noexec` ile bağlı olduğu yerde binary'nin kendini `/var/cache/ser2netweb`'e açmasını
@@ -112,7 +113,8 @@ ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve b
   Servis (`ser2netweb`) açılışta başlar, kullanıcı oturumu gerektirmez (LocalSystem), çökerse
   ya da hatayla çıkarsa 5 sn sonra yeniden başlar; arayüz adresi ilk kurulumda konsolda
   sorulur. Kaldırmak: `--uninstall-service` (veri klasörü yapılandırma, yedekler, log'lar,
-  denetim kaydı ve trace'lerle birlikte kalır: bunları da kaldırmak için klasörü silin);
+  denetim kaydı ve trace'lerle birlikte kalır: son satır klasörü ve içinde başka ne olduğunu
+  yazar, silmeden önce bakın);
   birden fazla örnek için `--service-name`. Durdur/başlat: `sc stop ser2netweb` /
   `sc start ser2netweb` ya da *Hizmetler* (services.msc). Yeni bir exe ile
   `--install-service`'i yeniden çalıştırmak servisi yerinde yükseltir ve servisin kullandığı
@@ -120,7 +122,8 @@ ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve b
   `C:\ProgramData\ser2net\`) varken aynı komut onu taşır: durdurur, `ser2netweb`'i kurar
   (veri 2.x'in varsayılan yerindeyse onu `C:\ProgramData\ser2netweb\`'e taşır), yeni servis
   çalışınca eskisini siler, çalışmazsa her şeyi geri alır; eski güvenlik duvarı kuralının
-  ardından yenilenmesi gerekir (docs/WINDOWS.md, *Upgrading from 2.x*).
+  ardından yenilenmesi gerekir ([docs/tr/WINDOWS.md](../WINDOWS.md#2xten-yükseltme-ser2net-adlı-servis), *2.x'ten
+  yükseltme*).
   Servis arayüzü dinlemeye başlayınca *Çalışıyor* durumuna geçer (o zamana kadar
   *Başlatılıyor*); böylece `--install-service`, başlarken duran bir servisi başarılı
   saymaz, çıkış kodunu ve nereye bakılacağını yazar.
@@ -144,7 +147,7 @@ ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve b
   loop'ta çalışır. Bir çağrı onu bloklarsa ser2netweb 90 sn sonra her thread'in yığınını veri
   klasöründeki `hang.log`'a yazar ve çıkar (kod 70); yeniden başlatma politikası (Docker,
   systemd, Windows servisi) onu yeniden başlatır, sonraki açılış dosyayı `hang.log.1`
-  olarak saklar ve `all.log`'a yazar. Süreyi `SER2NETWEB_LOOP_WATCHDOG=<saniye>` değiştirir,
+  olarak saklar ve `all.log`'a yazar. Süreyi `SER2NETWEB_LOOP_WATCHDOG=<saniye>` (en az 10) değiştirir,
   `0` kapatır. 90 sn, meşgul bir örneğin loop'una dönmesi için gerekenin (yaklaşık bir
   saniye) çok üstündedir; uykuya geçen bir makine ya da duraklatılan bir container
   sayılmaz. `/metrics` loop gecikmesini verir (`ser2net_event_loop_lag_seconds`).
@@ -202,19 +205,32 @@ Klasik ser2net daemon'unun `ser2net.service`'ine dokunmayın (paketi
   sudo mv /opt/ser2net /opt/ser2netweb && sudo git -C /opt/ser2netweb pull
   sudo chown -R ser2netweb:ser2netweb /opt/ser2netweb/data /opt/ser2netweb/lib
   sudo rm /etc/systemd/system/ser2net.service      # yalnızca bu kurulumun unit'i
-  sudo cp /opt/ser2netweb/systemd/ser2netweb.service /etc/systemd/system/
+  sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb.service /etc/systemd/system/
   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb
   ```
   `systemctl edit ser2net` ile yapılmış drop-in'ler (dinleme adresi, `uucp`, 1024 altı
   portlar) `/etc/systemd/system/ser2net.service.d/` altındadır: önce onları taşıyın
   (`sudo mv /etc/systemd/system/ser2net.service.d /etc/systemd/system/ser2netweb.service.d`).
-- *`ser2net@.service` kurulumları*, her biri için (burada `line1`):
+- *`ser2net@.service` kurulumları* tek bir kaynak kurulumu paylaşır; yeni unit onu
+  `/opt/ser2netweb`'de, `ser2netweb` kullanıcısıyla bekler. Bu yüzden önce hepsini durdurun,
+  sonra kaynak kurulumu taşıyıp paketlenmiş bağımlılıkları bir kez kurun (yeni unit
+  `--no-bootstrap` ile başlar). `ser2net.service` de bu kaynak kurulumdan çalışıyorsa bu
+  kurulumları durdurun (ilk satır), onu taşıyan yukarıdaki maddeyi uygulayın ve buradaki
+  `useradd` ile `mv` satırlarını atlayın:
   ```bash
-  sudo systemctl disable --now ser2net@line1
+  sudo systemctl disable --now ser2net@line1 ser2net@line2    # hepsi
+  sudo useradd --system --user-group --home-dir /opt/ser2netweb -M -s /usr/sbin/nologin ser2netweb
+  sudo mv /opt/ser2net /opt/ser2netweb && sudo git -C /opt/ser2netweb pull
+  sudo install -d /opt/ser2netweb/lib
+  sudo chown -R ser2netweb:ser2netweb /opt/ser2netweb/lib
+  sudo -u ser2netweb python3 /opt/ser2netweb/bootstrap.py
+  sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb@.service /etc/systemd/system/
+  ```
+  Ardından her biri için (burada `line1`):
+  ```bash
   sudo mkdir -p /var/lib/ser2netweb /etc/ser2netweb
   sudo mv /var/lib/ser2net/line1 /var/lib/ser2netweb/line1
   sudo mv /etc/ser2net/line1.env /etc/ser2netweb/line1.env    # varsa
-  sudo cp /opt/ser2netweb/systemd/ser2netweb@.service /etc/systemd/system/
   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb@line1
   ```
   systemd taşınan klasörü ilk açılışta `ser2netweb` kullanıcısına verir
@@ -253,6 +269,12 @@ Her kurulumun kendine ait olması gerekenler:
   bir kurulum için veri klasörünü kopyalamayın — kopyanın cluster kimliği (filo görünümü o
   zaman "bu kurulumun bir kopyası" uyarısı gösterir) ve oturum anahtarı aynıdır: yeni
   kurulumu boş başlatıp eşlemeleri içe aktarın (**Ayarlar → Eşlemeleri dışa / içe aktar**).
+  Klasörü başka bir kurulumunkinin içinde duran bir kurulum (`C:\ProgramData\ser2netweb\`
+  altındaki adlandırılmış bir Windows servisi, bir paketin `/var/lib/ser2netweb` klasörünün
+  yanında `ser2netweb@<ad>`) o kurulumun kendisi için tuttuğu bir klasörün adını alamaz
+  (`backups`, `bootenv`, `can`, `history`, `jobs`, `logs`, `tls`, `traces`, `transfers`,
+  `updates`, `admin-requests`): öteki, bu kurulumun dosyalarını kendi artıkları sanıp siler.
+  `--install-service` böyle bir adı reddeder; systemd'de başka bir adı kendiniz seçin.
 - **web arayüzü portu:** konsoldaki seçici (ilk açılış, `--reconfigure`,
   `--install-service`) önerdiği portu dener; başka bir program (başka bir kurulum) onu
   kullanıyorsa bunu söyler ve ilk boş portu önerir; elle yazdığınız seçim yine kabul
@@ -284,7 +306,7 @@ farklı host adlarıyla (IP adresi ve ad) ya da ayrı tarayıcı profilleriyle g
   yükseltmeden sonra da yeniden kurun (kurulumlar `--no-bootstrap` ile başlar ve `lib/`
   güncel değilken açılış log'ları uyarır):
   ```bash
-  sudo cp /opt/ser2netweb/systemd/ser2netweb@.service /etc/systemd/system/ && sudo systemctl daemon-reload
+  sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb@.service /etc/systemd/system/ && sudo systemctl daemon-reload
   sudo install -d -o ser2netweb -g ser2netweb /opt/ser2netweb/lib
   sudo -u ser2netweb python3 /opt/ser2netweb/bootstrap.py        # her yükseltmeden sonra yeniden
   sudo systemctl enable --now ser2netweb@line1 ser2netweb@line2
@@ -297,8 +319,8 @@ farklı host adlarıyla (IP adresi ve ad) ya da ayrı tarayıcı profilleriyle g
 
 ## Saat senkronizasyonu
 
-ser2netweb her tarihi sistem saatinden alır ve saati hiçbir zaman ayarlamaz (systemd unit'i
-bunu yasaklar: `ProtectClock=true`). Yanlış bir saat `all.log`, `audit.log`, trace'ler ve
+ser2netweb her tarihi sistem saatinden alır ve saati hiçbir zaman ayarlamaz (systemd unit'inin
+sistem çağrısı filtresi buna izin vermez). Yanlış bir saat `all.log`, `audit.log`, trace'ler ve
 yedek adlarına yanlış zaman yazar; 15 günlük log kırpmasında ve bir saklama süresi ayarlıysa
 eski log'ların ve yedeklerin silinmesinde yanlış satırların ya da yedeklerin kalmasına veya
 silinmesine yol açabilir (en yeni 50 yedek adlarına göre seçilir, geri giden saat bunu

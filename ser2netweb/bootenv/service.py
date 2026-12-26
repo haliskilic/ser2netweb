@@ -53,6 +53,7 @@ import contextlib
 import copy
 import csv
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -76,8 +77,8 @@ from . import power as powermod
 from . import resetq
 from . import section as sect
 from .device import KILL_LINE, Console
-from .plan import Plan, Probe, make_plan, verify
-from .profile import (DEFAULT_VOLATILE, default_options, params_of, parse_profile,
+from .plan import Plan, Probe, differences, make_plan, verify, volatile_of
+from .profile import (HOOK_URLS, default_options, params_of, parse_profile, placeholders,
                       resolve_values, resolved_vars)
 from .snapshots import Snapshots, identity_of
 
@@ -546,7 +547,7 @@ class BootEnv:
         kind = self.board_kind(mid)
         item = self.profile(name) if name else None
         if name and item is None:
-            raise LookupError(f"no profile is named {name!r}")
+            raise LookupError(_("no profile is named {0}").format(repr(name)))
         if name and item is not None:
             why = sect.problem(item) or self.type_problem(mid, item)
             if why:
@@ -574,7 +575,7 @@ class BootEnv:
             return ""
         item = self.profile(d.get("profile", ""))
         if item is None:
-            return f"no profile is named {d.get('profile')!r}"
+            return _("no profile is named {0}").format(repr(d.get("profile")))
         return sect.problem(item) or self.type_problem(mid, item)
 
     def default_diff(self, mid: str, board_vars: dict[str, str]
@@ -584,7 +585,7 @@ class BootEnv:
         U-Boot's runtime ones left out), or None and why it can't be told."""
         d = self.default_of(mid)
         if d is None:
-            return None, "this mapping has no default environment"
+            return None, _("this mapping has no default environment")
         why = self.default_problem(mid)
         if why:
             return None, why
@@ -592,11 +593,8 @@ class BootEnv:
             item, _vals, wanted, _x = self.resolve(mid, Source("default"), None, partial=True)
         except (SequenceError, LookupError) as e:
             return None, str(e)
-        names = list(wanted) if d.get("mode") != "exact" else None
-        protected = item.get("options", {}).get("protected") or []
-        return [x for x in envtext.diff(board_vars, wanted, names=names,
-                                        ignore=DEFAULT_VOLATILE)
-                if not envtext.matches(x["name"], protected)], ""
+        return differences(wanted, d.get("mode") or "merge", board_vars,
+                           item.get("options") or {}), ""
 
     async def status_of(self, mid: str, dumps: Optional[dict[str, str]] = None) -> str:
         """The mapping's bootloader status: "" (type none), no_default, problem (the
@@ -661,14 +659,16 @@ class BootEnv:
         if source.kind == "default":
             d = self.default_of(mid)
             if d is None:
-                raise LookupError("this mapping has no default environment")
+                raise LookupError(_("this mapping has no default environment"))
+            if not isinstance(d.get("expect") or {}, dict):   # (a hand edit: never ignored)
+                raise SequenceError("expect", _("must be a JSON object"))
             source = Source("profile", d["profile"])
             values = d.get("values") or {}
             extra = d
         if source.kind == "profile":
             item = self.profile(source.name)
             if item is None:
-                raise LookupError(f"no profile is named {source.name!r}")
+                raise LookupError(_("no profile is named {0}").format(repr(source.name)))
             why = sect.problem(item)
             if why:
                 raise SequenceError("profile", why)
@@ -683,8 +683,8 @@ class BootEnv:
         item["params"] = []
         parse_profile(item, item)   # (checks the variables)
         if values not in (None, {}):
-            raise SequenceError("values", "a text or a file is written as it is: it has no "
-                                          "parameters")
+            raise SequenceError("values", _("a text or a file is written as it is: it has "
+                                            "no parameters"))
         return item, {}, dict(source.vars), extra
 
     # ---------------- starting
@@ -744,6 +744,11 @@ class BootEnv:
             raise SequenceError("profile", why)
         if by_serial is None:
             await check_patterns(item, vals)
+        # (what the caller itself gave: the reset webhook's parameters, _Run)
+        given = {k: v for k, v in vals.items() if (values or {}).get(k) not in (None, "")} \
+            if by_serial is None and source.kind == "profile" else {}
+        unused = sorted(str(k) for k, v in values.items() if v not in (None, "")) \
+            if source.kind == "default" and isinstance(values, dict) else []
         # (what the profile writes, with the board's connection settings)
         item = boardmod.merged(item, board)
         if source.kind == "default":
@@ -767,7 +772,14 @@ class BootEnv:
 
         async def body(session: Session, job: Job) -> dict[str, Any]:
             run = _Run(self, session, job, item, vals, reset=reset, claims=claims,
-                       ack_unsaved=ack_unsaved, new_board=new_board, profile_name=name)
+                       ack_unsaved=ack_unsaved, new_board=new_board, profile_name=name,
+                       given=given)
+            run.stays_linux = (method if method and method != "auto" else
+                               item["options"].get("method")) == "C"
+            if unused:
+                run.out["warnings"].append(
+                    f"the values given ({', '.join(unused[:8])}) were not used: the default "
+                    "environment has its own (name its profile to apply it with others)")
             return await run.guard(lambda: run.apply(wanted, **args))
 
         job = self._start(mid, title, who, body, item, params=vals)
@@ -781,9 +793,9 @@ class BootEnv:
         """One variable: get, set (`value`) or delete. The name is strict
         (envtext.safe_name) and a read never types it (it is picked from printenv)."""
         if not envtext.safe_name(name):
-            raise JobRefused("invalid", f"{name[:80]!r} is no variable name that can be "
-                                        "named (letters, digits and _ . : / + @ % , # -, not "
-                                        "a - or # first)")
+            raise JobRefused("invalid", _("{0} is no variable name that can be named "
+                                          "(letters, digits and _ . : / + @ % , # -, not a - "
+                                          "or # first)").format(repr(name[:80])))
         self._mapping(mid)
         try:
             item = self.connection_profile(mid, profile)
@@ -798,8 +810,8 @@ class BootEnv:
             return self._start(mid, f"Read {name}", who, body, item)
         wanted = {name: value if op == "set" and value is not None else ""}
         if envtext.has_control(wanted[name]):
-            raise JobRefused("invalid", "a value with a line break or another control "
-                                        "character can't be written through the console")
+            raise JobRefused("invalid", _("a value with a line break or another control "
+                                          "character can't be written through the console"))
         title = f"Set {name}" if op == "set" else f"Delete {name}"
 
         async def body2(session: Session, job: Job) -> dict[str, Any]:
@@ -814,28 +826,33 @@ class BootEnv:
         """One apply on many boards; every target checked first (a bad one refuses the
         whole run: JobRefused "invalid" with rows)."""
         if not targets:
-            raise JobRefused("invalid", "no mapping to run on")
+            raise JobRefused("invalid", _("no mapping to run on"))
         if len(targets) > BULK_MAX:
-            raise JobRefused("invalid", f"at most {BULK_MAX} mappings at once")
+            raise JobRefused("invalid", _("at most {0} mappings at once").format(BULK_MAX))
         rows, seen = [], set()
+        # (a bulk by serial#: its boards share the rows, checked once)
+        checked: dict[int, Optional[SequenceError]] = {}
         for n, t in enumerate(targets):
+            await asyncio.sleep(0)   # (many boards: the others get their turn)
             problem = ""
             usable, why_not = self.board_or_why(t.mapping)
             if self.state.config.get_mapping(t.mapping) is None:
-                problem = f"no mapping has the id {t.mapping!r}"
+                problem = _("no mapping has the id {0}").format(repr(t.mapping))
             elif t.mapping in seen:
-                problem = "this mapping is listed twice"
+                problem = _("this mapping is listed twice")
             elif usable is None:
                 problem = why_not
             else:
                 try:
                     if t.by_serial is not None:
                         item, _v, _w, _e = self.resolve(t.mapping, source, {}, partial=True)
-                        for serial, vals in t.by_serial.items():
-                            if source.kind == "profile":
-                                path = f"serial {serial}"
-                                await check_patterns(item, resolve_values(item, vals, path),
-                                                     path)
+                        if source.kind == "profile":
+                            key = id(t.by_serial)
+                            if key not in checked:
+                                checked[key] = await _rows_problem(item, t.by_serial)
+                            bad = checked[key]
+                            if bad is not None:
+                                raise bad
                     else:
                         item, vals, _w, _e = self.resolve(t.mapping, source, t.values)
                         await check_patterns(item, vals)
@@ -848,7 +865,7 @@ class BootEnv:
             if problem:
                 rows.append({"row": n, "mapping": t.mapping, "error": problem})
         if rows:
-            raise JobRefused("invalid", "some mappings or values are not right", rows=rows)
+            raise JobRefused("invalid", _("some mappings or values are not right"), rows=rows)
         title = {"default": "Return to the default environment",
                  "file": f"Apply “{source.text_name or 'a text'}”"}.get(
             source.kind, f"Apply “{source.name}”")
@@ -900,7 +917,9 @@ class BootEnv:
         return self._gate
 
     async def snapshot(self, mid: str, kind: str, env: envtext.EnvText, job: Job,
-                       version: str = "") -> Optional[dict[str, Any]]:
+                       version: str = "", required: bool = False) -> Optional[dict[str, Any]]:
+        """Keep a snapshot; None when it can't be kept (`required`: StepFailed "precheck",
+        nothing was written yet)."""
         if self.snapshots is None:
             return None
         m = self.state.config.get_mapping(mid)
@@ -911,6 +930,9 @@ class BootEnv:
                 unsafe=env.unsafe, notes=env.notes)
         except OSError as e:
             job.transcript.add("note", f"the snapshot could not be kept: {e}")
+            if required:
+                raise StepFailed("precheck", "the backup snapshot can't be kept on disk "
+                                             f"({e.strerror or e}): nothing was written") from None
             return None
 
 
@@ -922,13 +944,14 @@ def parse_rows_csv(text: str, param_names: set[str], lookup: Any
     (targets for "mapping", key); for "serial#" the targets carry by_serial and no mapping
     (the caller adds the mappings). Raises SequenceError naming the row."""
     if len(text.encode("utf-8", "replace")) > CSV_MAX_BYTES:
-        raise SequenceError("csv", f"is larger than {CSV_MAX_BYTES // 1024} KiB")
+        raise SequenceError("csv", _("is larger than {0} KiB").format(CSV_MAX_BYTES // 1024))
     text = text.lstrip("\ufeff").replace("\0", "")
     lines = text.split("\n")
     if len(lines) > CSV_ROWS_MAX + 1:
-        raise SequenceError("csv", f"has more than {CSV_ROWS_MAX} rows")
+        raise SequenceError("csv", _("has more than {0} rows").format(CSV_ROWS_MAX))
     if any(len(line) > CSV_LINE_MAX for line in lines):
-        raise SequenceError("csv", f"has a line longer than {CSV_LINE_MAX} characters")
+        raise SequenceError("csv", _("has a line longer than {0} characters").format(
+            CSV_LINE_MAX))
     # the separator: the one of , ; tab the header row has most of (no sniffing: it can
     # take very long on a crafted line)
     head_line = lines[0]
@@ -937,22 +960,24 @@ def parse_rows_csv(text: str, param_names: set[str], lookup: Any
         rows = [r for r in csv.reader(io.StringIO(text), delimiter=sep)
                 if any(c.strip() for c in r)]
     except csv.Error as e:
-        raise SequenceError("csv", f"is not CSV that can be read: {e}") from None
+        raise SequenceError("csv", _("is not CSV that can be read: {0}").format(e)) from None
     if any(len(c) > CSV_FIELD_MAX for r in rows for c in r):
-        raise SequenceError("csv", f"has a field longer than {CSV_FIELD_MAX} characters")
+        raise SequenceError("csv", _("has a field longer than {0} characters").format(
+            CSV_FIELD_MAX))
     if not rows:
-        raise SequenceError("csv", "is empty: a header row (mapping or serial#, and the "
-                                   "parameters' names), then a row per board")
+        raise SequenceError("csv", _("is empty: a header row (mapping or serial#, and the "
+                                     "parameters' names), then a row per board"))
     head = [h.strip() for h in rows[0]]
     key = "mapping" if "mapping" in head else ("serial#" if "serial#" in head else
                                                ("serial#" if "serial" in head else ""))
     if not key:
-        raise SequenceError("csv", "row 1: the header needs a column named “mapping” or "
-                                   "“serial#”")
+        raise SequenceError("csv", _("row 1: the header needs a column named “mapping” or "
+                                     "“serial#”"))
     col = "mapping" if key == "mapping" else ("serial#" if "serial#" in head else "serial")
     unknown = [h for h in head if h and h != col and h not in param_names]
     if unknown:
-        raise SequenceError("csv", "row 1: not a parameter: " + ", ".join(unknown))
+        raise SequenceError("csv", _("row 1: not a parameter: {0}").format(
+            ", ".join(unknown)))
     targets: list[Target] = []
     serials: dict[str, dict[str, str]] = {}
     for n, row in enumerate(rows[1:], 2):
@@ -962,13 +987,15 @@ def parse_rows_csv(text: str, param_names: set[str], lookup: Any
         if key == "mapping":
             mid = lookup(ref)
             if mid is None:
-                raise SequenceError("csv", f"row {n}: no mapping has the id or name {ref!r}")
+                raise SequenceError("csv", _("row {0}: no mapping has the id or name "
+                                             "{1}").format(n, repr(ref)))
             targets.append(Target(mid, values))
         else:
             if not ref:
-                raise SequenceError("csv", f"row {n}: no serial#")
+                raise SequenceError("csv", _("row {0}: no serial#").format(n))
             if ref in serials:
-                raise SequenceError("csv", f"row {n}: the serial# {ref!r} is listed twice")
+                raise SequenceError("csv", _("row {0}: the serial# {1} is listed "
+                                             "twice").format(n, repr(ref)))
             serials[ref] = values
     if key == "serial#":
         targets = [Target("", by_serial=serials)]
@@ -982,26 +1009,34 @@ class _Run:
     def __init__(self, env: BootEnv, session: Session, job: Job, item: dict[str, Any],
                  values: dict[str, str], *, reset: Optional[bool] = None,
                  claims: Optional[Claims] = None, ack_unsaved: bool = False,
-                 new_board: bool = False, profile_name: str = "") -> None:
+                 new_board: bool = False, profile_name: str = "",
+                 given: Optional[dict[str, str]] = None) -> None:
         self.env, self.s, self.job = env, session, job
         self.item = item
+        self.values = values
         self.options = copy.deepcopy(item.get("options") or default_options())
+        # (with what the job's own commands set: loady's filesize)
+        self.options["volatile"] = volatile_of(self.options)
         self.reset = reset
         self.reset_ok = False      # (this job may reset the board: decided when it starts)
         self.claims = claims
         self.claimed = False
         self.gated = False
+        self.holds_gate = False    # (one of the bulk's BULK_CONCURRENCY turns)
+        self.stays_linux = False   # (method C: the board's boot is not stopped)
         self.extra: Optional[Session] = None   # (after a stop: the rollback's session)
         m = env.state.config.get_mapping(job.mapping_id)
         self.encoding = console_encoding(m.options) if m is not None else "utf-8"
         baud = m.serial.baudrate if m is not None else 115200
         self.custom = item.get("custom") if item.get("type") == "custom" else None
         # the reset webhook's parameters: the mapping's default environment's values (an
-        # admin's), an admin's own (or the provisioning scope's) on top; never an
-        # operator's, who would choose the outlet that is switched
-        hook = dict((env.default_of(job.mapping_id) or {}).get("values") or {})
+        # admin's), an admin's own (or the provisioning scope's: `given`) on top; never an
+        # operator's, who would choose the outlet that is switched. A parameter's default
+        # nobody chose only fills a gap: it never replaces the mapping's outlet
+        own = (env.default_of(job.mapping_id) or {}).get("values")
+        hook = dict(own) if isinstance(own, dict) else {}
         if job.who.role in ("admin", SCOPE_ROLE):
-            hook.update(values)
+            hook = {**values, **hook, **(given or {})}
         self.con = Console(session, self.options, item.get("credentials") or {}, values,
                            self.encoding, custom=self.custom, baud=baud, hook_values=hook)
         self.con.webhook_reset = self.webhook_reset   # (through the reset queue)
@@ -1014,6 +1049,7 @@ class _Run:
         self.identity: Optional[dict[str, str]] = None      # (the board's, from the backup)
         self.ack_unsaved = ack_unsaved   # (a reset may lose a RAM copy saveenv left unknown)
         self.power_restored = -1         # (a kept power-on request restored power: _reach)
+        self.boot_stopped = False        # (... and that boot was stopped already)
         self.held_outlets: list[str] = []   # (the outlets this job holds: power.OutletLocks)
         self.profile_name = profile_name    # (the profile the job applies, as resolved)
         self.new_board = new_board       # (an admin: a never-saved board's "bad CRC" is fine)
@@ -1106,8 +1142,14 @@ class _Run:
             if not self.cancelled:
                 with contextlib.suppress(Exception):
                     con = self._fresh()
-                    if self.extra is not None and con.logged_in and not self.resynced:
-                        await con.resync()   # (the stop may have cut a line off)
+                    if con.script:   # (method C was cut off: its here-document, its file)
+                        with contextlib.suppress(Exception):
+                            await con.end_script()
+                    if (self.extra is not None or con.unsure) and con.logged_in \
+                            and not self.resynced:
+                        # (the stop may have cut a line off, or a reset command that
+                        # restarted nothing left the login open)
+                        await con.resync()
                     await con.logout()
             if self.out.get("save_sent") and not self.out.get("stored"):
                 # (saveenv may still run on the board: the quiet window starts now)
@@ -1198,9 +1240,18 @@ class _Run:
                                       "request)")
         self.job.progress = {**(self.job.progress or {}), "power_on": "waiting"}
         mark = self.s.inbox.end
+        await self.con.warm_up()
+        power_on = asyncio.ensure_future(self.s.race(self.env.power_on_first(
+            self.job.mapping_id, self.held_outlets)))
         try:
-            statuses = await self.s.race(self.env.power_on_first(self.job.mapping_id,
-                                                                 self.held_outlets))
+            # (the PDU may answer long after it switched: the boot is stopped meanwhile)
+            if not self.stays_linux:
+                self.boot_stopped = await self.con.stop_beside(power_on, mark)
+            statuses = await power_on
+        except BaseException:
+            power_on.cancel()
+            await asyncio.wait({power_on})
+            raise
         finally:
             self.job.progress = {k: v for k, v in (self.job.progress or {}).items()
                                  if k != "power_on"}
@@ -1248,7 +1299,8 @@ class _Run:
                 handle=handle), timeout=self.env.hook_bound())
         except resetq.QueueTimeout as e:
             raise StepFailed("reset", str(e)) from None
-        except (OSError, ValueError, asyncio.TimeoutError) as e:
+        except (OSError, ValueError, http.client.HTTPException, asyncio.TimeoutError) as e:
+            # (the type only: the text may hold the URL, a secret)
             raise StepFailed("reset", f"{what} failed: {type(e).__name__}") from None
         finally:
             self._queue_pos(None)
@@ -1257,17 +1309,30 @@ class _Run:
                              + (" (a redirect is not followed)" if 300 <= status < 400 else ""))
         return status
 
-    async def webhook_reset(self) -> None:
+    def _say_values(self, reset: dict[str, Any]) -> None:
+        """Which parameter values a webhook reset uses (the outlet, say), in the
+        transcript."""
+        cred = self.item.get("credentials") or {}
+        texts = [str(reset.get(k) or "") for k in ("webhook_body", "off_body", "on_body")] \
+            + [str(cred.get(k) or "") for k in HOOK_URLS]
+        used = sorted(set().union(*(placeholders(t) for t in texts)))
+        if used:
+            self.con.note("reset: the webhook's parameters: " + ", ".join(
+                f"{k}={self.con.hook_values.get(k, '')}" for k in used))
+
+    async def webhook_reset(self, started: Any = None) -> None:
         """The board's webhook reset (Console.reset_board): one request, or a power-off
         request, the board's wait and a power-on request — pinned in its record before the
-        off goes out and always sent once the off went (power.py)."""
+        off goes out and always sent once the off went (power.py). `started()` is called
+        just before the request that brings the power back goes."""
         r = self.options.get("reset") or {}
         try:
             reqs = resetq.build(r, self.item.get("credentials") or {}, self.con.hook_values)
         except (LookupError, ValueError) as e:
             raise StepFailed("reset", f"the reset webhook: {e}") from None
         if len(reqs) == 1:
-            status = await self._hook(reqs[0])
+            self._say_values(r)
+            status = await self._hook(reqs[0], started=started)
             self.con.note(f"reset: the webhook answered HTTP {status}")
             return
         power = self.env.power
@@ -1275,6 +1340,7 @@ class _Run:
             raise StepFailed("reset", "ser2netweb is stopping, so no board is powered off now: "
                                       "the board was not reset")
         off, on = reqs
+        self._say_values(r)
         mid = self.job.mapping_id
         m = self.env.state.config.get_mapping(mid)
         outlet = resetq.outlet_of(reqs)
@@ -1327,12 +1393,12 @@ class _Run:
                     with contextlib.suppress(Exception):
                         await power.disown(mid, record["token"], sent=False)
                 raise
-            await self._power_on(record, handle["fut"])
+            await self._power_on(record, handle["fut"], started=started)
         finally:
             power.locks.release(outlet, self.job.id)
 
     async def _power_on(self, record: dict[str, Any], after: "asyncio.Future[int]",
-                        quiet: bool = False) -> None:
+                        quiet: bool = False, started: Any = None) -> None:
         """The reset's power-on request: once the board's off request has ended, ahead in
         the queue. The job waits for its answer — a stop ends the job's wait, never the
         request (`quiet`: the job already ended by a stop or a failure: waited for a while,
@@ -1342,7 +1408,8 @@ class _Run:
         mid = record["mapping"]
         self.con.note("reset: the power-on request goes once the power-off request has ended "
                       "(a stop of the job does not cut it off)")
-        outcome = power.first(record, after=after, position=self._queue_pos, ctx=self._ctx())
+        outcome = power.first(record, after=after, position=self._queue_pos, ctx=self._ctx(),
+                              started=started)
         try:
             if quiet:
                 status = await asyncio.wait_for(asyncio.shield(outcome),
@@ -1528,7 +1595,7 @@ class _Run:
             # (power came back just now: the board boots — caught as after a reset)
             start, self.power_restored = self.power_restored, -1
             try:
-                await self.con.catch_boot(start)
+                await self.con.catch_boot(start, self.boot_stopped)
             except StepFailed as e:
                 if self.s.failure is not None or e.reason != "autoboot":
                     raise
@@ -1618,10 +1685,23 @@ class _Run:
                 single, reset_first)
         if bulk:
             self.step("reach", waiting=True)
-            async with self.env.gate():
-                self.gated = True
+            self.gated = True
+            try:
+                await self._take_turn()
                 return await self._apply(*args)
+            finally:
+                self._end_turn()
         return await self._apply(*args)
+
+    async def _take_turn(self) -> None:
+        """One of the bulk's turns (BootEnv.gate); a stop ends the wait."""
+        await self.s.race(self.env.gate().acquire())
+        self.holds_gate = True
+
+    def _end_turn(self) -> None:
+        if self.holds_gate:
+            self.holds_gate = False
+            self.env.gate().release()
 
     async def _apply(self, wanted: dict[str, str], mode: str, method: str,
                      reboot_verify: Optional[bool], save: Optional[bool], force: bool,
@@ -1633,7 +1713,10 @@ class _Run:
         req = method if method and method != "auto" else (o.get("method") or "auto")
         # (auto: whatever answers; a board that runs Linux gets method C)
         reached = await self._reach({"A": "uboot", "B": "uboot", "C": "linux"}.get(req, "any"))
-        if reset_first and self.con.mode == "uboot":
+        if reset_first and self.con.mode == "linux":
+            self.out["warnings"].append("no reset first: the board runs Linux, and it is "
+                                        "written from there")
+        elif reset_first:
             if not self.con.can_reset():
                 raise StepFailed("precheck", "a reset first was asked for, but the mapping's "
                                              "bootloader settings have no way to reset the "
@@ -1655,7 +1738,8 @@ class _Run:
         self.step("backup")
         before = await self.con.read_env()
         self.backup = before
-        snap = await self.env.snapshot(mid, "backup", before, self.job, probe.version)
+        snap = await self.env.snapshot(mid, "backup", before, self.job, probe.version,
+                                       required=True)
         self.out["backup"] = snap["id"] if snap else None
         self.out["identity"] = identity_of(before.vars, probe.version)
         self.identity = dict(self.out["identity"])
@@ -1680,12 +1764,16 @@ class _Run:
                                  if serial else "the board has no serial#: its row can't be "
                                                 "found")
             await self._claim(serial)
-            vals = resolve_values(self.item, row) if self.item.get("params") else {}
-            await check_patterns(self.item, vals)
-            wanted = resolved_vars(self.item, vals)
-            self.con.values = vals
-            self.job.params = vals
-            expect = {**(expect or {}), "serial#": serial}
+            if self.out["source"] != "file":   # (a text is written as it is)
+                # (the default environment's own values, the row's on top)
+                vals = resolve_values(self.item, {**self.values, **row}
+                                      if self.out["source"] == "default" else row)
+                await check_patterns(self.item, vals)
+                wanted = resolved_vars(self.item, vals)
+                self.con.values = vals
+                self.job.params = vals
+            # (the identity an admin gave the default environment is never replaced)
+            expect = {"serial#": serial, **(expect or {})}
         self.step("check")
         plan: Plan = make_plan(wanted, mode, before.vars, probe, o, method=method,
                                ram_addr=ram_addr, force=force, expect=expect,
@@ -1701,7 +1789,8 @@ class _Run:
             if name in plan.protected and name not in plan.protected_sets \
                     and wanted[name] != plan.protected[name]:
                 plan.problem("protected", f"{name} is protected: the board's value is kept "
-                                          "(an admin can force it)")
+                             + ("(an admin can force it)" if wanted[name] != "" else
+                                "(it can't be deleted; an admin can force another value)"))
         for _key, info in self.env.foreign(mid, self.identity):
             self.out["warnings"].append(
                 "this mapping's unsaved-changes mark is for another board ("
@@ -1841,17 +1930,23 @@ class _Run:
         self.claimed = True
         self.claims.arrive(self.job.mapping_id, serial)   # (gone() after it changes nothing)
         self.job.progress = {"phase": "backup", "waiting": "the other boards' identity"}
-        gate = self.env.gate() if self.gated else None
-        if gate is not None:
-            gate.release()
+        # (the outlets too: another board of the bulk may share one, and waits for it)
+        outlets = bool(self.held_outlets)
+        self._end_turn()
+        self._release_outlets()
         try:
             await self.s.race(self.claims.all_in.wait(), timeout=CLAIM_WAIT_S)
         except asyncio.TimeoutError:
             raise StepFailed("identity", "the other boards of the bulk did not report their "
                                          f"serial# within {CLAIM_WAIT_S:g} s") from None
-        finally:
-            if gate is not None:
-                await gate.acquire()
+        # (the outlets first, then the turn: the order every job takes them in)
+        await self._hold_outlets()
+        if self.gated:
+            await self._take_turn()
+        if outlets and not await self.con.find_prompt():
+            raise StepFailed("prompt", "the board left its prompt while the other boards of "
+                                       "the bulk were read (a reset of the outlet they "
+                                       "share?): nothing was written")
         others = self.claims.others(self.job.mapping_id, serial)
         if others:
             raise StepFailed("identity", f"{', '.join(others)} also report(s) the serial# "
@@ -2001,16 +2096,39 @@ class _Run:
         mismatch = verify(plan, after.vars)
         self.out["reboot"] = {"ok": not mismatch, "mismatch": mismatch}
         if mismatch:
+            # (the board's newest snapshot: what it holds, not what was read before)
+            await self.env.snapshot(self.job.mapping_id, "after", after, self.job,
+                                    self.probe.version if self.probe else "")
             raise StepFailed("verify", "after the reset the board does not hold what was "
                                        "stored (" + ", ".join(m["name"] for m in mismatch[:5])
                              + ")")
 
 
+async def _rows_problem(item: dict[str, Any], rows: dict[str, dict[str, str]]
+                        ) -> Optional[SequenceError]:
+    """What is not right in the values of a bulk by serial# (the first row's), None when
+    all are: in a worker thread (there may be thousands), the patterns in the regex
+    worker."""
+    params = params_of(item)
+
+    def resolve() -> dict[str, dict[str, str]]:
+        return {serial: resolve_values(item, vals, f"serial {serial}", params=params)
+                for serial, vals in rows.items()}
+    try:
+        values = await asyncio.to_thread(resolve)
+        if any(p.pattern for p in params):
+            for serial, vals in values.items():
+                await check_patterns(item, vals, f"serial {serial}", params)
+    except SequenceError as e:
+        return e
+    return None
+
+
 async def check_patterns(item: dict[str, Any], values: dict[str, str],
-                         path: str = "values") -> None:
+                         path: str = "values", params: Optional[list[Any]] = None) -> None:
     """The values against their parameters' patterns, in the regex worker (an admin's
     expressions never run in the server process). Raises SequenceError."""
-    params = params_of(item)
+    params = params_of(item) if params is None else params
     if any(p.pattern for p in params):
         await check_params(Sequence(name="profile", params=params), values, path)
 

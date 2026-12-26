@@ -28,12 +28,26 @@ Sessions come from each segment's session index (its footer's; for the segment b
 written, read from its records as it grows): session(sid) and a page of sessions() read
 only the records of the sessions they show. Decoded blocks are kept in one cache for all
 readers of the process (CACHE_BYTES), and what a reader takes from a file is bounded
-(segment.py), also for an archive from elsewhere.
+(segment.py), also for an archive from elsewhere. Of a closed segment a reader keeps the
+record numbers and times it spans; its block index (a slow line has a block a second, half
+a million in 100 MB) is read when a block of it is needed and kept in a cache of its own
+for all readers (INDEX_BYTES).
+
+What can't be read is said, never left out without a word: a block, the damaged place
+between two whole blocks and a segment that can't be opened are each one GAP event
+("damaged", or "dropped" when the limit dropped the segment meanwhile), so that a page
+shows it and an export stops there. A segment that could not be opened is tried again
+each time the segments are listed. A list of sessions has no place for such a gap: it is
+made from the segments that can be read, so sessions that began and ended in the others are
+not in it, and one that ended in the newest of them is still open there (an export of the
+list fails instead). A damaged segment header holds no record: the blocks
+after it are read (verify() names it).
 """
 from __future__ import annotations
 
 import bisect
 import collections
+import collections.abc
 import datetime
 import hashlib
 import heapq
@@ -45,20 +59,26 @@ import re
 import threading
 import time
 import zipfile
-from typing import IO, Any, Callable, Iterable, Iterator, Optional, Union
+from typing import IO, Any, Callable, Iterable, Iterator, Optional, Sequence, Union
 
 from .. import storage
 from . import records as R
 from .budget import tick
 from .records import Event, FormatError, decode_block
-from .segment import (BLOCK_HEAD_LEN, MANIFEST, SEGMENT_FILE_MAX, ZERO_CHAIN, BlockRef, Footer,
-                      SegHeader, SessionIndex, after_cut, chain_next, check_block, footer_blocks,
-                      footer_sessions, inflate, parse_header, parse_manifest, read_footer,
-                      read_manifest, resync, scan_blocks, segment_seq, session_index)
+from .segment import (BLOCK_HEAD_LEN, MANIFEST, SEGMENT_FILE_MAX, ZERO_CHAIN, BlockEnds,
+                      BlockIndex, BlockRef, Footer, SegHeader, SessionIndex, after_cut,
+                      chain_next, check_block, file_reader, footer_blocks, footer_sessions,
+                      inflate, parse_header, parse_manifest, read_footer, read_index,
+                      read_manifest, resync, scan_blocks, scan_resync, segment_seq,
+                      session_index, split_footer, meta_int, unknown_format)
 
 PAGE_MAX = 10000
 SCAN_BUDGET_S = 3.0
 CACHE_BYTES = 32 * 1024 * 1024   # decoded blocks kept, all readers of the process together
+INDEX_BYTES = 32 * 1024 * 1024   # block indexes of closed segments kept, all readers together
+USAGES_MAX = 256      # folders whose usage() is kept while their files stay the same
+MARK_BLOCKS = 4      # a segment's first blocks looked through for its "unclean-stop" MARK
+INDEX_RETRY_S = 1.0   # a session index with a block that could not be read is made again after
 VERIFY_TRIES = 5      # verify() reads again while segments are dropped under it
 GROW_READ = 1024 * 1024   # ... reading a segment up to this much past its listed size
 ARCHIVE_MEMBERS_MAX = 1_000_000
@@ -72,17 +92,19 @@ _SESSION_SKIP = ("ts", "no", "mono_ns")
 # ---------------------------------------------------------------------------- the cache
 class _BlockCache:
     """The decoded records of blocks, kept for all readers together within `budget` bytes
-    (an estimate: the raw bytes and RECORD_COST a record), least recently used first out."""
+    (an estimate: the raw bytes and RECORD_COST a record), least recently used first out.
+    One that takes more than a `part`th of the budget is not kept."""
 
     RECORD_COST = 140
 
-    def __init__(self, budget: int) -> None:
+    def __init__(self, budget: int, part: int = 4) -> None:
         self.budget = budget
+        self.part = part
         self.used = 0
         self._d: collections.OrderedDict = collections.OrderedDict()
         self._lock = threading.Lock()
 
-    def get(self, key: Any) -> Optional[list]:
+    def get(self, key: Any) -> Any:
         with self._lock:
             hit = self._d.get(key)
             if hit is None:
@@ -93,8 +115,8 @@ class _BlockCache:
     def __contains__(self, key: Any) -> bool:
         return key in self._d
 
-    def put(self, key: Any, value: list, cost: int) -> None:
-        if cost > self.budget // 4:
+    def put(self, key: Any, value: Any, cost: int) -> None:
+        if cost > self.budget // self.part:
             return   # (a block that large is not kept)
         with self._lock:
             if key in self._d:
@@ -113,6 +135,11 @@ class _BlockCache:
 
 
 _CACHE = _BlockCache(CACHE_BYTES)
+_INDEXES = _BlockCache(INDEX_BYTES, part=1)
+# folder -> (its files as listed, their usage()): the folder of a line without a store is
+# asked for by every metrics scrape, and nothing but a delete changes it
+_USAGES: collections.OrderedDict[str, tuple[Any, dict[str, Any]]] = collections.OrderedDict()
+_USAGES_LOCK = threading.Lock()
 _TOKENS = itertools.count(1)
 
 
@@ -124,10 +151,11 @@ class _FolderSource:
     def segments(self) -> list[tuple[int, str, int, int]]:
         """(seq, name, size, mtime ns) of the segment files, oldest first. Each is looked at
         with os.stat: on Windows a directory listing has the size a file had when it was
-        last closed, not the size of the segment being written."""
+        last closed, not the size of the segment being written. Raises OSError for a folder
+        that is there but can't be listed (it is not empty)."""
         try:
             names = os.listdir(self.folder)
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             return []
         out = []
         for name in names:
@@ -136,7 +164,10 @@ class _FolderSource:
                 continue
             try:
                 st = os.stat(os.path.join(self.folder, name))
-            except OSError:
+            except FileNotFoundError:
+                continue
+            except OSError:   # (there, but it can't be looked at: opening it says why)
+                out.append((seq, name, 0, 0))
                 continue
             out.append((seq, name, st.st_size, st.st_mtime_ns))
         return sorted(out)
@@ -226,43 +257,98 @@ def open_source(path: str) -> Union[_FolderSource, _ZipSource]:
 
 
 # ---------------------------------------------------------------------------- segments
+class _Blocks(collections.abc.Sequence):
+    """The blocks of a closed segment as a list: how many, the first and the last are known;
+    anything else reads the segment's block index (`load`; the cache _INDEXES keeps it)."""
+
+    __slots__ = ("ends", "load")
+
+    def __init__(self, ends: BlockEnds, load: Callable[[], BlockIndex]) -> None:
+        self.ends, self.load = ends, load
+
+    def __len__(self) -> int:
+        return self.ends.number
+
+    def __getitem__(self, i: Any) -> Any:
+        if i == 0:
+            return self.ends.first
+        if i == -1:
+            return self.ends.last
+        return self.load()[i]
+
+    def __iter__(self) -> Iterator[BlockRef]:
+        return iter(self.load())
+
+    def __reversed__(self) -> Iterator[BlockRef]:
+        return reversed(self.load())
+
+
 class SegInfo:
     """What a reader knows of one segment."""
 
-    __slots__ = ("seq", "name", "size", "mtime", "header", "footer", "blocks", "body_end",
-                 "problem", "sx", "sx_open", "sx_built", "summarized", "snapshot", "snap_sids",
-                 "firsts")
+    __slots__ = ("seq", "name", "size", "mtime", "header", "footer", "blocks", "min_ts",
+                 "max_ts", "body_end", "problem", "io", "missing", "begun", "sx", "sx_open",
+                 "sx_built", "summarized", "retry_at", "snapshot", "snap_sids",
+                 "goes_on")
 
     def __init__(self, seq: int, name: str, size: int, mtime: int = 0) -> None:
         self.seq = seq
         self.name = name
         self.size = size
         self.mtime = mtime
-        self.header: Optional[SegHeader] = None
+        self.header: Optional[SegHeader] = None   # (None: damaged, or not read)
         self.footer: Optional[Footer] = None   # (its meta is not kept: see sx, blocks)
-        self.blocks: list[BlockRef] = []
+        # its blocks; of a segment that can't be read one that stands for all of it
+        # (offset -1, HistoryReader._stand_in)
+        self.blocks: Sequence[BlockRef] = BlockIndex()
+        self.min_ts: Optional[int] = None   # the smallest / largest time in its blocks
+        self.max_ts: Optional[int] = None
         self.body_end = 0           # the end of its last whole block (the footer's start)
-        self.problem = ""           # why it can't be read (damaged)
+        self.problem = ""           # why it can't be read ("": it can)
+        self.io = False             # ... reading failed (that may go by), no wrong bytes
+        self.missing = False        # ... there is no such file (any more)
+        self.begun = False          # ... it holds no whole block
         self.sx: Optional[SessionIndex] = None   # its footer's session index
         # the segment being written (or a footer's index damaged): read from its records
         self.sx_open: dict[int, list[int]] = {}
         self.sx_built: Optional[tuple[int, SessionIndex]] = None
         self.summarized = 0         # of its blocks
+        self.retry_at = 0.0         # a block of them could not be read: again from then on
         self.snapshot: Optional[dict[str, Any]] = None
         self.snap_sids: Optional[dict[int, dict[str, Any]]] = None
-        self.firsts: list[int] = []   # its blocks' first_no (for a record by its number)
+        self.goes_on: Optional[int] = None   # the next segment's first record, found to
+        #                                      follow its last (_cut_short)
 
     @property
     def closed(self) -> bool:
         return self.footer is not None
 
-    @property
-    def min_ts(self) -> Optional[int]:
-        return min((b.min_ts for b in self.blocks), default=None)
+    def take(self, blocks: BlockIndex) -> None:
+        self.blocks = blocks
+        self.min_ts, self.max_ts = blocks.min_ts, blocks.max_ts
 
-    @property
-    def max_ts(self) -> Optional[int]:
-        return max((b.max_ts for b in self.blocks), default=None)
+
+def _with_damage(refs: list[BlockRef], damaged: list[tuple[int, int]]) -> list[BlockRef]:
+    """The blocks of a segment with one for each damaged place between them (offset, bytes),
+    which stands for the records missing there: reading it fails."""
+    out: list[BlockRef] = []
+    left = list(damaged)
+    for ref in refs:
+        if left and left[0][0] < ref.offset:
+            at, size = left.pop(0)
+            prev = out[-1] if out else None
+            first = prev.last_no + 1 if prev is not None else max(0, ref.first_no - 1)
+            times = (prev.max_ts if prev is not None else ref.min_ts, ref.min_ts)
+            out.append(BlockRef(at, max(0, size - BLOCK_HEAD_LEN), 0, min(times), max(times),
+                                ref.mono_ns, first, max(1, ref.first_no - first)))
+        out.append(ref)
+    return out
+
+
+def _unread(ev: Event) -> bool:
+    """Is the event the reader's own for records it could not read (_events_of)?"""
+    return ev.type == R.GAP and ev.sid == 0 and "error" in ev.attrs and "seq" in ev.attrs \
+        and ev.attrs.get("why") in ("damaged", "dropped")
 
 
 class Cancelled(Exception):
@@ -307,6 +393,7 @@ class HistoryReader:
 
     def close(self) -> None:
         _CACHE.drop(self._token)
+        _INDEXES.drop(self._token)
         self._src.close()
 
     def __enter__(self) -> "HistoryReader":
@@ -321,62 +408,237 @@ class HistoryReader:
 
     def segments(self) -> list[SegInfo]:
         """The segments kept (from the manifest's anchor_seq on), oldest first, read as far
-        as they are written now."""
+        as they are written now. One that can't be read has a `problem` and one block that
+        stands for its records (reading it fails). Raises OSError when the folder can't be
+        listed."""
         self.used_at = time.monotonic()
         man = self._src.manifest()
         first = man["anchor_seq"] if man is not None else 0
         listed = [s for s in self._src.segments() if s[0] >= first]
         with self._lock:
+            known = self._infos
+        fresh: dict[int, SegInfo] = {}
+        for seq, name, size, mtime in listed:   # (not under the lock: it gives way)
+            if self._stale(known.get(seq), name, size, mtime):
+                tick()
+                fresh[seq] = self._read_new(seq, name, size, mtime)
+        with self._lock:
             infos = {}
             for seq, name, size, mtime in listed:
                 info = self._infos.get(seq)
-                if info is None or info.name != name or size < info.size or (
-                        info.closed and (size, mtime) != (info.size, info.mtime)):
-                    info = SegInfo(seq, name, size, mtime)
-                    self._read(info)
+                if info is None or self._stale(info, name, size, mtime):
+                    new = fresh.get(seq) or self._read_new(seq, name, size, mtime)
+                    if new.problem and new.io:
+                        if self._gone(new):
+                            continue
+                        if info is not None and info.name == name and not info.problem:
+                            new = info   # (what was read of it before; tried again)
+                    info = new
                 elif not info.closed and size > info.size:
-                    info.size, info.mtime = size, mtime
                     self._read(info)
+                    if info.problem and info.blocks:   # (what was read of it before stays;
+                        info.problem, info.io, info.missing = "", False, False   # again at
+                    info.mtime = mtime                                 # the next listing)
                 infos[seq] = info
             self._infos = infos
-            return list(infos.values())
+            out = list(infos.values())
+        for info, after in zip(out, out[1:], strict=False):
+            if info.footer is None and not info.problem and info.blocks and after.blocks \
+                    and not after.problem:
+                self._cut_short(info, after)
+        if any(i.problem for i in out):
+            self._stand_ins(out)
+        return out
+
+    def _cut_short(self, info: SegInfo, following: SegInfo) -> None:
+        """A segment before the newest that lost its end (no footer, and the next segment's
+        first block does not go on from its last): one block for the records missing. The
+        numbers an unclean stop skipped are no records (skipped_numbers)."""
+        last, after = info.blocks[-1], following.blocks[0]
+        first, end = last.last_no + 1, after.first_no - 1
+        if end < first or info.goes_on == after.first_no:
+            return
+        try:
+            skipped = self.skipped_numbers(following)
+        except OSError:   # (that may go by: seen at the next listing, its block is said)
+            return
+        missing = [(first, end)]
+        if skipped is not None and skipped[0] <= end and skipped[1] >= first:
+            missing = [(a, b) for a, b in ((first, skipped[0] - 1), (skipped[1] + 1, end))
+                       if a <= b]
+        if not missing:
+            info.goes_on = after.first_no
+            return
+        times = (last.max_ts, after.min_ts)
+        info.take(BlockIndex.of(info.blocks).plus([BlockRef(
+            info.body_end, 0, 0, min(times), max(times), last.mono_ns, a, b - a + 1)
+            for a, b in missing]))
+        info.goes_on = after.first_no
+
+    def skipped_numbers(self, info: SegInfo) -> Optional[tuple[int, int]]:
+        """The record numbers (first, last) that the "unclean-stop" MARK among a segment's
+        first records says were skipped before it; None without one. Raises OSError."""
+        for ref in itertools.islice(self._blocks(info), MARK_BLOCKS):
+            try:
+                recs = self._records(info, ref)
+            except FormatError:
+                continue
+            for i, (rtype, ts, sid, payload) in enumerate(recs):
+                if rtype != R.MARK:
+                    continue
+                attrs = Event(ref.first_no + i, ts, rtype, sid, payload).attrs
+                nos = attrs.get("skipped_no")
+                if attrs.get("why") == "unclean-stop" and isinstance(nos, list) and \
+                        len(nos) == 2 and all(type(n) is int for n in nos) and \
+                        0 <= nos[0] <= nos[1] < ref.first_no + i:
+                    return nos[0], nos[1]
+        return None
+
+    @staticmethod
+    def _stale(info: Optional[SegInfo], name: str, size: int, mtime: int) -> bool:
+        """Is a segment as listed to be read from its start (again)?"""
+        if info is None or info.name != name or size < info.size:
+            return True
+        changed = (size, mtime) != (info.size, info.mtime)
+        return bool(info.problem) and (info.io or changed) or info.closed and changed
+
+    def _read_new(self, seq: int, name: str, size: int, mtime: int) -> SegInfo:
+        info = SegInfo(seq, name, size, mtime)
+        self._read(info)
+        return info
+
+    def _gone(self, info: SegInfo) -> bool:
+        """A segment that could not be opened: dropped since it was listed, or the whole
+        folder deleted?"""
+        man = self._src.manifest()
+        return info.missing if man is None else man["anchor_seq"] > info.seq
+
+    def _stand_ins(self, infos: list[SegInfo]) -> None:
+        """One block for the records of each segment that can't be read, numbered from the
+        segment before it to the one after it (the newest: to the last its store wrote)."""
+        for n, info in enumerate(infos):
+            if not info.problem or info.begun and n == len(infos) - 1:
+                continue   # (begun, nothing in it yet)
+            prev = next((i for i in reversed(infos[:n]) if i.blocks), None)
+            after = next((i for i in infos[n + 1:] if i.blocks and not i.problem), None)
+            first = prev.blocks[-1].last_no + 1 if prev is not None else 1
+            last = after.blocks[0].first_no - 1 if after is not None else first
+            if after is None and info.io and self.live_index is not None:
+                try:
+                    got = self.live_index(info.seq)
+                    last = got[1] if got and got[0] == info.seq else first
+                except Exception:   # (no store, a slow one)
+                    pass
+            times = [t for t in (prev.max_ts if prev is not None else None,
+                                 after.min_ts if after is not None else info.mtime or None)
+                     if t is not None] or [0]
+            info.take(BlockIndex.of([BlockRef(-1, 0, 0, min(times), max(times), 0, first,
+                                              max(1, last - first + 1))]))
 
     def _read(self, info: SegInfo) -> None:
-        """Read (or read on) a segment's header, footer and blocks."""
+        """Read (or read on) a segment's header, footer and blocks. What fails is in
+        info.problem, also of one read before (its blocks stay as they were)."""
         try:
             with self._src.open(info.name) as fh:
-                if info.header is None:
-                    info.header = parse_header(fh.read(4096))
-                    info.body_end = info.header.length
-
-                def read_at(offset: int, n: int) -> bytes:
-                    fh.seek(offset)
-                    return fh.read(n)
-
+                size = info.size
                 try:  # (the size of what is open now; a zip member's is its own)
-                    info.size = max(info.size, os.fstat(fh.fileno()).st_size)
+                    size = max(size, os.fstat(fh.fileno()).st_size)
                 except (AttributeError, OSError, io.UnsupportedOperation):
                     pass
-                foot = read_footer(read_at, info.size, info.header.length)
-                if foot is not None:
-                    info.blocks = footer_blocks(foot.meta)
-                    info.sx = footer_sessions(foot.meta)   # (None: read from the records)
-                    info.body_end = foot.body_end
-                    info.footer = Footer(foot.body_end, foot.body_sha256, foot.chain, {})
-                    return
-                start = info.body_end
-                if info.size <= start:
-                    return
-                if info.size - start > SEGMENT_FILE_MAX:
-                    raise FormatError("the segment is too large to be one")
-                fh.seek(start)
-                data = fh.read(info.size - start)
+                self._read_from(info, file_reader(fh), size)
+                info.size = size
         except (OSError, FormatError) as e:
-            info.problem = str(e)
+            info.problem = str(e) or type(e).__name__
+            info.io = isinstance(e, OSError)
+            info.missing = isinstance(e, FileNotFoundError)
+
+    def _read_from(self, info: SegInfo, read_at: Callable[[int, int], bytes],
+                   size: int) -> None:
+        damaged_head = ""
+        if info.header is None:
+            head = read_at(0, 4096)
+            try:
+                info.header = parse_header(head)
+                info.body_end = max(info.body_end, info.header.length)
+            except FormatError as e:
+                if unknown_format(head):   # (a later version's: not read)
+                    raise
+                damaged_head = str(e)
+        start = info.body_end   # (0: the header is damaged)
+        foot = split_footer(read_at, size, start)
+        if foot is not None:
+            footer, ends = foot
+            if ends is None:
+                info.take(BlockIndex.of(footer_blocks(footer.meta)))
+            else:
+                lo, hi = meta_int(footer.meta, "min_ts"), meta_int(footer.meta, "max_ts")
+                if lo is None or hi is None:
+                    info.take(read_index(read_at, size, start))
+                else:
+                    info.min_ts, info.max_ts = lo, hi
+                info.blocks = _Blocks(ends, lambda: self._load(info))
+            info.sx = footer_sessions(footer.meta)   # (None: read from the records)
+            info.body_end = footer.body_end
+            info.footer = Footer(footer.body_end, footer.body_sha256, footer.chain, {})
             return
-        blocks, end, _why = scan_blocks(data, start, start)
-        info.blocks = info.blocks + blocks
+        if size <= start:
+            if damaged_head:
+                info.begun = True
+                raise FormatError(damaged_head)
+            return
+        if size - start > SEGMENT_FILE_MAX:
+            raise FormatError("the segment is too large to be one")
+        data = read_at(start, size - start)
+        begin = start
+        if damaged_head and not info.blocks:
+            block = resync(data, 0, -1)
+            if block is None:
+                info.begun = True
+                raise FormatError(damaged_head)
+            begin = block.offset
+        blocks, end, _why = scan_blocks(data, start, begin)
+        if end < start + len(data):
+            # damaged there, or a block being written: read whole to see whether the blocks
+            # go on after it
+            whole = read_at(0, size) if start else data
+            top = info.header.length if info.header is not None else \
+                info.blocks[0].offset if info.blocks else begin
+            refs, last, damaged, _why = scan_resync(whole, top)
+            if damaged:
+                info.take(BlockIndex.of(_with_damage(refs, damaged)))
+                info.body_end = last
+                return
+        info.take(BlockIndex.of(info.blocks).plus(blocks) if info.blocks
+                  else BlockIndex.of(blocks))
         info.body_end = end
+
+    def _index_of(self, info: SegInfo) -> BlockIndex:
+        """A closed segment's block index, read from its footer. Raises FormatError,
+        OSError."""
+        key = (self._token, info.name, info.size, info.mtime)
+        hit = _INDEXES.get(key)
+        if hit is None:
+            with self._src.open(info.name) as fh:
+                hit = read_index(file_reader(fh), info.size, 0)
+            _INDEXES.put(key, hit, len(hit) * BlockIndex.COST)
+        return hit
+
+    def _load(self, info: SegInfo) -> BlockIndex:
+        """_index_of(); when it can't be read one block that stands for all of them."""
+        try:
+            return self._index_of(info)
+        except (OSError, FormatError):
+            a, b = info.blocks[0], info.blocks[-1]
+            return BlockIndex.of([BlockRef(
+                -1, 0, 0, info.min_ts if info.min_ts is not None else a.min_ts,
+                info.max_ts if info.max_ts is not None else b.max_ts, b.mono_ns, a.first_no,
+                max(1, b.last_no - a.first_no + 1))])
+
+    def _blocks(self, info: SegInfo) -> BlockIndex:
+        blocks = info.blocks
+        if isinstance(blocks, _Blocks):
+            return blocks.load()
+        return blocks if isinstance(blocks, BlockIndex) else BlockIndex.of(blocks)
 
     def _records(self, info: SegInfo, ref: BlockRef) -> list[tuple[int, int, int, bytes]]:
         """The records of a block (kept in the shared cache). Raises FormatError, OSError."""
@@ -388,11 +650,19 @@ class HistoryReader:
         if len(recs) != ref.nrec:
             raise FormatError(f"the block at offset {ref.offset} has the wrong number of "
                               "records")
+        if info.header is None and recs and not (   # (its format is a guess then)
+                ref.min_ts <= min(r[1] for r in recs) and max(r[1] for r in recs) <= ref.max_ts):
+            raise FormatError(f"the block at offset {ref.offset} has times that are not its own")
         _CACHE.put(key, recs, ref.raw_len + ref.nrec * _BlockCache.RECORD_COST)
         return recs
 
     def _raw(self, info: SegInfo, ref: BlockRef) -> bytes:
         """A block's raw bytes (not kept). Raises FormatError, OSError."""
+        if ref.offset < 0:   # (it stands for a segment, or its index, that can't be read)
+            if info.problem:
+                raise OSError(info.problem) if info.io else FormatError(info.problem)
+            self._index_of(info)
+            raise OSError("it could not be read a moment ago, but reads fine again")
         with self._src.open(info.name) as fh:
             fh.seek(ref.offset)
             buf = fh.read(BLOCK_HEAD_LEN + ref.comp_len)
@@ -441,16 +711,15 @@ class HistoryReader:
 
     def _record_at(self, info: SegInfo, no: int) -> Optional[tuple[int, int, int, bytes]]:
         """The record numbered `no` in a segment (None: not there, or not readable)."""
-        blocks = info.blocks
-        if len(info.firsts) != len(blocks):
-            info.firsts = [b.first_no for b in blocks]
-        i = bisect.bisect_right(info.firsts, no) - 1
-        if i < 0 or no > blocks[i].last_no:
-            return None
-        try:
-            return self._records(info, blocks[i])[no - blocks[i].first_no]
-        except (OSError, FormatError, IndexError):
-            return None
+        blocks = self._blocks(info)
+        for i in reversed(blocks.window(no, no)):
+            ref = blocks[i]
+            if ref.first_no <= no <= ref.last_no:
+                try:
+                    return self._records(info, ref)[no - ref.first_no]
+                except (OSError, FormatError, IndexError):
+                    return None
+        return None
 
     def _snapshot(self, info: SegInfo) -> dict[str, Any]:
         """The SNAPSHOT record that begins a segment ({} when it has none)."""
@@ -463,7 +732,9 @@ class HistoryReader:
                 if first[0] == R.SNAPSHOT:
                     snap = Event(0, first[1], first[0], first[2], first[3]).attrs
                     snap = {**snap, "ts": first[1]}
-            except (OSError, FormatError, IndexError):
+            except OSError:   # (that may go by)
+                return snap
+            except (FormatError, IndexError):
                 pass
         info.snapshot = snap
         return snap
@@ -471,7 +742,10 @@ class HistoryReader:
     def _snap_sessions(self, info: SegInfo) -> dict[int, dict[str, Any]]:
         """The sessions a segment's SNAPSHOT lists as open: sid -> their attrs."""
         if info.snap_sids is None:
-            raw = self._snapshot(info).get("sessions")
+            snap = self._snapshot(info)
+            if info.snapshot is None:   # (not read this time)
+                return {}
+            raw = snap.get("sessions")
             out: dict[int, dict[str, Any]] = {}
             if isinstance(raw, dict):
                 for k, attrs in raw.items():
@@ -488,16 +762,32 @@ class HistoryReader:
         """used (bytes of the folder's files), segments, oldest / newest (ns of the first
         and last record kept, newest: the last block's largest time, the last record by the
         steady clock; None: none), first_seq / last_seq."""
+        src = self._src
+        listed: Any = None
+        if isinstance(src, _FolderSource):
+            listed = (src.manifest() or {}).get("anchor_seq"), src.segments()
+            with _USAGES_LOCK:
+                kept = _USAGES.get(src.folder)
+                if kept is not None and kept[0] == listed:
+                    _USAGES.move_to_end(src.folder)
+                    return {**kept[1], "used": src.used()}
         infos = self.segments()
-        return {"used": self._src.used(), "segments": len(infos),
-                "oldest": next((i.min_ts for i in infos if i.min_ts is not None), None),
-                "newest": (infos[-1].blocks[-1].max_ts if infos and infos[-1].blocks else
-                           next((i.max_ts for i in reversed(infos) if i.max_ts is not None),
-                                None)),
-                "first_seq": infos[0].seq if infos else None,
-                "last_seq": infos[-1].seq if infos else None,
-                "records": (infos[-1].blocks[-1].last_no if infos and infos[-1].blocks
-                            else None)}
+        read = [i for i in infos if i.blocks and not i.problem]
+        last = read[-1].blocks[-1] if read else None
+        out = {"used": src.used(), "segments": len(infos),
+               "oldest": read[0].min_ts if read else None,
+               "newest": last.max_ts if last is not None else None,
+               "first_seq": infos[0].seq if infos else None,
+               "last_seq": infos[-1].seq if infos else None,
+               "records": last.last_no if last is not None else None}
+        if isinstance(src, _FolderSource) and infos and len(infos) == len(read) and \
+                infos[-1].closed:
+            with _USAGES_LOCK:
+                _USAGES[src.folder] = (listed, out)
+                _USAGES.move_to_end(src.folder)
+                while len(_USAGES) > USAGES_MAX:
+                    _USAGES.popitem(last=False)
+        return dict(out)
 
     # ---------------------------------------------------------------- sessions
     def _index(self, info: SegInfo) -> SessionIndex:
@@ -506,15 +796,23 @@ class HistoryReader:
         if info.sx is not None:
             return info.sx
         with self._summary_lock:
-            if not info.summarized and len(info.blocks) > 4 and self.live_index is not None:
-                self._take_live_index(info)
-            while info.summarized < len(info.blocks):
-                ref = info.blocks[info.summarized]
+            blocks = self._blocks(info)   # (one list all through: it may grow meanwhile)
+            if not info.summarized and len(blocks) > 4 and self.live_index is not None:
+                self._take_live_index(info, blocks)
+            if time.monotonic() < info.retry_at and info.sx_built is not None:
+                return info.sx_built[1]
+            failed: Optional[int] = None   # the first block that could not be read
+            while info.summarized < len(blocks):
+                ref = blocks[info.summarized]
                 try:   # (decoded for the index alone: not put in the shared cache)
                     recs = _CACHE.get((self._token, info.name, ref)) or decode_block(
                         self._raw(info, ref), ref.min_ts, _fmt(info))
-                except (OSError, FormatError):
+                except FormatError:
                     recs = []
+                except OSError:   # (that may go by: read again later)
+                    recs = []
+                    if failed is None:
+                        failed = info.summarized
                 for i, (rtype, _ts, sid, _payload) in enumerate(recs):
                     if rtype == R.SESSION_OPEN or rtype == R.SESSION_CLOSE:
                         entry = info.sx_open.get(sid)
@@ -523,13 +821,17 @@ class HistoryReader:
                         entry[rtype == R.SESSION_CLOSE] = ref.first_no + i
                 info.summarized += 1
             built = info.sx_built
-            if built is None or built[0] != info.summarized:
+            if built is None or built[0] != info.summarized or info.retry_at:
                 built = info.sx_built = (info.summarized, session_index(info.sx_open))
+            info.retry_at = 0.0
+            if failed is not None:
+                info.summarized = failed
+                info.retry_at = time.monotonic() + INDEX_RETRY_S
             return built[1]
 
-    def _take_live_index(self, info: SegInfo) -> None:
+    def _take_live_index(self, info: SegInfo, blocks: BlockIndex) -> None:
         """The session index of the segment being written from its store (a busy line's
-        open segment is not decoded whole for it), up to the last block read here."""
+        open segment is not decoded whole for it), up to the last of `blocks` it covers."""
         fn = self.live_index
         if fn is None:
             return
@@ -539,14 +841,17 @@ class HistoryReader:
             return
         if not got or got[0] != info.seq:
             return
-        last = info.blocks[-1].last_no
+        last = min(blocks[-1].last_no, got[1])
+        n = len(blocks)
+        while n and blocks[n - 1].last_no > last:
+            n -= 1
         ix = got[2]
         for sid, o, c in zip(ix.sids, ix.opens, ix.closes, strict=True):
             o = o if 0 <= o <= last else -1
             c = c if 0 <= c <= last else -1
             if o >= 0 or c >= 0:
                 info.sx_open[sid] = [o, c]
-        info.summarized = len(info.blocks)
+        info.summarized = n
 
     def session(self, sid: int, _infos: Optional[list[SegInfo]] = None
                 ) -> Optional[dict[str, Any]]:
@@ -814,17 +1119,25 @@ class HistoryReader:
         lo_ts = from_ns if from_ns is not None else -(1 << 63)
         hi_ts = to_ns if to_ns is not None else (1 << 63)
         scan = scan if scan is not None else _Scan()
+        # the record numbers looked at (the segments' ends and the block index say where)
+        lo_rec, hi_rec = lo_no, hi_no
+        if at is not None:
+            lo_rec, hi_rec = (max(lo_rec, at + 1), hi_rec) if asc else \
+                (lo_rec, min(hi_rec, at - 1))
+        if blocks is not None:
+            lo_rec, hi_rec = max(lo_rec, blocks[0]), min(hi_rec, blocks[1])
         infos = self.segments()
         for info in (infos if asc else reversed(infos)):
-            if info.blocks and (info.max_ts is not None and info.max_ts < lo_ts
-                                or info.min_ts is not None and info.min_ts > hi_ts):
+            if not info.blocks or (info.max_ts is not None and info.max_ts < lo_ts
+                                   or info.min_ts is not None and info.min_ts > hi_ts):
                 continue
-            for ref in (info.blocks if asc else reversed(info.blocks)):
-                if at is not None and (ref.last_no <= at if asc else ref.first_no >= at):
-                    continue
-                if ref.last_no < lo_no or ref.first_no > hi_no:
-                    continue
-                if blocks is not None and (ref.last_no < blocks[0] or ref.first_no > blocks[1]):
+            if info.blocks[-1].last_no < lo_rec or info.blocks[0].first_no > hi_rec:
+                continue
+            index = self._blocks(info)
+            window = index.window(lo_rec, hi_rec)
+            for i in (window if asc else reversed(window)):
+                ref = index[i]
+                if ref.last_no < lo_rec or ref.first_no > hi_rec:
                     continue
                 if deadline is not None and scan.last is not None and time.monotonic() > deadline:
                     scan.stopped = True
@@ -846,6 +1159,14 @@ class HistoryReader:
                         scan.last = edge
                         continue
                 events = self._events_of(info, ref)
+                if len(events) == 1 and ref.nrec > 1 and _unread(events[0]):
+                    # (it stands for all records of the block: also where the range begins
+                    # within them, or the cursor - one past its own number, else it would
+                    # follow itself)
+                    ev = events[0]
+                    ev.ts = max(ev.ts, lo_ts)
+                    if asc and at is not None and ev.no < at:
+                        ev.no = ref.last_no
                 for ev in (events if asc else reversed(events)):
                     if at is not None and (ev.no <= at if asc else ev.no >= at):
                         continue
@@ -1011,7 +1332,10 @@ class HistoryReader:
 
     def _verify_once(self, man: Optional[dict[str, Any]], a: Optional[tuple[str, int, int, bytes]],
                      anchor: Optional[dict[str, Any]]) -> dict[str, Any]:
-        listed = self._src.segments()
+        try:
+            listed = self._src.segments()
+        except OSError:
+            listed = []
         key = str((man or {}).get("key") or "")
         out: dict[str, Any] = {"ok": True, "status": "verified", "segments": 0, "bytes": 0,
                                "first_seq": None, "last_seq": None, "broken_at": None,
@@ -1194,6 +1518,9 @@ def write_archive(folder: str, out: Union[IO[bytes], str], from_ns: Optional[int
         hits = [n for n, i in enumerate(infos) if i.blocks and i.max_ts is not None
                 and i.min_ts is not None and i.max_ts >= lo and i.min_ts <= hi]
         infos = infos[hits[0]:hits[-1] + 1] if hits else []
+    if strict and (bad := next((i for i in infos if i.problem and i.io), None)) is not None:
+        reader.close()   # (else it would be left out, or only its start be in the archive)
+        raise OSError(bad.problem)
     if head is not None and not (infos and infos[0].seq <= int(head.get("seq", -1))
                                  <= infos[-1].seq):
         head = None

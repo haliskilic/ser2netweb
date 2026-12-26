@@ -7,7 +7,10 @@
   * config.json that can't be written: a save as default answers 500 save_failed (the
     change stays live), a DELETE (live) needs no write; a capture's end that can't be
     saved still ends it, with a warning;
-  * a trace file that is gone between the listing and the download: 404.
+  * an import that has to write it (a classic file's rotator becomes a port pool): 500
+    save_failed too, documented, and nothing is imported;
+  * a trace file that is gone between the listing and the download: 404;
+  * a trace file that can't be deleted now: 409 with the error code every refusal has.
 
 Run: python3 tests/web/test_rest_edges.py
 """
@@ -21,12 +24,26 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from tests._asgi import App, header
 
 from ser2netweb.config import ConfigWriteError
+from ser2netweb.web.api import openapi_spec
 from ser2netweb.web.auth import hash_token
 
 OP_T, ADMIN_T = "s2n_edges-op", "s2n_edges-admin"
 A, B = "a0000000e001", "b0000000e001"
 DISK_FULL = "No space left on device (a test's disk)"
 MASK = "********"
+# two mappings behind a port pool, which config.json gets at once (a mapping alone is live)
+CLASSIC = b"""%YAML 1.1
+---
+connection: &c1
+  accepter: tcp,127.0.0.1,45221
+  connector: serialdev,/dev/ttyS91,9600n81,local
+connection: &c2
+  accepter: tcp,127.0.0.1,45222
+  connector: serialdev,/dev/ttyS92,9600n81,local
+rotator: &r1
+  accepter: tcp,127.0.0.1,45220
+  connections: [ c1, c2 ]
+"""
 
 
 def token(tid: str, name: str, raw: str, role: str) -> dict:
@@ -132,6 +149,28 @@ def test_writes_that_fail() -> None:
           "needs none, a capture's end kept with a warning  OK")
 
 
+def test_import_that_cannot_be_saved() -> None:
+    with App(config()) as a:
+        a.loop.run_until_complete(a.state.write_config())
+        st, dry, _h = call(a, "POST", "/api/v1/import?dry_run=true", raw=CLASSIC)
+        assert st == 200 and dry["valid"] and len(dry["pools"]) == 1, (st, dry)
+        with mock.patch.object(a.state, "asave", _no_space):
+            st, out, _h = call(a, "POST", "/api/v1/import", raw=CLASSIC)
+        assert st == 500 and out["error"] == "save_failed" and out["detail"] == DISK_FULL \
+            and out["applied"] is False, (st, out)
+        assert [m.id for m in a.state.config.mappings] == [A, B] and not a.state.config.pools
+        # (a result that isn't valid is still the file's fault)
+        clash = json.dumps({"mappings": [{"name": n, "enabled": False,
+                                          "serial": {"port": f"/dev/s2n-{n}"},
+                                          "network": {"bind_ip": "127.0.0.1", "port": 45223}}
+                                         for n in ("one", "two")]}).encode()
+        st, out, _h = call(a, "POST", "/api/v1/import", raw=clash)
+        assert st == 400 and out["error"] == "validation" and out["applied"] is False, (st, out)
+        documented = openapi_spec(None)["paths"]["/import"]["post"]["responses"]
+        assert documented["500"] == {"$ref": "#/components/responses/SaveFailed"}, documented
+    print("an import config.json can't be written for: 500 save_failed, nothing imported  OK")
+
+
 def test_trace_gone_before_download() -> None:
     with App(config()) as a:
         a.loop.run_until_complete(a.state.write_config())
@@ -146,10 +185,36 @@ def test_trace_gone_before_download() -> None:
     print("a trace file deleted between the listing and the download: 404  OK")
 
 
+def test_trace_that_cannot_be_deleted() -> None:
+    name = f"{A}-x.log"
+
+    async def in_use(_mid, paths):   # (Windows: open for a download)
+        return {p: OSError(13, "in use") for p in paths}
+
+    with App(config()) as a:
+        a.loop.run_until_complete(a.state.write_config())
+        os.makedirs(a.state.traces_dir, exist_ok=True)
+        with open(os.path.join(a.state.traces_dir, name), "w", encoding="utf-8") as fh:
+            fh.write("x")
+        left = {"id": A, "deleted": [], "failed": [{"name": name, "detail": "in use"}]}
+        with mock.patch.object(a.state.supervisor, "remove_trace_files", in_use):
+            st, out, _h = call(a, "DELETE", f"/api/v1/mappings/{A}/traces/{name}")
+            assert st == 409 and out == {"error": "conflict", "detail": (
+                f"{name} can't be deleted now: in use"), **left}, (st, out)
+            # (all of them: 200, and `failed` says which are left)
+            st, out, _h = call(a, "DELETE", f"/api/v1/mappings/{A}/traces")
+            assert st == 200 and out == left, (st, out)
+        st, out, _h = call(a, "DELETE", f"/api/v1/mappings/{A}/traces/{name}")
+        assert st == 200 and out == {"id": A, "deleted": [name], "failed": []}, (st, out)
+    print("a trace file that can't be deleted now: 409 with error conflict and why  OK")
+
+
 def main() -> None:
     test_bodies_and_ids()
     test_writes_that_fail()
+    test_import_that_cannot_be_saved()
     test_trace_gone_before_download()
+    test_trace_that_cannot_be_deleted()
     print("\nPASS: the REST API's mapping calls at their edges")
 
 

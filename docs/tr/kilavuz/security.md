@@ -219,13 +219,16 @@ istemcilerin paylaştığı proxy adresiyle), kullanıcı adı başına da hangi
 adresten gelirse gelsin ve büyük/küçük harf fark etmeksizin 15 dakikada 10 ile sınırlıdır;
 sınırı aşan adres ya da ad, en eski başarısız denemeleri bu süreden eskiyene kadar HTTP 429
 alır. Hiçbir şey kalıcı olarak kilitlenmez; LDAP'ta dizine de daha sık sorulmaz, böylece bu
-denemeler dizinin kendi hesap kilitleme eşiğinin altında kalır. *Parolanı değiştir*
-bölümünde yanlış girilen mevcut parola da hesabın adına sayılır, all.log'a ve denetim
-kaydına (`password_change_failed`) yazılır. Parola kontrolleri aynı anda en çok iki, dizin
-girişleri dört tane çalışır; çok sayıda istek bekliyorsa yeni bir giriş denenmeden HTTP 429
-(*Aynı anda çok fazla giriş deneniyor*) alır. Yerel hesabı olmayan bir adın reddedilmesi de
-yanlış bir parola kadar sürer. all.log her başarısız giriş için bir satır tutar, denetim
-kaydı da bunları kaydeder; hiçbir hesaba ait olmayan bir kullanıcı adı yazıldığı gibi değil
+denemeler dizinin kendi hesap kilitleme eşiğinin altında kalır. *Parolanı değiştir* ve
+*İki adımlı giriş* bölümlerinde yanlış girilen mevcut parola da hesabın adına sayılır,
+all.log'a ve denetim kaydına (`password_change_failed`, `totp_failed`) yazılır. Kimlik
+sağlayıcıdan dönüp başarısız olan SSO girişleri de adres başına, parola girişlerinden ayrı
+olarak ve aynı sınırla sayılır; başarılı bir SSO girişi bu sınıra takılmaz. Parola
+kontrolleri aynı anda en çok iki, dizin ve SSO girişleri dörder tane çalışır; çok
+sayıda istek bekliyorsa yeni bir giriş denenmeden HTTP 429 (*Aynı anda çok fazla giriş
+deneniyor*) alır. Yerel hesabı olmayan bir adın reddedilmesi de yanlış bir parola kadar
+sürer. all.log her başarısız giriş için bir satır tutar, denetim kaydı da bunları kaydeder;
+hiçbir hesaba ait olmayan bir kullanıcı adı yazıldığı gibi değil
 `(unknown user)` olarak kaydedilir (yanlış alana yazılmış bir parola olabilir). 10 dakikada 20'yi aşan başarısız girişleri denetim kaydı yalnızca sayar ve o 10
 dakikanın sonunda tek bir kayıtta toplar; böylece bir deneme seli diğer kayıtları dışarı
 itemez. Bir eşlemenin konsolunu ya da hex görünümünü açmak, hesap (açık erişimde: adres),
@@ -252,8 +255,10 @@ gelen bir kullanıcı adı) all.log'a, stdout'a, eşleme log'larına, denetim ka
 başlıklarına boşluk olarak yazılır; böylece kendi başına bir satır başlatamazlar. 256
 karakterden uzun adlar denenmez. İstek gövdeleri de sınırlıdır: giriş, iki adımlı giriş,
 kurulum ve çıkış formları 64 KB, yapılandırma içe aktarma (form ya da REST API) 16 MB, bir
-küme düğümünün isteği 1 MB, geri kalan her şey (formlar, REST API) 2 MB; daha büyüğü HTTP
-413 alır.
+CAN veritabanı ya da çerçeveleri alınacak bir CAN log'u 16 MB, konsoldan gönderilecek bir
+dosya (XMODEM / YMODEM) 64 MB, oynatılacak bir CAN log'u 256 MB, bir küme düğümünün isteği
+1 MB, diğerlerinin çoğu (formlar, REST API) 2 MB, gövdesi kısa olan birkaçı daha az; daha
+büyüğü HTTP 413 alır. Kendi gövde sınırı olan bir reverse proxy bunları geçirmelidir.
 
 **LDAP / OIDC grupları → roller:** bir grup ayarı (admin / operator / viewer grubu) tek bir
 grubu adlandırır ve yalnızca o grubun adının tamamıyla eşleşir, asla bir parçasıyla değil.

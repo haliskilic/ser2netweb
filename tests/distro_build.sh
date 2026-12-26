@@ -9,7 +9,7 @@
 #       or without a tag this checkout's HEAD as git archive writes the tag's (the same
 #       tree and top folder, ser2netweb-<version>/); the recipes with their checksums for
 #       it (and for a tag of another version moved to it) in build/distro/recipes/
-#       (tools/bump_recipes.py --out: the checkout's packaging/ stays as it is).
+#       (tools/release/bump_recipes.py --out: the checkout's packaging/ stays as it is).
 #   docker run --rm -v "$PWD:/src" -w /src IMAGE sh tests/distro_build.sh TARGET
 #       As root in a throwaway container of the distribution. TARGET and IMAGE:
 #         debian    debian:unstable, debian:trixie, ubuntu:26.04: dpkg-buildpackage of the
@@ -184,6 +184,10 @@ rpm_build() {
     if grep -Eq '^[^ ]+: E: ' "$OUT/rpmlint.txt"; then
         fail "rpmlint reports errors (exit $code)"
     fi
+    case $code in   # (a finished run: 0, 64 with errors, 66 with too much badness)
+        0|64|66) ;;
+        *) fail "rpmlint did not run to its end (exit $code)" ;;
+    esac
     rpm -qp --requires --recommends "$top"/RPMS/noarch/ser2netweb-*.noarch.rpm
 }
 

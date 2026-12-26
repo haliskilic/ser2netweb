@@ -28,7 +28,8 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   geçmeden önce saklanan). 3.6.0'dan önce yazılmış bir sürümün yazanı not edilmemiştir:
   onun yerine sürümle aynı saniyeler içinde yazılan denetim kayıtlarını gösterir
   (`mapping_save_default`, `config_backup_restore`, …; giriş, okuma ya da indirme değil).
-  Canlı satırı canlı değişikliklerinin denetim kayıtlarını listeler. `config.json`'un yeniden
+  Canlı satırı, en yeni sürümden bu yana yapılan canlı değişikliklerin denetim kayıtlarını
+  listeler. `config.json`'un yeniden
   yüklenmesi (SIGHUP, `--reload`, *config.json'u yeniden yükle*) uyguladığı dosyayı da bir
   sürüm olarak saklar. Zamanlı bir kaydın başlaması ve bitmesi, başka bir şey değişmediyse
   kendi sürümünü almaz (en yeni sürümü günceller; o sürüm zamanını ve yazanını korur). Elle
@@ -124,8 +125,8 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   adminler onu kimin ne zaman koruduğunu da görür. Silinmiş bir hesabı yedeklerden çıkarmak
   (*Yedeklerden çıkar*; yalnızca korunan bir sürümün *koruyan* bilgisinde kalmış bir adı da
   sunar) sürümü korunur hâlde bırakır ve o hesabın adını koruyan bilgisinden çıkarır (not
-  yazıldığı gibi kalır); en yeni sürüm korunduktan hemen sonra bir başlatma ya da durdurma,
-  korunan sürümü güncellemek yerine kendi sürümünü yazar. İşaretler `backups/kept.json`'da
+  yazıldığı gibi kalır); en yeni sürüm korunduktan hemen sonra bir zamanlı yakalamanın başı
+  ya da sonu, korunan sürümü güncellemek yerine kendi sürümünü yazar. İşaretler `backups/kept.json`'da
   saklanır (`{"<yedek>": {"note", "by", "time"}}`, `authors.json`'un yanında); korumak ve
   korumayı kaldırmak denetim kaydına yazılır (`config_version_keep`,
   `config_version_release`; REST API'ninkiler başında `api_` ile). Okunamayan bir

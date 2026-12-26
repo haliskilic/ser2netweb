@@ -5,17 +5,18 @@ here in pure Python, over an in-memory link (no serial port, no socket):
     fallback to 128-byte checksum blocks), YMODEM with two files (names, sizes, contents);
   * a block corrupted on the way is NAKed by the receiver's CRC check and sent again; a
     lost answer is waited out and the block sent again; a block refused every time ends
-    the transfer after the retries, with CAN CAN to the receiver;
+    the transfer after the retries, with CANs to the receiver;
   * a stray "C" crossing the first block and a doubled ACK skipped: a corrupted middle or
     last block is still sent again, "done" only with the whole file;
   * a checksum receiver's start NAK crossing block 1, and an ACK that comes after the block
     timeout (the block already sent again): neither is taken for a later block's answer,
     with or without the link's line time (byte_s); "done" only with the whole file;
-  * the receiver cancelling (CAN CAN), the sender cancelling (stop: CAN CAN), a receiver
+  * the receiver cancelling (CAN CAN), the sender cancelling (stop: a run of
+    CANs; the receiver needs three, as U-Boot), a receiver
     that never starts (timeout), text before the receiver's "C" skipped;
   * a file read from disk (FileSource) in chunks.
 
-Run: python3 tests/test_console_xmodem.py
+Run: python3 tests/serial/test_console_xmodem.py
 """
 from __future__ import annotations
 
@@ -40,7 +41,9 @@ class Receiver:
 
     def __init__(self, inbox: engine.Inbox, *, crc: bool = True, ymodem: bool = False,
                  cancel_at: int | None = None, silent_once: set | None = None,
-                 always_nak: set | None = None, start: bool = True, banner: bytes = b""):
+                 always_nak: set | None = None, start: bool = True, banner: bytes = b"",
+                 cans: int = 3):
+        self.cans = cans       # (CANs in a row that cancel it: U-Boot waits for three)
         self.inbox, self.crc, self.ymodem = inbox, crc, ymodem
         self.cancel_at = cancel_at
         self.silent_once = set(silent_once or ())
@@ -86,9 +89,9 @@ class Receiver:
         while self.buf:
             b = self.buf[0]
             if b == CAN:
-                if len(self.buf) < 2:
+                if len(self.buf) < self.cans and set(self.buf) == {CAN}:
                     return
-                if self.buf[1] == CAN:
+                if self.buf[:self.cans] == bytes([CAN]) * self.cans:
                     self.cancelled_by_sender = True
                     self.done = True
                     self.buf.clear()
@@ -253,7 +256,7 @@ async def _corrupted_and_lost_blocks():
     assert rx.files[0][2][:len(data)] == data, "contents after retries"
     assert rx.naks == 2 and status["retries"] == 3, (rx.naks, status)
     await s.close()
-    # a block refused every time: after the retries the transfer fails, with CAN CAN
+    # a block refused every time: after the retries the transfer fails, with CANs
     rx, wire, s = setup(crc=True, always_nak={2})
     rx.begin()
     try:
@@ -265,7 +268,7 @@ async def _corrupted_and_lost_blocks():
     assert wire.written.endswith(xmodem.CANCEL)
     await s.close()
     print("retries: a corrupted block (CRC) NAKed and sent again, a lost answer waited out; "
-          "too many refusals end it with CAN CAN  OK")
+          "too many refusals end it with CANs  OK")
 
 
 async def _cancel():
@@ -278,7 +281,7 @@ async def _cancel():
     except StepFailed as e:
         assert e.reason == "cancelled", e.reason
     await s.close()
-    # the sender cancels (the job is stopped): CAN CAN goes to the receiver
+    # the sender cancels (the job is stopped): CANs go to the receiver
     rx, wire, s = setup(crc=True)
     rx.begin()
     slow = Slow(wire)
@@ -296,7 +299,7 @@ async def _cancel():
     await asyncio.sleep(0.05)
     assert rx.cancelled_by_sender and wire.written.endswith(xmodem.CANCEL)
     await s.close()
-    print("cancel: the receiver's CAN CAN ends the transfer; a stopped job sends CAN CAN  OK")
+    print("cancel: the receiver's CAN CAN ends the transfer; a stopped job sends enough CANs  OK")
 
 
 class Slow:
@@ -513,3 +516,4 @@ def test_all():
 
 if __name__ == "__main__":
     test_all()
+    print("\nPASS: XMODEM / YMODEM sending")

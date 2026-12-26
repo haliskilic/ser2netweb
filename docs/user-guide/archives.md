@@ -16,7 +16,7 @@ circular store keeps it, and off this node. Each destination:
 | Kind | Where | Notes |
 |---|---|---|
 | Folder | a folder of this computer: a disk, a mounted SMB or NFS share; on Windows also a UNC path (`\\server\share\folder`) | the account ser2netweb runs as must be able to write there. Files are `0640`, never outside the folder: no folder is made through a symbolic link (or a Windows junction), and a planted link or second hard link at a temporary name is refused. On Windows only a drive's path (`D:\archive`) goes without **Authenticate as the service account**; a UNC path (also `\\?\UNC\…`) needs it ticked: Windows signs in to that server with this computer's own account, so point it only at a server of your own. A path without a drive or a server (`\archive`, `/archive`) is no full path, on every Python |
-| SFTP | a server over SSH; a password or a private key (OpenSSH, also with a passphrase, or PEM) | the **host key is pinned**: *Test connection* shows the server's fingerprint, an admin compares it with the server's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and confirms it; nothing is sent before, and a server that shows another key later is refused (and says so) until its new key is confirmed in the destination's form, with the password and keys typed again (a stored secret goes only to the server it was confirmed for). No SSH agent, no `~/.ssh/config`, no Kerberos. SHA-1 RSA signatures (`ssh-rsa`) are not accepted (asyncssh 2.25 on): a server with only an RSA host key that it signs only that way (OpenSSH before 7.2 or Dropbear before 2020.79, for example on an old NAS) has *no host key type in common*, and an RSA private key is refused there — [Troubleshooting](troubleshooting.md#an-sftp-archive-destination-says-no-host-key-type-in-common-with-the-server). Runs in a thread of its own, off the event loop. Needs `asyncssh` and `bcrypt` (`pip install "ser2netweb[sftp]"`; the executables, the image and the package repositories' `.deb`/`.rpm` have both; Homebrew includes `asyncssh` without `bcrypt`, so passwords, unencrypted OpenSSH keys and PEM/PKCS#8 keys work there; loaded only once an SFTP destination is used) |
+| SFTP | a server over SSH; a password or a private key (OpenSSH, also with a passphrase, or PEM) | the **host key is pinned**: *Test connection* shows the server's fingerprint, an admin compares it with the server's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and confirms it; nothing is sent before, and a server that shows another key later is refused (and says so) until its new key is confirmed in the destination's form, with the password and keys typed again (a stored secret goes only to the server it was confirmed for); another server name or port typed there has its own key to confirm. No SSH agent, no `~/.ssh/config`, no Kerberos. SHA-1 RSA signatures (`ssh-rsa`) are not accepted (asyncssh 2.25 on): a server with only an RSA host key that it signs only that way (OpenSSH before 7.2 or Dropbear before 2020.79, for example on an old NAS) has *no host key type in common*, and an RSA private key is refused there — [Troubleshooting](troubleshooting.md#an-sftp-archive-destination-says-no-host-key-type-in-common-with-the-server). Runs in a thread of its own, off the event loop. Needs `asyncssh` and `bcrypt` (`pip install "ser2netweb[sftp]"`; the executables, the image and the package repositories' `.deb`/`.rpm` have both; Homebrew includes `asyncssh` without `bcrypt`, so passwords, unencrypted OpenSSH keys and PEM/PKCS#8 keys work there; loaded only once an SFTP destination is used) |
 | FTPS | FTP with explicit TLS (`AUTH TLS`), the data channel protected too; implicit FTPS (port 990) is not supported | the certificate is checked against the system's CAs, or a CA file of this computer (a private CA) |
 | FTP | plain FTP | only with **I trust this network**: the password and the files cross the network in clear |
 | SMB | a Windows or Samba share (`share/folder`) with a user name and a password (never this computer's own sign-in) | SMB 3 encryption required unless *I trust this network* is ticked. DFS referrals are not followed: name the server and share that hold the folder. Needs `smbprotocol` (`pip install "ser2netweb[smb]"`; the executables, the image, `.deb`/`.rpm` and Homebrew include it). Tested so far against a simulated server only: reports from real Windows and Samba servers are welcome |
@@ -24,6 +24,25 @@ circular store keeps it, and off this node. Each destination:
 | S3-compatible | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 … : endpoint, region, bucket, key prefix, access key and secret key | requests signed with AWS Signature Version 4; path-style or virtual-hosted addressing. Every PUT is conditional (`If-None-Match: *`), so an object is never replaced, also with a key that may only write (`s3:PutObject`; its `HEAD` answers 403, which counts as "not there"), and carries its SHA-256 (`x-amz-meta-sha256`): a PUT sent again after its answer was lost finds its own object. With a key that may only write that can't be told, so the file goes again under another name (a duplicate, never a gap). A store that ignores the header (an old Ceph or MinIO) replaces an object of the same name: give such a key `s3:GetObject` too, so a name taken is seen. Each file goes in a single PUT (no multipart upload): the store's limit for one PUT (5 GB on AWS S3) is the largest file |
 
 A kind whose package is missing is listed as unavailable, with the command that installs it.
+
+**A folder under the systemd service:** the service may write only in its data folder
+(`ProtectSystem=strict` in the units of the packages, `ser2netweb-install.sh` and the source
+checkout), whatever the account's rights are. Allow the archive's folder with
+`sudo systemctl edit ser2netweb`, these lines, then `sudo systemctl restart ser2netweb`:
+
+```ini
+[Service]
+ReadWritePaths=/mnt/archive
+```
+
+(`ReadWritePaths=-/mnt/archive` lets the service start also while the folder is not there.)
+
+**A share that is not mounted:** once a folder destination has had a file, its folder is
+expected to be there. When it is gone (the NAS was not up yet when this computer started), the
+round fails and says so, instead of writing to this computer's disk under the mount point; the
+lines keep their place and go on once the share is back. For that, name a folder inside the
+share (`/mnt/nas/ser2netweb`), not the mount point itself. To begin a new archive in the same
+place, make the folder again by hand.
 
 **Which folders a folder destination may use** (since 3.6.1): by default any folder the
 account can write. Whoever runs the machine can narrow that to a list of folders (and what
@@ -48,7 +67,9 @@ configuration backup is restored.
 
 - **Files:** one format for serial and network lines (text, CSV, JSON Lines, pcapng, raw
   archive) and one for CAN buses (candump, ASC, TRC, BLF, or the same ones), gzip (not for the
-  raw archive), every line or chosen ones (a deleted line's history too, with *every line*).
+  raw archive), every line or chosen ones, at least one (*every line* takes a deleted line's
+  history too; a chosen line that is deleted later stays chosen, marked in the form, until it
+  is unticked there).
   A file is made in `data/history/.archive-tmp` and gzip-compressed while it is written; it
   holds at most 256 MB of the history as stored and 256 MB as written (an export cut there goes
   on in the next file). It may not take the data disk below the shared free-space floor and a
@@ -61,10 +82,11 @@ configuration backup is restored.
   Files are made and sent in the archive's own threads, never in the ones the History tab or
   the serial ports use.
 - **When:** hourly (the default; a minute or two after the full hour), daily (after local
-  midnight) or when a segment of a line closes. Whatever the schedule, a line uploads **at
-  once when what the destination has not got yet reaches half of the line's size**, and
-  *Upload now* sends at once. When the backups are ticked, a change of `config.json` sends one
-  at the next check.
+  midnight) or when a segment of a line closes. When such a time went by while ser2netweb was
+  not running (a computer that is off at night), the round goes at the next start. Whatever the
+  schedule, a line uploads **at once when what the destination has not got yet reaches half of
+  the line's size**, and *Upload now* sends at once. When the backups are ticked, a change of
+  `config.json` sends one at the next check.
 - **No gap, no overlap:** a destination keeps, per line, the number of the last record it got
   and the identity of the line's history (`data/history/archive.json`), and each upload begins
   right after it, also after a restart. Before each try of a file its name, records and
@@ -98,41 +120,43 @@ configuration backup is restored.
   (`damaged`) and logged, and the archive goes on after it. Files are made one at a time (the
   disk room for one is taken when it is made, not while it waits), so making them never holds
   up the serial bridges; sending them runs in parallel.
-- **A destination that can't be reached** (or where no line went) is tried again by a round
-  of its own after 30 s, 1, 2, 5, 10, 20 and then every 30 minutes, whatever its schedule (a
-  change tries it at the next check; the waits run on a clock that a clock set back or
-  forward does not move; a pending retry survives a restart); from the third failure in a row
-  it sends the notification *archive_failing*, then at most once a day while it goes on. A line whose oldest records are about to
-  go (its oldest segment holds records a destination has not got, and the line is within two
-  segments of its size or the data disk is near the history's floor, where the oldest
-  segments of all lines go) sends *archive_behind* and uploads at once, whatever the schedule.
-  Records a line dropped before they were sent are counted at the next check (the
-  destination's status: *records were dropped before they were sent*;
-  `ser2net_archive_missed_records_total`) and said with *archive_behind*, then in the next
-  file (a `.sha256` line, and the first line of a text file) and written to the line's
+- **A destination that can't be reached** (or where no line went) is tried again by a round of
+  its own after 30 s, 1, 2, 5, 10, 20 and then every 30 minutes, whatever its schedule (a
+  change tries it at the next check, and ends a round still under way with the settings of
+  before, as switching the destination off does; the waits run on a clock that a clock set back
+  or forward does not move; a pending retry survives a restart); from the third failure in a
+  row it sends the notification *archive_failing*, then at most once a day while it goes on. A
+  line whose oldest records are about to go (its oldest segment holds records a destination has
+  not got, and the line is within two segments of its size or the data disk is near the
+  history's floor, where the oldest segments of all lines go) sends *archive_behind* and
+  uploads at once, whatever the schedule. Records a line dropped before they were sent are
+  counted at the next check (the destination's status: *records were dropped before they were
+  sent*; `ser2net_archive_missed_records_total`) and said with *archive_behind*, then in the
+  next file (a `.sha256` line, and the first line of a text file) and written to the line's
   history as a gap record. The count, and up to which record it went, is kept in
-  `data/history/archive-missed.json`: a restart neither counts nor says the same records
-  again. The destination's warning stays, also over a restart, until an admin presses
-  *Acknowledge* next to it (audited as `archive_missed_ack` with the number acknowledged; a
-  later upload does not clear it, the records are still lost). The count stays in the status
-  and the metric; the next drop shows the warning again, with its own number, and is said
-  with *archive_behind* at once.
-  What a server answered goes into the status and the notifications only classified
+  `data/history/archive-missed.json`: a restart neither counts nor says the same records again.
+  The destination's warning stays, also over a restart, until an admin presses *Acknowledge*
+  next to it (audited as `archive_missed_ack` with the number acknowledged; a later upload does
+  not clear it, the records are still lost). The count stays in the status and the metric; the
+  next drop shows the warning again, with its own number, and is said with *archive_behind* at
+  once. What a server answered goes into the status and the notifications only classified
   (refused, no answer, an FTP reply code, an HTTP status, an S3 error code), never as the
   server's own text.
-- **On the destination:** each file goes under a temporary name first
-  (`.<name>.<token>.part`, the same for every try of that file from this node, renamed into
-  place without replacing anything; S3 objects appear whole anyway), and a
-  **`<file>.sha256`** next to it holds its SHA-256 in the form `sha256sum -c <file>.sha256`
-  checks, then comment lines: the line, the records and times in the file, its format, the
-  line's **chain head** at the upload (an independent copy of the audit log's
+- **On the destination:** each file goes under a temporary name first (`.<name>.<token>.part`,
+  on WebDAV `.<name>.<token>.tmp`, since Nextcloud refuses `.part`; the same for every try of
+  that file from this node, renamed into place without replacing anything; S3 objects appear
+  whole anyway), and a **`<file>.sha256`** next to it holds its SHA-256 in the form `sha256sum
+  -c <file>.sha256` checks, then comment lines: the line, the records and times in the file,
+  its format, the line's **chain head** at the upload (an independent copy of the audit log's
   `history_anchor`: `ser2netweb history verify --anchor "<the text after chain head:>"
   data/history/<line>` finds what was cut or changed in the line since) and what was not
-  archived. **ser2netweb never deletes or writes over a file there**: a name that is taken
-  gets `-2`, `-3` …; keeping the destination's size in bounds is up to the destination (a
-  lifecycle rule, a cleanup job). A temporary file a failed try left behind is written over by
-  the next try of the same file; one whose name turned out to be taken is deleted (only this
-  node's own temporary files, which their token marks, are ever deleted).
+  archived. A `.sha256` that did not go up (refused, or ser2netweb was stopped just then) is
+  tried again at the next rounds; neither the other lines nor the backups wait for it.
+  **ser2netweb never deletes or writes over a file there**: a name that is taken gets `-2`,
+  `-3` …; keeping the destination's size in bounds is up to the destination (a lifecycle rule,
+  a cleanup job). A temporary file a failed try left behind is written over by the next try of
+  the same file; one whose name turned out to be taken is deleted (only this node's own
+  temporary files, which their token marks, are ever deleted).
 - **File names:** a template with the fields `{node}` (this node's name), `{host}`, `{line}`
   (the mapping's or bus's name), `{line_id}`, `{port}` (the serial port, `ttyUSB0`, or CAN
   channel), `{tcp}` (a mapping's TCP port), `{kind}` (`mapping` or `can`), `{date}`
@@ -167,7 +191,7 @@ configuration backup is restored.
   ```bash
   ser2netweb backup decrypt node-a_config_2026-12-13_095800.json.enc   # asks for the passphrase
   ser2netweb backup decrypt FILE.json.enc -o config.json --passphrase-file pass.txt
-  # → config.json: …, backup #12 of node 4157e0c2a1b9d3f0, made 2026-12-13T10:58:00+01:00
+  # → config.json: …, backup #1797155880 of node 4157e0c2a1b9d3f0, made 2026-12-13T10:58:00+01:00
   #   (and a NOTE when a backup of the same node made later lies next to it)
   ```
 

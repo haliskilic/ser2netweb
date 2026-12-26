@@ -32,6 +32,8 @@ NAME_MAX = 128
 VALUE_MAX = 64 * 1024
 TEXT_MAX_BYTES = 1024 * 1024        # an environment's text (a file, a pull)
 VARS_MAX = 4096
+NOTES_MAX = 50                      # what a parse notes line by line (then a count)
+UNDECODED = "\ufffd"                 # a byte the console's encoding could not decode
 _NAME = re.compile(r"[^=\s\x00-\x1f\x7f]{1,%d}" % NAME_MAX)
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:/+@%%,#-]{0,%d}" % (NAME_MAX - 1))
 _SIZE = re.compile(r"^\s*Environment size:\s*(\d+)\s*/\s*(\d+)\s*bytes\s*$", re.I)
@@ -61,7 +63,8 @@ class EnvText:
     size: Optional[tuple[int, int]] = None              # (used, limit) bytes, U-Boot's
     multiline: set[str] = field(default_factory=set)    # values that spanned lines
     # names that can't be written back (a name safe_name refuses, a value with a control
-    # character): kept as read, never written, left out of a profile made from it
+    # character or a byte the console's encoding can't decode): kept as read, never written,
+    # left out of a profile made from it
     unsafe: set[str] = field(default_factory=set)
     notes: list[str] = field(default_factory=list)      # lines left out, names doubled
     default_shown: bool = False   # fw_printenv: "Bad CRC, using default environment"
@@ -88,6 +91,20 @@ def parse(text: str, fmt: str = "printenv") -> EnvText:
     printed) or `env export -t` text (fmt "export": backslash escapes). "Environment size"
     lines, blank lines and "#" comment lines are left out."""
     out = EnvText()
+    left = 0                 # (notes over NOTES_MAX: counted)
+    more: list[str] = []     # (the lines a value goes on over, joined once)
+
+    def note(what: str) -> None:
+        nonlocal left
+        if len(out.notes) < NOTES_MAX:
+            out.notes.append(what)
+        else:
+            left += 1
+
+    def finish() -> None:
+        if last is not None and more:
+            out.vars[last] = "\n".join([out.vars[last], *more])
+        more.clear()
     lines = normalize_text(text).split("\n")
     # U-Boot prints the size once, after every variable: only a last such line counts (one
     # inside a value of several lines is part of that value)
@@ -101,20 +118,20 @@ def parse(text: str, fmt: str = "printenv") -> EnvText:
     while i < len(lines):
         line = lines[i]
         i += 1
-        if not line.strip():
-            last = None
-            continue
-        if line.startswith("#"):
+        if not line.strip() or line.startswith("#"):
+            finish()
             last = None
             continue
         name, eq, value = line.partition("=")
         if eq and valid_name(name):
+            finish()
+            last = None
             if fmt == "export":
                 value, i = _unescaped(value, lines, i)
                 if "\n" in value:
                     out.multiline.add(name)
             if name in out.vars:
-                out.notes.append(f"{name} is given twice: the later value is used")
+                note(f"{name} is given twice: the later value is used")
                 out.vars.pop(name)
             if len(out.vars) >= VARS_MAX:
                 out.notes.append(f"more than {VARS_MAX} variables: the rest left out")
@@ -122,13 +139,20 @@ def parse(text: str, fmt: str = "printenv") -> EnvText:
             out.vars[name] = value
             if not safe_name(name) or has_control(value):
                 out.unsafe.add(name)
+            elif UNDECODED in value:
+                out.unsafe.add(name)
+                note(f"{name} holds bytes the mapping's console encoding can't decode: it "
+                     "is never written back")
             last = name
         elif last is not None and fmt != "export":
             # a value with a line break goes on here (printenv prints it as it is)
-            out.vars[last] += "\n" + line
+            more.append(line)
             out.multiline.add(last)
         else:
-            out.notes.append(f"left out: {line[:80]!r}")
+            note(f"left out: {line[:80]!r}")
+    finish()
+    if left:
+        out.notes.append(f"and {left} more notes of this kind")
     return out
 
 
@@ -155,9 +179,27 @@ def _unescaped(value: str, lines: list[str], i: int) -> tuple[str, int]:
             return "".join(out), i
 
 
+def size_fits(text: str, used: int, encoding: str = "utf-8", exact: bool = True) -> bool:
+    """Is U-Boot's printenv `text` as long as its "Environment size" line says (`used`), so
+    that no character was lost on the way? U-Boot counts the list as it prints it (the
+    escapes included, a byte per line end) and a NUL; versions before the hash table (about
+    2010) don't count the NUL (`exact` False: allowed). A character that could not be
+    decoded stands for one to four bytes."""
+    lines = normalize_text(text).split("\n")
+    while lines and not _SIZE.match(lines[-1]):
+        lines.pop()
+    lines = lines[:-1]
+    if lines and lines[-1] == "":   # (the empty line before "Environment size")
+        lines.pop()
+    lost = sum(line.count(UNDECODED) for line in lines)
+    low = sum(len(line.replace(UNDECODED, "?").encode(encoding, "replace")) + 1
+              for line in lines)
+    return low + (1 if exact else 0) <= used <= low + 3 * lost + 1
+
+
 def env_bytes(vars: dict[str, str], encoding: str = "utf-8") -> int:
-    """How many bytes the variables take in U-Boot's environment ("name=value\\0" each):
-    the "used" of printenv's "Environment size"."""
+    """How many bytes the variables take in U-Boot's environment ("name=value\\0" each;
+    printenv's "Environment size" also counts the escapes it prints: size_fits)."""
     return sum(len(k.encode(encoding, "replace")) + len(v.encode(encoding, "replace")) + 2
                for k, v in vars.items())
 
@@ -169,9 +211,12 @@ def import_text(vars: dict[str, str], encoding: str = "utf-8") -> bytes:
                    for k, v in vars.items()).encode(encoding)
 
 
-def fw_script(sets: dict[str, str], deletes: Iterable[str] = ()) -> str:
+def fw_script(sets: dict[str, str], deletes: Iterable[str] = (), equals: bool = False) -> str:
     """The script `fw_setenv -s <file>` reads: "name value" a line each (the value is the
-    rest of the line after the first blank), a name alone deletes it."""
+    rest of the line after the first blank), a name alone deletes it. `equals`: for a tool
+    whose lines are name=value (libubootenv), an empty value deletes it."""
+    if equals:
+        return "".join(f"{k}={v}\n" for k, v in {**sets, **dict.fromkeys(deletes, "")}.items())
     return "".join(f"{k} {v}\n" if v != "" else f"{k}\n" for k, v in sets.items()) + \
         "".join(f"{k}\n" for k in deletes)
 
@@ -210,7 +255,8 @@ def diff(a: dict[str, str], b: dict[str, str], names: Optional[Iterable[str]] = 
          ignore: Iterable[str] = ()) -> list[dict[str, Any]]:
     """What differs from `a` (the board, the older) to `b` (what is wanted, the newer):
     {"name", "change": added | removed | changed, "a", "b"} in b's order, then a's;
-    `names`: only these; `ignore`: names (fnmatch patterns) left out."""
+    `names`: only these; `ignore`: names (fnmatch patterns) left out. An empty value in
+    `b` deletes the variable: one `a` doesn't have either is no difference."""
     skip = list(ignore)
     keys = list(b) + [k for k in a if k not in b]
     if names is not None:
@@ -224,7 +270,8 @@ def diff(a: dict[str, str], b: dict[str, str], names: Optional[Iterable[str]] = 
             if a[k] != b[k]:
                 out.append({"name": k, "change": "changed", "a": a[k], "b": b[k]})
         elif k in b:
-            out.append({"name": k, "change": "added", "a": None, "b": b[k]})
+            if b[k] != "":
+                out.append({"name": k, "change": "added", "a": None, "b": b[k]})
         else:
             out.append({"name": k, "change": "removed", "a": a[k], "b": None})
     return out

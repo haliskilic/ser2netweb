@@ -21,7 +21,7 @@ good), while a queue that drains in time is not purged.
 A client connection whose peer reads nothing is closed (aborted) within the graceful
 close timeout, instead of holding its connection slot.
 
-Run: python3 tests/test_stop_with_clients.py
+Run: python3 tests/serial/test_stop_with_clients.py
 """
 import asyncio
 import os
@@ -35,20 +35,13 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from tests._server import free_port
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine.bridge import MappingRunner
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
 async def test_stop_with_connected_client():
-    port = _free_port()
+    port = free_port()
     m = MappingConfig.from_dict({
         "name": "stop-test", "enabled": True,
         "serial": {"port": "/dev/does-not-exist", "baudrate": 115200},
@@ -118,7 +111,7 @@ async def test_stop_while_the_device_takes_nothing():
 
     assert SERIAL_CLOSE_TIMEOUT_S <= 2.5
     master, slave, path = _pty()
-    port = _free_port()
+    port = free_port()
     runner = MappingRunner(MappingConfig.from_dict({
         "name": "stuck-udp", "serial": {"port": path, "baudrate": 9600},
         "network": {"mode": "udp", "protocol": "raw", "bind_ip": "127.0.0.1", "port": port}}),

@@ -10,7 +10,7 @@
     server and --healthcheck with only the old SER2NET_BIND_IP / SER2NET_PORT; nothing
     in ser2netweb/ reads one of them past the helper (envvars).
 
-Run: python3 tests/test_old_names.py
+Run: python3 tests/config/test_old_names.py
 """
 import glob
 import json

@@ -120,7 +120,9 @@
   <form method="post" action="{{ base }}/settings/archive/save" class="authform" data-archive-form>
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <input type="hidden" name="id" value="{{ f.id }}">
-    <input type="hidden" name="host_key" value="{{ f.host_key }}" data-archive-host-key>
+    <input type="hidden" name="host_key" value="{{ f.host_key }}" data-archive-host-key{% if f.pinned %} data-pinned="{{ f.pinned|tojson|forceescape }}"{% endif %}>
+    {#- "1": the key above was confirmed in this form (Test connection), for the server in it #}
+    <input type="hidden" name="host_key_confirmed" value="{{ f.host_key_confirmed }}" data-archive-host-key-confirmed>
     <label>{{ _("Name") }} <input type="text" name="name" value="{{ f.name }}" maxlength="64" required></label>
     <label>{{ _("Kind") }}
       <select name="protocol" data-archive-protocol>
@@ -177,11 +179,11 @@
     <p class="muted">{{ _("Whatever the schedule, a line uploads at once when what this destination has not got yet reaches half of the line’s size.") }}</p>
     <fieldset class="archive-lines">
       <legend>{{ _("Lines") }}</legend>
-      <label class="chk"><input type="radio" name="lines_mode" value="all" {% if not f.lines %}checked{% endif %} data-archive-lines-mode> {{ _("every line (also the ones added later, and deleted lines’ histories)") }}</label>
-      <label class="chk"><input type="radio" name="lines_mode" value="chosen" {% if f.lines %}checked{% endif %} data-archive-lines-mode> {{ _("these lines:") }}</label>
+      <label class="chk"><input type="radio" name="lines_mode" value="all" {% if f.lines_mode != 'chosen' %}checked{% endif %} data-archive-lines-mode> {{ _("every line (also the ones added later, and deleted lines’ histories)") }}</label>
+      <label class="chk"><input type="radio" name="lines_mode" value="chosen" {% if f.lines_mode == 'chosen' %}checked{% endif %} data-archive-lines-mode> {{ _("these lines:") }}</label>
       <div data-archive-lines>
       {% for l in lines %}
-        <label class="chk"><input type="checkbox" name="lines" value="{{ l.key }}" {% if l.key in f.lines %}checked{% endif %}> {{ l.label }}{% if l.kind == 'can' %} <span class="tag">CAN</span>{% endif %} <span class="muted mono">{{ l.key }}</span></label>
+        <label class="chk"><input type="checkbox" name="lines" value="{{ l.key }}" {% if l.key in f.lines %}checked{% endif %}> {{ l.label }}{% if l.kind == 'can' %} <span class="tag">CAN</span>{% endif %}{% if l.deleted %} <span class="tag tag-warn">{{ _("deleted") }}</span>{% endif %} <span class="muted mono">{{ l.key }}</span></label>
       {% endfor %}
       </div>
     </fieldset>

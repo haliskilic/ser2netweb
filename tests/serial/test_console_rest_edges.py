@@ -19,7 +19,10 @@ WebSockets (routes/console.py):
   * a request that reached a handler without a token or a session is refused;
   * the console writes what the browser types (a text frame as UTF-8, a binary frame as
     it is) in the user's name and records it; the hex view (protocol 2) says how much was
-    dropped, and ignores what the browser sends.
+    dropped, and ignores what the browser sends;
+  * closing the console ends a write that waits for the port, what was typed just before
+    still goes out, and only what the port took is recorded; a console opened while its
+    mapping restarts; why no BREAK was sent.
 
 Run: python3 tests/serial/test_console_rest_edges.py
 """
@@ -36,9 +39,10 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App
+from tests._server import free_port
 from tests.serial.test_console_feed import FakeRunner, FakeSocket, Harness
 from tests.serial.test_console_rest import (ADMIN_T, CSRF, OP_T, A, B, MB, RO, Client, audit,
-                                            config, free_ports)
+                                            config)
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -421,7 +425,7 @@ def _uploads(a, op, ui_op):
 
 
 def test_rest_edges():
-    with App(config(free_ports(5))) as a:
+    with App(config([free_port() for _ in range(5)])) as a:
         a.loop.run_until_complete(a.state.write_config())
         op, admin = Client(a, OP_T), Client(a, ADMIN_T)
         ui_op = Client(a, user="op")
@@ -545,8 +549,153 @@ def test_console_and_hex_view_messages():
           "sends is ignored  OK")
 
 
+class Stuck(Port):
+    """A mapping whose device takes nothing: a write waits for the port."""
+
+    async def serial_write(self, data, source="", sid=0, hold=None):
+        self.written.append((bytes(data), source))
+        await asyncio.Event().wait()
+
+
+class Closed(Port):
+    """A mapping whose port is not open: what is written is dropped."""
+
+    async def serial_write(self, data, source="", sid=0, hold=None):
+        self.written.append((bytes(data), source))
+        return False
+
+
+def typing(h, *texts):
+    sock = Typing("m1", h.socket().cookies[auth.SESSION_COOKIE],
+                  messages=[{"type": "websocket.receive", "text": t} for t in texts])
+    sock.query_params = {"v": "2"}
+    return sock
+
+
+def test_typing_and_closing():
+    async def run():
+        h, writes = Harness(), []
+        h.state.console_writes = types.SimpleNamespace(add=lambda *a: writes.append(a[3]))
+        # a large paste into a port that takes nothing: closing the console ends it, and the
+        # closed consoles are not counted any more (one more opens)
+        port = h.runners["m1"] = Stuck()
+        for _ in range(console_routes.VIEWERS_PER_USER + 1):
+            sock = typing(h, "x" * 100_000)
+            task = asyncio.ensure_future(h.console(sock))
+            await until(lambda s=sock: s.taken == 1 or s.closed)
+            assert sock.closed is None, sock.closed
+            sock.leave()
+            await asyncio.wait_for(task, 10)
+        assert not port.monitors, port.monitors
+        sizes = {len(d) for d, _s in port.written}
+        assert sizes == {console_routes.TYPED_PIECE_BYTES}, sizes
+        assert writes == ["M1 (4096 bytes written)"] * len(writes), writes
+        # what was typed right before the close still goes out, whole and in order
+        port = h.runners["m1"] = Port()
+        text = "".join(f"{i:07d}\n" for i in range(5000))
+        sock = typing(h, text, "reboot\r")
+        sock.leave()
+        await asyncio.wait_for(h.console(sock), 10)
+        got = b"".join(d for d, _s in port.written).decode()
+        assert got == text + "reboot\r", (len(got), got[-20:])
+        # past the limit no more is read from the browser until the port took some
+        port = h.runners["m1"] = Stuck()
+        sock = typing(h, *["y" * (console_routes.TYPED_MAX_BYTES // 2)] * 6)
+        task = asyncio.ensure_future(h.console(sock))
+        await until(lambda: sock.taken == 4)
+        await asyncio.sleep(0.1)
+        assert sock.taken == 4, sock.taken
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        # ... and a port that takes nothing for STALL_S ends the console (its close would not
+        # be seen any more)
+        with mock.patch.object(console_routes, "STALL_S", 0.3):
+            port = h.runners["m1"] = Stuck()
+            sock = typing(h, *["y" * (console_routes.TYPED_MAX_BYTES // 2)] * 6)
+            await asyncio.wait_for(h.console(sock), 10)
+            assert sock.closed[0] == 4005 and not port.monitors, sock.closed
+
+        # a port that fails while a write waits (Windows): the console stays
+        class Fails(Port):
+            async def serial_write(self, data, source="", sid=0, hold=None):
+                await super().serial_write(data, source)
+                if len(self.written) == 1:
+                    raise OSError("the port failed")
+                return True
+
+        port = h.runners["m1"] = Fails()
+        sock = typing(h, "one", "two")
+        task = asyncio.ensure_future(h.console(sock))
+        await until(lambda: len(port.written) == 2 or task.done())
+        assert not task.done() and sock.closed is None, sock.closed
+        sock.leave()
+        await asyncio.wait_for(task, 10)
+        # a port that is not open took nothing: nothing "written" in the log or the audit
+        del writes[:], h.logs[:]
+        port = h.runners["m1"] = Closed()
+        sock = typing(h, "reboot\r")
+        sock.leave()
+        await asyncio.wait_for(h.console(sock), 10)
+        assert port.written and writes == [], writes
+        assert not any("written" in line for line in h.logs), h.logs
+    asyncio.run(asyncio.wait_for(run(), 60))
+    print("console: closing it ends a write that waits for the port; what was typed just "
+          "before goes out; only what the port took is recorded  OK")
+
+
+def test_viewer_while_the_mapping_restarts():
+    async def run():
+        h = Harness()
+        h.state.console_writes = types.SimpleNamespace(add=lambda *a: None)
+        runner = h.runners.pop("m1")   # (Supervisor: its old runner is stopping)
+        sock = typing(h)
+        task = asyncio.ensure_future(h.console(sock))
+        await until(lambda: sock.accepted)
+        await asyncio.sleep(0.2)
+        assert sock.closed is None, sock.closed
+        h.runners["m1"] = runner
+        await until(lambda: runner.monitors or sock.closed)
+        assert sock.closed is None, sock.closed
+        sock.leave()
+        await asyncio.wait_for(task, 10)
+        # not there in time: a code the page tries again after, not "no longer exists"
+        del h.runners["m1"]
+        with mock.patch.object(console_routes, "RESTART_WAIT_S", 0.2):
+            for handler in (h.console, h.traffic):
+                sock = typing(h)
+                await asyncio.wait_for(handler(sock), 10)
+                assert sock.closed == (4001, "mapping stopped or restarted"), sock.closed
+    asyncio.run(asyncio.wait_for(run(), 60))
+    print("a console opened while its mapping restarts waits for it, else 4001  OK")
+
+
+def test_break_refusals():
+    with App(config([free_port() for _ in range(5)])) as a:
+        op = Client(a, user="op")
+
+        def press():
+            st, _h, text = a.call("POST", f"/api/mappings/{A}/break", headers=op.headers)
+            return st, text
+        with mock.patch.object(a.state.supervisor, "get_runner", lambda mid: None):
+            st, text = press()
+        assert st == 409 and "is not open" in text, (st, text)   # (it is being restarted)
+
+        async def refused(*_a, **_k):
+            return False
+        busy = types.SimpleNamespace(send_break=refused, writer_hold=types.SimpleNamespace(
+            label="sequence “x” (job 1, op)"))
+        with mock.patch.object(a.state.supervisor, "get_runner", lambda mid: busy):
+            st, text = press()
+        assert st == 409 and text == ("Another job holds the serial port: sequence “x” "
+                                      "(job 1, op)"), (st, text)
+    print("BREAK: a job that holds the port is named; a restarting mapping is not open  OK")
+
+
 def main():
     test_no_token_no_session()
+    test_typing_and_closing()
+    test_viewer_while_the_mapping_restarts()
+    test_break_refusals()
     test_console_and_hex_view_messages()
     test_rest_edges()
     print("\nPASS: console REST edges")

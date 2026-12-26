@@ -6,7 +6,7 @@ its version, stay in step with the release). Pure standard library — it emits 
 PyInstaller version-info format (a VSVersionInfo(...) expression), so it runs with the
 build interpreter on Windows and needs no image or signing tooling.
 
-    python3 tools/win_version_info.py build/win_version.txt
+    python3 tools/build/win_version_info.py build/win_version.txt
 """
 from __future__ import annotations
 
@@ -22,9 +22,10 @@ ORIGINAL_FILENAME = "ser2netweb.exe"
 
 
 def version_tuple(version: str) -> tuple[int, int, int, int]:
-    """'2.8.0' -> (2, 8, 0, 0); a trailing non-numeric part (e.g. '2.8.0rc1') is dropped."""
+    """'2.8.0' -> (2, 8, 0, 0); a pre-release's suffix ('2.8.0-rc.1', '2.8.0rc1') is dropped,
+    so its number is never above the release's."""
     parts: list[int] = []
-    for piece in version.split(".")[:4]:
+    for piece in version.split("-", 1)[0].split(".")[:4]:
         digits = ""
         for ch in piece:
             if ch.isdigit():

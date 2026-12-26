@@ -29,7 +29,7 @@ Checks:
     be used), the OpenAPI description, /info's feature, the mapping form's section and its
     save.
 
-Run: python3 tests/test_content_alerts.py
+Run: python3 tests/history/test_content_alerts.py
 """
 from __future__ import annotations
 
@@ -45,6 +45,7 @@ import re
 import signal
 import socket
 import socketserver
+import subprocess
 import tempfile
 import threading
 import time
@@ -403,6 +404,30 @@ def test_regex_problems():
     for p, why in refused.items():
         problem = contentrules.regex_problem(p)
         assert problem and why in problem, (p, problem)
+    # the same verdicts as compiling and searching an empty text gives, without doing either
+    # in this process (some expressions take minutes for it): what only the compiler refuses,
+    # contradicting flags, empty matches behind groups, lookarounds and boundaries
+    for p in (r"(?<=a+)b", r"(?a)(?u)x", r"(?<!ab|c)x", r"x{3,2}", r"[", r"(?P<a>x)(?P<a>y)",
+              r"(a)?\1", r"(a?)\1", r"(a)?(?(1)b|)", r"()(?(1)|b)", r"\b", r"\B", r"(?=)",
+              r"(?!a)", r"(?!)", r"(?<=)", r"(?:a|)b?", r"a{0}", r"\A\Z", r"(?i:a*)", r"(?=a)"):
+        problem = contentrules.regex_problem(p)
+        try:
+            empty = re.compile(p).search("") is not None
+        except (re.error, ValueError) as e:
+            assert problem == f"not a valid regular expression: {e}", (p, problem)
+        else:
+            assert (problem is not None) == empty and (not empty or "empty text" in problem), \
+                (p, problem)
+    code = ("import sys, re; sys.path.insert(0, sys.argv[1])\n"
+            "from ser2netweb.config import ContentRule, content_rule_problem\n"
+            "def no(*a, **k): raise AssertionError('compiled in the server')\n"
+            "re.compile = no\n"
+            "print(content_rule_problem(ContentRule(match='regex', pattern=sys.argv[2])))")
+    for p, want in ((r"(?:(?:(?:x?){9999}){9999}){9999}", "it matches an empty text"),
+                    (r"(?:(?:(?:x?){9999}){9999}){9999}y", "None")):
+        out = subprocess.run([sys.executable, "-c", code, ROOT, p], capture_output=True,
+                             text=True, timeout=60)
+        assert out.stdout.startswith(want), (p[:40], out.stdout, out.stderr[-300:])
     # warned about (the worker's time limit is the guard): the shapes that can take long
     warned = {r"(a+)+$": "repeat inside", r"(\w+\s)*x": "repeat inside",
               r".*a.*c": "same characters", r"\w+\d+x": "same characters",
@@ -1569,7 +1594,7 @@ def test_strike_scope():
     w = contentworker.RegexWorker(lambda msg: None)
     try:
         if not TIMER:   # (without a CPU timer a search can't be stopped, only the process)
-            print("strike scope: no CPU timer here (the process is killed instead)  SKIP")
+            print("SKIP strike scope: no CPU timer here (the process is killed instead)")
             return
         slow = "a" * 40 + "b"
         text = slow + "\nPANIC 1\n" + "filler\n" * 2000 + "PANIC 2\n"
@@ -1852,7 +1877,7 @@ async def line_strikes():
     """L3: a line searched again (a look at a pause, the line's end) gives one strike, however
     often its search is slow; a line that ends where a look reached is not searched again."""
     if not TIMER:   # (without a CPU timer a search can't be stopped, only the process)
-        print("line strikes: no CPU timer here  SKIP")
+        print("SKIP line strikes: no CPU timer here")
         return
     m = mapping([{"name": "b", "match": "regex", "pattern": "(b+)+$", "min_interval_s": 1}],
                 id="cw0000000011")

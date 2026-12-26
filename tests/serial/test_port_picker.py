@@ -22,7 +22,7 @@ Checks:
     machine: portlist.links, a peer's mapping-data "links") is shown as "link → device",
     counts as that port in the Ports page's In use and for the USB-identity box.
 
-Run: python3 tests/test_port_picker.py
+Run: python3 tests/serial/test_port_picker.py
 """
 import json
 import os
@@ -198,7 +198,7 @@ def test_typed_path():
 
 def test_links_to_listed_ports():
     if sys.platform == "win32":  # (symlinks need a privilege there)
-        print("links: Windows, skipped")
+        print("SKIP links to listed ports: not on Windows")
         return
     d = tempfile.mkdtemp(prefix="s2n_alias_")
     try:

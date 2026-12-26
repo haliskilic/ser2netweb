@@ -18,25 +18,28 @@ edit that leaves them blank (or sends REDACTED back) keeps the stored ones; the 
 passphrase is never stored at all (only the key it gives)."""
 from __future__ import annotations
 
+import asyncio
 import re
 import time
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, Optional
 
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import BaseRoute, Route
 
 from ...config import (ARCHIVE_CAN_FORMATS, ARCHIVE_FORMATS, ARCHIVE_PROTOCOLS,
-                       ARCHIVE_SCHEDULES, ARCHIVE_SECRETS, ROLE_RANK, ConfigError)
+                       ARCHIVE_SCHEDULES, ARCHIVE_SECRETS, ROLE_RANK, ConfigError,
+                       history_key_kind)
 from ...history import export as hx
 from ...history.archive import crypto, template
 from ...history.archive.manager import destination_from, view
-from ...history.archive.protocols import (NO_COMMON_HOST_KEY, NO_HOST_KEY_TYPE, PROTOCOLS,
-                                          RSA_PIN_REFUSED, TYPE_GONE, default_port, describe,
+from ...history.archive.protocols import (FOLDER_GONE, FOLDER_READ_ONLY, NO_COMMON_HOST_KEY,
+                                          NO_HOST_KEY_TYPE, PROTOCOLS, RSA_PIN_REFUSED,
+                                          TYPE_GONE, default_port, describe, fingerprint,
                                           unavailable)
 from ...i18n import _, ngettext
 from .. import auth, proxy
 from .common import Ctx, csrf_failed, current_user, read_form
-from .history import Who, _error, format_title, who_of_session, who_of_token
+from .history import Who, _error, format_title, quick_line, who_of_session, who_of_token
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -65,14 +68,17 @@ def protocols_view() -> list[dict[str, Any]]:
     return out
 
 
-def _with(template: str, group: str) -> str:
-    """A reason's pattern, its {0} (a key type, a fingerprint) as the named group."""
-    return re.escape(template).replace(r"\{0\}", f"(?P<{group}>[^\\s()]+)")
+def _with(template: str, group: str, what: str = r"[^\s()]+") -> str:
+    """A reason's pattern, its {0} (a key type, a fingerprint, a folder) as the named
+    group."""
+    return re.escape(template).replace(r"\{0\}", f"(?P<{group}>{what})")
 
 
 # the reasons a page shows in its language (#294; the longer one first: the other begins it)
 _SHOWN = re.compile("|".join([re.escape(NO_HOST_KEY_TYPE), re.escape(NO_COMMON_HOST_KEY),
-                              _with(RSA_PIN_REFUSED, "fp"), _with(TYPE_GONE, "alg")]))
+                              _with(RSA_PIN_REFUSED, "fp"), _with(TYPE_GONE, "alg"),
+                              _with(FOLDER_GONE, "gone", ".+?"),
+                              _with(FOLDER_READ_ONLY, "ro", ".+?")]))
 
 
 def shown_reason(text: Any) -> Any:
@@ -89,6 +95,14 @@ def shown_reason(text: Any) -> Any:
         if m.group("alg") is not None:
             return _("the server no longer shows a host key of the confirmed type ({0})").format(
                 m.group("alg"))
+        if m.group("gone") is not None:
+            return _("the folder {0} that holds the archive is gone: is its disk or share "
+                     "mounted? (to begin a new one there, make the folder again)").format(
+                         m.group("gone"))
+        if m.group("ro") is not None:
+            return _("{0} is read-only for ser2netweb: its disk or share is mounted read-only, "
+                     "or the systemd service may not write there (ReadWritePaths=)").format(
+                         m.group("ro"))
         if m.group(0) == NO_HOST_KEY_TYPE:
             return _("no host key type in common with the server: an old server that signs "
                      "only with ssh-rsa (SHA-1) needs an update or an Ed25519 or ECDSA host key")
@@ -116,6 +130,10 @@ async def settings_view(state: AppState) -> dict[str, Any]:
     dests = [destination_view(state, d) for d in state.config.history.archive.destinations]
     return {"destinations": dests,
             "passphrase": bool(state.config.history.archive.backup_secret)}
+
+
+def _too_many_tests() -> Response:
+    return _error(429, "too_many", _("at most {0} tests a minute").format(TESTS_PER_MINUTE))
 
 
 class ArchiveCalls:
@@ -220,7 +238,7 @@ class ArchiveCalls:
         if dest is None:
             return _error(404, "not_found")
         if not self._test_allowed(who):
-            return _error(429, "too_many", f"at most {TESTS_PER_MINUTE} tests a minute")
+            return _too_many_tests()
         result = await self.archive.test(dest)
         self._audit_test(who, dest, True, result)
         return JSONResponse(self._shown(who, result))
@@ -240,7 +258,7 @@ class ArchiveCalls:
         if problem := dest.problem():
             return JSONResponse({"ok": False, "detail": problem})
         if not self._test_allowed(who):
-            return _error(429, "too_many", f"at most {TESTS_PER_MINUTE} tests a minute")
+            return _too_many_tests()
         result = await self.archive.test(dest)
         self._audit_test(who, dest, False, result)
         return JSONResponse(self._shown(who, result))
@@ -401,7 +419,8 @@ FOLDER_FIELDS = {"folder": "folder_local", "smb": "folder_smb", "s3": "folder_s3
 
 def form_to_data(form: Any, lines_known: list[str]) -> dict[str, Any]:
     """The destination form's fields in the shape destination_from() takes (blank secrets
-    keep the stored ones; "forget" removes them)."""
+    keep the stored ones; "forget" removes them). "lines" is [] for "every line" and also
+    when none is ticked under "these lines:", which the caller refuses (save())."""
     data: dict[str, Any] = {}
     for key in ("name", "protocol", "host", "bucket", "region", "s3_addressing", "ca_file",
                 "format", "can_format", "schedule", "template", "host_key"):
@@ -432,6 +451,15 @@ def form_to_data(form: Any, lines_known: list[str]) -> dict[str, Any]:
     return data
 
 
+def moved(data: dict[str, Any], base: Any) -> bool:
+    """Does the form (form_to_data) name another server than the stored destination's: its
+    kind, name or port, compared as destination_from() takes them?"""
+    port = str(data.get("port") or 0)
+    return (data.get("protocol", base.protocol), str(data.get("host", base.host)).strip(),
+            int(port) if port.isascii() and port.isdigit() else port) != (
+                base.protocol, base.host, base.port)
+
+
 def page_routes(ctx: Ctx) -> list[BaseRoute]:
     state = ctx.state
     flash = _Flash()
@@ -444,13 +472,26 @@ def page_routes(ctx: Ctx) -> list[BaseRoute]:
         u = current_user(request)
         return u.username if u is not None else ""
 
-    def lines_known() -> list[dict[str, str]]:
+    async def lines_offered(chosen: Iterable[str]) -> list[dict[str, Any]]:
+        """The lines the form offers: this node's, then those of `chosen` that are gone (a
+        deleted mapping or bus: what its history holds is still sent), marked as deleted,
+        so an edit neither drops one without a word nor leaves none ticked."""
         present = state.history.present()
-        return [{"key": k, "label": v[1], "kind": v[0]} for k, v in present.items()]
+        out = [{"key": k, "label": v[1], "kind": v[0], "deleted": False}
+               for k, v in present.items()]
+        for key in sorted(set(chosen) - set(present)):
+            if (kind := history_key_kind(key)) is not None:
+                line = await quick_line(state, key)
+                out.append({"key": key, "label": line["label"] if line else kind[1],
+                            "kind": kind[0], "deleted": True})
+        return out
 
     async def render(request: Request, *, edit: Any = None, new: Optional[str] = None,
                      error: str = "", ok: str = "", status_code: int = 200,
-                     submitted: Optional[dict[str, Any]] = None) -> Response:
+                     submitted: Optional[dict[str, Any]] = None,
+                     choices: Optional[dict[str, str]] = None) -> Response:
+        """The page; with `edit` (a destination) or `new` (a kind) its form, as `submitted`
+        has it when it is shown again (`choices`: what is no setting of a destination)."""
         if request.method == "GET" and (done := flash.take(browser(request), me(request))):
             ok, error = done.get("ok") or "", done.get("error") or ""
         a = state.config.history.archive
@@ -464,16 +505,26 @@ def page_routes(ctx: Ctx) -> list[BaseRoute]:
                                        name="")
                 form = {**view(d), "id": ""}
                 form["port"] = 0
+            stored = list(form["lines"])
             if submitted:
                 form.update({k: v for k, v in submitted.items() if k != "credentials"})
-                form["lines"] = submitted.get("lines", form.get("lines", []))
+                form["host_key_fingerprint"] = fingerprint(form["host_key"] or "")
+            form.update({"lines_mode": "chosen" if form["lines"] else "all",
+                         "host_key_confirmed": "", **(choices or {})})
+            if edit is not None and edit.host_key:   # (whose key it is: archive.js)
+                form["pinned"] = {"host": edit.host, "port": edit.port, "key": edit.host_key}
+            offered = await lines_offered([*stored, *form["lines"]])
+        else:
+            offered = []
         return ctx.render(
             request, "archive.html", status_code=status_code, ok=ok, error=error,
             destinations=[destination_view(state, d) for d in a.destinations],
-            passphrase=bool(a.backup_secret), crypto_missing=crypto.missing(),
+            passphrase=bool(a.backup_secret),
+            # (its first look imports the package: not on the event loop)
+            crypto_missing=await asyncio.to_thread(crypto.missing),
             protocols=protocols_view(), formats=formats_view(), schedules=ARCHIVE_SCHEDULES,
             fields=template.FIELDS, default_template=template.DEFAULT, form=form,
-            lines=lines_known(), default_ports={p: default_port(p) for p in ARCHIVE_PROTOCOLS},
+            lines=offered, default_ports={p: default_port(p) for p in ARCHIVE_PROTOCOLS},
             describe=describe, archive_reason=shown_reason, now=time.time(),
             passphrase_min=crypto.PASSPHRASE_MIN,
             page_url=PAGE)
@@ -511,16 +562,34 @@ def page_routes(ctx: Ctx) -> list[BaseRoute]:
         base = state.config.history.archive.get(dest_id) if dest_id else None
         if dest_id and base is None:
             return done(request, error=_("No such archive destination."))
-        data = form_to_data(form, [x["key"] for x in lines_known()])
+        stored = set(base.lines) if base is not None else set()
+
+        def lines_there() -> list[str]:   # (a line gone since: its history is one still)
+            return [k for k in form.getlist("lines") if k in stored or state.history.exists(k)]
+        data = form_to_data(form, await asyncio.to_thread(lines_there))
+        choices = {"lines_mode": "chosen" if form.get("lines_mode") == "chosen" else "all",
+                   "host_key_confirmed": "1" if form.get("host_key_confirmed") == "1" else ""}
+        if base is not None and not moved(data, base):
+            if not data.get("host_key"):   # (the same server: its key stays)
+                data.pop("host_key", None)
+        elif base is not None and data.get("host_key") == base.host_key and \
+                not choices["host_key_confirmed"]:
+            # (the key confirmed for the server it was before, sent back by the hidden
+            # field: this server's is to be confirmed - unless it was, in the form)
+            data["host_key"] = ""
         try:
-            dest = await state.archive.save_destination(data, dest_id, user=ctx.actor(request),
-                                                        ip=ctx.client_ip(request))
+            if choices["lines_mode"] == "chosen" and not data["lines"]:
+                # (saved, an empty list would be every line)
+                raise ConfigError(_("Tick at least one line, or choose “every line”."))
+            dest = await state.archive.save_destination(
+                data, dest_id, user=ctx.actor(request), ip=ctx.client_ip(request),
+                key_confirmed=choices["host_key_confirmed"] == "1")
         except (ConfigError, KeyError) as e:
             typed = any(str(form.get("cred_" + k) or "") for k in ARCHIVE_SECRETS)
             text = str(e) + (" " + _("Passwords and keys you typed are not shown again: type "
                                      "them once more.") if typed else "")
             return await render(request, edit=base, new=None if base else data.get("protocol"),
-                                error=text, status_code=400, submitted=data)
+                                error=text, status_code=400, submitted=data, choices=choices)
         return done(request, ok=(_("The archive destination {0} was saved.") if base else
                                  _("The archive destination {0} was added.")).format(dest.name))
 
@@ -683,18 +752,23 @@ def openapi_schemas() -> dict[str, Any]:
                             "(encrypted with the backup passphrase, which must be set)"},
                 "where": {"type": "string", "readOnly": True},
                 "status": {"type": "object", "readOnly": True, "additionalProperties": True,
-                           "description": "state (idle, uploading, ok, partial, failing, "
-                                          "host-key, unavailable, off), last_ok, last_try, "
+                           "description": "state (idle, uploading, ok, waiting: a raw "
+                                          "archive that has all but the segments being "
+                                          "written, partial: some lines failed, see "
+                                          "line_errors, failing, host-key, unavailable, "
+                                          "off), last_ok, last_try, "
                                           "error, failures, next_try, next_due, files, bytes, "
                                           "missed (records dropped before they were sent, "
                                           "kept over a restart), missed_acknowledged (of "
                                           "them, what an admin acknowledged: the warning is "
                                           "the rest), restarts, last_file, unsent "
-                                          "{line: bytes}, "
+                                          "{line: bytes}, waiting [lines whose rest is in "
+                                          "the segment being written], "
                                           "behind [lines], line_errors {line: why}, "
                                           "line_next_try {line: unix time: a failing line's "
                                           "own back-off}, lines {line: {no, seq, at}}, "
-                                          "host_key"}}}
+                                          "backup_at (when the last configuration backup "
+                                          "went; null: none), host_key"}}}
     return {
         "ArchiveDestination": dest,
         "ArchiveDestinations": {"type": "object", "properties": {

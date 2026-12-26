@@ -21,7 +21,7 @@ sockets, no serial hardware).
     it, never on a read-only mapping or without a port; a BREAK an RFC 2217 client left on
     is turned off when it disconnects.
 
-Run: python3 tests/test_protocol_commands.py
+Run: python3 tests/serial/test_protocol_commands.py
 """
 import asyncio
 import os

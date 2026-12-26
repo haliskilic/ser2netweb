@@ -1,3 +1,17 @@
+{# why a point could not be read (modbus_gateway.ReadError): worded here from its kind #}
+{% macro reason(e) %}{% set v = e.values if e.values is defined else {} %}
+{%- if e.kind == "unread" %}{{ _("Not read: unit 0 (broadcast) or a write-only point") }}
+{%- elif e.kind == "stopped" %}{{ _("Not read: the test read stops after %(seconds)s s", seconds=v.seconds) }}
+{%- elif e.kind == "no-reply" %}{{ _("No reply from unit %(unit)s within %(seconds)s s", unit=v.unit, seconds=v.seconds) }}
+{%- elif e.kind == "port-down" %}{{ _("The serial port is down") }}
+{%- elif e.kind == "exception" %}
+{%- if v.number == 1 %}{{ _("Modbus exception %(code)s: illegal function", code=v.code) }}
+{%- elif v.number == 2 %}{{ _("Modbus exception %(code)s: illegal data address", code=v.code) }}
+{%- elif v.number == 3 %}{{ _("Modbus exception %(code)s: illegal data value", code=v.code) }}
+{%- elif v.number == 4 %}{{ _("Modbus exception %(code)s: device failure", code=v.code) }}
+{%- elif v.number == 6 %}{{ _("Modbus exception %(code)s: device busy", code=v.code) }}
+{%- else %}{{ _("Modbus exception %(code)s", code=v.code) }}{% endif %}
+{%- else %}{{ _("The reply can't be used: %(error)s", error=e) }}{% endif %}{% endmacro %}
 {% if error %}<div class="banner error">{{ error }}</div>
 {% else %}
 <div class="table-scroll">
@@ -8,7 +22,7 @@
     <tr>
       <td class="mono">{{ r.name|softbreak }}</td>
       <td>{{ r.unit }}</td>
-      <td class="mono">{% if r.error %}<span class="muted">{{ r.error }}</span>{% elif r.value is sameas true %}true{% elif r.value is sameas false %}false{% else %}{{ r.value }}{% endif %}</td>
+      <td class="mono">{% if r.error %}<span class="muted">{{ reason(r.error) }}</span>{% elif r.value is sameas true %}true{% elif r.value is sameas false %}false{% else %}{{ r.value }}{% endif %}</td>
     </tr>
   {% endfor %}
   </tbody>

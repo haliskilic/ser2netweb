@@ -10,7 +10,7 @@ Deleting a user leaves the account, with its password hash, in the backups made 
     password_hash; an account that exists now is refused; operators can't do any of it;
   * deleting a user says how many backups still hold it; each step is audited.
 
-Run: python3 tests/test_backup_erasure.py
+Run: python3 tests/config/test_backup_erasure.py
 """
 import json
 import os
@@ -94,6 +94,68 @@ def test_store():
         shutil.rmtree(d, ignore_errors=True)
     print("store: accounts per backup (legacy password_hash = admin); an account taken out "
           "of every backup, the rest and the names unchanged; one / all backups deleted  OK")
+
+
+def test_saved_commands():
+    """The account's own saved console commands go with it, also what an older release left."""
+    d = tempfile.mkdtemp(prefix="s2n_erase_cmd_")
+    name = "jane.doe@example.com"
+    try:
+        store = ConfigStore(os.path.join(d, "config.json"))
+        own = {"id": "0123456789abcdef", "name": "login", "text": "jane\\r"}
+        cfg = AppConfig(users=[_user("admin", "admin"), _user(name)])
+        cfg.console_library = {"shared": [], "mappings": {}, "users": {name: [own]}}
+        store.save(cfg, validate=False)
+        cfg.console_library["users"]["admin"] = [own]
+        cfg.users.pop()   # (as a backup an older release took the account out of)
+        store.save(cfg, validate=False)
+        assert store.keepers() == set()
+        listed = store.backups()
+        assert "commands_of" not in listed[0] and store.keepers() == {name}, "offered in Settings"
+        assert store.remove_account(name) == 2 and store.remove_account(name) == 0
+        for backup in store.backup_names():
+            text = store.read_backup(backup)
+            assert name not in text, backup
+        assert json.loads(store.read_backup(store.backup_names()[0]))["console_library"] == {
+            "users": {"admin": [own]}}, "the others' stay"
+        assert "console_library" not in json.loads(store.read_backup(store.backup_names()[1]))
+        store.backups()
+        assert store.keepers() == set()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("store: an account's saved console commands leave the backups with it  OK")
+
+
+def test_text_utf8_cannot_carry():
+    """A backup with an unpaired surrogate (an escape in a file edited by hand, kept as it
+    was): the account goes, the escapes stay, and so do the bytes of one that is no UTF-8."""
+    d = tempfile.mkdtemp(prefix="s2n_erase_esc_")
+    try:
+        store = ConfigStore(os.path.join(d, "config.json"))
+        os.makedirs(store.backup_dir)
+
+        def write(name, data):
+            with open(os.path.join(store.backup_dir, name), "wb") as fh:
+                fh.write(data)
+
+        def read(name):
+            with open(os.path.join(store.backup_dir, name), "rb") as fh:
+                return fh.read()
+        text = ('{"users": [{"username": "jane", "role": "viewer"}], "mappings": '
+                '[{"name": "Ba\u011fla \\ud83d \\udc80 \\ud83d\\ude00"}]}')
+        names = [f"config-2026010{n}T000000Z.json" for n in (1, 2, 3)]
+        write(names[0], json.dumps({"users": [{"username": "jane"}]}).encode())
+        write(names[1], text.encode("utf-8"))
+        write(names[2], text.replace(" \\udc80", "").encode("cp1254"))
+        assert store.remove_account("jane") == 3
+        assert not any(b"jane" in read(n) for n in names)
+        want = json.loads(text)["mappings"]
+        assert json.loads(store.read_backup(names[1])) == {"users": [], "mappings": want}
+        kept = read(names[2])
+        assert "Ba\u011fla".encode("cp1254") in kept and b"\\ud83d" in kept, kept
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("store: an account leaves a backup with an unpaired surrogate too, which stays  OK")
 
 
 def _audit(srv) -> str:
@@ -185,6 +247,8 @@ def test_settings():
 
 def main():
     test_store()
+    test_saved_commands()
+    test_text_utf8_cannot_carry()
     test_settings()
     print("\nPASS: deleted accounts and the configuration backups")
 

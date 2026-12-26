@@ -117,6 +117,18 @@ def show_log_on_failure(folder: str) -> None:
     print("--- server log (tail) ---\n" + tail)
 
 
+def stop_listening(sock: socket.socket) -> None:
+    """Close a listening socket another thread waits on in accept(). close() alone leaves it
+    listening on Linux until that accept() returns: with one more client, which it would
+    still serve. shutdown() wakes it first (elsewhere close() does, and shutdown() of a
+    listening socket is an error)."""
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    sock.close()
+
+
 def wait_port(port: int, timeout: float = 20) -> bool:
     end = time.time() + timeout
     while time.time() < end:
@@ -184,6 +196,12 @@ def closed_by_server(raw: socket.socket, seconds: float) -> float:
             continue  # checked at the top
         except OSError:  # reset
             return time.monotonic() - t0
+
+
+# How long a server may take to stop before it counts as hanging: the product's own limits
+# (ser2netweb/runtime.py: 5 s for the admin UI's answers, 20 s for the engine, 4 s for the
+# traffic history) and a margin; test_harness.py compares them.
+STOP_S = 40.0
 
 
 class Server:
@@ -299,16 +317,27 @@ class Server:
         return out
 
     def stop(self) -> None:
+        """Stop it (SIGTERM; Windows: ended at once). One that is still there after STOP_S is
+        killed, which fails the test."""
         if getattr(self, "proc", None) is None:
             return
         self.proc.terminate()
+        hung = False
         try:
-            self.proc.wait(timeout=10)
+            self.proc.wait(timeout=STOP_S)
         except subprocess.TimeoutExpired:
+            hung = True
             self.proc.kill()
             self.proc.wait(timeout=10)
-        self._log.close()
         self.proc = None
+        tail = self.output()[-3000:] if hung else ""
+        self._log.close()
+        if hung:
+            print(f"--- the server did not stop within {STOP_S:.0f} s; its log (tail) ---\n{tail}",
+                  flush=True)
+            if sys.exc_info()[0] is None:   # (else: the failure under way is the one to show)
+                raise AssertionError(f"the server did not stop within {STOP_S:.0f} s of its "
+                                     "SIGTERM (killed; its log is above)")
 
     def __enter__(self) -> "Server":
         try:
@@ -321,8 +350,10 @@ class Server:
         return self
 
     def __exit__(self, *exc) -> None:
-        self.stop()
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        try:
+            self.stop()
+        finally:
+            shutil.rmtree(self.tmp, ignore_errors=True)
 
 
 def refusal(body: str) -> str:

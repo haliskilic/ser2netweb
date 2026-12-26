@@ -299,7 +299,14 @@ def test_canopen_describe_edges():
                                     "data": "41424344"}),
         ("6000000000000000", True, {"command": "upload segment", "toggle": 0}),
         ("7000000000000000", True, {"command": "upload segment", "toggle": 1}),
-        ("A3", True, {"command": "block upload", "index": None, "subindex": None, "subcommand": 3}),
+        ("A3", True, {"command": "block upload", "subcommand": 3}),
+        ("A17F400000000000", True, {"command": "block upload", "subcommand": 1}),
+        ("A27F400000000000", True, {"command": "block upload", "ackseq": 127, "blksize": 64,
+                                    "subcommand": 2}),
+        ("A2", True, {"command": "block upload", "subcommand": 2}),
+        ("A0081000147F0000", True, {"command": "block upload", "index": 0x1008, "subindex": 0,
+                                    "subcommand": 0}),
+        ("D534120000000000", True, {"command": "block download", "subcommand": 1}),
         ("C2001F0114000000", True, {"command": "block download", "index": 0x1F00, "subindex": 1,
                                     "subcommand": 2}),
         ("E000000000000000", True, {"command": "command specifier 7"}),
@@ -312,8 +319,8 @@ def test_canopen_describe_edges():
         ("1B48690000000000", False, {"command": "upload segment", "toggle": 1, "last": True,
                                      "data": "4869"}),
         ("3000000000000000", False, {"command": "download segment response", "toggle": 1}),
-        ("A2037F0000000000", False, {"command": "block download response", "index": 0x7F03,
-                                     "subindex": 0, "subcommand": 2}),
+        ("A2037F0000000000", False, {"command": "block download response", "ackseq": 3,
+                                     "blksize": 127, "subcommand": 2}),
         ("C6001F010A000000", False, {"command": "block upload response", "index": 0x1F00,
                                      "subindex": 1, "subcommand": 2}),
         ("8000990000000206", False, {"command": "abort", "index": 0x9900, "subindex": 0,
@@ -327,6 +334,44 @@ def test_canopen_describe_edges():
         assert got == want, (data, client, got, want)
     print("CANopen: COB-IDs outside the set, unknown EMCY classes and abort codes, short TIME, "
           "LSS, every SDO command specifier from client and server  OK")
+
+
+def test_j1939_packets_sent_again():
+    """A CTS that asks for a packet already sent: it takes the place of the first one."""
+    data = bytes(range(20))
+    cm, dt, back = ext(0x1CECF900), ext(0x1CEBF900), ext(0x1CEC00F9)
+    for again in (1, 2):
+        d = j1939.J1939Decoder()
+        d.feed(fr(cm, "1014000303" "00EF00", 0))
+        d.feed(fr(back, "110301FFFF00EF00", 1))
+        d.feed(fr(dt, b"\x01" + data[0:7], 2))
+        d.feed(fr(dt, b"\x02" + bytes(7), 3))                       # (damaged at the receiver)
+        d.feed(fr(back, f"11{4 - again:02X}{again:02X}FFFF00EF00", 4))
+        out = []
+        for n in range(again, 4):
+            out += d.feed(fr(dt, bytes([n]) + data[7 * (n - 1):7 * n].ljust(7, b"\xff"), 4 + n))
+        assert len(out) == 1 and out[0].complete and out[0].data == data, (again, out)
+    print("J1939 transport: packets sent again on request replace the first ones  OK")
+
+
+def test_canopen_abort_in_a_block():
+    """The sender's abort in the middle of a sub-block ends the transfer as an abort."""
+    tr = canopen.SdoTracker()
+    for f in (fr(0x605, "C2001F0114000000"), fr(0x585, "A4001F017F000000"),
+              fr(0x605, "0101020304050607")):
+        assert tr.feed(f) == []
+    out = tr.feed(fr(0x605, "80001F0100000405"))
+    assert len(out) == 1 and (out[0].error, out[0].abort_code, out[0].aborted_by) == \
+        ("abort", 0x05040000, "client"), out
+    # an upload: the server sends the segments, and may abort
+    tr = canopen.SdoTracker()
+    for f in (fr(0x605, "A0001F017F000000"), fr(0x585, "C2001F0114000000"), fr(0x605, "A3"),
+              fr(0x585, "0101020304050607")):
+        assert tr.feed(f) == []
+    out = tr.feed(fr(0x585, "80001F0100000206"))
+    assert len(out) == 1 and (out[0].error, out[0].abort_code, out[0].aborted_by) == \
+        ("abort", 0x06020000, "server"), out
+    print("CANopen: an abort by the sender inside a block transfer keeps its code  OK")
 
 
 def test_canopen_tracker_edges():
@@ -681,7 +726,9 @@ def main():
     test_uds_edges()
     test_j1939_describe_edges()
     test_j1939_session_edges()
+    test_j1939_packets_sent_again()
     test_canopen_describe_edges()
+    test_canopen_abort_in_a_block()
     test_canopen_tracker_edges()
     test_isotp_round_trips()
     test_j1939_round_trips()

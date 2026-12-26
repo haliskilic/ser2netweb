@@ -227,11 +227,21 @@ def _int(v: Any, lo: int, hi: int, what: str) -> int:
     return v
 
 
+def _packs(sig: SignalDef, raw: int | float) -> bool:
+    """Whether a floating-point signal can hold a raw value."""
+    try:
+        struct.pack("<f" if sig.length == 32 else "<d", float(raw))
+    except OverflowError:
+        return False
+    return True
+
+
 def _model(d: Mapping[str, Any], lim: Limits) -> Database:
     msgs = d["messages"]
     if not isinstance(msgs, list) or len(msgs) > lim.max_messages:
         raise DbcError(f"a database of more than {lim.max_messages} messages is not loaded")
     messages: list[MessageDef] = []
+    warnings = [_str(w, 1000) for w in list(d.get("warnings") or [])[:200]]
     n_signals = n_choices = 0
     for m in msgs:
         ext = bool(m["extended"])
@@ -268,6 +278,12 @@ def _model(d: Mapping[str, Any], lim: Limits) -> Database:
                 multiplexer_signal=_str(s["multiplexer_signal"], MAX_NAME) if s.get("multiplexer_signal") else None)
             if sig.is_float and sig.length not in (32, 64):
                 raise DbcError(f"signal {sig.name} is a float of {sig.length} bits")
+            if sig.is_float and sig.initial is not None and not _packs(sig, sig.initial):
+                if len(warnings) < 200:
+                    warnings.append(f"signal {sig.name} of message {_str(m['name'], MAX_NAME)} has "
+                                    f"the start value {short_number(sig.initial)}, which does not "
+                                    f"fit in a {sig.length}-bit float; left out")
+                sig.initial = None
             if not sig.fits(length):
                 raise DbcError(f"signal {sig.name} does not fit in its message ({length} bytes)")
             signals.append(sig)
@@ -283,7 +299,7 @@ def _model(d: Mapping[str, Any], lim: Limits) -> Database:
                     nodes=[_str(n, MAX_NAME) for n in list(d.get("nodes") or [])[:4096]],
                     protocol=_str(d.get("protocol"), 32), comment=_str(d.get("comment")),
                     bus_type=_str(d.get("bus_type"), 64), messages=messages,
-                    warnings=[_str(w, 1000) for w in list(d.get("warnings") or [])[:200]])
+                    warnings=warnings)
 
 
 # --------------------------------------------------------------------------- bits
@@ -322,6 +338,10 @@ def write_raw(sig: SignalDef, data: bytearray, raw: int | float) -> None:
         data[:] = whole.to_bytes(n, "big")
 
 
+# integers past it are computed as floats (infinite, if need be): float() can't take them
+_INT_MAX = 1 << 1000
+
+
 def _is_integer(v: int | float) -> bool:
     return isinstance(v, int) or float(v).is_integer()
 
@@ -340,18 +360,26 @@ def to_physical(sig: SignalDef, raw: int | float, choices: bool = True) -> Any:
     if s == 1 and o == 0:
         return raw
     if _is_integer(s) and _is_integer(o) and not sig.is_float:
-        return raw * int(s) + int(o)
+        value = raw * int(s) + int(o)
+        if -_INT_MAX < value < _INT_MAX:
+            return value
+        s, o = float(s), float(o)
     return raw * s + o
 
 
-def to_raw(sig: SignalDef, value: Any) -> int | float:
+def to_raw(sig: SignalDef, value: Any, *, strict: bool = True) -> int | float:
     """The raw value for a physical value (a number, or a choice's name), as cantools
-    computes it."""
+    computes it. A name that stands for several raw values is refused with `strict`, else
+    the first one of them."""
     if isinstance(value, str):
-        for k, v in sig.choices.items():
-            if v == value:
-                return k
-        raise EncodeError(f"signal {sig.name} has no value named {value!r}")
+        found = [k for k, v in sig.choices.items() if v == value]
+        if not found:
+            raise EncodeError(f"signal {sig.name} has no value named {value!r}")
+        if strict and len(found) > 1:
+            numbers = ", ".join(str(to_physical(sig, k, False)) for k in found[:8])
+            raise EncodeError(f"signal {sig.name} has {len(found)} values named {value!r}: "
+                              f"give the number ({numbers}{', ...' if len(found) > 8 else ''})")
+        return found[0]
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise EncodeError(f"signal {sig.name}: a number or a value name is needed, not {value!r}")
     s, o = sig.scale, sig.offset
@@ -453,7 +481,7 @@ def encode(db: Database | None, message: Union[str, int, MessageDef], values: Ma
         if sig.name in raws:
             return raws[sig.name]
         if sig.name in values:
-            raw = to_raw(sig, values[sig.name])
+            raw = to_raw(sig, values[sig.name], strict=strict)
             v = values[sig.name]
             if strict and not isinstance(v, str):
                 if sig.minimum is not None and v < sig.minimum or sig.maximum is not None and v > sig.maximum:
@@ -522,7 +550,8 @@ def checksum_hook(signal: str, fn: Callable[[bytes], int] | None = None,
 
 
 def crc8_sae_j1850(data: bytes, init: int = 0xFF, xor_out: int = 0xFF) -> int:
-    """CRC-8 SAE J1850 (polynomial 0x1D), as AUTOSAR E2E profile 1 uses it."""
+    """CRC-8 SAE J1850 (polynomial 0x1D, start and final XOR 0xFF). AUTOSAR E2E profile 1 has
+    the polynomial, but not these start and XOR values: not the CRC of that profile."""
     crc = init
     for b in data:
         crc ^= b
@@ -695,6 +724,8 @@ def _read_exact(f: Any, n: int) -> bytes:
 
 
 def _decode_text(data: bytes) -> str:
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):      # (UTF-16 with its byte order mark)
+        return data.decode("utf-16", "replace")
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:

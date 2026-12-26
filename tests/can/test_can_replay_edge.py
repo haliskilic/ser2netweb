@@ -12,7 +12,11 @@ bus stopping while a replay waits for a step ends it ("closed"), also when it st
 the last frame is due (that frame is never handed over); a replay stopped while it counts
 its frames ends cancelled without sending any, its status naming who stopped it (and its
 frames and duration as unknown, not the part counted); an upload's file and folder go
-when it ends.
+when it ends; on a slow bus no frame expires behind the others and the end waits for the
+last ones; of a file still being written what it had at the start is played, not the
+replay's own frames; a file that holds no frame for long is refused in time, and a stop is
+seen while nothing passes the filter; a refused .gz is closed; step mode switched off during
+a pause.
 
 Pure Python on the simulated bus (no sockets). Run: python3 tests/can/test_can_replay_edge.py
 """
@@ -24,15 +28,19 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
+from ser2netweb.can import replay as replay_module
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.formats import open_writer
 from ser2netweb.can.frame import CAN_ERR_FLAG, Frame
 from ser2netweb.can.hub import CanHub
 from ser2netweb.can.jobs import HubPort, JobError, JobRegistry
+from ser2netweb.can.record import ContinuousTrace
 from ser2netweb.can.replay import LOOPS_MAX, ReplayJob, ReplaySpec, open_log
 from ser2netweb.can.sim import SimBus, SimNode
 
@@ -367,6 +375,26 @@ def test_damaged_after_the_start():
           "the reason, no traceback  OK")
 
 
+def test_unreadable_lines_are_told():
+    env = Env("rp-edge-lines")
+    try:
+        path = os.path.join(env.dir, "holes.log")
+        with open(path, "w") as f:
+            f.write("(1700000000.000000) can0 100#01\nnot a frame\n"
+                    "(1700000000.001000) can0 101#0\n(1700000000.002000) can0 102#03\n")
+        job = env.replay(path, {"asap": True, "loops": 2})
+        assert job.wait(15) and job.state == "done", job.status()
+        r = job.status()["result"]
+        assert (r["sent"], r["unreadable"]) == (4, 2) and "line 2" in r["unreadable_first"], r
+        assert "2 lines of the file could not be read" in job.summary(), job.summary()
+    finally:
+        env.close()
+    from ser2netweb.can.history_replay import parse_time
+    _refused(lambda: parse_time("9999-12-31T23:59:59-01:00", "to"), text="too large")
+    print("a replay tells how many lines of its file could not be read; a time past the year "
+          "9999 is refused  OK")
+
+
 def test_upload_discarded_when_done():
     env = Env("rp-edge-upload")
     try:
@@ -387,6 +415,236 @@ def test_upload_discarded_when_done():
     print("an upload: replayed under its own name, its file and folder go when it ends  OK")
 
 
+# ------------------------------------------------------------------------ slow buses
+class SlowEnv(Env):
+    """A bus of 10 kbit/s: a frame of 8 bytes takes about 15 ms."""
+
+    def __init__(self, name):
+        global RATE
+        old, RATE = RATE, 10_000
+        try:
+            super().__init__(name)
+        finally:
+            RATE = old
+
+    @staticmethod
+    def frames(n):
+        return [Frame(i + 1, T0 + i * MS, 0, 0x18FF0100 | 0x80000000, 0, 8,
+                      i.to_bytes(8, "big"), 0) for i in range(n)]
+
+
+def test_slow_bus_expires_nothing():
+    # default max_age_ms (2000): 300 frames need about 4.5 s
+    env = SlowEnv("rp-edge-slow")
+    try:
+        job = env.replay(env.log(env.frames(300)), {"asap": True})
+        assert job.wait(60) and job.state == "done", job.status()
+        r = job.status()["result"]
+        assert (r["sent"], r["expired"], r["failed"]) == (300, 0, 0), r
+        # the last frames wait long (a large max_age): the end waits for them too
+        job = env.replay(env.log(env.frames(300), "b.log"), {"max_age_ms": 60_000})
+        assert job.wait(60) and job.state == "done", job.status()
+        r = job.status()["result"]
+        assert r["sent"] == r["submitted"] == 300, r
+    finally:
+        env.close()
+    print("a slow bus: every frame goes out, none expires behind the others, the end waits "
+          "for the last ones  OK")
+
+
+def test_window_follows_the_bus():
+    env = Env("rp-edge-pace", peer=False)
+    try:
+        job = ReplayJob(env.hub, {"max_age_ms": 1000}, user="op", role="operator",
+                        path=env.log(_frames(1)), log=LOG)
+        job._window, job._window_max = 16, 256
+
+        def answers(n, result, ms, waiting):
+            for _ in range(n):
+                job._outstanding = waiting
+                job._answered(result, ms * MS)
+            return job._window
+        assert answers(50, "sent", 10, 0) == 16, "nothing held it back"
+        assert answers(500, "sent", 10, 256) == 256, "answered at once: it grows"
+        assert answers(1, "sent", 300, 100) == 128 and answers(50, "sent", 300, 100) == 128, \
+            "one halving for the frames under way"
+        assert answers(60, "sent", 300, 0) < 8 and answers(100, "sent", 900, 0) == 1
+        # nothing goes out at all: a frame that expired says nothing about the pace
+        assert answers(1, "expired", 1000, 0) == 1
+        assert answers(20, "expired", 1000, 0) == 21
+    finally:
+        env.close()
+    print("the window follows how long the frames wait for the bus  OK")
+
+
+# ------------------------------------------------------------------------ the file
+def test_file_still_being_written():
+    env = Env("rp-edge-live")
+    trace = None
+    try:
+        trace = ContinuousTrace(env.hub, env.hub.bus, env.dir, log=LOG)
+        trace.FLUSH_S = 0.05
+        trace.start()
+        for i in range(20):              # (2 s: it is flushed many times while it is played)
+            env.peer.send(0x100, bytes([i]))
+            time.sleep(0.1)
+        assert _wait(lambda: trace.describe()["frames"] == 20, 20), trace.describe()
+        path = trace.files.path
+        assert _wait(lambda: open_count(path) == 20, 20), open_count(path)
+        job = env.replay(path)
+        assert job.wait(20), f"it plays its own frames: {job.status()['result']}"
+        r = job.status()["result"]
+        assert job.state == "done" and r["sent"] == 20 and r["frames"] == 20, r
+        assert _wait(lambda: trace.describe()["frames"] == 40, 20), trace.describe()
+        assert _wait(lambda: open_count(path) == 40, 20), open_count(path)
+        # a line that was cut where the file ended then is left out
+        with open(path, "rb") as f:
+            data = f.read()
+        cut = os.path.join(env.dir, "cut.log")
+        with open(cut, "wb") as f:
+            f.write(data)
+        with open_log(cut, size=len(data) - 5) as reader:
+            assert sum(1 for _ in reader) == 39
+        with open(cut, "wb") as f:
+            f.write(data.rstrip(b"\n"))
+        with open_log(cut, size=len(data) - 1) as reader:
+            assert sum(1 for _ in reader) == 40, "the last line of a file without its end"
+    finally:
+        if trace is not None:
+            trace.stop(5)
+        env.close()
+    print("a trace still being written: what it had at the start  OK")
+
+
+def open_count(path):
+    with open_log(path) as reader:
+        return sum(1 for _ in reader)
+
+
+class HeldAt(replay_module._LogFile):
+    """The log file of a replay that runs, held at its AT-th read until `go` is set (a stop
+    meets a replay that still reads, however fast or loaded the computer is)."""
+    AT = 1000
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        if self._stop is not None:   # (not the start's look for the first frame)
+            HeldAt.reads, HeldAt.there, HeldAt.go = 0, threading.Event(), threading.Event()
+
+    def _look(self):
+        if self._stop is not None:
+            HeldAt.reads += 1
+            if HeldAt.reads == self.AT:
+                HeldAt.there.set()
+                HeldAt.go.wait(30)
+        super()._look()
+
+
+def test_long_without_a_frame():
+    env = Env("rp-edge-long")
+    old = replay_module.FIRST_S
+    replay_module.FIRST_S = 0.3
+    try:
+        # a small .gz that unpacks to very many empty lines
+        p = os.path.join(env.dir, "empty.log.gz")
+        with gzip.open(p, "wb") as f:
+            for _ in range(20):
+                f.write(b"\n" * (1 << 20))
+        job = ReplayJob(env.hub, {}, user="op", role="operator", path=p, log=LOG)
+        begun = time.monotonic()
+        _refused(job.check_source, text="empty.log.gz: no CAN frame found in it within 0.3 s")
+        took = time.monotonic() - begun
+        assert took < 5, f"{took:.1f} s"
+        replay_module.FIRST_S = old
+        # a stop while it reads past frames its filter leaves out, or lines without any
+        p = env.log(_frames(60_000), "many.log")
+        first = env.log(_frames(1), "one.log")
+        with open(first, "ab") as f:
+            f.write(b"\n" * (4 << 20))
+        for path, spec in ((p, {"ids": "7DF"}), (first, {})):
+            HeldAt.there = threading.Event()
+            with mock.patch.object(replay_module, "_LogFile", HeldAt):
+                job = env.replay(path, spec)
+                assert _wait(lambda: HeldAt.there.is_set(), 30), job.status()
+            begun = time.monotonic()
+            job.stop("op")
+            HeldAt.go.set()
+            assert job.wait(30) and job.state == "cancelled", job.status()
+            took = time.monotonic() - begun
+            name = os.path.basename(path)
+            assert took < 1.5, f"{name}: ended {took:.1f} s after the stop"
+            assert HeldAt.reads <= HeldAt.AT + replay_module.STOP_EVERY, (name, HeldAt.reads)
+            assert job.status()["result"]["frames"] is None
+    finally:
+        replay_module.FIRST_S = old
+        env.close()
+    print("a file that holds no frame for long: refused in time; a stop is seen while "
+          "nothing passes  OK")
+
+
+def test_refused_gz_is_closed():
+    env = Env("rp-edge-gz", peer=False)
+    try:
+        folder = os.path.join(env.dir, "up")
+        os.mkdir(folder)
+        p = os.path.join(folder, "none.log.gz")
+        with gzip.open(p, "wb") as f:
+            f.write(b"# no frame\n")
+        opened = []
+        real = gzip.open
+        gzip.open = lambda *a, **kw: opened.append(real(*a, **kw)) or opened[-1]
+        try:
+            job = ReplayJob(env.hub, {}, user="op", role="operator", path=p, log=LOG)
+            _refused(job.check_source, text="no CAN frame in it")
+        finally:
+            gzip.open = real
+        assert opened and all(f.closed for f in opened), "open: Windows can't delete it"
+    finally:
+        env.close()
+    print("a refused .gz is closed (an upload can be deleted)  OK")
+
+
+# ------------------------------------------------------------------------ pause and steps
+def test_pause_and_step_mode():
+    env = Env("rp-edge-step")
+    try:
+        # step mode switched off during a pause: the pause is not added twice
+        job = env.replay(env.log(_frames(40, gap_ms=50)), {"step": True})
+        assert _wait(lambda: job.status()["result"]["frames"] == 40)
+        assert job.step(1) == 1 and _wait(lambda: len(env.got()) == 1)
+        job.pause()
+        time.sleep(1.5)
+        job.set_step(False)
+        time.sleep(0.05)
+        begun = time.monotonic()
+        job.resume()
+        assert _wait(lambda: len(env.got()) >= 2)
+        took = time.monotonic() - begun
+        assert took < 1.0, f"the next frame {took:.2f} s after the resume (50 ms in the file)"
+        job.stop()
+        assert job.wait(10)
+        # steps not used up are gone with step mode, and with a resume
+        job = env.replay(env.log(_frames(3000, gap_ms=5), "b.log"), {"step": True})
+        assert _wait(lambda: job.status()["result"]["frames"] == 3000)
+        job.pause()
+        job.step(2500)
+        job.set_step(False)
+        assert job.status()["result"]["steps_waiting"] == 0
+        job.step(2500)
+        job.resume()
+        assert job.status()["result"]["steps_waiting"] == 0
+        job.pause()
+        time.sleep(0.1)
+        n = job.submitted
+        time.sleep(0.3)
+        assert job.submitted == n, "paused: nothing goes"
+        job.stop()
+        assert job.wait(10)
+    finally:
+        env.close()
+    print("step mode off while paused: no second pause; left-over steps are gone  OK")
+
+
 def main():
     test_spec_refusals_and_json()
     test_unreadable_files()
@@ -395,7 +653,14 @@ def main():
     test_bus_stops_before_the_last_frame()
     test_stopped_while_counting()
     test_damaged_after_the_start()
+    test_unreadable_lines_are_told()
     test_upload_discarded_when_done()
+    test_slow_bus_expires_nothing()
+    test_window_follows_the_bus()
+    test_file_still_being_written()
+    test_long_without_a_frame()
+    test_refused_gz_is_closed()
+    test_pause_and_step_mode()
     print("\nPASS: CAN replay edges")
 
 

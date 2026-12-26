@@ -81,6 +81,10 @@ class RelayError(Exception):
     """Why the files of a release are not relayed (English, one line)."""
 
 
+class Stopped(Exception):
+    """A pass of the relay ended because ser2netweb stops."""
+
+
 def relay_root(data_dir: str) -> str:
     return os.path.join(updates_dir(data_dir), RELAY_DIR)
 
@@ -283,7 +287,8 @@ def keep(data_dir: str, source: Any, found: Found, verification: dict[str, Any],
          wanted: Iterable[str], cache: Any, *, at: Optional[float] = None,
          local: Optional[dict[str, str]] = None, api: Optional[str] = None,
          site: Optional[str] = None, say: Callable[[str], None] = lambda _line: None,
-         skip: Optional[set[str]] = None) -> dict[str, Any]:
+         skip: Optional[set[str]] = None,
+         stop: Optional[Callable[[], bool]] = None) -> dict[str, Any]:
     """Relay the release `found` from `source` (an UpdateSource of SOURCE_KINDS), verified
     as `verification` says (the check's), with the files of the manifest keys `wanted`;
     any other version relayed goes. `cache`: the check's (GitHub's attestations, updated
@@ -292,8 +297,13 @@ def keep(data_dir: str, source: Any, found: Found, verification: dict[str, Any],
     of fetched - checked as a download is. A file that can't be had now (the source, its
     attestation, the room for it) is left out, said, and tried again at the next call -
     but for one whose attestation GitHub refuses: its name goes into `skip`, whose names
-    are not tried again. Returns the relay.json written. Raises RelayError (nothing
-    changed), OSError."""
+    are not tried again. `stop()`: asked before each file and while one is fetched; true
+    ends the pass at once (Stopped: the next pass begins again). Returns the relay.json
+    written. Raises RelayError (nothing changed), OSError, Stopped."""
+
+    def go_on(_done: int = 0) -> None:
+        if stop is not None and stop():
+            raise Stopped()
     skip = set() if skip is None else skip
     m = found.manifest
     if source.kind not in SOURCE_KINDS:
@@ -320,6 +330,7 @@ def keep(data_dir: str, source: Any, found: Found, verification: dict[str, Any],
              and _there(os.path.join(folder, name), f["size"])}
     total = sum(f["size"] for f in files.values())
     for key in sorted(set(wanted)):
+        go_on()
         asset = m.asset(key)
         if asset is None:
             say(f"ser2netweb {m.version} has no file {key}: nothing to relay for it")
@@ -336,7 +347,7 @@ def keep(data_dir: str, source: Any, found: Found, verification: dict[str, Any],
             continue
         try:
             _fetch(source, m, asset, os.path.join(folder, asset.name), cache, now,
-                   (local or {}).get(asset.name), api, site)
+                   (local or {}).get(asset.name), api, site, go_on)
         except _stage.StageError as e:
             if e.code == "unattested" and not e.retry:
                 skip.add(asset.name)
@@ -359,19 +370,20 @@ def keep(data_dir: str, source: Any, found: Found, verification: dict[str, Any],
 
 
 def _fetch(source: Any, m: Manifest, asset: Asset, dest: str, cache: Any, now: float,
-           local: Optional[str], api: Optional[str], site: Optional[str]) -> None:
+           local: Optional[str], api: Optional[str], site: Optional[str],
+           progress: Optional[Callable[[int], None]] = None) -> None:
     """One file of the release at `dest`: from GitHub only with its attestation. Raises
-    StageError."""
+    StageError, and what `progress` (called with the bytes so far) raises."""
     if source.kind == "github":
         _stage._attested(cache, asset.sha256, asset.name, m.tag, api, now)
     remove(dest)
     if local:
         try:
-            _stage._copy(local, dest, asset, None)
+            _stage._copy(local, dest, asset, progress)
             return
         except OSError:
             pass   # (not the file it should be: fetched from the source instead)
-    _stage._fetch(source, m.tag, asset, dest, site, None)
+    _stage._fetch(source, m.tag, asset, dest, site, progress)
 
 
 # ---- the peers a relay keeps files for ----
@@ -456,6 +468,8 @@ class Peers:
             try:
                 return fut.result(1.0)
             except concurrent.futures.TimeoutError:
+                if fut.done():   # (it ended meanwhile, or with a TimeoutError of its own:
+                    return fut.result()   # the same class since Python 3.11)
                 if not self.loop.is_running() or (end is not None and time.monotonic() > end):
                     fut.cancel()
                     raise FetchError("no answer in time") from None

@@ -267,6 +267,15 @@ def not_kept(sent: MappingConfig, stored: dict) -> list[str]:
             and p in mine and mine[p] != theirs.get(p)]
 
 
+def _match_unknown(sent: MappingConfig, ports: object) -> set[str]:
+    """The USB identities (not_kept's names) of the mapping sent to a peer that only the peer
+    can tell: a port that is not in its list (*ports*) by name may be a link of its own
+    (/dev/plc1, a udev SYMLINK), which leads to an adapter there and to nothing here."""
+    listed = [p for p in ports if isinstance(p, dict)] if isinstance(ports, list) else []
+    return {f"{name}.match" for name, side in (("serial", sent.serial), ("serial_b", sent.serial_b))
+            if portlist.find(listed, side.port) is None}
+
+
 def _peer_below_2_8(version: object) -> bool:
     """True when a peer's reported version is older than 2.8 (or unknown): such a node
     stores a trace file name as a path and opens it, so it must not be handed a new one."""
@@ -300,7 +309,10 @@ def _peer_save_fields(form: ImmutableMultiDict[str, str], peer_mapping: object,
         # the points as strictly as the peer reads them: an older peer would store a
         # top-level object as no points
         _parse_modbus_points(form.get("modbus_points", ""), strict=True)
-        MappingConfig.from_dict(_build_mapping_dict(form, strict=False)).validate_input()
+        mapping = MappingConfig.from_dict(_build_mapping_dict(form, strict=False))
+        # the certificate and key are files of the peer: it looks for them when it saves
+        mapping.network.tls_cert = mapping.network.tls_key = ""
+        mapping.validate_input()
     except (ValueError, ConfigError) as e:
         return None, str(e)
     peer_raw = str(stored("options", "trace_both") or "").strip()
@@ -364,17 +376,22 @@ def _remote(target: dict, peer_id: object, mapping: MappingConfig, version: obje
                  "(docs/user-guide/cluster.md: Upgrading a cluster).").format(
                      addr, version, __version__)
     return {"host": target["ip"], "port": target["port"], "addr": addr, "id": peer_id,
+            "version": version if isinstance(version, str) else "",
             "version_note": note, "live_settings": False}
 
 
 def _peer_form(target: dict, mapping: MappingConfig, version: object, peer_id: object,
-               data: object) -> dict:
+               data: object, posted: Form | None = None) -> dict:
     """form_context's arguments for a peer's mapping: its remote settings, the blocks a
     peer running *version* doesn't read left out, and the revision of the mapping its
-    mapping-data answer (*data*) gave (2.9.0+)."""
+    mapping-data answer (*data*) gave (2.9.0+). *posted*: the form to show again when the
+    peer gave no answer: the revision and the live settings it was opened with."""
     rev = data.get("rev") if isinstance(data, dict) else ""
     remote = _remote(target, peer_id, mapping, version)
     remote["live_settings"] = LIVE_CAP in peer_caps(data)
+    if posted is not None:
+        rev = posted.get("rev", "")
+        remote["live_settings"] = posted.get("peer_live_settings") == "1"
     return {"remote": remote, "hide": blocks_not_read(_peer_version(version)),
             "rev": rev if isinstance(rev, str) else "",
             "live_settings": remote["live_settings"], "live": _peer_live_box(data)}
@@ -477,6 +494,7 @@ def why_not_text(code: str) -> str:
         "not-installable": _("this installation can’t install the update by itself now"),
         "monitor-only": _("it was added monitor only, or its token may not install updates"),
         "twice": _("it is another row’s node (the same node id): choose it once"),
+        "gone": _("it is not one of the nodes any more"),
     }.get(code, code)
 
 
@@ -492,6 +510,13 @@ def rollout_refusal_text(e: RolloutRefused, version: str) -> str:
         return _("Choose one or more nodes.")
     return _("Not every node chosen can take {0} now: see why next to each one.").format(
         version)
+
+
+def too_many_nodes_text(nodes: list[str]) -> str:
+    """Why a rollout doesn't take that many nodes, in the page's language ("" when it does)."""
+    if len(set(nodes)) <= _rollout.NODES_MAX:
+        return ""
+    return _("Choose at most {0} nodes at a time.").format(_rollout.NODES_MAX)
 
 
 def _rollout_row(n: dict[str, Any]) -> dict[str, Any]:
@@ -699,6 +724,25 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return _peer_json(a, {"ok": True, "name": name, "changed": res.changed,
                               **({"start_error": why} if why else {})})
 
+    def _no_answer(target: dict, what: str, action: str) -> str:
+        """A change sent to a peer whose answer did not come (it may have been made): logged,
+        and the fleet view asks that peer again. Returns the peer's address."""
+        state.cluster.forget(target)
+        addr = peer_addr(target["ip"], target["port"])
+        state.log(f"cluster: sent {action} to {addr} for {what!r}: no answer in time, so it "
+                  "is not known whether it was done")
+        return addr
+
+    def _unanswered(request: Request, target: dict, mid: str, action: str,
+                    record: str) -> Response:
+        """The answer to the browser for a remote action whose outcome is not known."""
+        addr = _no_answer(target, mid[:64], action)
+        ctx.audit(request, record, f"{addr}/{mid[:64]}: no answer in time")
+        return PlainTextResponse(
+            _("No answer from {0} in time: it may have done it, or still be doing it. Look at "
+              "the mapping’s state before you try again.").format(addr),
+            status_code=504, headers={"HX-Trigger": "refreshCluster"})
+
     async def cluster_control_peer(request: Request) -> Response:
         """Browser-facing proxy: an operator on THIS node controls a mapping on a peer.
         The peer must be a discovered or configured one (so the browser can't aim this
@@ -713,6 +757,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if isinstance(target, PlainTextResponse):
             return target
         res = await state.cluster.control_peer(target, mid, action, actor=ctx.actor(request))
+        if res and res.get("unanswered"):
+            return _unanswered(request, target, mid, action, f"cluster_control_{action}")
         if not res or not res.get("ok"):
             why = res.get("error") if res and res.get("ok") is False else None
             if isinstance(why, str) and why:  # a 2.9+ peer that could not save the change
@@ -787,6 +833,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # start_error: why it did not start (ignored by nodes older than 2.9)
         if saved.start_error:
             out["start_error"] = saved.start_error
+        # replaced: what the save itself put back to its default, since it can't apply to
+        # the mode or protocol chosen (3.12.1; older nodes ignore it)
+        stored = state.config.get_mapping(saved.id)
+        replaced = [n for n in stored.input_notes if n.kind == "replaced"] \
+            if stored is not None else []
+        if replaced:
+            state.log(f"mapping '{msg}': " + "; ".join(n.text() for n in replaced))
+            out["replaced"] = [n.warning for n in replaced if n.warning][:20]
         return _peer_json(a, out)
 
     async def _cluster_live(request: Request, save: bool) -> Response:
@@ -843,7 +897,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return PlainTextResponse(_("This node runs a version without live and default "
                                        "settings: upgrade it."), status_code=409)
         res = await state.cluster.post_peer(target, f"/api/cluster/mapping-{action}",
-                                            {"mapping_id": mid}, actor=ctx.actor(request))
+                                            {"mapping_id": mid}, actor=ctx.actor(request),
+                                            late=True)
+        if res and res.get("unanswered"):
+            return _unanswered(request, target, mid, action,
+                               f"cluster_live_{action.replace('-', '_')}")
         if not res or not res.get("ok"):
             why = res.get("error") if res and res.get("ok") is False else None
             if isinstance(why, str) and why:
@@ -905,7 +963,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # its version: in the answer since 2.9.0, else what the fleet view was told
         version = data.get("version") or (await state.cluster.fetch_peer(target) or {}).get(
             "version", "")
-        return render(request, "_mapping_form.html", **form_context(
+        return await ctx.arender(request, "_mapping_form.html", **form_context(
             mapping, data.get("ports", []), data.get("ips", []), is_new=False,
             links=_peer_links(data), mqtt_stored=mapping.mqtt.password,
             **_peer_form(target, mapping, version, data["mapping"].get("id"), data)))
@@ -930,8 +988,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             state.cluster.get_peer(target, "/api/cluster/local"))
 
         version = (data or {}).get("version") or (local or {}).get("version", "")
+        if not data and not version:   # (no answer: the version the form was made for)
+            version = form.get("peer_version", "")[:40]
 
-        def _reload(msg: str | None) -> Response:
+        def _box(name: str) -> str:
+            """A "remove the stored password" box the form had ticked, for a peer that did
+            not answer: there is one to remove, so the box is shown again."""
+            return "1" if form.get(name) in ("on", "1") and not data else ""
+
+        async def _reload(msg: str | None) -> Response:
             peer = data or {}
             try:
                 stored = (MappingConfig.from_dict(peer["mapping"])
@@ -940,24 +1005,48 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 stored = None
             ports = peer.get("ports", [])
             mapping = mapping_for_rerender(form, stored, ports)
-            return render(request, "_mapping_form.html", status_code=400, **form_context(
-                mapping, ports, peer.get("ips", []), is_new=False, error=msg,
-                links=_peer_links(data), mqtt_stored=stored.mqtt.password if stored else "",
-                tls_stored=stored.network.tls_key_password if stored else "", form=form,
-                mqtt_key_stored=stored.mqtt.client_key_password if stored else "",
-                **_peer_form(target, mapping, version, form.get("id", ""), peer)))
+            # (without the peer's ports the adapter is not known, nor is one behind a link
+            # of its own that they don't list: the USB boxes as posted)
+            unknown = _match_unknown(mapping, ports)
+            ticked = [p for p in ("serial_", "serial_b_")
+                      if form.get(p + "usb_match") in ("on", "1")
+                      and (not data or f"{p[:-1]}.match" in unknown)]
+            return await ctx.arender(
+                request, "_mapping_form.html", status_code=400, usb_match_ticked=ticked,
+                **form_context(
+                    mapping, ports, peer.get("ips", []), is_new=False, error=msg,
+                    links=_peer_links(data), form=form,
+                    mqtt_stored=stored.mqtt.password if stored else _box(MQTT_PASSWORD_CLEAR),
+                    tls_stored=(stored.network.tls_key_password if stored
+                                else _box("network_tls_key_password_clear")),
+                    mqtt_key_stored=(stored.mqtt.client_key_password if stored
+                                     else _box("mqtt_client_key_password_clear")),
+                    **_peer_form(target, mapping, version, form.get("id", ""), peer,
+                                 posted=None if data else form)))
 
         if not data:
-            return _reload(_("The peer rejected the change or was unreachable."))
+            return await _reload(_("The peer rejected the change or was unreachable."))
+        # checked first, as the peer's own save does (ops.save_mapping_from_form): the form
+        # shown again has the current revision, so another refusal must not hide a change
+        rev = form.get("rev", "")
+        if rev and isinstance(data.get("rev"), str) and data["rev"] not in ("", rev):
+            return await _reload(ops._changed())
         fields, ferr = _peer_save_fields(form, data.get("mapping"), version)
         if ferr or fields is None:
-            return _reload(ferr)
+            return await _reload(ferr)
         try:  # the peer's mapping as this node reads it, for the read-back after the save
             peer_mapping = MappingConfig.from_dict(data["mapping"])
         except Exception:  # (a section of it that is not an object): nothing is sent
-            return _reload(_("Could not load the peer's mapping."))
+            return await _reload(_("Could not load the peer's mapping."))
         res = await state.cluster.post_peer(target, "/api/cluster/mapping-save", fields,
-                                            actor=ctx.actor(request))
+                                            actor=ctx.actor(request), late=True)
+        if res and res.get("unanswered"):
+            what = str(data["mapping"].get("name") or form.get("id", ""))[:64]
+            addr = _no_answer(target, what, "an edit")
+            ctx.audit(request, "cluster_edit", f"{addr}/{what}: no answer in time")
+            return await _reload(_(
+                "No answer from {0} in time: it may have applied the change. Close this form "
+                "and look at the mapping before you apply it again.").format(addr))
         if res and res.get("ok"):
             state.cluster.forget(target)   # the refresh this triggers shows the change
             addr = peer_addr(target["ip"], target["port"])
@@ -970,6 +1059,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             save_error = res.get("save_error")
             not_default = (" " + _("It was applied live, but not saved as default: {0}").format(
                 save_error[:500]) if isinstance(save_error, str) and save_error else "")
+            # (what that node put back to its default: it can't apply any more)
+            told = res.get("replaced")
+            not_default += "".join(f" {t[:300]}" for t in told[:10] if isinstance(t, str)) \
+                if isinstance(told, list) else ""
             done = (_("“{0}” applied and saved as default on {1}.") if res.get("saved") is True
                     else _("“{0}” applied on {1}.")).format(name, addr)
             note = (notice(_("“{0}” applied on {1}, but it could not start: {2}").format(
@@ -980,8 +1073,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                                  {"mid": form.get("id", "")})
             lost = []
             if after and isinstance(after.get("mapping"), dict):
-                lost = not_kept(mapping_for_rerender(ImmutableMultiDict(fields), peer_mapping,
-                                                     data.get("ports", [])), after["mapping"])
+                ports = data.get("ports", [])
+                sent = mapping_for_rerender(ImmutableMultiDict(fields), peer_mapping, ports)
+                unknown = _match_unknown(sent, ports)
+                lost = [p for p in not_kept(sent, after["mapping"]) if p not in unknown]
             if not lost:
                 return Response("", headers={"HX-Trigger": "refreshCluster", **note})
             state.log(f"cluster: {addr} (version {version or '?'}) did not keep "
@@ -991,7 +1086,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return HTMLResponse(f'<div class="banner warn">{escape(text)} <button type="button" '
                                 f'class="btn sm" data-cancel>{escape(_("Close"))}</button></div>',
                                 headers={"HX-Trigger": "refreshCluster", **note})
-        return _reload((res or {}).get("error") or _("The peer rejected the change or was "
+        return await _reload((res or {}).get("error") or _("The peer rejected the change or was "
                                                      "unreachable."))
 
     # ---- the update relay (ser2netweb/updates/relay.py): a node in the mode download or
@@ -1153,8 +1248,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         chosen = set(picked.getlist("node")) if picked is not None else {
             r["id"] for r in rows if not r["code"]}
         able = [r for r in rows if not r["code"] and r["id"] in chosen and not r["self"]]
-        canary = (picked.get("canary") if picked is not None else "") or (
-            able[0]["id"] if able else "")
+        canary = picked.get("canary", "") if picked is not None else ""
+        if canary not in chosen:
+            canary = able[0]["id"] if able else ""
         batch = (picked.get("batch") if picked is not None else "") or "1"
         return render(request, "_rollout_form.html", status_code=status_code,
                       versions=versions, version=version, rows=rows, chosen=chosen,
@@ -1198,9 +1294,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return await _rollout_form_page(
                 request, version, picked=form, status_code=400,
                 error=_("Nodes at a time: 1 to {0}.").format(_rollout.BATCH_MAX))
+        nodes = form.getlist("node")
+        if too_many := too_many_nodes_text(nodes):
+            return await _rollout_form_page(request, version, picked=form, status_code=400,
+                                            error=too_many)
+        # (the "First" button of a node that was unticked stays on: then the first one chosen)
+        canary = form.get("canary", "")
         try:
-            await state.rollout.start(version, form.getlist("node"),
-                                      canary=form.get("canary") or None, batch=batch,
+            await state.rollout.start(version, nodes,
+                                      canary=canary if canary in nodes else None, batch=batch,
                                       force=form.get("force") in ("1", "on"),
                                       by=ctx.actor(request), ip=client_ip(request))
         except RolloutRefused as e:

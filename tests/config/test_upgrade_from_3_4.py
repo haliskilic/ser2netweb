@@ -9,7 +9,7 @@ file) — and an account made by 3.4.0. This test:
   * loads it with the current code: it validates, nothing is noted, and a save writes it
     back as it was but for the version that wrote it (no ring, no fleet section, no tokens
     with a scope added);
-  * boots the real server on it (as tests/test_upgrade_from_3_2.py does): start-up leaves
+  * boots the real server on it (as tests/config/test_upgrade_from_3_2.py does): start-up leaves
     config.json as it is; the passwords of the accounts made by 2.7.1 to 3.4.0 work; the
     accounts' own tokens stay refused while switched off, the REST API token and the named
     token work; the CAN buses read back as written; the update check runs with the 3.3
@@ -21,7 +21,7 @@ file) — and an account made by 3.4.0. This test:
     keeps every 3.4.0 value and adds just those; after a restart they are read back as
     saved, without a note, and the token with a scope works in its scope only.
 
-Run: python3 tests/test_upgrade_from_3_4.py
+Run: python3 tests/config/test_upgrade_from_3_4.py
 """
 import copy
 import json

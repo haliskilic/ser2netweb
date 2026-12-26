@@ -18,7 +18,7 @@ folder. On POSIX the server creates its files owner-only (umask 077), so its log
 private there too. Given both --data-dir and --config elsewhere, the state is kept next to
 the config file (as always), and ser2netweb says so instead of following --data-dir silently.
 
-Run: python3 tests/test_dir_permissions.py
+Run: python3 tests/ops/test_dir_permissions.py
 """
 import json
 import os
@@ -411,7 +411,7 @@ def main():
         test_windows_admin_owned_folders()
         test_windows_shared_folder_left_alone()
     else:
-        print(f"skipped: unsupported os.name={os.name!r}")
+        print(f"SKIP the permissions: unsupported os.name={os.name!r}")
         return
     print("\nPASS: state directory permissions (H5)")
 

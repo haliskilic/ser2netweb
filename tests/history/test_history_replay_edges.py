@@ -24,6 +24,8 @@ Checked:
     mapping set to its port ends it, a job whose index / source is gone serves nothing, an
     unknown request answers nothing, progress before the first byte, the viewer's view;
   * a Modbus gateway's replay drops a client that speaks no Modbus/TCP;
+  * a clock step within the range: played whole, at the recorded pace, not taken for
+    trimmed;
   * _free_port() without IPv6 and with IPv6 switched off.
 
 Run: python3 tests/history/test_history_replay_edges.py
@@ -526,6 +528,102 @@ def test_timed_job_views():
             assert mgr.list()[0]["state"] == "ended"
             assert await mgr.stop("nope") is None
         run(go())
+
+
+class SetClock:
+    """A wall clock (and the steady one with it) that moves when told; `off` is what a step
+    changes."""
+
+    def __init__(self) -> None:
+        self.steady, self.off = 1000 * 10**9, START
+
+    def wall(self) -> int:
+        return self.steady + self.off
+
+    def ref(self) -> int:
+        return self.steady
+
+
+def test_timed_replay_across_a_clock_step():
+    """The clock set while the line recorded: everything after the start of the range is
+    played, at the recorded pace, and records dated earlier do not look trimmed."""
+    s = 10**9
+    key = f"m-{A}"
+
+    async def play(mgr, n: int, **spec):
+        job = await mgr.start(RP.ReplaySpec(key, **spec), user="ali")
+        r, w = await asyncio.open_connection("127.0.0.1", job.port)
+        t0, got = time.monotonic(), b""
+        try:
+            while len(got) < n:
+                piece = await asyncio.wait_for(r.read(4096), 15)
+                assert piece, got
+                got += piece
+            took = time.monotonic() - t0
+            while job.reached is None and time.monotonic() < t0 + 20:
+                await asyncio.sleep(0.01)
+            assert job._over() == "", (job._over(), got)
+        finally:
+            w.close()
+            await mgr.stop(job.id)
+        assert job.reached == 1.0, job.reached
+        return got, took, job.to_dict()
+
+    def recorded(folder: str, step_s: int, gap_ns: int, segment: int | None = None,
+                 big: int = 0):
+        clock = SetClock()
+        st = HistoryStore(os.path.join(folder, key), key, limit=50 * 1024 * 1024, label=key,
+                          kind="mapping", wall_ns=clock.wall, ref_ns=clock.ref,
+                          segment_bytes=segment)
+        begin = clock.wall()
+        for i in range(10):
+            if i == 5:
+                clock.off += step_s * s
+                begin = clock.wall()
+            st.from_device(os.urandom(big) if big and i < 5 else b"%d" % i)
+            clock.steady += gap_ns
+            st.flush().result(10)
+        return st, begin
+
+    for step in (-3 * 3600, 3600, 0):
+        with Tmp() as tmp:
+            state = State(tmp, config(mapping(A, "alpha")), free_port())
+            mgr = RP.ReplayManager(state)
+            st, begin = recorded(tmp, step, s // 10)
+            state.history.store = lambda _key, st=st: st
+            try:
+                got, _took, job = run(play(mgr, 10, speed=0))
+                assert got == b"0123456789", (step, got)
+                assert job["to"] == job["recorded"]["last"], job
+                # as recorded: 0.9 s in all, whatever the clock did
+                got, took, _job = run(play(mgr, 10, speed=1.0))
+                assert got == b"0123456789" and 0.6 < took < 8, (step, took, got)
+                got, _took, _job = run(play(mgr, 5, speed=0, from_ns=begin, to_ns=begin + s))
+                assert got.endswith(b"56789"), (step, got)
+            finally:
+                st.close()
+    # the oldest segments are dated after the range: nothing was trimmed, until it is
+    with Tmp() as tmp:
+        state = State(tmp, config(mapping(A, "alpha")), free_port())
+        mgr = RP.ReplayManager(state)
+        st, begin = recorded(tmp, -3 * 3600, 10 * s, segment=64 * 1024, big=70_000)
+        state.history.store = lambda _key: st
+        try:
+            assert st.usage()["segments"] > 2 and st.usage()["oldest"] > begin, st.usage()
+            got, _took, _job = run(play(mgr, 5, speed=0, from_ns=begin, to_ns=begin + 100 * s))
+            assert got == b"56789", got
+
+            async def trimmed():
+                job = await mgr.start(RP.ReplaySpec(key, speed=0), user="ali")
+                assert job._over() == "", job._over()
+                await asyncio.wait_for(asyncio.wrap_future(st.clear()), 10)
+                assert job._over() == "history trimmed", job._over()
+                await mgr.stop(job.id)
+            run(trimmed())
+        finally:
+            st.close()
+    print("timed replays across a clock step: all of the range, at the recorded pace, not "
+          "taken for trimmed  OK")
 
 
 def test_modbus_replay_drops_a_client_that_is_no_modbus_tcp():

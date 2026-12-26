@@ -11,7 +11,7 @@ only the dashboard row showed it. Checks:
   * Start on such a mapping says the same; a mapping saved stopped just says "applied";
   * which errors count as a taken port (Linux, macOS, Windows texts).
 
-Calls the web app in this process. Run: python3 tests/test_save_start_result.py
+Calls the web app in this process. Run: python3 tests/web/test_save_start_result.py
 """
 from __future__ import annotations
 

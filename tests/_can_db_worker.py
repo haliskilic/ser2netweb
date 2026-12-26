@@ -1,4 +1,4 @@
-"""Stand-in parser processes for tests/test_can_dbc.py (dbc.load(..., _target=...)).
+"""Stand-in parser processes for tests/can/test_can_dbc.py (dbc.load(..., _target=...)).
 
 Each one runs through ``dbc.serve()``, as the real parser does, so the limits the parser
 process lowers for itself (RLIMIT_CPU, RLIMIT_AS) hold for them too."""

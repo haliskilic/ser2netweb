@@ -212,6 +212,19 @@ def test_where_and_reasons():
                 "x" * 300):
         e = raises("unreachable", fleetnet.where, bad)
         assert str(e).startswith("not an http(s) address: ") and len(str(e)) <= 224, str(e)
+    # a host or a path no request can be made with: said, not a UnicodeError later
+    for bad, why in (("https://192.168.1..5:8443", "empty"), ("https://node..plant.local", "empty"),
+                     ("https://" + "x" * 64 + ".example", "longer than 63"),
+                     ("http://10.0.0.5:8080/a\u011f", "percent-encoded"),
+                     ("http://a\x7fb:8080", "control character")):
+        for call in (fleetnet.where, fleetnet.certificate,
+                     lambda u: fleetnet.call(u, "GET", "/api/v1/info", plain_ok=True),
+                     lambda u: fleetnet.open_stream(u, "/x", token="t", plain_ok=True)):
+            e = raises("unreachable", call, bad)
+            assert why in str(e), (bad, str(e))
+    assert fleetnet.where("https://m\u00fcnchen.example/a%C4%9F").host == "m\u00fcnchen.example"
+    e = raises("unreachable", fleetnet.call, "http://127.0.0.1:9", "GET", "/a\u011f",
+               plain_ok=True)   # (a path of the caller's)
     # the reasons, in English
     cert = ssl.SSLCertVerificationError(1, "verify failed")
     cert.verify_message = "self-signed certificate"
@@ -317,6 +330,23 @@ def test_call_answers():
     print("call(): an answer that is no JSON or no UTF-8 is None, a Date that is none is "
           "None, closed without an answer is unreachable, a stalled answer ends by the "
           "deadline, a refused token  OK")
+
+
+def test_wait_for_the_answer():
+    """`wait`: a longer wait for the answer than for the connection."""
+    def slow(_request):
+        time.sleep(1.2)
+        return http_answer("HTTP/1.1 200 OK", b'{"state": "current"}')
+    s = Raw(slow)
+    url = f"http://127.0.0.1:{s.port}"
+    try:
+        raises("unreachable", fleetnet.call, url, "POST", "/x", plain_ok=True, timeout=0.4,
+               deadline=0.8)
+        r = fleetnet.call(url, "POST", "/x", plain_ok=True, timeout=0.4, deadline=0.8, wait=20.0)
+        assert (r.status, r.data) == (200, {"state": "current"}), r
+    finally:
+        s.close()
+    print("an answer that takes longer than a connection may: with `wait` it is read  OK")
 
 
 def test_open_stream():
@@ -555,6 +585,7 @@ def main():
     test_where_and_reasons()
     test_deadline_before_connection()
     test_call_answers()
+    test_wait_for_the_answer()
     test_open_stream()
     test_certificate_unreachable()
     test_tls_second_connection()

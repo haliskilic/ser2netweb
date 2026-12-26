@@ -79,7 +79,8 @@ def zone(t: float | None = None) -> str:
 
 def utc_text(t: float) -> str:
     """*t* as 'YYYY-MM-DD HH:MM:SS' in UTC."""
-    return time.strftime(_FORMAT, time.gmtime(t))
+    # (not time.gmtime(): on Windows it refuses dates after the year 3000)
+    return (datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=int(t))).strftime(_FORMAT)
 
 
 def behind(store, now: float | None = None) -> tuple[str, float] | None:

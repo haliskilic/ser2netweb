@@ -47,9 +47,7 @@ class ForeignDevice(OSError):
 
 def _enumerate() -> list[dict[str, Any]]:
     """The serial ports with their USB identities, enumerated now (blocking)."""
-    from serial.tools import list_ports
-
-    return [portlist._normalize(p) for p in list_ports.comports()]
+    return [portlist._normalize(p) for p in portlist.comports()]
 
 
 def resolve(settings: SerialSettings,
@@ -64,7 +62,7 @@ def resolve(settings: SerialSettings,
     process has open. When no port has it and the configured port is now another USB device,
     ForeignDevice is raised instead of opening that one; a configured port that is not there
     or has no USB identity is opened by its name (and fails as missing when it is not
-    there)."""
+    there); one whose details can't be read (portlist.unread) is not opened either."""
     want = usb_identity(settings.match)
     if not want:
         return settings.port, []
@@ -84,6 +82,12 @@ def resolve(settings: SerialSettings,
             f"({identity_text(here)}), not the one this mapping is bound to "
             f"({identity_text(want)}), so it is not opened; plug that one in, or bind the "
             "mapping to this one in its form")
+    if here is not None and portlist.unread(here):
+        raise ForeignDevice(
+            errno.ENODEV,
+            f"could not open port {settings.port}: its USB details can't be read, so it "
+            "can't be told whether it is the device this mapping is bound to "
+            f"({identity_text(want)})")
     return settings.port, []
 
 

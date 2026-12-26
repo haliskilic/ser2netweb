@@ -130,7 +130,7 @@ def test_downgrade(written: dict) -> None:
     assert written["can_buses"][0]["tx"]["burst_ms"] == 20
     tag = downgrade_code()
     if not tag:
-        print(f"downgrade: skipped (no {TAG} tag here, and it could not be fetched)")
+        print(f"SKIP the downgrade: no {TAG} tag here, and it could not be fetched")
         return
     tmp = tempfile.mkdtemp(prefix="s2n_down311_")
     try:

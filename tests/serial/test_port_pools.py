@@ -20,7 +20,7 @@
     leaves no listener behind;
   - REST: GET / PUT /api/v1/pools, pools in /status, the errors; the Settings form.
 
-Run: python3 tests/test_port_pools.py
+Run: python3 tests/serial/test_port_pools.py
 """
 import asyncio
 import contextlib
@@ -122,6 +122,13 @@ def test_config():
     for bad in (("", "0.0.0.0", 3000), ("a b", "0.0.0.0", 3000), ("x" * 65, "0.0.0.0", 3000),
                 ("lab", "nowhere", 3000), ("lab", "0.0.0.0", 0), ("lab", "0.0.0.0", "3000")):
         assert problem(bad), bad
+    # an address that is no text (ipaddress would take 0 for 0.0.0.0, a listener would not):
+    # an edit refuses it, a stored pool with it is left out, so it can't end a start
+    for odd in (0, 5, True, None):
+        raw = [{"name": "lab", "port": 3000, "bind_ip": odd}]
+        assert "bind IP" in cfg.pools_problem(pools_from_json(raw)), odd
+        loaded = AppConfig.from_dict({"pools": raw})
+        assert loaded.pools == [] and any("was left out" in n for n in loaded.load_notes), odd
     # a mapping can't take a pool's port either (where the admin UI's port is checked)
     cfg.pools = [PortPool("lab", "0.0.0.0", 3000)]
     clash = MappingConfig.from_dict(mapping("g", 3000))
@@ -471,6 +478,36 @@ async def _stop_while_binding():
             await sup.stop_all()
 
 
+async def _order_after_changes():
+    """The members are tried in the configuration's order, also after one was taken out and
+    put back (a reload, Back to default) or the file's order changed."""
+    cfg = AppConfig.from_dict({"mappings": [
+        {**mapping(name, free_port()), "enabled": False}
+        for name in ("first", "second", "third")]})
+    sup = Supervisor(lookup=cfg.get_mapping)
+
+    def members():
+        return [r.mapping.name for r in sup._pool_members("lab")]
+    await sup.start_all(cfg)
+    try:
+        assert members() == ["first", "second", "third"], members()
+        first = cfg.mappings.pop(0)
+        await sup.remove_mapping(first.id)
+        assert members() == ["second", "third"], members()
+        cfg.mappings.insert(0, first)
+        await sup.apply_mapping(first)
+        assert members() == ["first", "second", "third"], members()
+        cfg.mappings.reverse()
+        assert members() == ["third", "second", "first"], members()
+    finally:
+        await sup.stop_all()
+
+
+def test_order_after_changes():
+    asyncio.run(_order_after_changes())
+    print("engine: a pool's members in the configuration's order after one was put back  OK")
+
+
 def test_engine():
     asyncio.run(_rotate())
     print("engine: rotate begins after the mapping that got the last client; without it "
@@ -544,6 +581,8 @@ def test_web():
         for bad, code in (({"pools": [{"name": "lab", "port": map_port,
                                        "bind_ip": "127.0.0.1"}]}, "validation"),
                           ({"pools": [{"name": "a b", "port": pool2}]}, "validation"),
+                          ({"pools": [{"name": "lab", "port": pool2, "bind_ip": 0}]},
+                           "validation"),
                           ({"pools": "lab"}, "validation"), ({}, "validation"),
                           ([1], "invalid_json")):
             st, body = call(base, "PUT", "/pools", bad)
@@ -588,6 +627,7 @@ def test_web():
 
 def main():
     test_config()
+    test_order_after_changes()
     test_engine()
     test_web()
     print("\nPASS: port pools")

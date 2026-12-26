@@ -24,15 +24,17 @@ and while passwords go unencrypted (ldap:// without StartTLS).
 
 The pure parts (settings, the reason in an exception, the messages) always run; the
 rest needs ldap3 and cryptography (SKIP without, or fail with SER2NETWEB_OPTIONAL_TESTS=1).
-Run: python3 tests/test_ldap_tls.py
+Run: python3 tests/web/test_ldap_tls.py
 """
 import contextlib
 import os
 import shutil
+import socket
 import ssl
 import tempfile
 
 import sys
+from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._optional import need
 from tests._server import Browser, Server
@@ -236,6 +238,33 @@ def test_ldaps(pki):
         print("LDAPS: a self-signed server certificate works as its own ca_file  OK")
 
 
+def test_ldaps_uri_forms(pki):
+    """StartTLS ticked with ldaps:// changes nothing; a host name that begins with "ldaps",
+    typed without the scheme, is connected to over TLS and its certificate checked too."""
+    logs, problems = [], []
+    with directory(pki.ip) as d:
+        both = direct(d.uri, start_tls=True, ca_file=pki.ca.path)
+        assert sign_in(both, logs, problems) == [OPS], logs[-1:]
+        real = socket.getaddrinfo
+
+        def resolve(host, *a, **kw):
+            return real("127.0.0.1" if host == "ldaps.corp.local" else host, *a, **kw)
+
+        d.binds.clear()
+        with mock.patch.object(socket, "getaddrinfo", resolve):
+            for uri in (f"ldaps.corp.local:{d.port}", f" LDAPS://ldaps.corp.local:{d.port}"):
+                assert sign_in(direct(uri), logs, problems) is None, uri
+                assert d.binds == [], f"{uri}: a password went to an unchecked server"
+                assert problems.pop().kind == "certificate", uri
+                assert sign_in(direct(uri, ca_file=pki.ca.path), logs, problems) is None
+                assert problems.pop().kind == "name", uri
+                insecure = direct(uri, tls_verify=False)
+                assert sign_in(insecure, logs, problems) == [OPS], logs[-1:]
+                d.binds.clear()
+    print("LDAPS: with StartTLS ticked too; a name beginning with ldaps without the scheme "
+          "is checked like ldaps://  OK")
+
+
 def test_start_tls(pki):
     logs, problems = [], []
     with directory(pki.ip, start_tls=True) as d:
@@ -261,6 +290,27 @@ def test_start_tls(pki):
         assert sign_in(sb, logs, problems) is None and problems.pop().kind == "certificate"
         assert d.binds == []
     print("StartTLS: checked like LDAPS (direct and search + bind); refused: nothing sent  OK")
+
+
+def test_answer_timeout(pki):
+    """The time an answer may take holds on the encrypted socket too."""
+    import ldap3
+    given: list = []
+
+    class Connection(ldap3.Connection):
+        def search(self, *a, **kw):
+            given.append((type(self.socket).__name__, self.socket.gettimeout()))
+            return super().search(*a, **kw)
+
+    logs, problems = [], []
+    with mock.patch.object(ldap3, "Connection", Connection):
+        for start_tls in (False, True):
+            with directory(pki.ip, start_tls=start_tls) as d:
+                s = direct(d.uri, start_tls=start_tls, ca_file=pki.ca.path)
+                assert sign_in(s, logs, problems) == [OPS], logs[-1:]
+            assert set(given) == {("SSLSocket", ldap_auth.ANSWER_TIMEOUT_S)}, (start_tls, given)
+            given.clear()
+    print("LDAPS, StartTLS: the time for an answer holds on the encrypted socket  OK")
 
 
 def test_ca_file_problems(pki, folder):
@@ -423,7 +473,9 @@ def main():
     try:
         pki = Pki(folder)
         test_ldaps(pki)
+        test_ldaps_uri_forms(pki)
         test_start_tls(pki)
+        test_answer_timeout(pki)
         test_ca_file_problems(pki, folder)
         test_referrals(pki)
         test_web(pki, folder)

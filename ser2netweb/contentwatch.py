@@ -19,8 +19,10 @@ One the notifier could not queue waits the same way. The switch-off notice
 
 The traffic is read the way the console's hex view reads it: a monitor on the mapping's
 runner (runner.add_traffic_monitor; read only), attached in the event loop and attached
-again, every CHECK_S, to a runner that replaced the one it watched or let go of it (a
-restart, a stop, a live change of the mapping). Nothing of the serial engine changes: the
+again to a runner that replaced the one it watched or let go of it (a restart, a stop, a
+live change of the mapping): within REATTACH_TICK_S of the new one's coming when that takes
+less than REATTACH_S, so what a board prints as its port opens is searched, else every
+CHECK_S. Nothing of the serial engine changes: the
 monitor's feed_traffic() only queues (at most TAP_BYTES per mapping; more is dropped,
 counted and logged, and the rules start afresh after such a gap, the line in progress
 searched first). This module's content thread takes what came at most every TICK_S,
@@ -59,11 +61,14 @@ from typing import Any, Callable, NamedTuple, Optional, Union
 from . import contentrules, contentworker
 from .config import ContentRule, MappingConfig, console_encoding, content_rule_problem
 from .config import node_name as configured_name
+from .asyncwait import wait_for
 from .contentrules import FROM_DEVICE, SAMPLES, TO_DEVICE, Found, HexMatcher, Lines, Segment
 
 EVENT = "content_match"
 EVENT_OFF = "content_rule_off"
 CHECK_S = 1.0               # the rules read again, the monitors attached again
+REATTACH_S = 10.0           # a runner let go of the monitor: how long the next is looked for
+REATTACH_TICK_S = 0.005     # ... every this long
 TICK_S = 0.1                # the thread takes what came at most this often
 TAP_BYTES = 1024 * 1024     # what may wait for the thread per mapping
 REGEX_BACKLOG = 1024 * 1024  # characters waiting for a mapping's regular expressions at most
@@ -184,8 +189,10 @@ class _Tap:
     """The traffic monitor of one mapping (the runner calls feed_traffic and close in the
     event loop)."""
 
-    def __init__(self, ready: threading.Event) -> None:
+    def __init__(self, ready: threading.Event, lost: Callable[[], None] = lambda: None
+                 ) -> None:
         self._ready = ready
+        self._lost = lost           # the runner let go of it (in the event loop)
         self._lock = threading.Lock()
         self._items: list[tuple[int, int, bytes, int]] = []
         self._bytes = 0
@@ -214,6 +221,7 @@ class _Tap:
     def close(self) -> None:
         """The runner stopped (and let go of its monitors): look for it again."""
         self.attached = False
+        self._lost()
 
     def take(self) -> tuple[list[tuple[Any, ...]], int]:
         """What came since the last take (time ns, direction, bytes, monotonic ns), and how
@@ -244,9 +252,9 @@ class _Tap:
 
 class _Rule:
     """A usable rule of a watched mapping: its notification interval and share of the
-    budget, its history window, its strikes, (hex) its matcher and (regex) where a match
-    reached the end of a line searched at a pause, per direction. What the threads change
-    of it, they change under ContentWatch._lock."""
+    budget, its history window, its strikes, (hex) its matcher and (regex) up to where the
+    line that may still go on is settled for it (contentworker.Rule), per direction. What
+    the threads change of it, they change under ContentWatch._lock."""
 
     def __init__(self, index: int, rule: ContentRule) -> None:
         self.index = index
@@ -291,7 +299,7 @@ class _Watched:
     a pause in typing; a serial-to-serial bridge's port B is a device)."""
 
     def __init__(self, mapping: MappingConfig, rules: list[_Rule], sig: tuple,
-                 ready: threading.Event) -> None:
+                 ready: threading.Event, lost: Callable[[], None] = lambda: None) -> None:
         self.id = mapping.id
         self.name = mapping.name
         self.kind = mapping.kind
@@ -300,7 +308,7 @@ class _Watched:
         self.encoding = console_encoding(mapping.options)
         self.text = any(r.kind != "hex" for r in rules)   # (decoded text needed)
         self.regex = any(r.kind == "regex" for r in rules)
-        self.tap = _Tap(ready)
+        self.tap = _Tap(ready, lost)
         self.lines = {FROM_DEVICE: Lines(),
                       TO_DEVICE: Lines(idle_s=contentrules.IDLE_S
                                        if mapping.kind == "serialbridge"
@@ -356,6 +364,8 @@ class ContentWatch:
         # the regular expressions' process (the regex thread's alone)
         self.worker = contentworker.RegexWorker(lambda msg: self._call(self.state.log, msg))
         self._offs: set[asyncio.Task] = set()   # switch-offs being written
+        self._lost = asyncio.Event()            # a runner let go of its monitor
+        self._broken: dict[str, str] = {}       # mapping id -> why its rules failed (logged)
 
     # ------------------------------------------------------------------ the hook
     def add_recorder(self, fn: Recorder) -> Callable[[], None]:
@@ -415,12 +425,32 @@ class ContentWatch:
             await asyncio.wait(list(self._offs), timeout=STOP_WAIT_S)
 
     async def _checks(self) -> None:
+        fast_until = -math.inf   # (a runner stopped: the next one is looked for more often)
         while True:
-            await asyncio.sleep(CHECK_S)
+            due = time.monotonic() + CHECK_S
+            while (now := time.monotonic()) < due:
+                fast = now < fast_until and any(not w.tap.attached for w in self._view)
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await wait_for(self._lost.wait(),
+                                   min(due - now, REATTACH_TICK_S) if fast else due - now)
+                if self._lost.is_set():
+                    self._lost.clear()
+                    fast_until = time.monotonic() + REATTACH_S
+                if self._replaced():
+                    break
             try:
                 self.check()
             except Exception as e:  # never let it die
                 self.state.log(f"content rules: {e!r}")
+
+    def _replaced(self) -> bool:
+        """A watched mapping whose runner let go of the monitor has another one."""
+        try:
+            get = self.state.supervisor.get_runner
+            return any(not w.tap.attached and (runner := get(w.id)) is not None
+                       and runner is not w.tap.runner for w in self._view)
+        except Exception:   # (check() meets it too, and logs it)
+            return False
 
     def check(self) -> None:
         """Bring the watched mappings in line with the live configuration: the enabled
@@ -428,19 +458,17 @@ class ContentWatch:
         seen: set[str] = set()
         supervisor = self.state.supervisor
         for m in list(self.state.config.mappings):
-            rules = [(i, r) for i, r in enumerate(m.options.content_rules)
-                     if isinstance(r, ContentRule) and r.enabled is True]
-            if not m.enabled or not rules:
-                continue
-            sig = (console_encoding(m.options), m.kind, tuple(
-                (i, r.name, r.match, r.pattern, r.direction, r.min_interval_s) for i, r in rules))
-            w = self._watched.get(m.id)
-            if w is None or w.sig != sig:
-                w = self._build(m, rules, sig, w)
-                self._watched[m.id] = w
-            w.name = m.name
-            seen.add(m.id)
-            w.tap.attach(supervisor.get_runner(m.id))
+            try:
+                watched = self._check_mapping(m, supervisor)
+            except Exception as e:   # (never the other mappings' rules with it)
+                watched = m.id in self._watched
+                if self._broken.get(m.id) != repr(e):
+                    self._broken[m.id] = repr(e)
+                    self.state.log(f"content rules of {m.name!r}: {e!r}")
+            else:
+                self._broken.pop(m.id, None)
+            if watched:
+                seen.add(m.id)
         for mid in [mid for mid in self._watched if mid not in seen]:
             self._watched.pop(mid).tap.detach()
             with self._jobs_cond:   # (its queued pieces go too: no match of a rule gone)
@@ -461,6 +489,22 @@ class ContentWatch:
                                                   args=(self._regex_done,),
                                                   name="content-regex", daemon=True)
             self._regex_thread.start()
+
+    def _check_mapping(self, m: MappingConfig, supervisor: Any) -> bool:
+        """One mapping's rules and monitor as they should be now; whether it is watched."""
+        rules = [(i, r) for i, r in enumerate(m.options.content_rules)
+                 if isinstance(r, ContentRule) and r.enabled is True]
+        if not m.enabled or not rules:
+            return False
+        sig = (console_encoding(m.options), m.kind, tuple(
+            (i, r.name, r.match, r.pattern, r.direction, r.min_interval_s) for i, r in rules))
+        w = self._watched.get(m.id)
+        if w is None or w.sig != sig:
+            w = self._build(m, rules, sig, w)
+            self._watched[m.id] = w
+        w.name = m.name
+        w.tap.attach(supervisor.get_runner(m.id))
+        return True
 
     def _build(self, m: MappingConfig, rules: list[tuple[int, ContentRule]], sig: tuple,
                old: Optional[_Watched]) -> _Watched:
@@ -485,7 +529,7 @@ class ContentWatch:
                 with self._lock:
                     r.carry(was)
             usable.append(r)
-        w = _Watched(m, usable, sig, self._ready)
+        w = _Watched(m, usable, sig, self._ready, self._lost.set)
         if old is not None:
             w.tap, w.dropped, w.gap_logged = old.tap, old.dropped, old.gap_logged
             if old.encoding == w.encoding and old.kind == w.kind:
@@ -525,12 +569,13 @@ class ContentWatch:
             self._call(done.set)
 
     def _scan(self, w: _Watched) -> None:
+        now = mono_ns()   # (before: what comes from here on is still in the tap, no pause)
         items, dropped = w.tap.take()
         if dropped != w.dropped:
             lost, w.dropped = dropped - w.dropped, dropped
-            now = self.clock()
-            if now - w.gap_logged >= GAP_LOG_S:
-                w.gap_logged = now
+            clock = self.clock()
+            if clock - w.gap_logged >= GAP_LOG_S:
+                w.gap_logged = clock
                 self._call(self._log, w.id, w.name,
                            f"content rules: {lost} byte(s) of traffic were not looked at "
                            "(the rules could not keep up)")
@@ -556,7 +601,6 @@ class ContentWatch:
             elif direction in chunks:
                 chunks[direction].append((data, ts, item[3] if len(item) > 3 else ts))
         flush()
-        now = mono_ns()
         for side, lines in w.lines.items():   # (a line that got no new traffic)
             seg = lines.idle(now)
             if seg is not None and not self._quit.is_set():
@@ -766,6 +810,11 @@ class ContentWatch:
             r.held, r.waiting, r.sample, r.noted, r.last = 0, None, None, False, now
             self._call(self.report, match, token, logged)
 
+    def _queue_full(self) -> bool:
+        """The notifier's queue for content notifications has no room now."""
+        queue = getattr(getattr(self.state, "notifier", None), "_content_queue", None)
+        return queue is not None and queue.full()
+
     def _notifying(self) -> bool:
         """content_match goes anywhere (else only the rule's interval limits the log)."""
         s = getattr(self.state.config, "notifications", None)
@@ -792,9 +841,10 @@ class ContentWatch:
         return True
 
     def _take_back(self) -> None:
-        """The notifications the notifier could not queue: the rule's interval and its share
-        of the budget given back; it waits again (_serve), its matches counted in it."""
-        while self._given_back:
+        """The notifications the notifier could not queue, once it has room again (each try
+        is also a Syslog alert): the rule's interval and its share of the budget given back;
+        it waits again (_serve), its matches counted in it."""
+        while self._given_back and not self._queue_full():
             mapping_id, index, key, at, count, sample = self._given_back.popleft()
             w = self._watched.get(mapping_id)
             r = next((r for r in w.rules if (r.index, r.key) == (index, key)), None) \
@@ -975,7 +1025,6 @@ class ContentWatch:
                                    extra=match.payload(shown), repeat_s=0)
             if not queued and token is not None and self._notifying():
                 self._given_back.append(token)
-                self._ready.set()
                 now, key = time.monotonic(), (match.mapping_id, match.rule_index)
                 if now - self._unqueued_logged.get(key, -math.inf) >= GAP_LOG_S:
                     self._unqueued_logged[key] = now

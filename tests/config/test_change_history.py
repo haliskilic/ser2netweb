@@ -20,7 +20,7 @@ mapping or CAN bus restored from a version (ser2netweb/changes.py, routes/change
     Settings, the mapping form and a CAN bus's page, Turkish texts.
 No sockets: the app runs in this process (tests/_asgi.py); the mappings stay disabled.
 
-Run: python3 tests/test_change_history.py
+Run: python3 tests/config/test_change_history.py
 """
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ from ser2netweb.config import MappingConfig as MappingConfigT
 from ser2netweb.config import PortPool
 from ser2netweb.web.api import API_FEATURES, openapi_spec
 from ser2netweb.web.auth import hash_password, hash_token
+from ser2netweb.web.routes.changes import section_label
 
 PW = "change-history-pass-1"
 CSRF = "change-history-csrf"
@@ -1450,7 +1451,17 @@ def test_failed_reads_are_tried_again() -> None:
           "for backup names  OK")
 
 
+def test_section_labels() -> None:
+    # every section of the settings has a name for the page (LDAP and OIDC are theirs)
+    raw = [s for s in changes._sections(changes.full(AppConfig()))
+           if section_label(s) == s and s not in ("LDAP", "OIDC")]
+    assert raw == [], ("sections shown by their key", raw)
+    assert section_label("history") == "Traffic history"
+    print("every section of the settings has a name on the page  OK")
+
+
 def main() -> None:
+    test_section_labels()
     test_diff()
     test_match_audit()
     test_store_authors()

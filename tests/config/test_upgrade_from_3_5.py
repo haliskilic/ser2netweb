@@ -25,7 +25,7 @@ Fleet updates page (HTTPS, a confirmed certificate, monitor only) — and an acc
     after a restart it is read back as saved, without a note, and the token reads the
     history and the fleet's /info, still nothing else.
 
-Run: python3 tests/test_upgrade_from_3_5.py
+Run: python3 tests/config/test_upgrade_from_3_5.py
 """
 import copy
 import json

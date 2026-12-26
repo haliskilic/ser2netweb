@@ -1,5 +1,5 @@
 #!/bin/sh
-# Smoke test of the package repositories tools/package_repo.py built (CI jobs "repository on
+# Smoke test of the package repositories tools/release/package_repo.py built (CI jobs "repository on
 # ..." and "published repository on ..." in package-repo.yml), run from the repository's root:
 #   tests/package_repo_smoke.sh SITE IMAGE VERSION
 #       SITE (the built tree) served on 127.0.0.1 (python3 -m http.server) twice: as built,
@@ -7,7 +7,7 @@
 #       and a copy whose InRelease names other Packages files and whose repomd.xml files have
 #       another revision, all after signing. In a clean IMAGE container (--network host;
 #       debian*/ubuntu*: apt, opensuse*: zypper, else dnf), as root:
-#         - the commands docs/PACKAGES.md gives (tools/package_repo.py commands, without
+#         - the commands docs/PACKAGES.md gives (tools/release/package_repo.py commands, without
 #           sudo, without questions) against the changed copy fail on its signature, and
 #           ser2netweb is not installed;
 #         - against the tree as built they install ser2netweb with no signature warning,

@@ -12,7 +12,7 @@ limit; open_fds counts; the start-up estimate and its warning; a real server boo
 the limit line and serves both gauges; asyncio's error reports (e.g. a listener out of
 descriptors) reach all.log.
 
-Run: python3 tests/test_fd_limits.py
+Run: python3 tests/ops/test_fd_limits.py
 """
 import os
 import subprocess

@@ -39,7 +39,8 @@ What the server does with an RFC 2217 client's settings:
 - By default what a client set stays on the port after it leaves, until the port is
   reopened. Tick **Restore the serial settings when the RFC 2217 client leaves**
   (`options.rfc2217_restore_on_disconnect`) to put the port back to the mapping's baud
-  rate, data bits, parity, stop bits and flow control when the client disconnects, so the
+  rate, data bits, parity, stop bits and flow control when the client disconnects (once
+  what it sent has left the port; the next client waits 2 s at most for that), so the
   next client, the web console, MQTT and a trace see what the mapping says. RTS/DTR are
   left as they are, because toggling them resets many boards (ESP32/Arduino auto-reset).
 - Commands keep their order with the data: what a client writes before a setting change

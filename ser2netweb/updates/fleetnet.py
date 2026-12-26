@@ -43,6 +43,7 @@ from . import USER_AGENT
 
 TIMEOUT_S = 6.0                 # connect / each read of a node's REST call
 DEADLINE_S = 20.0               # a node's REST call as a whole, at most
+CHECK_S = 90.0                  # ... one that has the node ask its update sources first
 REPLY_MAX = 1024 * 1024         # a node's REST answer, at most
 PROBE_TIMEOUT_S = 1.5           # the scan: connect / TLS handshake / answer, each
 PROBE_DEADLINE_S = 4.0          # the scan: one probe's request and answer as a whole
@@ -108,9 +109,28 @@ def where(url: str) -> Where:
         host, port, parts = None, None, None
     if parts is None or not host or parts.scheme.lower() not in ("http", "https"):
         raise NodeError("unreachable", f"not an http(s) address: {url[:200]}")
+    problem = _unsendable(host, parts.path)
+    if problem:
+        raise NodeError("unreachable", f"not an address that can be asked ({problem}): "
+                        f"{url[:200]}")
     scheme = parts.scheme.lower()
     return Where(scheme, host, port or (443 if scheme == "https" else 80),
                  parts.path.rstrip("/"))
+
+
+def _unsendable(host: str, path: str) -> str:
+    """Why no request can be made to this host and path ("" when one can): what the name
+    lookup and http.client refuse with an error that is no OSError."""
+    if any(ord(c) <= 32 or ord(c) == 127 for c in host + path):
+        return "a space or a control character in it"
+    try:
+        host.encode("idna")
+    except UnicodeError:
+        return "a part of the host name is empty, longer than 63 characters or has a " \
+               "character no name can have"
+    if not path.isascii():
+        return "its path has other than ASCII characters: write them percent-encoded"
+    return ""
 
 
 def _no_check() -> ssl.SSLContext:
@@ -238,17 +258,21 @@ def _extra(headers: Optional[dict[str, str]]) -> dict[str, str]:
 def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
          plain_ok: bool = False, body: Optional[dict] = None, timeout: float = TIMEOUT_S,
          limit: int = REPLY_MAX, deadline: float = DEADLINE_S,
-         headers: Optional[dict[str, str]] = None) -> Reply:
+         headers: Optional[dict[str, str]] = None, wait: Optional[float] = None) -> Reply:
     """One request to a node's REST API (path: "/api/v1/..."), as the module docstring
-    says, done within `deadline` seconds as a whole. A 401 is NodeError("token-refused");
+    says, done within `deadline` seconds as a whole. `wait`: how long the node may take for
+    its answer once it is connected (`timeout` by default, which stays the limit of the
+    connection; the deadline is at least as long). A 401 is NodeError("token-refused");
     any other status is the Reply's (the caller reads its JSON). Raises NodeError."""
     w = where(url)
     if not w.https and not plain_ok:
         raise NodeError("plain-http", "plain HTTP is used only for a node marked as on a "
                         "trusted network")
+    if wait is not None:
+        deadline = max(deadline, wait)
     end = _Deadline(deadline)
     try:
-        return _call(w, method, path, token, pin, body, timeout, limit, end, headers)
+        return _call(w, method, path, token, pin, body, timeout, limit, end, headers, wait)
     except NodeError:
         if end.fired or end.left() <= 0:   # (or a wait that ended by it: until())
             raise NodeError("unreachable", f"no whole answer within {deadline:g} s") from None
@@ -259,7 +283,7 @@ def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
 
 def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional[dict],
           timeout: float, limit: int, end: _Deadline,
-          extra: Optional[dict[str, str]] = None) -> Reply:
+          extra: Optional[dict[str, str]] = None, wait: Optional[float] = None) -> Reply:
     if w.https:
         conn, seen, tls = _connect(w, pin, min(timeout, max(0.1, end.left())))
     else:
@@ -276,7 +300,7 @@ def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional
     try:
         conn.request(method, w.base + path, body=raw, headers=headers)
         end.watch(conn)   # (a plain connection has its socket now)
-        end.until(timeout)
+        end.until(timeout if wait is None else max(timeout, wait))
         resp = conn.getresponse()
         status = resp.status
         if 300 <= status < 400:
@@ -311,7 +335,7 @@ def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional
                 if k.lower() in ("content-type", "content-disposition")}
     except NodeError:
         raise
-    except (OSError, http.client.HTTPException, ssl.SSLError) as e:
+    except (OSError, http.client.HTTPException, UnicodeError) as e:
         raise NodeError("unreachable", _reason(e), fingerprint=seen) from None
     finally:
         conn.close()
@@ -413,7 +437,7 @@ def open_stream(url: str, path: str, *, token: str, pin: str = "", plain_ok: boo
     except NodeError:
         conn.close()
         raise
-    except (OSError, http.client.HTTPException, ssl.SSLError) as e:
+    except (OSError, http.client.HTTPException, UnicodeError) as e:
         conn.close()
         raise NodeError("unreachable", _reason(e), fingerprint=seen) from None
 
@@ -466,7 +490,8 @@ def scan_targets(cidr: str, ports: list[int]) -> list[tuple[str, int]]:
     """(address, port) of each probe of a scan of `cidr` on `ports`: at most
     SCAN_ADDRESSES_MAX addresses (a /24 or a smaller IPv4 range, a /120 or a smaller IPv6
     one), not a public range (a scan is for this site's own network: enter a node
-    elsewhere by its address), at most SCAN_PORTS_MAX ports. The network's own address
+    elsewhere by its address) nor an IPv6 link-local one (its addresses need an
+    interface), at most SCAN_PORTS_MAX ports. The network's own address
     and its broadcast address are left out of an IPv4 range larger than a /31. Raises
     ScanRefused."""
     try:
@@ -480,9 +505,13 @@ def scan_targets(cidr: str, ports: list[int]) -> list[tuple[str, int]]:
     if net.version == 6 and not net.is_loopback and any(net.overlaps(n) for n in _STANDS_FOR_IPV4):
         raise ScanRefused(f"{net} stands for IPv4 addresses (IPv4-mapped, 6to4, Teredo, "
                           "NAT64): scan the IPv4 range itself")
+    if net.version == 6 and net.is_link_local:
+        raise ScanRefused(f"{net} is an IPv6 link-local range: its addresses are reached "
+                          "through a network interface, which a scan can't name. Scan a "
+                          "range of the nodes' other addresses (IPv4, or IPv6 of fd00::/8)")
     if net.is_global or net.is_multicast or net.is_unspecified or net.is_reserved \
             or any(net.overlaps(n) for n in _NO_HOSTS if n.version == net.version):
-        raise ScanRefused(f"{net} is not a private, link-local or loopback range: a scan "
+        raise ScanRefused(f"{net} is not a private, link-local (IPv4) or loopback range: a scan "
                           "covers this site's own network only")
     if not ports or len(ports) > SCAN_PORTS_MAX or any(not 1 <= p <= 65535 for p in ports):
         raise ScanRefused(f"1 to {SCAN_PORTS_MAX} ports of 1..65535")

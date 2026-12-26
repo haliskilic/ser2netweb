@@ -9,15 +9,22 @@ tests (Linux only; requires the `socat` binary on PATH).
     python3 tests/run_all.py -v         # also show the output of passing tests
     python3 tests/run_all.py -j 4       # 4 test files at a time (-j auto: one per CPU)
 
-Exit code is non-zero if any selected test fails, so CI can gate on it. A passing test
-that skipped a part (a line starting with SKIP: an optional package, a tool or an opt-in
-environment variable is missing) has those lines repeated under its PASS line, and the
-summary lists it.
+Exit code is non-zero if any selected test fails, so CI can gate on it. A test file passes
+when it exits with status 0 and its last line starts with PASS (it reached its end) or SKIP
+(nothing of it, or nothing more of it, runs here): one that something under test ended
+half-way with sys.exit(0) fails. A passing test that skipped a part (a line starting with
+SKIP: an optional package, a tool or an opt-in environment variable is missing) has those
+lines repeated under its PASS line, and the summary lists it. So does the summary with a
+passing test whose stderr shows an error nothing of it checks (_UNNOTICED: a background
+task or a thread that died, a logged traceback); -v shows the end of its stderr too.
 
 -j N (N > 1; default DEFAULT_JOBS) runs N files at a time, each in a process of its own as
 always, the longest first (DURATIONS), and prints each file's PASS / FAIL block whole when
 the file ends; then the SERIAL files run one by one with nothing next to them. -j 1 runs
 every file one after the other in the order of the lists.
+
+On POSIX a file that ends with something it started still running has that killed and named
+in its block, and SIGTERM / SIGHUP stop the run as Ctrl+C does: nothing is left behind.
 """
 import contextlib
 import os
@@ -30,6 +37,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import NamedTuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -37,9 +45,15 @@ ROOT = os.path.dirname(HERE)
 # this traps hangs; TIMEOUTS: files that need longer
 TEST_TIMEOUT = 240
 TIMEOUTS = {
+    "can/test_can_client_package.py": 420,   # all of the client's own tests in one file
     "web/test_ui_layout.py": 600,   # where Playwright is installed: ~4.5 min (CI: its own job)
+    "web/test_ui_scripts.py": 600,   # the same: ~4 min on a busy machine
 }
 _SKIP_LINE = re.compile(r"^\s*SKIP\b")
+# on the stderr of a passing test: an error its checks did not notice (or one it provokes)
+_UNNOTICED = re.compile(r"Traceback \(most recent call last\)|Exception in thread|"
+                        r"exception was never retrieved|was never awaited")
+_LAST_LINE = re.compile(r"\s*(PASS|SKIP)\b")   # of a test file that ran to its end
 
 # Confirmed cross-platform (stdlib + ./lib; no socat, no real serial device).
 PORTABLE = [
@@ -59,6 +73,8 @@ PORTABLE = [
     "ops/test_log_maintenance.py",
     "web/test_web_auth.py",
     "web/test_web_helpers.py",        # web helpers with odd input: sessions, certificates, OIDC/LDAP, parsers
+    "web/test_sign_in_edges.py",      # sign-in's rarer turns: slow SSO providers, unread LDAP groups, odd headers
+    "web/test_certificate_edges.py",  # certificates that can't be decoded in full, failed Generate, PEM blocks
     "web/test_open_access.py",
     "web/test_form_validation.py",
     "web/test_form_uploads.py",    # form posts refuse file parts (400, not 500)
@@ -67,6 +83,8 @@ PORTABLE = [
     "packaging/test_dependency_internals.py",  # the undocumented parts of dependencies ser2netweb builds on
     "web/test_rest_api.py",
     "web/test_rest_edges.py",         # REST mapping calls: non-object bodies, masked secrets, 413, failed saves
+    "web/test_rest_bodies.py",        # ... half a surrogate pair, deep nesting, body limits: every REST call
+    "web/test_rest_off_loop.py",      # openapi.json, GET /mappings, /live-changes made off the event loop
     "web/test_api_token_role.py",
     "web/test_rest_patch.py",     # PATCH /api/v1/mappings/{id} (JSON merge patch)
     "web/test_rest_import.py",    # POST /api/v1/import (dry run), /api/v1/metrics
@@ -96,10 +114,13 @@ PORTABLE = [
     "bootenv/test_bootenv_resetq2.py",  # ... the re-review's cases (pinning, ownership, outlets)
     "bootenv/test_bootenv_rest.py",   # bootloader environment: REST, permissions, scope, pages
     "bootenv/test_bootenv_routes.py",  # ... REST refusals, roles, power-on requests, silent jobs
+    "bootenv/test_bootenv_requests.py",  # ... requests that are not quite right, names, addresses
     "bootenv/test_bootenv_validation.py",  # ... every profile check named; seeded fuzz
     "bootenv/test_bootenv_power.py",  # ... power-on records: retries, admins, stops (no server)
     "bootenv/test_bootenv_stores.py",  # ... snapshots and power-on.json on disk, queue details
     "bootenv/test_bootenv_console.py",  # ... the console driver on the simulator (no port)
+    "bootenv/test_bootenv_console2.py",  # ... the review of 3.13: shells, logins, late PDUs
+    "bootenv/test_bootenv_review.py",  # ... the same review's whole jobs and bulks; POSIX PTYs
     "bootenv/test_bootenv_service.py",  # ... the service's bookkeeping; jobs' work on the simulator
     "bootenv/test_bootenv_board.py",  # ... a mapping's board settings (3.8.0): model, migration, REST
     "bootenv/test_bootenv_ui.py",     # ... the form's Bootloader part, the rows, the console (3.8.0)
@@ -107,13 +128,16 @@ PORTABLE = [
     "can/test_can_sim_edges.py",  # simulated CAN bus, rarer rules: one-shot lost arbitration, ESI, wait_idle
     "can/test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
     "can/test_can_hub_faults.py",  # CAN hub when things fail: adapter calls, the reader, sinks, limits
+    "can/test_can_hub_settings.py",  # CAN hub: settings compared, no berr mode, identifier table, send records
     "can/test_can_stream_codec.py",  # the native CAN stream's codec: round trips, refusals, seeded fuzz
     "can/test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
     "can/test_can_scheduler_host.py",  # CAN transmit scheduler alone: frame checks, echoes, expiry, adapter faults
-    "can/test_can_socketcan.py",  # Linux CAN backend; the vcan part needs vcan0/vcan1 (in_netns.sh)
+    "can/test_can_tx_path.py",    # CAN transmit path: a send() that hangs, lost echoes, bus-off races, listen only
+    "can/test_can_socketcan.py",  # Linux CAN backend; the vcan part needs vcan0/vcan1 (see ci.yml)
     "can/test_can_socketcan_faults.py",  # SocketCAN faults: rtnetlink, reader/writer, helper, sysfs; vcan part
     "can/test_can_frame_backend.py",  # CAN frame helpers, identifiers as text (seeded), backend choice, error states
     "mqtt/test_mqtt_pub.py",
+    "mqtt/test_mqtt_recovery.py",  # MQTT/Sparkplug sessions that break; broker parts need paho
     "mqtt/test_mqtt_link.py",      # MQTT connection log, status, /metrics; broker parts need paho
     "mqtt/test_mqtt_handlers.py",  # handlers that raise, wildcards, late callbacks after close, paho 1.x codes
     "mqtt/test_mqtt5.py",          # MQTT 5: clean start, expiries, reason codes; broker parts need paho
@@ -136,6 +160,8 @@ PORTABLE = [
     "web/test_ui_markup.py",
     "web/test_ui_layout.py",      # browser layout check; skips without Playwright (CI 'ui' job runs it)
     "web/test_ui_controls.py",    # 3.10.0 controls in a browser (menu, summary, form sections); skips without Playwright
+    "web/test_ui_pages.py",       # the pages' scripts with late, failed and missing answers; skips without Playwright
+    "web/test_ui_scripts.py",     # the console's, bootloader's and CAN bus's scripts in a browser, the app in process; skips without Playwright
     "web/test_ui_controls_markup.py",  # ... their markup: summary counts, row menu, form defaults, notification areas
     "web/test_ui_feedback.py",    # what the dashboard's htmx requests answer (notices, 286, next=)
     "web/test_ui_contrast.py",    # status colours readable in both themes (WCAG AA)
@@ -143,6 +169,7 @@ PORTABLE = [
     "web/test_confirmations.py",  # disruptive actions ask first (only those)
     "web/test_settings_prg.py",   # Settings forms: redirect after a change, a refused one refilled
     "web/test_settings_backups_tls.py",  # Settings: admin TLS, imports, backups when they change nothing
+    "web/test_settings_edits.py",  # forms saved during a reload, the export, the restore preview, off-loop pages
     "web/test_settings_refusals.py",     # Settings forms whose save fails, limits and races under the lock
     "web/test_tls_selfsigned.py",
     "packaging/test_standalone.py",     # binary part needs a build; CI 'standalone' workflow runs it
@@ -186,7 +213,8 @@ PORTABLE = [
     "config/test_import_bootloader.py",  # export / import carry each mapping's bootloader; 3.7.2 / 3.8.0 importers take it
     "packaging/test_windows_service.py",  # real service part: Windows + SER2NETWEB_SERVICE_TESTS=1 (CI)
     "packaging/test_systemd_units.py",    # systemd/*.service (also ser2netweb@.service): paths, sandbox, verify
-    "packaging/test_install_script.py",   # systemd/ser2netweb-install.sh, staged under a scratch root
+    "packaging/test_docker_entrypoint.py",  # the image's entrypoint with stand-ins: account, group, caps
+    "packaging/test_install_script.py",   # packaging/systemd/ser2netweb-install.sh, staged under a scratch root
     "packaging/test_install_layout.py",   # default data folder per installation (source, binary, package, pip)
     "packaging/test_layout_edges.py",     # licence folders, snap data dirs, RELOADING=1 without a clock reading
     "packaging/test_windows_channels.py",  # winget / Scoop / Chocolatey packages and their workflows
@@ -205,6 +233,8 @@ PORTABLE = [
     "ops/test_helper_service.py",     # the privileged helper's service: programs, socket, limits, CLI (Linux)
     "ops/test_helper_usb_edges.py",   # the helper's USB/IP lending vs a stand-in kernel that resists (Linux)
     "ops/test_notifications.py",
+    "ops/test_notify_delivery.py",    # unusable webhook URLs, Basic auth, refused recipients, mail headers
+    "ops/test_notify_budget.py",      # both channels at once, room for device events, the last state sent
     "ops/test_notify_edges.py",       # non-ASCII URLs, failure texts, STARTTLS order, worker/history/disk edges
     "ops/test_syslog.py",
     "ops/test_syslog_edges.py",      # syslog: severities, bad names, idle-socket checks, stop paths
@@ -215,6 +245,8 @@ PORTABLE = [
     "web/test_dashboard.py",
     "modbus/test_modbus_mqtt_write.py",
     "modbus/test_modbus_mqtt_broker.py",  # edge mode with real paho and a test broker; needs paho
+    "modbus/test_modbus_late_replies.py",  # late replies, echoes, stops, masters that are gone
+    "modbus/test_modbus_edge_state.py",   # what edge mode tells the broker, the log, the page
     "modbus/test_modbus_pulse_safe.py",   # a coil's pulse_ms, safe_value / safe_after_s
     "modbus/test_modbus_write.py",
     "modbus/test_modbus_parse_fuzz.py",  # MQTT write payloads / JSON requests / register data: seeded fuzz
@@ -241,6 +273,8 @@ PORTABLE = [
     "serial/test_packing.py",             # pack_gap_ms / pack_delimiter / pack_max_bytes (raw TCP, UDP)
     "serial/test_writer_clients.py",      # writer_client_ips: one writer, read-only listeners
     "serial/test_bridge_paths.py",        # the bridge's rare paths: traces, slow/failing clients, holds, MQTT tx, UDP
+    "serial/test_client_session_end.py",  # a client leaves, is kicked or closes while the port is busy
+    "serial/test_port_closing.py",        # a stop during a close, ports that fail at once, hints (PTY parts POSIX only)
     "serial/test_open_on_connect.py",     # the serial port only while a client is connected
     "serial/test_connect_failover.py",    # connect-out: remote_targets, failover_return_s
     "serial/test_port_pools.py",          # port pools (rotators): config, engine, REST, Settings
@@ -271,6 +305,7 @@ PORTABLE = [
     "serial/test_tls_mapping.py",         # a mapping's TLS files; needs cryptography (SKIP without)
     "serial/test_tls_paths.py",           # TLS paths in a moved data directory; most need cryptography
     "web/test_browser_hardening.py",  # CSP and the other protections the browser is told to apply
+    "web/test_request_end.py",        # a session or token that ends before the body, suspended tokens, imports
     "mqtt/test_mqtt_password_form.py",  # the mapping form never holds the stored MQTT password
     "web/test_reverse_proxy.py",   # WebSockets, the SSO redirect URI, the UI through a proxy
     "web/test_hsts.py",            # Strict-Transport-Security max-age (admin_ui.hsts_max_age)
@@ -286,6 +321,7 @@ PORTABLE = [
     "ops/test_activity_log.py",    # SER2NETWEB_LOG_STDOUT, admin_ui.request_log
     "web/test_login_notice.py",    # Settings -> Web UI access -> Sign-in notice
     "config/test_backup_erasure.py",  # deleting backups, a deleted account out of every backup
+    "config/test_config_load_notes.py",  # what loading config.json says, and must not show
     "config/test_config_store_edges.py",  # config.json store: odd backups/authors.json, unreadable files
     "packaging/test_privacy_doc.py",     # docs/PRIVACY.md (+ tr/): numbers and settings match the code
     "packaging/test_docs.py",            # the READMEs name every CLI option and link every guide; links resolve
@@ -299,15 +335,18 @@ PORTABLE = [
     "web/test_text_fold.py",      # Turkish / Unicode search and sort (app.js part with node)
     "ops/test_explain.py",        # OS / network errors explained in the page's language
     "config/test_config_types.py",
+    "config/test_config_nulls_and_races.py",   # null switches, copied ids, an edit during a save
     "config/test_config_rules.py",    # validate / validate_input rules and messages; seeded fuzz of the readers
     "config/test_ignored_settings.py",
     "config/test_allow_list_unusable.py",
     "config/test_downgrade.py",
     "serial/test_supervisor_turns.py",
     "serial/test_engine_edges.py",    # supervisor retries, serial link, port list/watcher, pool, hold, RFC 2217, TLS
+    "serial/test_port_files.py",      # ports from sysfs, TLS paths that are no file, a pool's odd error
     "config/test_config_edits.py",
     "serial/test_start_idempotent.py",
     "web/test_mapping_form_roundtrip.py",  # every setting survives an unchanged form save
+    "web/test_mapping_form_edits.py",  # what an edit may not change unsaid: USB binding, bind IP, hidden settings
     "cluster/test_mixed_version_edit.py",   # fleet-view edits with 2.7.1 / 2.8.0 / 2.8.1 nodes
     "config/test_edit_conflicts.py",
     "ops/test_storage.py",         # disk space and retention (no real disk filled)
@@ -323,6 +362,7 @@ PORTABLE = [
     "web/test_tls_live.py",        # admin UI TLS applied to new connections, served-state cookies
     "config/test_config_reload.py",   # SIGHUP / --reload / Settings: config.json applied part by part
     "config/test_state_reload_edges.py",  # AppState housekeeping and reloads where something fails (in-process)
+    "config/test_config_edges_live.py",   # reloads, restores and saves next to a capture, a save, another language
     "config/test_live_settings.py",   # live and default settings of mappings and CAN buses (live.py)
     "config/test_live_rest_ui.py",    # ... in the REST API, the web UI and the fleet view
     "config/test_change_history.py",  # change history: versions, differences, restore of one item
@@ -335,6 +375,7 @@ PORTABLE = [
     "can/test_can_manager_errors.py",  # CAN manager when parts fail: hub, extras, services, lending, history, logs
     "can/test_can_api.py",         # CAN REST API and its web UI twin: roles, personal tokens, calls
     "can/test_can_routes_edges.py",  # CAN REST/UI calls at their edges, in process: bodies, clashes, saves, send
+    "can/test_can_routes_bounds.py",  # CAN calls' limits and places, secrets in arguments, restart answers, off the loop
     "can/test_can_send_batch.py",  # CAN REST send's batch: GET/DELETE .../send/{batch}, ?wait=, no thread per wait
     "can/test_can_ws.py",          # CAN stream: auth both ways, SEND, CONTROL, replay, loss, limits
     "can/test_can_stream_edges.py",  # CAN stream in process: bad messages, controls, rechecks, failing connection
@@ -351,6 +392,7 @@ PORTABLE = [
     "packaging/test_image_refresh.py",    # weekly image scan; rebuild on a moved base image
     "can/test_can_pythoncan.py",    # CAN through python-can: virtual bus, Kvaser on a CANlib stand-in
     "can/test_can_pythoncan_units.py",  # python-can backend's pure parts: bit timing, errors, CANlib frames (seeded)
+    "can/test_can_pythoncan_vendors.py",  # python-can's PCAN, SLCAN, Vector and gs_usb classes on stand-in drivers
     "can/test_can_pythoncan_generic.py",  # python-can backend on scripted interfaces: open, rx/tx failures, flush, restart
     "can/test_can_pythoncan_kvaser_faults.py",  # Kvaser via python-can when CANlib fails: status handles, held settings
     "can/test_can_extras.py",       # what runs beside a bus's hub: started/updated/stopped by its settings, failures
@@ -388,6 +430,8 @@ PORTABLE = [
     "can/test_can_mqtt_edges.py",   # CAN on MQTT at its edges: stand-in publisher; Sparkplug DCMDs, primary host
     "can/test_can_record.py",       # CAN recordings: ring export, captures/triggers, rotation, retention, loss
     "can/test_can_record_edge.py",  # CAN recordings: trace files, specs, ring, captures, failures, the manager
+    "can/test_can_record_triggers.py",  # CAN captures: serial text, roles, slow regex, the clock, what they keep
+    "can/test_can_record_files.py",  # CAN recording files: one name twice, a failing disk, the clock set back
     "can/test_can_replay.py",       # CAN log replay: timing, speed, loops, step, pause, filters, policy
     "can/test_can_replay_edge.py",  # CAN log replay: settings, unreadable files, no ack, the bus gone, uploads
     "can/test_can_timeline.py",     # serial + CAN timeline: merge, taps, cross triggers, export
@@ -414,6 +458,7 @@ PORTABLE = [
     "updates/test_update_linux.py",     # root's updater of the Linux binary: refusals, install, rollback
     "updates/test_update_linux_edges.py",  # ... its edges: trust, sources, lock, faults, finishing, signals
     "updates/test_update_policy.py",    # what the auto mode installs by itself, what waits for an approval
+    "updates/test_update_checker.py",   # ... from one check to the next: failed checks, changed settings, clocks, languages
     "updates/test_update_auto.py",      # the mode auto: the window, approvals, a rollout's request, REST
     "updates/test_update_auto_edges.py",  # ... at the install, rings with a failing cluster, approvals, peers' requests
     "updates/test_update_follow.py",    # an update another process handed over is followed at once
@@ -453,8 +498,10 @@ PORTABLE = [
     "history/test_history_budget.py",   # traffic history: one CPU budget for its heavy work (#226)
     "history/test_history_archive.py",  # traffic history archive: template, crypto, SigV4, watermarks
     "history/test_history_archive_edges.py",  # ... archive runs, crypto and templates at their edges
+    "history/test_history_archive_rounds.py",  # ... its rounds and watcher at awkward moments
     "history/test_history_archive_protocols.py",  # archive over SFTP, FTPS, WebDAV, S3, SMB (mocked)
     "history/test_history_archive_protocols_edges.py",  # ... each kind's failures, quirky servers (SMB mocked)
+    "history/test_history_archive_servers.py",  # ... servers with habits of their own
     "history/test_history_archive_web.py",  # archive destinations: admins only, secrets, forms, REST
     "history/test_history_archive_routes.py",  # ... unknown destinations, refused bodies, test limit, flash
     "history/test_content_alerts.py",   # content rules: matching, limits, notifications, REST, form
@@ -512,6 +559,7 @@ SERIAL = [
 DURATIONS = {
     "bootenv/test_bootenv_resetq.py": 144, "bootenv/test_bootenv_sim.py": 134,
     "bootenv/test_bootenv_sim2.py": 133, "bootenv/test_bootenv_resetq2.py": 79,
+    "bootenv/test_bootenv_review.py": 75, "bootenv/test_bootenv_console2.py": 30,
     "bootenv/test_bootenv_sim3.py": 73, "history/test_history_bounds.py": 69,
     "history/test_history_replay.py": 67, "web/test_admin_limits.py": 66,
     "history/test_history_nodes.py": 46, "modbus/test_modbus_pulse_safe.py": 44,
@@ -520,7 +568,8 @@ DURATIONS = {
     "bootenv/test_bootenv_rest.py": 38, "packaging/test_harness.py": 36,
     "modbus/test_modbus_mqtt_broker.py": 36, "web/test_account_recovery.py": 34,
     "web/test_ui_markup.py": 34, "config/test_config_reload.py": 32,
-    "web/test_ui_controls.py": 100,
+    "web/test_ui_controls.py": 100, "web/test_ui_pages.py": 90,
+    "web/test_ui_scripts.py": 200,
     "web/test_external_accounts.py": 31, "serial/test_serial_compat.py": 29,
     "can/test_can_pythoncan.py": 29, "updates/test_fleet_tokens.py": 27,
     "web/test_session_revocation.py": 27, "config/test_change_history.py": 26,
@@ -531,13 +580,14 @@ DURATIONS = {
     "modbus/test_modbus_unit_health.py": 22, "updates/test_update_linux.py": 21,
     "web/test_login_throttle.py": 21, "cluster/test_cluster.py": 21,
     "can/test_can_drivertest.py": 20, "config/test_change_history_keep.py": 20,
-    "web/test_directory_login.py": 19,
+    "web/test_directory_login.py": 19, "serial/test_client_session_end.py": 40,
     "can/test_can_lend.py": 19, "can/test_can_scheduler.py": 18,
     "modbus/test_modbus_point_reads.py": 18, "web/test_first_run_setup.py": 17,
     "serial/test_listener_retry.py": 17, "can/test_can_hub.py": 16,
     "web/test_admin_ui_first.py": 16, "serial/test_tls_mapping.py": 16,
     "can/test_can_api.py": 15, "config/test_import_bootloader.py": 26,
-    "can/test_can_send_batch.py": 20,
+    "can/test_can_send_batch.py": 20, "web/test_settings_edits.py": 20,
+    "web/test_mapping_form_edits.py": 18,
 }
 
 # -j when none is given: one file at a time, as before. Many tests here assert times (time
@@ -565,10 +615,40 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
-def run_test(path: str, timeout: float = TEST_TIMEOUT) -> tuple[int | None, str, str]:
+def _left_running(pgid: int, wait: float = 2.0) -> list[str]:
+    """What a test file that has ended left running in its process group, now killed: a
+    server it did not stop would hold its ports and a CPU for the rest of the run. "PID
+    command" of each (POSIX; none after ``wait`` seconds, for what is just ending)."""
+    if os.name != "posix":
+        return []
+    end = time.monotonic() + wait
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError):  # (macOS: EPERM for zombies only)
+            return []
+        if time.monotonic() > end:
+            break
+        time.sleep(0.05)
+    found = [f"(process group {pgid})"]
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        listing = subprocess.run(["ps", "-A", "-o", "pgid=,pid=,stat=,args="], timeout=10,
+                                 stdin=subprocess.DEVNULL, capture_output=True, check=True,
+                                 encoding="utf-8", errors="replace").stdout
+        rows = [ln.split(None, 3) for ln in listing.splitlines()]
+        found = [f"{row[1]} {row[3][:150]}" for row in rows   # (Z: ended, not waited for)
+                 if len(row) == 4 and row[0] == str(pgid) and not row[2].startswith("Z")]
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGKILL)
+    return found
+
+
+def run_test(path: str, timeout: float = TEST_TIMEOUT,
+             left: list | None = None) -> tuple[int | None, str, str]:
     """Run one test file: (exit code, stdout, stderr); exit code None when it ran past
     ``timeout`` seconds and was killed, with everything it started (then the output is
-    what it wrote until then)."""
+    what it wrote until then). What a file that ended by itself left running is killed
+    too, and added to ``left`` (_left_running)."""
     # Children write UTF-8 regardless of the console code page (Windows: cp1252),
     # and undecodable bytes never crash the runner.
     # -u (unbuffered, the test alone): one killed at its time limit has written what it
@@ -579,13 +659,16 @@ def run_test(path: str, timeout: float = TEST_TIMEOUT) -> tuple[int | None, str,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                             encoding="utf-8", errors="replace",
                             start_new_session=os.name == "posix")
-    with _RUNNING_LOCK:
-        _RUNNING.add(proc)
-        stopped = _STOP.is_set()
     try:
+        with _RUNNING_LOCK:
+            _RUNNING.add(proc)
+            stopped = _STOP.is_set()
         if stopped:  # (Ctrl+C came while it started: _stop_all did not see it)
             _kill_tree(proc)
         out, err = proc.communicate(timeout=timeout)
+        found = _left_running(proc.pid)
+        if left is not None:
+            left += found
         return proc.returncode, out, err
     except subprocess.TimeoutExpired:
         _kill_tree(proc)
@@ -611,30 +694,61 @@ def _stop_all() -> None:
         _kill_tree(proc)
 
 
-def _result(name: str, verbose: bool = False) -> tuple[bool, str, str, bool]:
-    """Run one listed file: (passed, its block for stdout, for stderr, a pass that skipped
-    a part)."""
+class Result(NamedTuple):
+    """What came of one listed file."""
+    ok: bool
+    out: str                  # its block for stdout
+    err: str = ""             # ... and for stderr
+    skipped: bool = False     # a pass that skipped a part
+    unnoticed: bool = False   # a pass with an error on its stderr (_UNNOTICED)
+
+
+def _result(name: str, verbose: bool = False) -> Result:
+    """Run one listed file."""
     path = os.path.join(HERE, *name.split("/"))
     if not os.path.exists(path):  # listed above but gone: a test that never runs
-        return (False, f"FAIL  {name}  (missing: remove it from tests/run_all.py or restore it)\n",
-                "", False)
+        return Result(False, f"FAIL  {name}  (missing: remove it from tests/run_all.py or "
+                             "restore it)\n")
     t0 = time.time()
     # Per-test wall-clock cap: a wedged test must fail loudly (with its partial
     # output) rather than hang the whole CI job until the 6-hour runner limit.
     limit = TIMEOUTS.get(name, TEST_TIMEOUT)
-    code, stdout, stderr = run_test(path, limit)
+    left: list[str] = []
+    code, stdout, stderr = run_test(path, limit, left)
     dt = time.time() - t0
     if code is None:
-        return (False, f"FAIL  {name}  ({dt:.1f}s, TIMED OUT after {limit}s)\n"
-                + _ended(stdout[-2000:]), _ended(stderr[-2000:]), False)
-    ok = code == 0
-    head = f"{'PASS' if ok else 'FAIL'}  {name}  ({dt:.1f}s)\n"
+        return Result(False, f"FAIL  {name}  ({dt:.1f}s, TIMED OUT after {limit}s)\n"
+                      + _ended(stdout[-2000:]), _ended(stderr[-2000:]))
+    ended = bool(_LAST_LINE.match((stdout.rstrip().splitlines() or [""])[-1]))
+    ok = code == 0 and ended
+    why = "" if ok or code else ", status 0, but its last line is no PASS or SKIP line: ended early?"
+    head = f"{'PASS' if ok else 'FAIL'}  {name}  ({dt:.1f}s{why})\n" + _indented(
+        [f"(left running, killed: {what})" for what in left])
     if not ok:
-        return False, head + _ended(stdout[-2000:]), _ended(stderr[-2000:]), False
+        return Result(False, head + _ended(stdout[-2000:]), _ended(stderr[-2000:]))
     tail = stdout[-4000:] if verbose else ""
     skips = [ln.strip() for ln in stdout.splitlines() if _SKIP_LINE.match(ln)]
     shown = tail.splitlines() + [ln for ln in skips if ln not in tail]
-    return True, head + "".join(f"      {ln}\n" for ln in shown), "", bool(skips)
+    error = _UNNOTICED.search(stderr)
+    return Result(True, head + _indented(shown),
+                  _indented(_stderr_shown(stderr, error).splitlines()) if verbose else "",
+                  bool(skips), bool(error))
+
+
+def _indented(lines: list[str]) -> str:
+    return "".join(f"      {ln}\n" for ln in lines)
+
+
+def _stderr_shown(text: str, error: re.Match | None, size: int = 2000) -> str:
+    """The end of a passing test's stderr, and its first unnoticed error if that is further
+    up."""
+    cut = len(text) - size
+    if cut <= 0:
+        return text
+    if error is None or error.start() >= cut:
+        return text[cut:]
+    first = text[error.start():error.start() + size]
+    return first + "\n...\n" + text[max(cut, error.start() + size):]
 
 
 def _ended(text: str) -> str:
@@ -651,16 +765,24 @@ def _show(out: str, err: str) -> None:
         sys.stderr.flush()
 
 
-def run_one(name: str, verbose: bool = False, skipped: list | None = None) -> bool:
-    ok, out, err, skip = _result(name, verbose)
-    _show(out, err)
-    if skip and skipped is not None:
+def _note(name: str, res: Result, skipped: list | None, unnoticed: list | None) -> None:
+    """A pass the summary names: with a part skipped, with an error on its stderr."""
+    if res.skipped and skipped is not None:
         skipped.append(name)
-    return ok
+    if res.unnoticed and unnoticed is not None:
+        unnoticed.append(name)
+
+
+def run_one(name: str, verbose: bool = False, skipped: list | None = None,
+            unnoticed: list | None = None) -> bool:
+    res = _result(name, verbose)
+    _show(res.out, res.err)
+    _note(name, res, skipped, unnoticed)
+    return res.ok
 
 
 def run_many(names: list[str], jobs: int, verbose: bool = False,
-             skipped: list | None = None) -> list[str]:
+             skipped: list | None = None, unnoticed: list | None = None) -> list[str]:
     """Run `names` `jobs` at a time, in this order, each one's block printed whole once it
     ended (by this thread, the one Ctrl+C interrupts); the names that failed."""
     todo: queue.SimpleQueue = queue.SimpleQueue()
@@ -677,7 +799,7 @@ def run_many(names: list[str], jobs: int, verbose: bool = False,
             try:
                 done.put((name, _result(name, verbose)))
             except BaseException as e:  # (never a file without its result)
-                done.put((name, (False, f"FAIL  {name}  (run_all: {e!r})\n", "", False)))
+                done.put((name, Result(False, f"FAIL  {name}  (run_all: {e!r})\n")))
 
     for _ in range(min(jobs, len(names))):
         threading.Thread(target=worker, daemon=True).start()
@@ -685,15 +807,14 @@ def run_many(names: list[str], jobs: int, verbose: bool = False,
     for _ in names:
         while True:
             try:  # (with a timeout: Windows delivers Ctrl+C only between waits)
-                name, (ok, out, err, skip) = done.get(timeout=0.5)
+                name, res = done.get(timeout=0.5)
                 break
             except queue.Empty:
                 continue
-        _show(out, err)
-        if not ok:
+        _show(res.out, res.err)
+        if not res.ok:
             failed.append(name)
-        elif skip and skipped is not None:
-            skipped.append(name)
+        _note(name, res, skipped, unnoticed)
     return failed
 
 
@@ -724,7 +845,26 @@ def jobs_from(argv) -> int:
     return int(value)
 
 
+def _stop_on_signals() -> None:
+    """SIGTERM (`timeout`, kill) and SIGHUP (the terminal closed) end the run as Ctrl+C
+    does, with the running tests and what they started: those are in sessions of their own
+    and would go on. A signal ignored from outside (nohup) stays ignored; a handler that is
+    there already is replaced: under coverage (sigterm = true) that is coverage's own, which
+    saves its data and ends this process alone (the data is saved at the exit too)."""
+    def stop(signum, _frame) -> None:
+        for sig in caught:   # (one is enough: don't interrupt the clean-up)
+            signal.signal(sig, signal.SIG_IGN)
+        raise KeyboardInterrupt(signal.Signals(signum).name)
+
+    caught = [sig for sig in (signal.SIGTERM, signal.SIGHUP)
+              if signal.getsignal(sig) != signal.SIG_IGN]
+    for sig in caught:
+        signal.signal(sig, stop)
+
+
 def main(argv) -> int:
+    if os.name == "posix":
+        _stop_on_signals()
     with contextlib.suppress(AttributeError, ValueError):  # don't die on a narrow console
         sys.stdout.reconfigure(errors="replace")
     want_socat = "--socat" in argv
@@ -738,9 +878,11 @@ def main(argv) -> int:
             print("note: --socat given but socat binary not found; skipping socat tests")
 
     skipped: list[str] = []
+    unnoticed: list[str] = []
     if jobs == 1:
         print(f"running {len(selected)} test file(s)\n")
-        failed = [name for name in selected if not run_one(name, verbose, skipped)]
+        failed = [name for name in selected
+                  if not run_one(name, verbose, skipped, unnoticed)]
     else:
         rest, alone = schedule(selected)
         print(f"running {len(selected)} test file(s), {jobs} at a time"
@@ -751,7 +893,8 @@ def main(argv) -> int:
         ports = tempfile.mkdtemp(prefix="s2n_run_all_ports_")
         os.environ["SER2NETWEB_TEST_PORTS"] = ports
         try:
-            failed = run_many(rest, jobs, verbose, skipped) + run_many(alone, 1, verbose, skipped)
+            failed = (run_many(rest, jobs, verbose, skipped, unnoticed)
+                      + run_many(alone, 1, verbose, skipped, unnoticed))
         except BaseException:
             _stop_all()
             raise
@@ -761,10 +904,14 @@ def main(argv) -> int:
         order = {name: i for i, name in enumerate(selected)}
         failed.sort(key=lambda name: order[name])
         skipped.sort(key=lambda name: order[name])
+        unnoticed.sort(key=lambda name: order[name])
         print(f"\n(wall time {time.monotonic() - t0:.0f}s)", end="")
     print(f"\n{'-' * 40}\n{len(selected) - len(failed)} passed, {len(failed)} failed")
     if skipped:
         print(f"{len(skipped)} passed with skipped parts (SKIP lines above): " + ", ".join(skipped))
+    if unnoticed:
+        print(f"{len(unnoticed)} passed with an error on stderr (-v shows it): "
+              + ", ".join(unnoticed))
     if failed:
         print("FAILED: " + ", ".join(failed))
         return 1

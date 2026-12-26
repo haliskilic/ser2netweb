@@ -14,7 +14,9 @@
     finished jobs pruned by age and by count;
   * the bit-rate scan: CAN FD data bit rates (the one with frames kept, its summary),
     error frames and events counted apart from frames, the rate with fewer errors chosen,
-    a cancel during a step (settings put back, fewer steps), no valid frames anywhere.
+    a cancel during a step (settings put back, fewer steps), no valid frames anywhere; the
+    rate found kept without the jump width, data timing and TDC values of the one before; a
+    step that the adapter runs at another bit rate counts nothing.
 
 Pure Python, no bus. Run: python3 tests/can/test_can_jobs.py
 """
@@ -203,6 +205,18 @@ def test_life():
           "audit / history / clean-up raising are logged  OK")
 
 
+def test_revoked():
+    hub = FakeHub()
+    job = Scripted(hub, lambda j: j.sleep(30), user="ann", role="operator")
+    job.start()
+    job.revoke("ann may not transmit any more.")
+    assert job.wait(WAIT)
+    st = job.status()
+    assert st["state"] == "error" and st["error"] == {
+        "code": "not-allowed", "detail": "ann may not transmit any more."}, st
+    print("a job revoked ends with the reason  OK")
+
+
 def test_settings_lock_and_restore():
     hub = FakeHub()
     hub.lock = "bob"
@@ -252,7 +266,17 @@ def test_settings_lock_and_restore():
     assert st["state"] == "done" and st["result"]["restore_error"] == "the adapter is gone", st
     assert len(hub.settings_log) == 2 and hub.settings_log[1] == BusSettings(bitrate=500_000)
     assert hub.settings_log[0].listen_only and not hub.settings_log[0].loopback
-    hub.settings_result = hub.release_error = None
+    assert "could not be put back: the adapter is gone" in st["summary"], st["summary"]
+    # ... also when the hub answers so instead of raising (the adapter refused)
+    hub.release_error = hub.lock = None
+    hub.settings_log.clear()
+    hub.settings_result = lambda s: {"ok": len(hub.settings_log) < 2, "warning": "no answer"}
+    job = bt.BitrateScan(hub, {"bitrates": [500_000], "dwell_ms": 50, "settle_ms": 0},
+                         user="adm", role="admin")
+    job.start()
+    assert job.wait(WAIT)
+    assert job.status()["result"]["restore_error"] == "no answer", job.status()
+    hub.settings_result = None
     hub.lock = None
 
     # bus.manage off: nobody may configure
@@ -418,14 +442,84 @@ def test_scan_fd_errors_and_cancel():
           "apart, the rate with fewer errors, nothing found, a cancel mid-step  OK")
 
 
+def test_scan_keeps_only_the_rate():
+    """The bit rate found is kept as the scan ran it: the jump width (and with a data bit rate
+    found, the data phase's timing and TDC values) set for the rate before don't go with it."""
+    wanted = {"bitrate": 125_000, "sample_point": 0.75, "sjw": 4, "listen_only": False,
+              "restart_ms": 250, "fd": True, "data_bitrate": 1_000_000,
+              "data_sample_point": 0.8, "data_sjw": 8, "data_tq": 25, "data_prop_seg": 11,
+              "data_phase_seg1": 20, "data_phase_seg2": 8, "tdc_mode": "auto", "tdco": 64}
+
+    def scan(**params):
+        hub = FakeHub(wanted=dict(wanted))
+        feed = Feeder(hub, lambda s: ["frame"] if s.bitrate == 500_000 and (
+            not s.fd or s.data_bitrate in params.get("data_bitrates", [])) else [])
+        try:
+            job = bt.BitrateScan(hub, {"dwell_ms": 100, "settle_ms": 0, "keep_found": True,
+                                       **params}, user="adm", role="admin")
+            job.start()
+            assert job.wait(WAIT)
+            assert job.status()["result"].get("kept"), job.status()
+        finally:
+            feed.close()
+        return hub.settings_log[-1]
+
+    s = scan(bitrates=[250_000, 500_000])
+    assert (s.bitrate, s.sample_point, s.sjw) == (500_000, 0.0, 0), s
+    # (the data phase was not scanned: the bus's own stays, as the other settings)
+    assert (s.fd, s.data_bitrate, s.data_sjw, s.data_tq, s.tdco) == (True, 1_000_000, 8, 25, 64), s
+    assert not s.listen_only and s.restart_ms == 250, s
+    s = scan(bitrates=[500_000], fd=True, data_bitrates=[5_000_000])
+    assert (s.bitrate, s.sjw, s.fd, s.data_bitrate) == (500_000, 0, True, 5_000_000), s
+    assert (s.data_sample_point, s.data_sjw, s.data_tq, s.data_prop_seg, s.data_phase_seg1,
+            s.data_phase_seg2) == (0.0, 0, 0, 0, 0, 0), s
+    assert (s.tdc_mode, s.tdco) == ("", 0), "tdco 64 was for 1 Mbit/s"
+    s = scan(bitrates=[500_000], fd=True, data_bitrates=[1_000_000])
+    assert (s.data_bitrate, s.tdc_mode, s.tdco) == (1_000_000, "auto", 64), s
+    print("bit-rate scan: the rate found is kept without the jump width, data timing and TDC "
+          "values of the rate before  OK")
+
+
+def test_scan_adapter_runs_another_rate():
+    """A step counts when the adapter runs its bit rate as near as its clock gives it, not
+    when it says it runs another one (refused by nobody)."""
+    hub = FakeHub()
+    feed = Feeder(hub, lambda s: ["frame"])
+    runs = {62_000: 62_500, 125_000: 500_000}
+
+    def switch(settings):
+        with feed.lock:
+            return {"ok": True, "differs": True, "warning": "",
+                    "actual": {"bitrate": runs.get(settings.bitrate, settings.bitrate)}}
+
+    hub.settings_result = switch
+    try:
+        job = bt.BitrateScan(hub, {"bitrates": [125_000, 62_000], "dwell_ms": 100,
+                                   "settle_ms": 0}, user="adm", role="admin")
+        job.start()
+        assert job.wait(WAIT)
+    finally:
+        feed.close()
+    r = job.status()["result"]
+    assert [(s["applied"], s["frames"] > 0) for s in r["steps"]] == [
+        (False, False), (True, True)], r["steps"]
+    assert r["steps"][0]["warning"] == "the adapter runs 500000 bit/s, not 125000", r["steps"][0]
+    assert r["best"]["bitrate"] == 62_000 and len(r["found"]) == 1, r["found"]
+    print("bit-rate scan: a step the adapter runs at another bit rate counts nothing, one "
+          "within 1 % does  OK")
+
+
 def main():
     logging.basicConfig(level=logging.CRITICAL)
     test_params()
     test_port_inbox_and_frame_time()
     test_life()
+    test_revoked()
     test_settings_lock_and_restore()
     test_registry()
     test_scan_fd_errors_and_cancel()
+    test_scan_keeps_only_the_rate()
+    test_scan_adapter_runs_another_rate()
     print("\nPASS: CAN jobs")
 
 

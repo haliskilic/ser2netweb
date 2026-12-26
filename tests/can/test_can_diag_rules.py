@@ -11,7 +11,8 @@ without classic traffic is a stuck transmit path, not destroyed CAN FD frames; a
 ratio is no "bus errors"; one identifier that stopped among others that go on; earlier
 trouble by the driver's own bus-off count, and none when the earlier minutes were clean.
 
-Health probes: an unreadable modprobe .conf is skipped; CapEff missing or garbled means no
+Health probes: an unreadable modprobe .conf is skipped, a file is read once and hides those
+of its name in later folders; CapEff missing or garbled means no
 CAP_NET_ADMIN; a helper whose probe raises is "not available"; CAN sockets refused give the
 errno's name (not Linux: "not Linux"); a python-can backend that can't be imported is
 "not available" with the reason; a socketcan listing that raises is reported as
@@ -192,6 +193,20 @@ def test_health_probes():
         found = diag.blacklist_entries((tmp,))
         assert [(os.path.basename(e["file"]), e["line"], e["module"]) for e in found] == [
             ("can.conf", 1, "can_raw")], found
+    # one file seen by two paths (/lib is a link to /usr/lib), one that a file of the same
+    # name in an earlier folder replaces
+    with tempfile.TemporaryDirectory() as tmp:
+        etc, usr, lib = (os.path.join(tmp, x) for x in ("etc", "usr", "lib"))
+        for folder in (etc, usr, lib):
+            os.makedirs(folder)
+        for folder in (usr, lib):
+            with open(os.path.join(folder, "kvaser.conf"), "w", encoding="utf-8") as fh:
+                fh.write("blacklist kvaser_usb\n")
+        found = diag.blacklist_entries((etc, usr, lib))
+        assert [os.path.dirname(e["file"]) for e in found] == [usr], found
+        with open(os.path.join(etc, "kvaser.conf"), "w", encoding="utf-8"):
+            pass
+        assert diag.blacklist_entries((etc, usr, lib)) == []
     old_read = diag._read
     try:
         for status in ("Name:\tx\nCapEff:\tzz\n", "Name:\tx\nCapEff:\n", "Name:\tx\n"):

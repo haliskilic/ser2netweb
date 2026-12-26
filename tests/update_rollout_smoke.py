@@ -7,7 +7,7 @@ machine.
     sudo python3 tests/update_rollout_smoke.py <build A> <next build>
 
 Two nodes of one LAN cluster on 127.0.0.1 (no discovery, no broadcast): build A installed
-with systemd/ser2netweb-install.sh (the node, under systemd with root's updater), and build
+with packaging/systemd/ser2netweb-install.sh (the node, under systemd with root's updater), and build
 A run by hand with a data folder of its own (the coordinator, its manual peer the node).
 GitHub is the stand-in of tests/_fake_github.py: root's trust file names it for the
 updater, and the node's own update check is pointed at it from inside the binary by a
@@ -61,7 +61,7 @@ NODE_ID, COORD_ID = "a0b1c2d3e4f50001", "a0b1c2d3e4f50002"
 PASSWORD = "rollout-smoke-" + secrets.token_hex(8)
 
 # Test code inside the node's binary: put first on its path under the name of a module the
-# server imports when it starts (as tests/test_update_windows.py does), it hands over to
+# server imports when it starts (as tests/updates/test_update_windows.py does), it hands over to
 # the real module, then points the update check at the stand-in for GitHub (in the service
 # only: root's updater reads root's trust file).
 SHIM_CODE = r'''

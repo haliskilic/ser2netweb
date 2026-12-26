@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from ..config import lock_down_dir, mapping_file, valid_mapping_id
 from .backend import BackendError, CanBackend, make_backend
 from .config import CanBusConfig, bus_settings
-from .lend import LendService
+from .lend import LendError, LendService
 from .sim import MODES as SIM_MODES
 
 if TYPE_CHECKING:
@@ -94,6 +94,29 @@ class _LevelText(logging.Filter):
             if not msg.startswith(record.levelname):
                 record.msg, record.args = f"{record.levelname}: {msg}", None
         return True
+
+
+class _BusLogFile(logging.FileHandler):
+    """A bus's log file, opened with its first line. One that can't be opened (it belongs to
+    another account) costs its lines, told once, never the thread that logs."""
+
+    def __init__(self, path: str, failed: Callable[[OSError], None]) -> None:
+        super().__init__(path, encoding="utf-8", delay=True)
+        self._failed, self._told = failed, False
+
+    def emit(self, record: logging.LogRecord) -> None:
+        # (opened here: a newer Python's FileHandler.emit() gives an error of the opening to
+        # handleError, a traceback on stderr per line, instead of raising it)
+        if self.stream is None:
+            try:
+                self.stream = self._open()
+            except OSError as e:
+                if not self._told:
+                    self._told = True
+                    self._failed(e)
+                return
+        self._told = False
+        super().emit(record)
 
 
 class _ToAllLog(logging.Handler):
@@ -195,6 +218,9 @@ class CanManager:
         self._errors: dict[str, str] = {}    # bus id -> why its hub could not be started
         self._services: dict[str, Any] = {}  # bus id -> its services.ServiceSet
         self._extras: dict[str, Any] = {}    # bus id -> its extras.BusExtras (running hubs)
+        # bus id -> its hub's locks (kind -> hub.Lock), kept over a restart, a stop and a lease
+        self._locks: dict[str, dict[str, Any]] = {}
+        self._ending: set[asyncio.Task[None]] = set()   # extras still stopping (_stop)
         self._jobs: Any = None               # jobs.JobRegistry, made with the first job
         self._records: Any = None            # record.RecordManager, made when first asked for
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -268,7 +294,8 @@ class CanManager:
         try:
             path = self.log_path(bus.id)
             os.makedirs(self.logs_dir, exist_ok=True)
-            fh = logging.FileHandler(path, encoding="utf-8", delay=True)
+            fh = _BusLogFile(path, lambda e: self.log(
+                f"could not open the log of CAN bus {bus.id!r}: {e}"))
             fh.setFormatter(LineFormatter())
             lg.addHandler(fh)
         except (OSError, ValueError) as e:
@@ -518,6 +545,8 @@ class CanManager:
             self._forget_logger(bid)
         for bid in [b for b in self._errors if b not in wanted]:
             del self._errors[bid]
+        for bid in [b for b in self._locks if b not in wanted]:
+            del self._locks[bid]
         for bid in [b for b in self._names if b not in wanted and b not in self._hubs]:
             del self._names[bid]
         await self._sync_services(buses)
@@ -617,6 +646,9 @@ class CanManager:
         if line is not None:
             from .history import attach
             attach(hub, line, lg)
+        share_locks = getattr(hub, "share_locks", None)
+        if share_locks is not None:
+            share_locks(self._locks.setdefault(bus.id, {}))
         hub.start()
         return hub
 
@@ -635,16 +667,25 @@ class CanManager:
         extras = [x for x in (self._extras.pop(bid, None) for bid, _hub in hubs)
                   if x is not None]
         if extras:  # (they hold sessions of the hubs: first; at most a third of the time)
-            with suppress(Exception):
-                await asyncio.wait_for(asyncio.gather(*(x.stop() for x in extras),
-                                                      return_exceptions=True),
-                                       max(0.1, timeout / 3))
+            tasks = {asyncio.create_task(self._stop_extras(x), name="can-extras-stop")
+                     for x in extras}
+            # one that takes longer goes on beside the hub's stop: cancelled, the parts after
+            # the one it waits for (threads, an MQTT client) would stay, and the hub with them
+            self._ending |= tasks
+            for t in tasks:
+                t.add_done_callback(self._ending.discard)
+            await asyncio.wait(tasks, timeout=max(0.1, timeout / 3))
             timeout = max(0.1, deadline - time.monotonic())
         late = await asyncio.to_thread(self._stop_hubs, hubs, timeout)
         if late:
             names = ", ".join(sorted(self._names.get(bid, bid) for bid in late))
             self.log(f"stopping: {len(late)} CAN bus(es) did not stop within "
                      f"{budget or timeout:g} s, left to finish on their own: {names}")
+
+    @staticmethod
+    async def _stop_extras(extras: Any) -> None:
+        with suppress(Exception):
+            await extras.stop()
 
     def _stop_hubs(self, hubs: list[tuple[str, Any]], timeout: float) -> list[str]:
         """Stop the hubs side by side, for at most `timeout` seconds in all; the ids of those
@@ -710,8 +751,12 @@ class CanManager:
     # ---------------------------------------------------------------- a lent adapter
     async def begin_lend(self, bus_id: str) -> None:
         """The bus's adapter is lent out (lend.py): its hub stops and none starts until
-        end_lend()."""
+        end_lend(). LendError when the lease ended while this waited for its turn (a change
+        that switched lending off): the hub runs on."""
         async with self._lock:
+            if not self.lend.is_lent(bus_id):
+                raise LendError("conflict", "The lease ended before it began: lending was "
+                                            "switched off for the bus.")
             hub = self._hubs.pop(bus_id, None)
             if hub is not None:
                 await self._stop([(bus_id, hub)], STOP_TIMEOUT_S)
@@ -731,6 +776,7 @@ class CanManager:
             why = await self._start(bus)
             if not why:   # (the hub says "adapter … open" once the adapter is there)
                 self.bus_logger(bus).info("started again: the lease is over")
+            await self._sync_services(list(self.state.config.can_buses))
             self._watch()
 
     # ---------------------------------------------------------------- a missing adapter
@@ -757,6 +803,10 @@ class CanManager:
     async def _watch_loop(self) -> None:
         while True:
             await asyncio.sleep(WATCH_S)
+            try:
+                self._watch_starters()
+            except Exception as e:  # never ends the watch
+                self.log(f"ERROR: looking at who started the CAN jobs failed: {e!r}")
             for bid, hub in list(self._hubs.items()):
                 reopen = getattr(hub, "reopen", None)
                 if reopen is None:
@@ -767,6 +817,21 @@ class CanManager:
                 except Exception as e:  # never ends the watch
                     self.log(f"[{self._names.get(bid, bid)}] ERROR: opening its adapter "
                              f"again failed: {e!r}")
+
+    def _watch_starters(self) -> None:
+        """A job that sends frames ends once whoever started it may not any more (the token
+        revoked, the account deleted or below operator), as the console's jobs do."""
+        lock = getattr(self.state, "config_lock", None)
+        if lock is not None and lock.locked():   # (a change that may still be rolled back)
+            return
+        for job in self.jobs.jobs():
+            who = job.starter
+            if who is None or job.finished or not job.transmits or \
+                    self.state.sequences.may_still_write(who):
+                continue
+            job.revoke(f"{who.label} may not transmit any more.")
+            self.log(f"[{self._names.get(job.hub.bus.id, job.hub.bus.id)}] CAN job {job.id} "
+                     f"({job.kind}) ended: {who.label} may not transmit any more")
 
     async def _observe_loop(self) -> None:
         while True:

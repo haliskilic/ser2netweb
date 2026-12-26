@@ -13,7 +13,7 @@ one that lost the port then failed to start its UI. Checks:
   * without a terminal (a service, a container's first start): the port stays, with a
     warning on the console and in the start-up log (prepare_config's notes).
 
-Run: python3 tests/test_console_port_picker.py
+Run: python3 tests/serial/test_console_port_picker.py
 """
 from __future__ import annotations
 

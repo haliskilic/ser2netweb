@@ -39,7 +39,7 @@ başlar.
 | `job` | çalıştığı sürece bir konsol komutu, dizisi ya da dosya aktarımı veya bir önyükleyici ortamı işi (`job`: kimliği; gönderdikleri, BREAK'leri, aldıkları) | onu başlatan (bir hesap ya da bir token) |
 
 **Trafik.** Seri porta ulaşan her şey, gönderen oturumun adına *cihaza* olarak kaydedilir;
-ser2netweb'in kendisininkiler (yoklama metni, `openstr`, `closestr`, bir Modbus geçidinin
+ser2netweb'in kendisininkiler (sorgu dizesi, `openstr`, `closestr`, bir Modbus geçidinin
 yoklaması, bir darbenin kapatma yazması, bir güvenli değer) 0 numaralı oturumdur. Cihazın
 gönderdiği *cihazdan* olarak 0 numaralı oturuma kaydedilir (her istemci almıştır). Bir
 Modbus geçidinin yanıtı tek bir isteyene gider: o oturumun adına, master'ın gönderdiği unit
@@ -66,11 +66,11 @@ değerini gösterir.
 | `break` | bir seri BREAK (bir telnet istemcisinin, web konsolunun, bir işin) |
 | `kick`, `refused` | yer açmak için atılan bir istemci (kendi oturumunun adına), izin listesi, en çok bağlantı sayısı ya da kapalı port yüzünden geri çevrilen bir bağlantı ya da datagram: adres ve neden başına dakikada en çok bir, hat başına dakikada en çok 20; kaç tanesinin atlandığı (`held`) ve kaç adresten geldiği bir sonrakiyle ya da dakika bitince (`why`: `held back`; en çok yeniden deneyen adreslerle `repeated` ve `repeats`) kaydedilir, böylece içeri alınmayan gönderenler geçmişi dolduramaz |
 | `write-refused` | geri çevrilen bir yazma: MQTT'den ya da Sparkplug B'den (salt okunur, geçersiz, çok uzun, meşgul), salt okunur bir Modbus geçidinin geri çevirdiği bir istek, yalnızca dinleyebilen bir istemcinin girdisi; bir iş portu tutarken atılan baytlar ya da bir BREAK (`why` `held`, `job`: kimliği, `source`, `bytes`), oturum ve iş başına bir kez: toplamlar işin `hold-end`'inde |
-| `live-change`, `start`, `stop`, `restart` | bir eşleme oluşturuldu, değiştirildi ya da silindi (canlı; içe aktarma, config.json'ın yeniden okunması, bir yedekten geri yükleme ve değişiklik geçmişinden geri yükleme ile de: `via`, `version`), başlatıldı, durduruldu, yeniden başlatıldı; hiçbir şey değişmeden kaydedilen bir form bir şey kaydetmez |
+| `live-change`, `start`, `stop`, `restart` | bir eşleme ya da CAN hattı oluşturuldu, değiştirildi ya da silindi (canlı; config.json'ın yeniden okunması, bir yedekten geri yükleme ve değişiklik geçmişinden geri yükleme ile, eşlemelerde içe aktarma ile de: `via`, `version`; değişen bir CAN hattında `sections`), başlatıldı, durduruldu, yeniden başlatıldı; hiçbir şey değişmeden kaydedilen bir form bir şey kaydetmez |
 | `save-default`, `revert` | bir canlı değişiklik varsayılan olarak kaydedildi ya da geri alındı |
 | `capture-start`, `capture-end` | süreli bir kayıt başladı, durduruldu ya da süresi doldu |
 | `replay-start`, `replay-client`, `replay-end` | hattın bir oynatması (aşağıda) |
-| `job-start`, `job-end` | bir konsol komutu, dizisi, dosya aktarımı ya da önyükleyici ortamı işi başladı ya da bitti, kendi oturumunda (`job`, `job_kind`, `title`; bitişte: `state`, `reason`, `detail`, `bytes_sent`, `discarded`) |
+| `job-start`, `job-end` | bir konsol komutu, dizisi, dosya aktarımı ya da önyükleyici ortamı işi başladı ya da bitti, kendi oturumunda (`job`, `job_kind`, `title`; bitişte: `state`, `reason`, `bytes_sent`, `discarded`, operatör ve adminler için bir de trafiği hiçbir zaman alıntılamayan `detail`; trafik işin sonucundadır) |
 | `hold-start`, `hold-end` | bir iş portu yalnızca kendisi için aldı ya da bıraktı; bitiş, o arada diğer yazanların gönderip kaybettiklerini söyler (`discarded`: bayt; `sources`: kimden, bayt, BREAK, ayar değişikliği, mesaj sayısıyla) |
 | `content-match`, `content-rule-off` | bir içerik uyarısının kuralı eşleşti (3.6.1'den beri), eşleştiği trafiğin zamanında: `rule` (adı, yoksa kısaltılmış deseni), `rule_index` (0'dan), `match` (`text`, `regex`, `hex`), `direction` (`from_device`, `to_device`; seriden seriye bir köprüde `from_device` A portunun gönderdiğidir); alıntı yok, çünkü izleyiciler hat olaylarını görür. Trafiğin 10 saniyesinde kural başına en fazla 10; bir kuralın fazlası 10 saniyesi bitince kaydedilir (`why`: `held back`, `held`), hat başına dakikada en fazla 60 (sonra dakika bitince `held` ile bir `held back`); kapatılan bir kural (`reason`) — bkz. [Trafik içeriği uyarıları](content-alerts.md) |
 

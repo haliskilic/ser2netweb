@@ -1,5 +1,5 @@
 """The web UI's controls of 3.10.0 in a real browser (Playwright + Chromium, opt-in like
-tests/test_ui_layout.py):
+tests/web/test_ui_layout.py):
 
   * a mapping row's More menu (a button and a role=menu list): Enter opens it on its first
     item, ↓ ↑ Home End move (round), Escape closes it and gives the focus back to More, ↓ on
@@ -57,6 +57,14 @@ tests/test_ui_layout.py):
     is kept while the pointer is pressed, or while Space is held on the button: Space
     clicks on its release), and the focus on a card's button stays on it (the same id)
     once the card is drawn again, so Enter acts;
+  * the Fleet updates page's Approve, Install and Roll out ask their question first: nothing
+    is sent when it is dismissed, the nodes ticked and the action when it is accepted, and
+    every button of the form is off while the request runs;
+  * a mapping's History download with another format chosen: no question about unsaved
+    changes, neither for the download nor at Close; one event / one session found is
+    said in the singular;
+  * phone cards (390 px): a label of two lines makes its cell as high as itself, and the
+    value stays beside it;
   * (3.11.0) the rows of what was deleted live (a mapping, a CAN bus, a peer's mapping) keep
     their two buttons on one line from 1100 px, in English and Turkish, the page not
     scrolling sideways (test_ui_layout.py's ROW_LINES_JS and CHECK_JS).
@@ -760,6 +768,30 @@ def check_plot(page, base, bad):
     page.click("[data-theme-toggle]")
 
 
+def check_database_upload(page, base, bad):
+    """The CAN Signals tab: an uploaded database's counts, and its row's labels."""
+    page.goto(f"{base}/can/{BUS}#signals")
+    page.wait_for_selector("#db-send")
+    for n, m, want in ((1, 1, "one.dbc: 1 message, 1 signal."),
+                       (2, 3, "one.dbc: 2 messages, 3 signals.")):
+        db = {"name": "one.dbc", "attached": True, "loaded": True, "messages": n, "signals": m,
+              "format": "dbc", "size": 100, "warnings": []}
+        page.route("**/databases/one.dbc?*", lambda route, _r, d=db: route.fulfill(
+            json={"database": d, "databases": [d], "warnings": []}))
+        page.set_input_files("#db-file", {"name": "one.dbc", "mimeType": "text/plain",
+                                          "buffer": b"x"})
+        page.click("#db-send")
+        if not until(page, "w => document.querySelector('[data-db-msg]').textContent.includes(w)",
+                     10000, want):
+            bad.append("database upload: says " + repr(page.text_content("[data-db-msg]"))
+                       + f", not {want!r}")
+        page.unroute("**/databases/one.dbc?*")
+    labels = page.eval_on_selector_all("[data-dbs-body] td[data-label]",
+                                       "l => l.map(td => td.dataset.label)")
+    if "Messages / signals" not in labels:
+        bad.append(f"database row: labels {labels}")
+
+
 def check_late_answer(page, base, bad):
     """A row action's answer after the table was replaced: htmx sends its afterRequest to the
     removed button alone, so app.js (0b) sends it again on the document."""
@@ -1127,6 +1159,154 @@ def check_card_list(page, base, bad):
             page.request.post(f"{base}/api/can/timelines/{tid}/stop", headers={"X-CSRF-Token": token})
 
 
+def check_fleet_questions(page, base, bad):
+    page.goto(base + "/fleet")
+    if not present(page, "#fleet-nodes input[name=node]", 20000):
+        bad.append("fleet: no table of nodes")
+        return
+    asked, held = [], []
+    accept = [False]
+
+    def answer(d):
+        asked.append(d.message)
+        if accept[0]:
+            d.accept()
+        else:
+            d.dismiss()
+    page.on("dialog", answer)
+    page.route("**/api/fleet/action", lambda route: held.append(route))
+    page.locator("#fleet-nodes input[name=node]").first.check()
+    for action, words in (("approve", "Approve the release"), ("install", "Install the release"),
+                          ("rollout", "Roll the release out")):
+        del asked[:], held[:]
+        accept[0] = False
+        page.click(f"#fleet-{action}")
+        page.wait_for_timeout(200)   # (a request would have gone out by now)
+        if len(asked) != 1 or not asked[0].startswith(words):
+            bad.append(f"fleet {action}: asked {asked}")
+        if held:
+            bad.append(f"fleet {action}: sent although the question was dismissed")
+            while held:
+                held.pop().fulfill(status=200, content_type="text/html", body="<p>stub</p>")
+            continue
+        accept[0] = True
+        page.click(f"#fleet-{action}")
+        t = time.monotonic()
+        while not held and time.monotonic() - t < 10:
+            page.wait_for_timeout(50)
+        if not held:
+            bad.append(f"fleet {action}: nothing sent once accepted")
+            continue
+        sent = held[0].request.post_data or ""
+        if f"action={action}" not in sent or sent.count("action=") != 1 or "node=" not in sent:
+            bad.append(f"fleet {action}: sent {sent}")
+        on = page.evaluate("() => [...document.querySelectorAll('#fleet-form .toolbar button')]"
+                           ".filter(b => !b.disabled).map(b => b.id)")
+        if on:
+            bad.append(f"fleet {action}: still enabled while it runs: {on}")
+        held.pop().fulfill(status=200, content_type="text/html", body="<p id=stub-ok>stub</p>")
+        if not until(page, "id => document.getElementById('stub-ok') &&"
+                           " !document.getElementById(id).disabled", 10000, f"fleet-{action}"):
+            bad.append(f"fleet {action}: the answer is not shown or the button stays off")
+        page.evaluate("() => { document.getElementById('form-panel').textContent = ''; }")
+    page.unroute("**/api/fleet/action")
+    page.remove_listener("dialog", answer)
+
+
+def check_history_download(page, base, bad):
+    page.goto(base + "/")
+    asked, got = [], []
+
+    def answer(d):
+        asked.append(d.type)
+        d.dismiss()
+
+    def export(route):
+        got.append(route.request.method)
+        route.fulfill(status=200, headers={"Content-Type": "text/csv",
+                      "Content-Disposition": "attachment; filename=x.csv"}, body="a,b\n")
+    page.on("dialog", answer)
+    page.route("**/api/history/*/export?*", export)
+    page.wait_for_selector(f"#m-{ALPHA}-history")
+    page.click(f"#m-{ALPHA}-history")
+    if not present(page, "#form-panel [data-h-download-toggle]"):
+        bad.append("history: no Download in the panel")
+        return
+    page.click("[data-h-download-toggle]")
+    page.select_option("[data-h-format]", "csv")
+    page.click("[data-h-download] button[type=submit]")
+    t = time.monotonic()
+    while "GET" not in got and not asked and time.monotonic() - t < 10:
+        page.wait_for_timeout(50)
+    if "GET" not in got or asked:
+        bad.append(f"history download: asked {asked}, requests {got}")
+    # one event is "1 event", two are "2 events"
+    for n, want in ((1, "1 event"), (2, "2 events")):
+        events = [{"no": i + 1, "ts": 1766600000000000000 + i, "type": "mark", "sid": 0}
+                  for i in range(n)]
+        page.route("**/api/history/*/events?*", lambda route, _r, evs=events: route.fulfill(
+            json={"events": evs, "sessions": {}, "complete": True, "last": len(evs)}))
+        page.click("#form-panel [id$=-tab-events]") if n == 1 else page.click(
+            "#form-panel [data-h-filters] button[type=submit]")
+        if not until(page, "w => document.querySelector('#form-panel [data-h-status]')"
+                           ".textContent === w", 10000, want):
+            bad.append("history: says " + repr(page.text_content("#form-panel [data-h-status]"))
+                       + f", not {want!r}")
+        page.unroute("**/api/history/*/events?*")
+    del asked[:]
+    page.click("#history-close")
+    if not until(page, "() => !document.querySelector('[data-h-download]')", 5000) or asked:
+        bad.append(f"history: Close asked {asked}")
+    page.unroute("**/api/history/*/export?*")
+    page.remove_listener("dialog", answer)
+    page.goto(base + "/history")
+    for n, want in ((1, "1 session"), (2, "2 sessions")):
+        rows = [{"sid": i, "node": "self", "node_kind": "self", "key": "m-x", "kind": "raw"}
+                for i in range(n)]
+        page.route("**/api/history/search?*", lambda route, _r, found=rows: route.fulfill(
+            json={"sessions": found, "nodes": [], "complete": True}))
+        page.click("#history-search-form button[type=submit]")
+        if not until(page, "w => document.querySelector('[data-ho-status]').textContent === w",
+                     10000, want):
+            bad.append("session search: says " + repr(page.text_content("[data-ho-status]"))
+                       + f", not {want!r}")
+        page.unroute("**/api/history/search?*")
+
+
+def check_card_labels(page, base, bad):
+    """Cards of a narrow window: each label inside its cell, the value beside it."""
+    page.set_viewport_size({"width": 390, "height": 800})
+    try:
+        page.goto(base + "/settings")
+        got = page.evaluate("""() => {
+          const t = document.createElement('table');
+          t.className = 'grid stackable th-wrap';
+          t.innerHTML = '<tbody><tr><td class="col-name">x</td>' +
+            '<td data-label="Frames in / out by hand">1</td><td data-label="Sent">2</td>' +
+            '<td data-label="Mappings in use now"><div>one</div><div>two</div><div>three</div></td>' +
+            '</tr></tbody>';
+          document.querySelector('main').prepend(t);
+          return [...t.querySelectorAll('td[data-label]')].map(td => {
+            const b = getComputedStyle(td, '::before'), r = document.createRange();
+            r.selectNodeContents(td);
+            const c = td.getBoundingClientRect(), v = r.getBoundingClientRect();
+            return {label: td.dataset.label, high: parseFloat(b.height), cell: c.height,
+                    line: parseFloat(b.lineHeight) || parseFloat(b.fontSize) * 1.2,
+                    value: v.left - c.left - parseFloat(getComputedStyle(td).paddingLeft),
+                    top: v.top - c.top};
+          });
+        }""")
+        if got[0]["high"] < 1.5 * got[0]["line"]:
+            bad.append(f"cards: the long label takes one line: {got[0]}")
+        for g in got:
+            if g["high"] + 1 > g["cell"]:
+                bad.append(f"cards: label {g['high']:.0f} px in a cell of {g['cell']:.0f}: {g['label']}")
+            if abs(g["value"]) > 1 or g["top"] > 6:
+                bad.append(f"cards: the value is not beside its label: {g}")
+    finally:
+        page.set_viewport_size({"width": 1280, "height": 900})
+
+
 def check_deleted_rows(page, base, peer_base, bad):
     """Rows of what was deleted live: a mapping on the dashboard, a CAN bus on /can and the
     peer's mapping in the LAN cluster panel; their Save as default and Back to default on one
@@ -1233,6 +1413,10 @@ def main():
             print("signal plot: readout by pointer and keyboard, theme: "
                   + ("OK" if len(bad) == n else "problems"), flush=True)
             n = len(bad)
+            check_database_upload(page, srv.base, bad)
+            print("CAN database upload: counts of one and more, the row's labels: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
             check_late_answer(page, srv.base, bad)
             print("an action answered after the table was replaced: "
                   + ("OK" if len(bad) == n else "problems"), flush=True)
@@ -1253,6 +1437,18 @@ def main():
             print("(#277) a CAN list of cards drawn again: a press across a redraw acts, the "
                   "focus stays: " + ("OK" if len(bad) == n else "problems"), flush=True)
             n = len(bad)
+            check_fleet_questions(page, srv.base, bad)
+            print("Fleet updates: Approve, Install and Roll out ask first: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_history_download(page, srv.base, bad)
+            print("History: a download asks nothing about unsaved changes, counts of one: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_card_labels(page, srv.base, bad)
+            print("cards @390: labels of two lines inside their cells: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
             check_deleted_rows(page, srv.base, peer.base, bad)
             print("rows deleted live: their buttons on one line from 1100 px (en, tr): "
                   + ("OK" if len(bad) == n else "problems"), flush=True)
@@ -1270,6 +1466,4 @@ def main():
 
 
 if __name__ == "__main__":
-    t0 = time.monotonic()
     main()
-    print(f"({time.monotonic() - t0:.0f} s)")

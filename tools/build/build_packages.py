@@ -1,25 +1,25 @@
 """The .deb and .rpm packages of the standalone Linux executables, built with nfpm.
 
-    python3 tools/build_packages.py fetch-nfpm DIR      # the pinned nfpm into DIR, checked
-    python3 tools/build_packages.py build --nfpm NFPM --out OUT ARTIFACTS
-    python3 tools/build_packages.py unit                # the unit the packages install
-    python3 tools/build_packages.py helper-unit         # and the helper's
-    python3 tools/build_packages.py names [--arch A] [--format deb|rpm]
-                                                        # the file names of this version
-    python3 tools/build_packages.py version             # that version
+    python3 tools/build/build_packages.py fetch-nfpm DIR      # the pinned nfpm into DIR, checked
+    python3 tools/build/build_packages.py build --nfpm NFPM --out OUT ARTIFACTS
+    python3 tools/build/build_packages.py unit                # the unit the packages install
+    python3 tools/build/build_packages.py helper-unit         # and the helper's
+    python3 tools/build/build_packages.py names [--arch A] [--format deb|rpm]
+                                                              # the file names of this version
+    python3 tools/build/build_packages.py version             # that version
 
 ARTIFACTS is laid out as the CI workflow downloads the standalone build's artifacts:
 ser2netweb-linux-<x64|arm64>/ser2netweb and meta-linux-<x64|arm64>/THIRD-PARTY-LICENSES.txt
 (either architecture may be missing; --arch picks some). For each architecture `build`
 writes the two packages packaging/nfpm.yaml describes into OUT, named as
-tools/release_guard.py lists them for ser2netweb/__init__.py's version:
+tools/release/release_guard.py lists them for ser2netweb/__init__.py's version:
 
   /usr/bin/ser2netweb                         the executable, unchanged
-  /usr/lib/systemd/system/ser2netweb.service  systemd/ser2netweb-standalone.service with
+  /usr/lib/systemd/system/ser2netweb.service  packaging/systemd/ser2netweb-standalone.service with
                                               ExecStart=/usr/bin/ser2netweb (unit())
   /usr/lib/systemd/system/ser2netweb-helper.service
                                               the privileged helper (CAN interfaces; root):
-                                              systemd/ser2netweb-helper-standalone.service
+                                              packaging/systemd/ser2netweb-helper-standalone.service
                                               with /usr/bin/ser2netweb (helper_unit())
   /usr/lib/sysusers.d/ser2netweb.conf         the account ser2netweb, home /var/lib/ser2netweb
   /usr/lib/tmpfiles.d/ser2netweb.conf         /var/lib/ser2netweb, 0700, the account's

@@ -29,7 +29,9 @@ kaydedilir; `config.json`'un biçimi değişmez.
   (satırın **Diğer** menüsünde: bir eşlemenin, 3.11.0'dan beri bir CAN hattının ve filo
   görünümünde bir eşin eşlemesinin; canlı silinmişse satırın kendisinde; ikisi de önce
   sorar), formlarda **Uygula** (canlı) ya da **Uygula ve varsayılan olarak
-  kaydet** (ikisi birden; kaydetme reddedilirse değişiklik canlı kalır ve bildirim nedenini
+  kaydet** (ikisi birden; yeni bir kaydın formunda **Eşleme oluştur** / **CAN hattını
+  oluştur** ve **Oluştur ve varsayılan olarak kaydet**; kaydetme reddedilirse değişiklik canlı
+  kalır ve bildirim nedenini
   söyler). *Varsayılana dön* varsayılanı geri getirir ve çalışan hemen ona uyar: canlı
   eklenen bir eşleme silinir, canlı silinen geri gelir, adaptör ayarları canlı değiştirilmiş
   bir CAN hattı varsayılan ayarlarla yeniden başlar. Bir eşlemeyi değiştirebilen (operator)

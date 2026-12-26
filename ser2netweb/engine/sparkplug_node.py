@@ -59,9 +59,9 @@ import os
 import random
 import threading
 import time
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
-from ..config import point_scale
+from ..config import REPLACE_WAIT_S, point_scale, replace_when_free
 from . import sparkplug
 from .mqtt_pub import MqttPublisher, shown
 
@@ -87,13 +87,13 @@ BDSEQ_FILE = "sparkplug-bdseq.json"
 _bdseq_lock = threading.Lock()  # nodes renew their Will on paho's threads
 
 
-def load_bdseq(path: str, key: str) -> Optional[int]:
+def load_bdseq(path: str, key: str, wait: bool = True) -> Optional[int]:
     """The bdSeq stored for edge node ``key`` ("<group>/<node>"), or None if there is none
-    (no file yet). Raises OSError / ValueError if the file can't be read or makes no sense."""
+    (no file yet). Raises OSError / ValueError if the file can't be read (``wait``: see
+    save_bdseq) or makes no sense."""
     with _bdseq_lock:
         try:
-            with open(path, encoding="utf-8") as fh:
-                data = json.load(fh)
+            data = _read_when_free(path, wait)
         except FileNotFoundError:
             return None
     if not isinstance(data, dict):
@@ -105,15 +105,16 @@ def load_bdseq(path: str, key: str) -> Optional[int]:
     return value
 
 
-def save_bdseq(path: str, key: str, value: int) -> None:
+def save_bdseq(path: str, key: str, value: int, wait: bool = True) -> None:
     """Store edge node ``key``'s bdSeq: the file is rewritten whole (a temporary file,
     flushed to the disk, renamed over it), so a power loss leaves the old one or the new
-    one. A file that can't be read is started afresh. Raises OSError."""
+    one. A file that makes no sense is started afresh; one that can't be read is left alone
+    (it has the other nodes' numbers). ``wait``: on Windows, try again for a while when
+    another program has the file open (not from the event loop). Raises OSError."""
     with _bdseq_lock:
         try:
-            with open(path, encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, ValueError):
+            data = _read_when_free(path, wait)
+        except (FileNotFoundError, ValueError):
             data = None
         data = dict(data) if isinstance(data, dict) else {}
         data[key] = value
@@ -122,7 +123,61 @@ def save_bdseq(path: str, key: str, value: int) -> None:
             fh.write(json.dumps(data, sort_keys=True) + "\n")
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        if wait:
+            replace_when_free(tmp, path)
+        else:
+            os.replace(tmp, path)
+
+
+def _read_when_free(path: str, wait: bool):
+    end = time.monotonic() + (REPLACE_WAIT_S if wait else 0.0)
+    while True:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return json.load(fh)
+        except PermissionError:
+            if time.monotonic() >= end:
+                raise
+        time.sleep(0.05)
+
+
+class FirstBdSeq(NamedTuple):
+    """The bdSeq of a run's first session: ``stored`` False if it could not be stored;
+    ``note``: what the log should say about it."""
+    value: int
+    stored: bool = True
+    note: str = ""
+
+
+def _node_ids(mapping) -> tuple[str, str]:
+    """The (group, edge node) IDs of a mapping (or a CAN bus) with Sparkplug B."""
+    mq = mapping.mqtt
+    return (mq.sparkplug_group_id.strip() or "ser2net",
+            mq.sparkplug_node_id.strip() or sparkplug.sanitize_id(mapping.name))
+
+
+def first_bdseq(mapping, state_dir: Optional[str], wait: bool = True) -> FirstBdSeq:
+    """The bdSeq of this run's first session: the one after the stored one (0 if none is
+    stored), stored at once; random if the file can't be read or written. It reads and
+    writes a file: call it off the event loop (``wait``: see save_bdseq)."""
+    if not state_dir:
+        return FirstBdSeq(0)  # no data folder: every run starts at 0
+    path, key = os.path.join(state_dir, BDSEQ_FILE), "/".join(_node_ids(mapping))
+    problem, stored = "", True
+    try:
+        last = load_bdseq(path, key, wait)
+    except (OSError, ValueError) as e:
+        last, problem = None, f"can't be read ({e})"
+    # (S311: a sequence number a host application compares, not a secret)
+    first = random.randrange(256) if problem else 0 if last is None else (last + 1) % 256  # noqa: S311
+    try:
+        save_bdseq(path, key, first, wait)
+    except OSError as e:
+        if not problem:
+            first = random.randrange(256)  # noqa: S311 - as above
+        problem, stored = problem or f"can't be stored ({e})", False
+    return FirstBdSeq(first, stored, f"Sparkplug: the bdSeq of {key} {problem}, in {path}; this "
+                      f"run starts at a random bdSeq, {first}" if problem else "")
 
 
 def _now_ms() -> int:
@@ -149,11 +204,13 @@ def device_id(unit: int) -> str:
 class SparkplugNode:
     def __init__(self, mapping, log: Callable[[str], None], write: Callable,
                  state_dir: Optional[str] = None,
-                 supervision: Optional[Callable[[bool], None]] = None) -> None:
+                 supervision: Optional[Callable[[bool], None]] = None,
+                 first: Optional[FirstBdSeq] = None) -> None:
+        """``first``: this run's first bdSeq (first_bdseq, called off the event loop);
+        worked out here if it is not given."""
         mq = mapping.mqtt
         self.mapping = mapping
-        self.group = mq.sparkplug_group_id.strip() or "ser2net"
-        self.node = mq.sparkplug_node_id.strip() or sparkplug.sanitize_id(mapping.name)
+        self.group, self.node = _node_ids(mapping)
         self.points = {p.name: p for p in mapping.modbus_poll.points}
         self.devices: dict[str, list[str]] = {}   # device id -> its point names, in order
         for p in mapping.modbus_poll.points:
@@ -165,11 +222,14 @@ class SparkplugNode:
         self._write = write          # gateway._write_soon(point, value, refused=None)
         self._pub: MqttPublisher | None = None
         self._bdseq_file = os.path.join(state_dir, BDSEQ_FILE) if state_dir else None
-        self._bdseq_saved = True     # False once storing it failed (logged once)
-        self.bdseq = self._first_bdseq()
+        first = first or first_bdseq(mapping, state_dir, wait=False)
+        self.bdseq = first.value
+        self._bdseq_saved = first.stored  # False while storing it fails (logged once)
+        if first.note:
+            self._log(first.note)
         self.seq = 0
         self._sessions = 0           # connects seen (the first one keeps the first bdSeq)
-        self._born = False           # this MQTT session's NBIRTH and DBIRTHs are out
+        self._born_in = 0            # the session whose NBIRTH and DBIRTHs are out (0: none)
         # the primary host application whose STATE gates the births ("" = none)
         self.primary_host = str(mq.sparkplug_primary_host_id or "").strip()
         if self.primary_host:
@@ -204,39 +264,31 @@ class SparkplugNode:
     def _bdseq_key(self) -> str:
         return f"{self.group}/{self.node}"
 
-    def _first_bdseq(self) -> int:
-        """The bdSeq of this run's first session: the one after the stored one (0 if none
-        is stored), stored at once; random if the file can't be read or written."""
-        if self._bdseq_file is None:
-            return 0  # no data folder: every run starts at 0
-        problem = ""
-        try:
-            last = load_bdseq(self._bdseq_file, self._bdseq_key)
-        except (OSError, ValueError) as e:
-            last, problem = None, f"can't be read ({e})"
-        # (S311: a sequence number a host application compares, not a secret)
-        first = random.randrange(256) if problem else 0 if last is None else (last + 1) % 256  # noqa: S311
-        try:
-            save_bdseq(self._bdseq_file, self._bdseq_key, first)
-        except OSError as e:
-            if not problem:
-                first = random.randrange(256)  # noqa: S311 - as above
-            problem = problem or f"can't be stored ({e})"
-            self._bdseq_saved = False
-        if problem:
-            self._log(f"Sparkplug: the bdSeq of {self._bdseq_key} {problem}, in "
-                      f"{self._bdseq_file}; this run starts at a random bdSeq, {first}")
-        return first
-
     def _save_bdseq(self) -> None:
-        if self._bdseq_file is None or not self._bdseq_saved:
+        """Store the new session's bdSeq (paho's thread); tried again with each session."""
+        if self._bdseq_file is None:
             return
         try:
             save_bdseq(self._bdseq_file, self._bdseq_key, self.bdseq)
         except OSError as e:
+            if self._bdseq_saved:
+                self._log(f"Sparkplug: bdSeq {self.bdseq} can't be stored in "
+                          f"{self._bdseq_file} ({e}); the next start may use it again")
             self._bdseq_saved = False
-            self._log(f"Sparkplug: bdSeq {self.bdseq} can't be stored in {self._bdseq_file} "
-                      f"({e}); the next start may use it again")
+            return
+        if not self._bdseq_saved:
+            self._log(f"Sparkplug: the bdSeq is stored in {self._bdseq_file} again")
+        self._bdseq_saved = True
+
+    @property
+    def _born(self) -> bool:
+        """This MQTT session's NBIRTH and DBIRTHs are out. (Tied to the session: paho's
+        thread may begin the next one while the event loop still sends the births.)"""
+        return bool(self._born_in) and self._born_in == self._sessions
+
+    @_born.setter
+    def _born(self, born: bool) -> None:
+        self._born_in = self._sessions if born else 0
 
     def _will(self) -> tuple:
         """Called before the first connect and after every disconnect (paho's thread):
@@ -244,12 +296,11 @@ class SparkplugNode:
         it. Nothing is published as data until that session's births are out (paho sends
         a publish as soon as it has a socket, before the broker has accepted the
         connection)."""
-        self._born = False
+        self._sessions += 1  # (from here on the node is not born: _born)
         self._host_online = self._waiting_said = False  # wait for its STATE again
-        if self._sessions:
+        if self._sessions > 1:
             self.bdseq = (self.bdseq + 1) % 256
             self._save_bdseq()
-        self._sessions += 1
         return self._ndeath()
 
     def publisher(self) -> MqttPublisher:
@@ -272,6 +323,8 @@ class SparkplugNode:
     def _on_link(self, up: bool) -> None:
         """MqttPublisher: the broker accepted a connection / that connection is gone."""
         self._link_up = up
+        if not up:  # (a STATE of the session that is gone may have come after _will())
+            self._host_online = False
         self._tell_supervision()
 
     def _tell_supervision(self) -> None:
@@ -313,6 +366,7 @@ class SparkplugNode:
             self._rebirth.cancel()
             self._rebirth = None
         self._last_birth = time.monotonic()
+        session = self._sessions
         self.seq = 0
         self._publish(self.topic("NBIRTH"), [
             sparkplug.Metric(name=sparkplug.BDSEQ, datatype=INT64, value=self.bdseq),
@@ -320,7 +374,7 @@ class SparkplugNode:
         for dev in self.devices:
             if dev not in self.dead:
                 self._dbirth(dev)
-        self._born = True
+        self._born_in = session
 
     def _dbirth(self, dev: str) -> None:
         self.seq = sparkplug.next_seq(self.seq)
@@ -382,6 +436,18 @@ class SparkplugNode:
         for dev, names in self.devices.items():
             metrics = [self._metric(n, now) for n in names if n in changed]
             if metrics:
+                self.seq = sparkplug.next_seq(self.seq)
+                self._publish(self.topic("DDATA", dev), metrics)
+
+    def report(self, names) -> None:
+        """A DDATA per device with these points as last read (null: not read), changed or
+        not: a DCMD for them was not carried out, and this is how the host learns it."""
+        if not self._born:
+            return
+        now = _now_ms()
+        for dev, own in self.devices.items():
+            metrics = [self._metric(n, now) for n in own if n in names]
+            if metrics and dev not in self.dead:
                 self.seq = sparkplug.next_seq(self.seq)
                 self._publish(self.topic("DDATA", dev), metrics)
 

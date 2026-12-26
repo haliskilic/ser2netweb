@@ -499,9 +499,12 @@ class SimBus:
 
     def _not_acknowledged(self, tx: _Node, frame: _Tx, out: _Out) -> None:
         tx.bus_errors += 1
-        if tx.tec < 128:   # an error passive transmitter's counter stays (ISO 11898-1)
+        told = tx.tec < 128   # an error passive transmitter's counter stays (ISO 11898-1), ...
+        if told:
             tx.tec += 8
-        if tx.settings.berr_reporting and not tx.settings.one_shot:
+        # ... and it tells no more of the same frame's retries, as a Kvaser Leaf does (a lone
+        # node would report thousands a second)
+        if told and tx.settings.berr_reporting and not tx.settings.one_shot:
             out.put(tx, tx.error(CAN_ERR_PROT | CAN_ERR_BUSERROR | CAN_ERR_ACK,
                                  loc=CAN_ERR_PROT_LOC_ACK))
         self._failed(tx, frame, out, CAN_ERR_ACK)

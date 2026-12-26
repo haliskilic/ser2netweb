@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import struct
+import time
 import zlib
 from typing import Any, Iterable, Iterator
 
@@ -62,6 +63,7 @@ CONTAINER_MAX = 4 << 20                  # bytes a container inflates to, at mos
 OBJECT_MAX = CONTAINER_MAX + (64 << 10)  # bytes of a container as stored, at most
 HEADER_MAX = 1 << 20                     # bytes of the file header, at most
 _CHUNK = 64 << 10
+FLUSH_EVERY_S = 5.0                      # a file being written can be read up to then
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
 
 
@@ -75,6 +77,12 @@ class _Borrowed:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._f, name)
+
+    def seekable(self) -> bool:
+        """(python-can asks; a tempfile.SpooledTemporaryFile has no such method before
+        Python 3.11)"""
+        ask = getattr(self._f, "seekable", None)
+        return bool(ask()) if ask is not None else hasattr(self._f, "seek")
 
     def close(self) -> None:
         if not self.closed:
@@ -96,6 +104,8 @@ class BlfWriter(Writer):
         self._count = 0
         self.size = 0
         self.closed = False
+        self._flushed = -FLUSH_EVERY_S    # when flush() last wrote (monotonic) ...
+        self._flushed_count = 0           # ... and the frames written by then
         del start_ns    # BLF starts at its first frame
 
     @property
@@ -118,7 +128,28 @@ class BlfWriter(Writer):
             pass
 
     def flush(self) -> None:
-        pass             # python-can writes whole compressed containers
+        """Every FLUSH_EVERY_S: ends the container under way and writes the header, which
+        has the start time, so that what is in the file by then can be read (a file still
+        being written, a power loss). python-can alone does both only at a full container
+        (128 KiB) and at the end."""
+        now = time.monotonic()
+        blf = self._blf
+        if self.closed or self._count == self._flushed_count or \
+                now - self._flushed < FLUSH_EVERY_S:
+            return
+        self._flushed, self._flushed_count = now, self._count
+        end_container = getattr(blf, "_flush", None)
+        write_header = getattr(blf, "_write_header", None)
+        if end_container is None or write_header is None or not blf.file.seekable():
+            return       # (another python-can, a pipe: as it does it)
+        end_container()
+        end = blf.file.tell()
+        blf.file.seek(0)
+        try:
+            write_header(end)
+        finally:
+            blf.file.seek(end)
+        blf.file.flush()
 
     def close(self) -> None:
         if self.closed:
@@ -192,7 +223,8 @@ class BlfReader(Reader):
     def __init__(self, source: Source) -> None:
         super().__init__(source)
         self.start_ns = 0          # the header's start time (ms), what time stamps count from
-        self._pending = b""        # the start of an object that goes on in the next container
+        self._pending = bytearray()   # the start of an object that goes on in the next container
+        self._need = 0             # that object's size (0: its header is not whole yet)
         self._drop = 0             # bytes still to pass over of an object too large to keep
 
     def _records(self) -> Iterator[Record]:
@@ -262,13 +294,20 @@ class BlfReader(Reader):
 
     def _objects(self, data: bytes) -> Iterator[Record]:
         """The frames of the objects that end in this piece of the stream; the start of the
-        last one, when it goes on in the next piece, is kept for it."""
+        last one, when it goes on in the next piece, is kept for it (and looked at again
+        once the object is whole, however many pieces it comes in)."""
         if self._drop:
             n = min(self._drop, len(data))
             self._drop -= n
             data = data[n:]
-        buf = self._pending + data if self._pending else data
-        self._pending = b""
+        buf = data
+        if self._pending:
+            self._pending += data
+            if len(self._pending) < self._need:
+                return
+            buf = bytes(self._pending)
+            self._pending = bytearray()
+        self._need = 0
         view = memoryview(buf)
         end, pos = len(buf), 0
         while pos < end:
@@ -288,6 +327,8 @@ class BlfReader(Reader):
                     self._drop = size - (end - at)
                     self._skip("", f"a BLF object of {size} bytes passed over")
                     pos = end
+                else:
+                    self._need = size
                 break
             if kind in _FRAME_TYPES:
                 try:
@@ -297,7 +338,7 @@ class BlfReader(Reader):
                 else:
                     yield rec
             pos = at + size
-        self._pending = bytes(view[pos:])
+        self._pending = bytearray(view[pos:])
 
     def _frame(self, obj: memoryview, hsize: int, version: int, kind: int) -> Record:
         p = _OBJ.size

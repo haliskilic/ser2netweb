@@ -234,8 +234,11 @@ def test_open_arguments():
         b = backend("pcan", "PCAN_USBBUS1", fd=True, bitrate=500_000, data_bitrate=4_000_000)
         b.open()
         try:
-            assert sb.made[-1].kw == {"bitrate": 500_000, "fd": True, "data_bitrate": 4_000_000,
-                                      "state": can.BusState.ACTIVE}, sb.made[-1].kw
+            kw = dict(sb.made[-1].kw)
+            t = kw.pop("timing")                # (PcanBus needs the segments for CAN FD)
+            assert kw == {"bitrate": 500_000, "fd": True, "data_bitrate": 4_000_000,
+                          "state": can.BusState.ACTIVE}, kw
+            assert (t.nom_bitrate, t.data_bitrate) == (500_000, 4_000_000), t
         finally:
             b.close()
         # stored settings python-can can't run: opened, and said

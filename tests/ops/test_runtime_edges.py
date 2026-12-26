@@ -95,6 +95,37 @@ def test_port_variable_wins_over_the_console_choice():
           "port, with a warning  OK")
 
 
+def test_config_that_cannot_be_read_or_kept():
+    data = tempfile.mkdtemp(prefix="s2n_rt_", dir=TMP)
+    try:
+        path = os.path.join(data, "config.json")
+
+        def write(text):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        for bad in ('{"mappings": [{"name": "m", "options": {"idle_timeout_s": %s}}]}' % ("9" * 401),
+                    '{"later": ' + "[" * 200000 + "]" * 200000 + "}"):
+            write(bad)
+            try:   # (how deep the parser goes depends on the Python version)
+                with env(SER2NETWEB_BIND_IP="127.0.0.1"):
+                    runtime.prepare_config(path)
+            except SystemExit as e:
+                assert "is not a valid configuration" in str(e.code), str(e.code)[:200]
+        write('{"mappings": [{"id": "aa1", "name": "pump \\ud83d"}]}')
+        with env(SER2NETWEB_BIND_IP="127.0.0.1", SER2NETWEB_PORT="9393"):
+            _store, cfg = runtime.prepare_config(path)
+        assert cfg.admin_ui.port == 9393 and cfg.mappings[0].id == "aa1"
+        # (loading puts U+FFFD in the place of what can't be stored, so the file is updated)
+        note = [n for n in cfg.load_notes if "can't be stored" in n]
+        assert len(note) == 1 and "mappings[0].name" in note[0], cfg.load_notes
+        assert cfg.mappings[0].name == "pump \ufffd", cfg.mappings[0].name
+        note[0].encode()
+    finally:
+        shutil.rmtree(data, ignore_errors=True)
+    print("config.json with a number too large or nested too deeply: one line; with text that "
+          "can't be stored: a warning, and the start goes on  OK")
+
+
 def test_stdin_that_is_no_terminal():
     class NoFileno:
         def fileno(self):
@@ -337,6 +368,7 @@ def test_main_ctrl_c_exits_cleanly():
 
 def main():
     test_port_variable_wins_over_the_console_choice()
+    test_config_that_cannot_be_read_or_kept()
     test_stdin_that_is_no_terminal()
     test_permission_hint_in_a_container()
     test_shutdown_cut_off()

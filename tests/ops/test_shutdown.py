@@ -7,6 +7,9 @@
     and says so when it cuts it off;
   - the admin UI's uvicorn gets timeout_graceful_shutdown (a response still under way, a
     large trace download, can't hold up the stop);
+  - a job that still blocks a worker thread once everything is stopped (a DNS lookup) is
+    logged and left behind: the process ends without it, with main()'s exit code; an
+    update's installation (pip) in such a thread is waited for to its end;
   - POSIX: a SIGTERM that arrives while the engine is still starting (docker stop in the
     first seconds; Python is PID 1 in the container) is not lost and does not kill the
     process: the admin UI is not started, the mappings are stopped, it exits with 0;
@@ -17,7 +20,7 @@
     tail of the bootloader environment); FreeBSD's and MacPorts' recipes name their limits.
 The servers run in child processes on 127.0.0.1.
 
-Run: python3 tests/test_shutdown.py
+Run: python3 tests/ops/test_shutdown.py
 """
 import asyncio
 import glob
@@ -148,7 +151,7 @@ def test_engine_budget():
 
 
 CHILD = textwrap.dedent("""
-    import asyncio, os, signal, sys, threading
+    import asyncio, os, signal, sys, threading, time
     sys.path.insert(0, {root!r})
     sys.path.insert(0, os.path.join({root!r}, "lib"))
     import uvicorn
@@ -163,6 +166,44 @@ CHILD = textwrap.dedent("""
             threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
             await asyncio.sleep(1.5)
         await real_start(self)
+
+        if mode == "worker":  # a job of the default pool that takes long (a DNS lookup)
+            busy = threading.Event()
+            loop = asyncio.get_running_loop()
+            loop.run_in_executor(None, lambda: (busy.set(), time.sleep(45)))
+            await loop.run_in_executor(None, busy.wait)
+            threading.Timer(0.1, runtime.request_shutdown).start()
+        if mode == "install":
+            # an update being installed and one taken back, next to a job that takes long
+            from ser2netweb.updates import install
+            from ser2netweb.updates.install import pip
+            both = threading.Barrier(3)
+
+            def job(name):
+                both.wait(20)
+                rc = pip._run([sys.executable, "-c", "import time; time.sleep(6)"], 60)[0]
+                time.sleep(0.5)   # (what they do after pip)
+                print(name, "DONE", rc, flush=True)
+
+            class Installer(install.Installer):
+                def begin(self, data_dir, request):
+                    job("INSTALL")
+
+                def roll_back(self, data_dir, pending):
+                    job("BACK")
+
+            async def staged(version, mine=False):
+                return {{"state": "available"}}
+            up, loop = self.updates, asyncio.get_running_loop()
+            loop.run_in_executor(None, time.sleep, 45)
+            install.installer_for = lambda state: Installer("pip")
+            up._installer, up._staged_for = Installer("pip"), staged
+            up._hand_over = lambda *a: {{"id": "0" * 16, "from": "1.0.0", "requested_at": 0}}
+            up._work = asyncio.ensure_future(up._install_now("9.9.9", "admin", "", False, False))
+            up._later(up._pip_back({{"id": "1" * 16, "from": "1.0.0", "to": "9.9.8"}}, "test"),
+                      "back")
+            await loop.run_in_executor(None, both.wait, 20)
+            threading.Timer(0.1, runtime.request_shutdown).start()
 
     async def serve(self, *a, **k):
         seen["timeout"] = self.config.timeout_graceful_shutdown
@@ -204,12 +245,35 @@ def _run_child(mode):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def test_blocked_worker_is_left():
+    out, took, log = _run_child("worker")
+    assert out.returncode == 0, (out.returncode, out.stderr[-500:])
+    assert took < 30, f"the stop waited for the worker: {took:.0f} s"
+    assert "RC 0" in out.stdout, out.stdout + out.stderr   # (main() returned: its caller goes on)
+    assert "1 worker thread(s) still busy after 1 s, ending without them: ser2netweb_" in log, log
+    print(f"a job that blocks a worker thread is named and left behind ({took:.1f} s)  OK")
+
+
+def test_installation_is_finished():
+    out, took, log = _run_child("install")
+    assert out.returncode == 0, (out.returncode, out.stderr[-500:])
+    # (both before main() returned, which releases the data folder)
+    done, _sep, _rest = out.stdout.partition("RC 0")
+    assert "INSTALL DONE 0" in done and "BACK DONE 0" in done, out.stdout + out.stderr
+    assert "waiting for an update's installation to end" in log, log[-2000:]
+    assert "1 worker thread(s) still busy after 1 s, ending without them: ser2netweb_" in log, log
+    assert took < 40, f"the stop waited for the other worker: {took:.0f} s"
+    print(f"an update being installed is finished before the process ends, the other job "
+          f"left behind ({took:.1f} s)  OK")
+
+
 def test_service_managers_wait_long_enough():
     from ser2netweb.bootenv import power, service
     # the longest a stop takes (runtime's comment), with a margin to the service managers'
     # limits (#222: 179 s against 180 s before)
     longest = (runtime.SHUTDOWN_HTTP_TIMEOUT_S + runtime.SHUTDOWN_ENGINE_TIMEOUT_S
-               + service.STOP_SAVE_S + power.STOP_MAX_S + runtime.SHUTDOWN_HISTORY_TIMEOUT_S)
+               + service.STOP_SAVE_S + power.STOP_MAX_S + runtime.SHUTDOWN_HISTORY_TIMEOUT_S
+               + runtime.WORKER_GRACE_S)
     assert longest <= 170, longest
     longest += runtime.SHUTDOWN_MARGIN_S
 
@@ -232,6 +296,12 @@ def test_service_managers_wait_long_enough():
     for unit in units:
         found = re.findall(r"(?m)^TimeoutStopSec=(\d+)$", read(unit))
         assert found and int(found[-1]) >= longest, (unit, found, longest)
+    # (root's updater waits for a restart, which has the unit's whole stop in it)
+    if sys.platform.startswith("linux"):
+        from ser2netweb.updates.install import linux
+        stop = re.findall(r"(?m)^TimeoutStopSec=(\d+)$", read(
+            "packaging", "systemd", "ser2netweb-standalone.service"))
+        assert linux.SYSTEMCTL_TIMEOUT_S >= int(stop[-1]) + 30, linux.SYSTEMCTL_TIMEOUT_S
     nix = re.search(r"TimeoutStopSec = (\d+);", read("packaging", "nix", "module.nix"))
     assert nix and int(nix.group(1)) >= longest
     snap = re.search(r"(?m)^\s*stop-timeout:\s*(\d+)s\b", read("snap", "snapcraft.yaml"))
@@ -244,6 +314,8 @@ def test_service_managers_wait_long_enough():
     # the Homebrew formula's service (launchd's ExitTimeOut, systemd's TimeoutStopSec)
     brew = re.search(r"(?m)^    stop_timeout (\d+)$", read("packaging", "homebrew", "make_formula.py"))
     assert brew and int(brew.group(1)) >= longest, brew
+    from ser2netweb import winservice   # (--install-service / --uninstall-service, an update)
+    assert winservice.STOP_TIMEOUT_S >= longest, (winservice.STOP_TIMEOUT_S, longest)
     # where the service manager can't be told (FreeBSD's shutdown, MacPorts' daemondo), the
     # recipe says what limits a stop
     assert "rcshutdown_timeout" in read("packaging", "freebsd", "net", "ser2netweb", "files",
@@ -284,4 +356,6 @@ if __name__ == "__main__":
     test_service_managers_wait_long_enough()
     test_uvicorn_graceful_timeout()
     test_sigterm_while_starting()
+    test_blocked_worker_is_left()
+    test_installation_is_finished()
     print("\nPASS: the stop has an overall time limit; a stop during start-up is kept")

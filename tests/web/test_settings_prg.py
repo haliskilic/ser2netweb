@@ -20,7 +20,7 @@ lost) with HTTP 200, and every message was at the top of the page. Checks:
     redirect is in that language;
   * the flash store itself: one browser and user, used once, expires.
 
-Run: python3 tests/test_settings_prg.py
+Run: python3 tests/web/test_settings_prg.py
 """
 import json
 import os

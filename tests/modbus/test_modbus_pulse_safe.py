@@ -2,7 +2,7 @@
 safe_after_s).
 
 A gateway started by its own start() against the fake RTU slave and the fake MQTT client of
-tests/test_modbus_mqtt_write.py (no broker, no hardware). Checks:
+tests/modbus/test_modbus_mqtt_write.py (no broker, no hardware). Checks:
   * pulse: a write of true to a coil with pulse_ms is followed by a write of false after
     the pulse, with a request of its own: the bus is free meanwhile (the poll goes on), the
     read-back publishes 1, then 0, and the log names both writes; a second true starts the
@@ -26,7 +26,7 @@ tests/test_modbus_mqtt_write.py (no broker, no hardware). Checks:
     config) refuses none of it, and a stored value the edits refuse is ignored with a
     warning in the log.
 
-Run: python3 tests/test_modbus_pulse_safe.py
+Run: python3 tests/modbus/test_modbus_pulse_safe.py
 """
 import asyncio
 import json
@@ -428,6 +428,35 @@ async def test_safe_values_flapping(port):
           " OK")
 
 
+async def test_safe_values_commanded_again(port):
+    # the safe value is written, the broker comes back for a moment, a command changes the
+    # point, and the broker is gone for good: the safe value once more
+    reset()
+    fake, logs = FakeMqtt(), []
+    REGS[10], COILS[0] = 55, True
+    async with started(port, fake, logs=logs, points=[
+            dict(SETPOINT, safe_value=7, safe_after_s=1),
+            pump(safe_value=False, safe_after_s=3)]) as r:
+        def row(name):
+            return next(p for p in r.status.as_dict()["safe"]["points"] if p["name"] == name)
+        assert await wait(lambda: r.status.as_dict()["safe"]["state"] == "applied", 6.0), logs
+        assert REGS[10] == 7 and COILS[0] is False
+        await connack(fake)
+        fake.deliver("plant/a/setpoint/set", b"77")
+        assert await wait(lambda: REGS[10] == 77)
+        assert await wait(lambda: row("setpoint")["written"] is None)
+        assert r.status.as_dict()["safe"]["state"] == "waiting", "not applied any more"
+        SEEN.clear()
+        await lost(fake)
+        down = time.monotonic()
+        assert await wait(lambda: REGS[10] == 7, 4.0), ("the command's value stays", logs[-4:])
+        assert time.monotonic() - down > 0.8, "safe_after_s from the loss"
+        assert await wait(lambda: r.status.as_dict()["safe"]["state"] == "applied")
+        await asyncio.sleep(1.2)
+        assert len(safe_writes()) == 1, ("only the point commanded, once", safe_writes())
+    print("safe values: a point commanded in a short session gets its safe value once more  OK")
+
+
 async def test_safe_values_primary_host(port):
     reset()
     fake, logs = FakeMqtt(), []
@@ -622,6 +651,7 @@ async def main():
         await test_pulse_survives_stop(port)
         await test_safe_values(port)
         await test_safe_values_flapping(port)
+        await test_safe_values_commanded_again(port)
         await test_safe_values_primary_host(port)
         await test_stored_bad_values(port)
     finally:

@@ -12,7 +12,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from ser2netweb.can import drivertest as dt
 from ser2netweb.can import jobs
-from ser2netweb.can.frame import CAN_EFF_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, Frame
+from ser2netweb.can.frame import CAN_EFF_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, Frame, raw_dlc
+from ser2netweb.can.jobs import JobError
 from tests._fake_canhub import FakeHub
 
 # (kind, parameters, a piece of the refusal): refused when the job is made
@@ -97,7 +98,7 @@ STARTED = [
     ("responder", {"rules": [{"id": "1", "delay_ms": True}]}, "delay_ms: 0 to 3600000"),
     ("responder", {"rules": [{"id": "1", "delay_ms": "5"}]}, "delay_ms: 0 to 3600000"),
     ("responder", {"rules": [{"id": "1", "reply_len": 9}]}, "reply_len a frame length"),
-    ("responder", {"rules": [{"id": "1", "max_count": -2}]}, "max_count 0 or more"),
+    ("responder", {"rules": [{"id": "1", "max_count": -2}]}, "max_count: 0 or more"),
     ("responder", {"rules": [{"id": "1", "fd": True, "reply_len": 12}]}, None),
     ("timing-matrix", {"bitrates": list(range(100_000, 165_000, 1000))}, "At most 64 steps"),
     ("timing-matrix", {"bitrates": [500_000, 250_000], "sample_points": [0.75, 0.875],
@@ -161,6 +162,29 @@ def test_frames_and_compare():
     assert (e.can_id & CAN_RTR_FLAG, e.length, e.t_ms) == (CAN_RTR_FLAG, 3, 5.0)
     assert dt.parse_frame({"id": "1", "data": "01", "fd": True, "brs": True}).flags == F_FD | F_BRS
     assert e.to_dict()["rtr"] is True and e.key() == (0x7DF | CAN_RTR_FLAG, 0)
+
+    # candump's forms for a classic DLC of 9 to 15 (what its download writes)
+    e = dt.parse_frame("123#0001020304050607_C")
+    assert (e.length, e.data, raw_dlc(e.flags)) == (8, bytes(range(8)), 12), e.to_dict()
+    e = dt.parse_frame("123#R8_f")
+    assert (e.can_id, e.length, raw_dlc(e.flags)) == (0x123 | CAN_RTR_FLAG, 8, 15), e.to_dict()
+    assert dt.parse_frame("123#01_02").data == b"\x01\x02"
+    for item in ("123##G1", "123##", "123#RX", "123#R9", "123#R4_C", "123#01_C", "123#zz",
+                 {"id": "1", "rtr": True, "len": "x"}, {"id": "1", "rtr": True, "len": 9},
+                 {"id": "1", "rtr": True, "len": [1]}):
+        try:
+            dt.parse_frame(item, "expected[3]")
+            raise AssertionError(f"taken: {item}")
+        except JobError as e:
+            assert e.code == "bad-request" and e.detail.startswith("expected[3]"), e.detail
+    for key, value in (("reply_offset", "x"), ("reply_offset", 2**40), ("max_count", [1]),
+                       ("max_count", -1), ("reply_len", "a"), ("reply_len", 9),
+                       ("reply_offset", float("inf"))):
+        try:
+            dt._Rule(2, {"id": "100", key: value})
+            raise AssertionError(f"taken: {key} {value}")
+        except JobError as e:
+            assert e.code == "bad-request" and e.detail.startswith("rules[2]"), e.detail
 
     def f(seq, can_id, data, ts=0):
         return Frame(seq, ts, 0, can_id, 0, len(data), data, 0)

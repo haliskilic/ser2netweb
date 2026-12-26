@@ -34,7 +34,7 @@ from ... import storage
 from ...i18n import _
 from ...sequences import library as lib
 from ...sequences.jobs import (REPEAT_FOR_DEFAULT_S, REPEAT_FOR_MAX_S, WAIT_MAX_S, Job,
-                                JobRefused, Who, parse_targets_csv)
+                                JobRefused, Who, mapping_refs, parse_targets_csv)
 from ...sequences.model import (Command, Sequence, SequenceError, compile_sequence,
                                 parse_command, parse_item, parse_sequence, resolve_params)
 from ...sequences.regexwork import check_params, check_regexes, probe_sequence
@@ -137,12 +137,50 @@ async def _json(request: Request) -> tuple[dict[str, Any], Optional[Response]]:
         return {}, _error(400, "invalid_json")
     if not isinstance(body, dict):
         return {}, _error(400, "invalid_json", "object expected")
+    raw = await request.body()
+    if (b"\\u" in raw or b"\0" in raw or not raw.isascii()) and (cut := _cut_text(body)):
+        return {}, _error(400, "invalid_json", _("{0}: the text holds half of a character "
+                                                 "(an emoji cut in two?)").format(cut[1:]),
+                          path=cut[1:])
     return body, None
+
+
+def _cut_text(body: Any) -> str:
+    """Where a parsed JSON value holds half of a surrogate pair (a client cut a text inside
+    an emoji: it can't be written as UTF-8), as ".vars.a" or ".steps[0].text"; "" when it
+    holds none."""
+    todo: list[tuple[str, Any]] = [("", body)]
+    while todo:
+        path, value = todo.pop()
+        if isinstance(value, str):
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError:
+                return path or "."
+        elif isinstance(value, dict):
+            for k, v in value.items():
+                name = k.encode("utf-8", "replace").decode("utf-8")
+                if name != k:
+                    return f"{path}.{name}"
+                todo.append((f"{path}.{k}", v))
+        elif isinstance(value, list):
+            todo += [(f"{path}[{i}]", v) for i, v in enumerate(value)]
+    return ""
+
+
+def _transcript_count(request: Request, who: Who) -> int:
+    """?transcript=N: how many of the job's last transcript entries its status has (at most
+    10000; none for the REST API and the page's TRANSCRIPT_TAIL without a number)."""
+    raw = request.query_params.get("transcript", "")
+    if not (raw.isascii() and raw.isdigit()):
+        return 0 if who.rest else TRANSCRIPT_TAIL
+    digits = raw.lstrip("0")   # (int() refuses thousands of digits)
+    return 10000 if len(digits) > 5 else min(int(digits or "0"), 10000)
 
 
 class ConsoleCalls:
     """The handlers, for both route sets. Built without reading `state` (the route
-    builders are called with a stand-in by tests/test_route_access.py)."""
+    builders are called with a stand-in by tests/web/test_route_access.py)."""
 
     def __init__(self, state: AppState) -> None:
         self.state = state
@@ -426,22 +464,18 @@ class ConsoleCalls:
         return JSONResponse({"name": seq.name, "params": values, "encoding": enc,
                              "steps": [a.preview() for a in actions]})
 
-    def _lookup(self, ref: str) -> Optional[str]:
-        """A mapping's id from its id or name (a CSV's column)."""
-        cfg = self.state.config
-        if cfg.get_mapping(ref) is not None:
-            return ref
-        named = [m.id for m in cfg.mappings if m.name == ref]
-        return named[0] if len(named) == 1 else None
+    def _lookup(self) -> Callable[[str], Optional[str]]:
+        """mapping_refs() of the mappings there are now."""
+        return mapping_refs(self.state.config.mappings)
 
-    def _targets(self, seq: Sequence, body: dict[str, Any]) -> list[tuple[str, Any]]:
-        if isinstance(body.get("csv"), str):
-            return parse_targets_csv(body["csv"], seq, self._lookup)
+    async def _targets(self, seq: Sequence, body: dict[str, Any]) -> list[tuple[str, Any]]:
+        if isinstance(body.get("csv"), str):   # (a long one takes a while)
+            return await asyncio.to_thread(parse_targets_csv, body["csv"], seq, self._lookup())
         targets = body.get("targets")
         if not isinstance(targets, list) or not all(
                 isinstance(t, dict) and isinstance(t.get("mapping"), str) for t in targets):
-            raise SequenceError("targets", _("must be a list of {{\"mapping\": id, \"params\": "
-                                             "{{...}}}}"))
+            raise SequenceError("targets", _("must be a list of {\"mapping\": id, \"params\": "
+                                             "{...}}"))
         return [(t["mapping"], t.get("params") or {}) for t in targets]
 
     async def targets(self, request: Request, who: Who) -> Response:
@@ -456,7 +490,8 @@ class ConsoleCalls:
             return _error(400, "validation", "a command has no parameters" if who.rest
                           else _("A command has no parameters."))
         try:
-            got = parse_targets_csv(str(body.get("csv") or ""), what, self._lookup)
+            got = await asyncio.to_thread(parse_targets_csv, str(body.get("csv") or ""), what,
+                                          self._lookup())
         except SequenceError as e:
             return _invalid(e)
         cfg = self.state.config
@@ -485,8 +520,8 @@ class ConsoleCalls:
                                          level=level, repeat_for_s=body.get("repeat_for_s"),
                                          repeat_count=body.get("repeat_count"))
             elif bulk:
-                group = await jobs.start_bulk(what, self._targets(what, body), who, item=iid,
-                                              level=level)
+                group = await jobs.start_bulk(what, await self._targets(what, body), who,
+                                              item=iid, level=level)
                 if wait:
                     await asyncio.gather(*(jobs.wait(j, wait) for j in group.running_jobs()))
                 status = group.status()
@@ -520,9 +555,8 @@ class ConsoleCalls:
         job = self._job(request)
         if job is not None and wait:
             await self.state.sequences.wait(job, wait)
-        raw = request.query_params.get("transcript", "")
-        n = int(raw) if raw.isascii() and raw.isdigit() else (0 if who.rest else TRANSCRIPT_TAIL)
-        status = await self.state.sequences.status_of(jid, transcript=min(n, 10000))
+        status = await self.state.sequences.status_of(
+            jid, transcript=_transcript_count(request, who))
         if status is None:
             return self._no_job(who)
         return JSONResponse(status)
@@ -929,7 +963,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                    "comes when the job ended (200) or after N seconds (202, "
                                    "still running). 409 unsupported (`reason`: kind, modbus, "
                                    "read_only, stopped) or busy (another job holds the port: "
-                                   "`job` is its id); 400 validation (`rows` for a bulk run); "
+                                   "`job` is its id); 400 validation, or invalid with `rows` "
+                                   "for a bulk run; "
                                    "429 limit." + who)},
         "/console/jobs": {
             "get": op("The jobs: running, then the finished ones kept",
@@ -958,7 +993,7 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                             ("401", "Unauthorized"), ("403", "Forbidden"),
                             ("404", "NotFound"), ("503", "SetupIncomplete"))}}}},
         "/console/jobs/{jid}/stop": {
-            "post": op("Stop a job (a transfer sends CAN CAN)", ("200", "ConsoleJob", "the job"),
+            "post": op("Stop a job (a transfer sends a run of CANs)", ("200", "ConsoleJob", "the job"),
                        "NotFound", write=True, parameters=[jid], description=who.strip())},
         "/console/bulks/{bid}": {
             "get": op("A bulk run: its jobs, one per mapping", ("200", "ConsoleBulk", "the run"),
@@ -1013,7 +1048,7 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             "get": op("A file transfer's progress (a job)", ("200", "ConsoleJob", "the job"),
                       "NotFound", operator=True, parameters=[jid], description=who.strip())},
         "/console/transfers/{jid}/cancel": {
-            "post": op("Cancel a file transfer (CAN CAN to the receiver)",
+            "post": op("Cancel a file transfer (a run of CANs to the receiver)",
                        ("200", "ConsoleJob", "the job"), "NotFound", write=True,
                        parameters=[jid], description=who.strip())},
     }

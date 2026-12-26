@@ -223,6 +223,10 @@ jobs:
           path: artifacts
       - name: nfpm (the pinned release, its sha256 checked)
         run: python3 tools/build/build_packages.py fetch-nfpm "$RUNNER_TEMP/nfpm"
+      - name: What the .deb and .rpm of a stand-in executable own and contain
+        env:
+          SER2NETWEB_NFPM: ${{ runner.temp }}/nfpm/nfpm
+        run: python3 tests/packaging/test_packages.py
       - name: The packages of the x64 and arm64 binaries
         run: |
           python3 tools/build/build_packages.py build --nfpm "$RUNNER_TEMP/nfpm/nfpm" --out packages \

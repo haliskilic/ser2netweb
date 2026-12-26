@@ -30,13 +30,14 @@ Checked:
     history_broken (off for a target whose event list does not name them);
   * OpenAPI describes every history route; /info has the feature traffic-history.
 
-Run: python3 tests/test_history_web.py
+Run: python3 tests/history/test_history_web.py
 """
 import asyncio
 import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import types
@@ -615,6 +616,36 @@ def test_actor_shown(a, sessions):
           "next to the user name (a lookalike name told apart)  OK")
 
 
+def test_can_text():
+    """history.js's canText (its code, run with node): a remote request has the length it
+    asks for."""
+    node = shutil.which("node")
+    if not node:
+        print("SKIP: node is not installed: history.js's canText is not run")
+        return
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "ser2netweb",
+                           "web", "static", "history.js"), encoding="utf-8") as fh:
+        js = fh.read()
+    code = [re.search(p, js, re.S) for p in (
+        r"\n  function pad\(.*?\n", r"\n  History\.prototype\.hexText = .*?\n  \};\n",
+        r"\n  History\.prototype\.canText = .*?\n  \};\n")]
+    assert all(code), code
+    events = [({"can_id": 0x7DF | 0x40000000, "len": 0, "can_len": 8, "hex": ""}, "7DF [8] RTR"),
+              ({"can_id": 0x7DF | 0x40000000, "len": 0, "hex": ""}, "7DF [0] RTR"),
+              ({"can_id": 0x123, "len": 2, "can_len": 2, "hex": "0a0b"}, "123 [2] 0A 0B"),
+              ({"can_id": 0x98FF50E5, "len": 1, "hex": "01", "result": "refused"},
+               "18FF50E5x [1] 01 (refused)")]
+    script = ("function History() {}" + "".join(m.group(0) for m in code if m)
+              + "var h = new History();"
+              "process.stdout.write(JSON.stringify(JSON.parse(require('fs').readFileSync(0, "
+              "'utf8')).map(function (e) { return h.canText(e); })));")
+    out = subprocess.run([node, "-e", script], input=json.dumps([e for e, _t in events]),
+                         capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [t for _e, t in events], out.stdout
+    print("the History tab's CAN frames: a remote request's length (node)  OK")
+
+
 def test_texts_in_the_pages_language(a, sessions):
     """3.6.1: the History tab's calls answer in the page's language (the REST API stays
     English); the download formats are titled in it; a delete the system refuses says what
@@ -751,6 +782,7 @@ if __name__ == "__main__":
     test_replay_slot()
     test_settings_only_deleted_lines()
     test_template_macro_scopes()
+    test_can_text()
     with App(config()) as a:
         fill(a)
         sessions = {u: sign_in(a, u) for u in ("admin", "op", "view")}

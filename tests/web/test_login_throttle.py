@@ -16,7 +16,7 @@ Checks:
     too many wait already, a sign-in is answered 429 without being tried or counted;
 
 Calls the web app in this process (no socket).
-Run: python3 tests/test_login_throttle.py
+Run: python3 tests/web/test_login_throttle.py
 """
 from __future__ import annotations
 

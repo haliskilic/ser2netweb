@@ -210,9 +210,12 @@ proxy, else the proxy's, shared by all) and to 10 per user
 name in 15 minutes, from any address and letter case aside; past either limit that address
 or that name gets HTTP 429 until its oldest failures are older than that — nothing is locked
 for good, and with LDAP the directory is asked no more often, which keeps such attempts
-below its own lock-out. A wrong current password in *Change your password* counts under the
-account's name too, and is logged and recorded in the audit log (`password_change_failed`).
-Password checks run two at a time and directory sign-ins four; while many wait already, a
+below its own lock-out. A wrong current password in *Change your password* or *Two-factor
+sign-in* counts under the account's name too, and is logged and recorded in the audit log
+(`password_change_failed`, `totp_failed`). SSO sign-ins that come back from the identity
+provider and fail are counted per address too, apart from password sign-ins and with the same
+limit; one that works is not held up by it.
+Password checks run two at a time, directory and SSO sign-ins four each; while many wait already, a
 sign-in gets HTTP 429 (*Too many sign-ins at the same time*) without being tried. A name
 without a local account takes as long to refuse as a wrong password. all.log has a line for
 each failed sign-in, and the audit log records them; a user name that is no account's is
@@ -244,8 +247,10 @@ a user name from the directory) are written as spaces in all.log, stdout, the ma
 the audit log and notification titles, so they can't start a line of their own.
 Names over 256 characters aren't tried. Request bodies are limited too: the sign-in,
 two-factor, setup and sign-out forms to 64 KB, a configuration import (form or REST API) to
-16 MB, a cluster node's request to 1 MB and everything else (forms, the REST API) to 2 MB; a
-larger one gets HTTP 413.
+16 MB, a CAN database or a CAN log to take frames from to 16 MB, a file to send from the console
+(XMODEM / YMODEM) to 64 MB, a CAN log to replay to 256 MB, a cluster node's request to 1 MB
+and most others (forms, the REST API) to 2 MB, a few with short bodies to less; a larger one
+gets HTTP 413. A reverse proxy with a body limit of its own has to let these through.
 
 **LDAP / OIDC groups → roles:** a group setting (admin / operator / viewer group) names one
 group and matches only its whole name, never a part of it. For LDAP that is the group's

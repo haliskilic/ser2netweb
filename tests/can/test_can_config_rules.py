@@ -289,7 +289,7 @@ def main():
     test_invalid_id()
     test_warnings()
     test_reading_lists()
-    print("ALL OK")
+    print("\nPASS: the rules of a CAN bus's settings sections")
 
 
 if __name__ == "__main__":

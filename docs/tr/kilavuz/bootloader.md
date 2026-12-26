@@ -103,7 +103,8 @@ sürülen komut satırı). U-Boot ve diğer için şunları gösterir:
 
 **Gizli alanlar** asla gösterilmez: form birinin **belirlendi**ğini söyler, boş bırakılan alan
 onu korur, **Kayıtlı değeri sil** onu siler. Bu ayarlar eşleme uygulandığında — **Uygula**
-ya da **Uygula ve varsayılan olarak kaydet**, yeni bir eşlemede de — **hemen kaydedilir** ve
+ya da **Uygula ve varsayılan olarak kaydet**, yeni bir eşlemede **Eşleme oluştur** ya da
+**Oluştur ve varsayılan olarak kaydet** — **hemen kaydedilir** ve
 **eşlemenin canlı ve varsayılan ayarlarının parçası değildir**
 ([Canlı ve varsayılan ayarlar](live-settings.md)): *Varsayılana dön* ve yeniden
 başlatma onları korur. Her değişiklikleri [değişiklik geçmişinde](change-history.md) bir
@@ -141,7 +142,8 @@ bir metinden kaydedilir — o zaman değerleri tam olarak yazdıklarını anlat�
 parantezleri `{{…}}` olarak yazılır); olduğu gibi uygulanan bir metnin ya da dosyanın
 parametresi yoktur. Seçenekleri nasıl yazılacağını
 söyler: yöntem, yöntem A için RAM adresi (varsayılan
-`${loadaddr}`; yoksa `${kernel_addr_r}`, `${scriptaddr}`), korunan değişkenler, saveenv ve
+`${loadaddr}`; yoksa `${kernel_addr_r}`, `${scriptaddr}`, `${pxefile_addr_r}`), korunan
+değişkenler, saveenv ve
 sıfırlamadan sonraki denetim. **Karta nasıl ulaşılacağı eşlemenindir** (3.8.0, eşleme →
 **Diğer** → **Düzenle** → **Önyükleyici**, yukarıda; 3.7'ye kadar profilindi): komut
 istemi (boşsa öğrenilir), karakter ve satır başına duraklamalar, yansıma (echo) denetimi,
@@ -159,7 +161,9 @@ metin, Linux parolası, webhook'ların URL'leri ve başlık satırı — diğer 
 `config.json`'da (`bootenv.boards.<eşleme kimliği>.credentials`) saklanır, hiç gösterilmez (sayfalarda,
 REST API'de ve değişiklik geçmişinde REDACTED; boş bırakılan alan kayıtlı olanı korur).
 Webhook'un gövdesi gizli bir alan değildir ve operatörler onu görür: bir prizin API anahtarını
-başlık satırına ya da URL'ye koyun. Webhook'un URL'sindeki (yalnızca yolunda ve sorgusunda:
+başlık satırına ya da URL'ye koyun. URL'de kullanıcı adı ve parola olmaz
+(`http://kullanici:parola@…` kaydedilirken reddedilir): bunları başlık satırına
+`Authorization: Basic …` biçiminde yazın. Webhook'un URL'sindeki (yalnızca yolunda ve sorgusunda:
 asla şemasında ya da ana bilgisayarında) ve gövdesindeki parametreler **eşlemenin varsayılan
 ortamının değerleridir** — bir yöneticinin; asla bir operatörün değil, o hangi prizin
 açılıp kapanacağını seçerdi —; URL'de URL kodlu, bir JSON gövdede JSON metni olarak
@@ -192,7 +196,8 @@ gösterir. İki adımlı bir sıfırlama güç kapatma ve güç açma isteklerin
 koyar — kartın beklemesi kuyruğun dışındadır, böylece arada başka kartların istekleri
 gider. Sıfırlamaları aynı prizi açıp kapatan (çözülmüş URL'leri aynı: iki konsollu tek bir
 kart) iki eşleme birbirine karışmaz: önyükleyici ayarları onu webhook ile sıfırlayan bir
-eşlemedeki iş o prizi **tüm çalışması boyunca** tutar; böylece öteki
+eşlemedeki iş o prizi **tüm çalışması boyunca** tutar (serial# ile çok kartlı bir işte
+öteki kartların seri numaralarını beklerken tutmaz); böylece öteki
 eşlemedeki iş o bitene kadar bekler ("aynı prizi açıp kapatan bir eşlemedeki başka bir iş
 çalışıyor") ve ilki yazarken ya da kaydederken gücü kesemez. (Sıfırlaması webhook olmayan
 bir eşleme hiçbir şey tutmaz: iki konsolun eşlemesine de aynı webhook sıfırlamasını verin.)
@@ -320,7 +325,10 @@ bir HTTP vekil sunucusundan geçmez (başlık satırı ve URL gizlidir).
    fabrika sıfırlaması siler: yedekte vardırlar).
    U-Boot ortamını kaçışlı yazdırır (ters eğik çizgiyi `\\`, satır sonunu satırın sonunda
    bir ters eğik çizgi olarak) ve "Environment size" ile bitirir: ikisi de böyle okunur; o
-   satırı olmayan (yarıda kesilmiş) bir printenv işi hiçbir şey yazılmadan durdurur.
+   satırı olmayan (yarıda kesilmiş) bir printenv işi hiçbir şey yazılmadan durdurur. Bu satır
+   listenin uzunluğunu da söyler: yolda karakter kaybolduysa liste bir kez daha okunur, yine
+   eksikse iş orada durur. Yedeği bu bilgisayarın diskinde saklanamayan (disk dolu,
+   yazılamıyor) bir uygulama da orada durur.
 4. **Denetimler**, hiçbir şey yazılmadan önce: uygulamadan sonraki ortam boyutu, kartın
    kimliği (beklenen bir `serial#`), korunan ve bir kez yazılabilen değişkenler, RAM adresinin
    DRAM içinde ve U-Boot'un kendi belleğinin altında olması (yöntem A yalnızca DRAM biliniyorsa
@@ -451,8 +459,9 @@ aynı serial#'ı bildiren iki kartın ikisi de durur (kopyalanmış ortamlar).
 | Bir eşlemenin önyükleyici ayarlarını okumak (gizli alanlar olmadan; REST API) | – | evet | evet |
 | Bir eşlemenin önyükleyici ayarları (tür, sıfırlama, otomatik açılış, oturum, gizli alanlar) | – | – | evet |
 
-**Önyükleyici: uygula** kapsamlı bir REST API token'ı (Ayarlar → API token'ları, bir
-yönetici oluşturur) yalnızca bu çağrılara ulaşır ve orada her modda bir yöneticinin yaptığı
+**Önyükleyici: uygula** kapsamlı bir REST API token'ı (Ayarlar → REST API token'ı →
+Diğer token'lar, bir yönetici oluşturur) yalnızca bu çağrılara ulaşır ve orada her modda bir
+yöneticinin yaptığı
 gibi uygular — hazırlık (provisioning) betikleri için; profilleri, varsayılanları ya da bir
 eşlemenin önyükleyici ayarlarını düzenlemez. Bir operatörün `expect`'i yöneticinin varsayılan
 ortama verdiği kimliğe eklenir, onun yerine geçmez. Her iş, kim çalıştırırsa çalıştırsın ve

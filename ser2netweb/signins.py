@@ -20,6 +20,7 @@ from __future__ import annotations
 import time
 from typing import Optional
 
+from . import storage
 from .clock import parse_stamp
 from .config import User, fold
 
@@ -82,10 +83,11 @@ class SignIns:
         return self._last.get(user.username)
 
     def expired(self, users: list[User], days: int, now: Optional[float] = None) -> list[User]:
-        """The LDAP/OIDC accounts not signed in for `days` (see the module docstring)."""
+        """The LDAP/OIDC accounts not signed in for `days` (see the module docstring), now by
+        storage.now(): a system clock stepped ahead meanwhile removes none early."""
         if days <= 0 or not self.loaded:
             return []
-        cutoff = (time.time() if now is None else now) - days * 86400
+        cutoff = (storage.now() if now is None else now) - days * 86400
         gone = []
         for u in users:
             if u.source not in ("ldap", "oidc") or u.role == "admin":

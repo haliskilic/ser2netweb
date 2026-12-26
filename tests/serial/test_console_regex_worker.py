@@ -27,12 +27,14 @@ import asyncio
 import contextlib
 import ctypes
 import io
+import itertools
 import json
 import os
 import queue
 import signal
 import sys
 import tempfile
+import threading
 import time
 from unittest import mock
 
@@ -344,6 +346,48 @@ def test_start_failures():
           "RegexUnavailable, no new start for RETRY_S  OK")
 
 
+def test_held_up():
+    """No answer in time from a process that hardly used the processor: the machine held it
+    up. It gets HELD_UP_S, and is then unavailable, never "too slow"; one that worked all the
+    time is too slow after KILL_S."""
+    class Proc(FakeProc):
+        def __init__(self):
+            super().__init__(stdin=io.StringIO())
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    def ask(cpu, answer_after=None):
+        p, proc = regexwork._Proc("x:y"), Proc()
+        p._proc = proc
+        used = iter(cpu)
+        timer = None
+        if answer_after is not None:
+            timer = threading.Timer(answer_after, p._lines.put, ['{"m": null}'])
+            timer.start()
+        with mock.patch.object(regexwork, "_cpu_s", lambda _proc: next(used)), \
+                mock.patch.object(regexwork, "KILL_S", 0.05), \
+                mock.patch.object(regexwork, "HELD_UP_S", 0.6 if timer is None else 20.0):
+            try:
+                return p.request({"op": "search", "p": "=> $", "t": "x"})
+            finally:
+                if timer is not None:
+                    timer.join()
+
+    assert ask(itertools.repeat(1.0), answer_after=0.3) == {"m": None}, "answered late"
+    for cpu, exc in ((itertools.repeat(1.0), RegexUnavailable),
+                     (itertools.count(1.0, 1.0), RegexTimeout),
+                     (itertools.repeat(None), RegexTimeout)):
+        try:
+            ask(cpu)
+            raise AssertionError("answered")
+        except (RegexUnavailable, RegexTimeout) as e:
+            assert type(e) is exc, (exc, e)
+            assert exc is RegexTimeout or "the machine held it up" in str(e), e
+    print("a worker held up by the machine: waited for longer, then unavailable; one that "
+          "keeps the processor busy: too slow  OK")
+
+
 def test_garbage_and_dead_input():
     """A process that answers garbage is stopped (it ends by its input closing) and a new
     one started at the next request; an input pipe that is gone (none, broken, closed):
@@ -623,12 +667,14 @@ def main() -> None:
     test_worker_main()
     test_worker_main_slow()
     test_start_failures()
+    test_held_up()
     test_garbage_and_dead_input()
     test_reader()
     test_validation_messages()
     test_popen_environment()
     test_stop_and_kill()
     test_kill_job()
+    print("\nPASS: the console's regex worker and process handling")
 
 
 if __name__ == "__main__":

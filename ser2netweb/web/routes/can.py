@@ -35,7 +35,8 @@ import threading
 import time
 from array import array
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Optional
+from typing import (TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Awaitable, Callable,
+                    Optional)
 
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response, StreamingResponse
@@ -49,12 +50,14 @@ from ...can.frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_RAW_
 from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _coerce, _new_id,
                        valid_mapping_id)
 from ... import live
+from ...changes import secret_field
 from ...i18n import _
 from .. import proxy
 from .common import Ctx, acting_user, client_ip, current_user
 
 if TYPE_CHECKING:
     from starlette.requests import HTTPConnection, Request
+    from starlette.types import Receive, Scope, Send
 
     from ...can.hub import CanHub, Session, TxResultSink
     from ...state import AppState
@@ -97,28 +100,40 @@ SECRETS = (("mqtt", "password"), ("mqtt", "client_key_password"))
 
 
 def masked(view: dict[str, Any]) -> dict[str, Any]:
-    """A bus's JSON with its secrets replaced by REDACTED (when set)."""
+    """A bus's JSON with its secrets replaced by REDACTED (when set), those among its
+    python-can arguments too (a token, a password: by their names, as in the change
+    history)."""
     for section, key in SECRETS:
         part = view.get(section)
         if isinstance(part, dict) and part.get(key):
             part[key] = REDACTED
+    pythoncan = (view.get("adapter") or {}).get("pythoncan") or {}
+    if args := pythoncan.get("args"):
+        pythoncan["args"] = {k: REDACTED if v and secret_field(str(k)) else v
+                             for k, v in args.items()}
     return view
 
 
 def _secrets_cleared(body: dict[str, Any]) -> set[tuple[str, str]]:
-    """The secrets a request body removes: those it sets to null."""
+    """The secrets a request body removes: those it sets to null, by themselves or with
+    their whole section. Its nulls for single ones are taken out of `body` (from_dict would
+    note a wrong type)."""
     out = set()
     for section, key in SECRETS:
-        part = body.get(section)
-        if isinstance(part, dict) and key in part and part[key] is None:
+        part = body.get(section, {})
+        if part is None:
             out.add((section, key))
+        elif isinstance(part, dict) and key in part and part[key] is None:
+            out.add((section, key))
+            del part[key]
     return out
 
 
 def _keep_secrets(bus: CanBusConfig, stored: Optional[CanBusConfig],
                   cleared: set[tuple[str, str]]) -> None:
     """A secret of the edited bus that is blank or REDACTED keeps the stored one (none for
-    a new bus); one the request set to null is removed."""
+    a new bus); one the request set to null is removed. A python-can argument sent as
+    REDACTED keeps the stored one too (without one it is left out)."""
     for section, key in SECRETS:
         part = getattr(bus, section)
         value = getattr(part, key)
@@ -127,6 +142,13 @@ def _keep_secrets(bus: CanBusConfig, stored: Optional[CanBusConfig],
         elif value in ("", REDACTED, None):
             setattr(part, key, getattr(getattr(stored, section), key) if stored is not None
                     else "")
+    args = bus.adapter.pythoncan.args
+    kept = stored.adapter.pythoncan.args if stored is not None else {}
+    for name in [k for k, v in args.items() if v == REDACTED and secret_field(str(k))]:
+        if name in kept:
+            args[name] = kept[name]
+        else:
+            del args[name]
 
 
 @dataclass(frozen=True)
@@ -546,6 +568,32 @@ def _results_param(request: Request) -> Optional[bool]:
         request.query_params.get("results", "true").lower())
 
 
+async def _nothing() -> AsyncIterator[bytes]:
+    """The body of an answer to HEAD."""
+    return
+    yield b""
+
+
+class _PcapStream(StreamingResponse):
+    """A live pcapng answer that calls `ended` once it is over, however it ends: also when
+    its body never started (the request's own body is over the limit: 413 in its place, a
+    client that went away)."""
+
+    def __init__(self, content: AsyncGenerator[bytes, None], ended: Callable[[], None],
+                 **kw: Any) -> None:
+        super().__init__(content, **kw)
+        self._content, self._ended = content, ended
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                await self._content.aclose()
+            finally:
+                self._ended()
+
+
 # ---------------------------------------------------------------- the calls
 Handler = Callable[["Request", Caller], Awaitable[Response]]
 
@@ -603,8 +651,13 @@ class CanCalls:
         """A session for one call (closed by the caller): it takes no frames, only the
         events of what it does."""
         return hub.open_session(c.kind, c.user, c.role, c.ip, c.rank >= ROLE_RANK["operator"],
-                                sink, want_errors=False,
-                                filters=((CAN_ERR_FLAG, CAN_ERR_FLAG),))
+                                sink, want_errors=False, want_frames=False)
+
+    @staticmethod
+    def _starter(request: Request, c: Caller) -> Any:
+        """Who starts a job, as the console's jobs keep it (Job.starter)."""
+        from .console_seq import who_of_session, who_of_token
+        return who_of_token(request) if c.rest else who_of_session(request)
 
     async def _apply(self) -> list[str]:
         """Bring the hubs in line with the configuration; what failed to start."""
@@ -671,8 +724,6 @@ class CanCalls:
         for key in ("status", "live_change", "saved"):   # (what an answer has besides)
             body.pop(key, None)
         cleared = _secrets_cleared(body)
-        for section, key in cleared:   # (null: none; from_dict would note a wrong type)
-            body[section].pop(key)
         try:
             bus = self._read_bus(body)
         except _BAD_INPUT as e:
@@ -705,8 +756,6 @@ class CanCalls:
         for key in ("status", "live_change", "saved"):   # (what an answer has besides)
             body.pop(key, None)
         cleared = _secrets_cleared(body)
-        for section, key in cleared:   # (null: removed; from_dict would note a wrong type)
-            body[section].pop(key)
         cfg = self.state.config
         try:
             async with self.state.edit_config():
@@ -716,9 +765,10 @@ class CanCalls:
                 if patch:
                     from ..api import merge_patch  # (api.py imports this module)
                     changes = body.get("bus")
-                    body = merge_patch(existing.to_dict(), body)
+                    before = existing.to_dict()
+                    body = merge_patch(before, body)
                     if isinstance(changes, dict) and isinstance(body.get("bus"), dict):
-                        unused_settings_off(changes, body["bus"])
+                        unused_settings_off(changes, body["bus"], before["bus"])
                 body["id"] = bid
                 try:
                     bus = self._read_bus(body)
@@ -790,8 +840,12 @@ class CanCalls:
                 await self._note(bus.id, "restart", c)
             why = await self.state.can.restart(bus.id)
             if why:
-                return _error(409, "conflict", why if c.rest else _(
-                    "The CAN bus is not running: start it first."), reason="stopped")
+                if not c.rest:   # (the same reason in the page's language)
+                    why = (_("The CAN bus is not running: start it first.") if not bus.enabled
+                           else _("CAN bus “{0}”: its adapter is lent out over USB/IP.").format(
+                               bus.label()) if self.state.can.lend.is_lent(bus.id)
+                           else _("“{0}” could not start: {1}").format(bus.label(), why))
+                return _error(409, "conflict", why, reason="stopped")
             changed = True
         else:
             stop = action == "stop"
@@ -810,7 +864,7 @@ class CanCalls:
             if flipped:   # (before the hub follows: its stop / start come after)
                 await self._note(bus.id, action, c)
             await self._apply()
-            changed = was_running == stop
+            changed = flipped or was_running == stop
         self._log(c, f"CAN bus {action}: {bus.label()}")
         # (a restart changes no setting)
         self._audit(c, f"can_bus_{action}", bus.label() + (" (live)" if action != "restart"
@@ -884,7 +938,10 @@ class CanCalls:
     async def frames(self, request: Request, c: Caller) -> Response:
         """GET .../frames?after=SEQ&limit=N: the ring buffer's frames after SEQ, oldest
         first; `missed`: frames after SEQ the ring no longer has; `next`: the SEQ to ask
-        for next."""
+        for next. A SEQ past the bus's last frame is of a count before the bus started anew
+        (it numbers from 1 again): answered as SEQ 0, `last_seq` below SEQ tells. `since`
+        (when this run of the bus started, as in its status) tells a new start also when it
+        has passed SEQ already."""
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
@@ -900,13 +957,16 @@ class CanCalls:
                               FRAMES_MAX))
         hub = self._hub(bus)
 
-        def read() -> dict[str, Any]:
+        def read(after: int = after) -> dict[str, Any]:
+            if hub is not None and after > hub.last_seq():
+                after = 0
             got = hub.recent(after, limit) if hub is not None else []
-            ring = hub.snapshot()["ring"] if hub is not None else {"first_seq": 0,
-                                                                   "last_seq": 0}
+            snap = hub.snapshot() if hub is not None else {}
+            ring = snap.get("ring") or {"first_seq": 0, "last_seq": 0}
+            since = snap.get("since")
             first = ring["first_seq"]
             missed = max(0, first - after - 1) if first and after < first else 0
-            return {"id": bus.id, "frames": [frame_json(f) for f in got],
+            return {"id": bus.id, "since": since, "frames": [frame_json(f) for f in got],
                     "first_seq": first, "last_seq": ring["last_seq"], "missed": missed,
                     "next": got[-1].seq if got else max(after, first - 1 if first else 0)}
 
@@ -927,6 +987,11 @@ class CanCalls:
         from ...can.services.pcap import MEDIA_TYPE, pcapng_stream
         from .. import auth
         from .can_stream import ACCESS_RECHECK_S, PCAP_STREAMS, access_holds
+        stem = _FILE_STEM.sub("_", bus.label()).strip("._") or bus.id
+        head = {"Content-Disposition": f'inline; filename="{stem}.pcapng"',
+                "Cache-Control": "no-store"}
+        if request.method == "HEAD":   # (the head alone: a stream would never end)
+            return StreamingResponse(_nothing(), media_type=MEDIA_TYPE, headers=head)
         if why := PCAP_STREAMS.admit(c.user, bus.id):
             return _error(409, "conflict", why if c.rest else _(
                 "Too many pcapng streams of this CAN bus are open."), reason="busy")
@@ -936,7 +1001,7 @@ class CanCalls:
                  ("session", auth.cookie(request, auth.SESSION_COOKIE)))
         headers = request.headers
 
-        async def body() -> AsyncIterator[bytes]:
+        async def body() -> AsyncGenerator[bytes, None]:
             frames = pcapng_stream(hub, user=c.user, role=c.role, peer=c.ip, kind="pcap",
                                    bus_name=bus.label(), recheck_s=ACCESS_RECHECK_S,
                                    still=lambda: access_holds(self.state, c, check, headers))
@@ -944,17 +1009,29 @@ class CanCalls:
                 async for chunk in frames:
                     yield chunk
             finally:
-                try:
-                    await frames.aclose()
-                finally:
-                    PCAP_STREAMS.leave(c.user, bus.id)
+                await frames.aclose()
 
-        stem = _FILE_STEM.sub("_", bus.label()).strip("._") or bus.id
-        return StreamingResponse(body(), media_type=MEDIA_TYPE, headers={
-            "Content-Disposition": f'inline; filename="{stem}.pcapng"',
-            "Cache-Control": "no-store"})
+        return _PcapStream(body(), lambda: PCAP_STREAMS.leave(c.user, bus.id),
+                           media_type=MEDIA_TYPE, headers=head)
 
     # ------------------------------------------------------------ transmission
+    def _submit(self, hub: CanHub, bus: CanBusConfig, c: Caller, reqs: list[TxRequest],
+                refs: list[int]) -> SendBatch:
+        """Queues the caller's frames (their refs 1..n, `refs` the client's own) in a
+        session of their own: the batch that goes on until each has its result."""
+        from ...can.hub import TxResultSink
+        sink = TxResultSink(asyncio.get_running_loop(), len(reqs))
+        session = self._session(hub, c, sink)
+        longest = max(r.max_age_ns / 1e9 if r.max_age_ns else max(1, bus.tx.max_age_ms) / 1000
+                      for r in reqs)
+        batch = SendBatch(bus.id, c.user, refs, hub, session, sink, longest + SEND_LINGER_S)
+        try:
+            hub.submit(session, reqs)
+        except BaseException:
+            batch.finish()
+            raise
+        return batch
+
     async def send(self, request: Request, c: Caller) -> Response:
         """POST .../send?wait=SECONDS: one frame (an object) or a list of them ({"frames":
         [...]} too); the result of each, in their order, once its echo came (waiting up to
@@ -963,7 +1040,6 @@ class CanCalls:
         expire). `batch` names the call's frames for GET / DELETE .../send/{batch} (null
         when the bus has SEND_BATCHES_MAX running already), `done` says every frame has its
         result. The wait runs on the event loop; the batch goes on after the answer."""
-        from ...can.hub import TxResultSink
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
@@ -992,19 +1068,10 @@ class CanCalls:
         hub = self._hub(bus)
         if hub is None:
             return _stopped(c)
-        sink = TxResultSink(asyncio.get_running_loop(), len(reqs))
-        session = self._session(hub, c, sink)
-        longest = max(r.max_age_ns / 1e9 if r.max_age_ns else max(1, bus.tx.max_age_ms) / 1000
-                      for r in reqs)
-        batch = SendBatch(bus.id, c.user, refs, hub, session, sink, longest + SEND_LINGER_S)
-        try:
-            hub.submit(session, reqs)
-        except BaseException:
-            batch.finish()
-            raise
+        batch = self._submit(hub, bus, c, reqs, refs)
         kept = batches_of(self.state).add(batch)
-        if wait > 0 and not sink.complete:
-            await asyncio.wait({sink.done}, timeout=wait)
+        if wait > 0 and not batch.sink.complete:
+            await asyncio.wait({batch.sink.done}, timeout=wait)
         batch.settle()
         answer = batch.view(bus.id, answer=True)
         if not kept:
@@ -1244,7 +1311,7 @@ class CanCalls:
             bus_settings(bus.bus))
         merged = {k: v for k, v in wanted.items() if k in names}
         merged.update(body)
-        unused_settings_off(body, merged)
+        unused_settings_off(body, merged, wanted)
         try:
             settings = _read_settings(merged)
         except _BAD_INPUT as e:
@@ -1375,14 +1442,26 @@ def _read_job(d: dict[str, Any]) -> PeriodicJob:
     return job
 
 
-def unused_settings_off(changes: dict[str, Any], merged: dict[str, Any]) -> None:
+# the time segments of a phase, which decide over its bit rate and sample point
+_SEGMENTS = ("tq", "prop_seg", "phase_seg1", "phase_seg2")
+
+
+def unused_settings_off(changes: dict[str, Any], merged: dict[str, Any],
+                        before: dict[str, Any]) -> None:
     """Bus settings a change (`changes`: what it names) leaves without use go back to not
     asked for in `merged` (the change on top of what was there), unless it names them
     itself: they would contradict it. CAN FD switched off (fd as the config reader takes
     it: false, "false", 0 ...) takes what only CAN FD has (fd_non_iso, the TDC settings);
     a TDC mode the values it can't have (tdcv, tdco and tdcf without TDC, tdcv in auto mode,
-    where the controller measures it). The pages leave out the fields they hide, so a TDC
-    mode changed there comes without them; the client's merged_settings does the same."""
+    where the controller measures it); a bit rate or sample point other than `before`'s the
+    time segments of the old one. The pages leave out the fields they hide, so a TDC mode
+    changed there comes without them; the client's merged_settings does the same."""
+    for phase in ("", "data_"):
+        segments = [phase + key for key in _SEGMENTS]
+        if any(key in changes and changes[key] != before.get(key)
+               for key in (phase + "bitrate", phase + "sample_point")) and not any(
+                key in changes for key in segments):
+            merged.update({key: 0 for key in segments if merged.get(key)})
     if "fd" in changes and _coerce(changes["fd"], bool) == (True, False):
         for key, value in FD_ONLY.items():
             if key not in changes:

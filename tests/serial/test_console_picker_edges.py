@@ -3,7 +3,7 @@ answers are wrong, the machine says no, or the installation differs:
 
   * a selection that is not a number or out of range, and a port that is not a number or
     out of range, are asked again; a custom address (an invalid one asked again); the
-    "every interface, IPv4 and IPv6" choice kept as "";
+    "every interface, IPv4 and IPv6" choice kept as ""; Enter keeps the address configured;
   * a port below the unprivileged range this account can't listen on is told (Linux);
   * port_in_use: an address family the machine doesn't have is not "in use";
     next_free_port: none free within the range it tries;
@@ -56,6 +56,23 @@ def test_wrong_answers():
     assert "NOTE: this is reachable from the network" in out.getvalue(), out.getvalue()
     print("picker: selections and ports that are not numbers or out of range asked again; a "
           "custom address (an invalid one asked again); every interface kept as ''  OK")
+
+
+def test_enter_keeps_the_address():
+    items = [{"label": "All IPv4", "value": "0.0.0.0"},
+             {"label": "All", "value": netinfo.BOTH_FAMILIES},
+             {"label": "Localhost", "value": "127.0.0.1"}]
+    free = mock.patch.object(console, "port_in_use", lambda ip, port: False)
+    for ip, n in (("127.0.0.1", 3), ("0.0.0.0", 1), ("", 2), ("10.9.8.7", 4)):
+        term = Terminal(["", "9090"])   # only the port is changed
+        with free, console_with(term, term) as out, \
+                mock.patch.object(netinfo, "list_ip_candidates", lambda: list(items)):
+            got = console.choose_admin_bind(AdminUI(bind_ip=ip, port=8080), [])
+        assert got == (ip, 9090), (got, ip)
+        assert f"(default {n}): " in term.prompts[0], term.prompts
+        assert ("(configured now)" in out.getvalue()) == (n == 4), out.getvalue()
+        assert "You will set an admin password" not in out.getvalue(), out.getvalue()
+    print("picker: Enter keeps the address configured, also one not in the list  OK")
 
 
 def test_low_port_note():
@@ -152,6 +169,7 @@ def test_reconfigure_hint():
 
 def main():
     test_wrong_answers()
+    test_enter_keeps_the_address()
     test_low_port_note()
     test_port_checks()
     test_reconfigure_hint()

@@ -433,6 +433,10 @@ def test_pcapng_blocks():
     assert reader.dropped == 3, reader.dropped                     # (0xFFFF: not known)
     assert reader.problems == ["block 2: a packet before any interface", "block 8: if_tsresol 31",
                                "block 9: if_tsresol 249", "block 12: cut packet"], reader.problems
+    # a packet without data that only carries a comment is no frame that could not be read
+    got, reader = _read(SHB_BLOCK + _idb(b"c0") + _block(pcapng.EPB, struct.pack(
+        "<IIIII", 0, 0, 0, 0, 0) + _opt(1, b"note") + _opt(0, b"")))
+    assert not got and not reader.problems and not reader.skipped, (got, reader.problems)
     # damage at the end: a cut block header, a cut block; the frames before it count
     good = F.encoder("pcapng").encode([Frame(1, T0, 0, 0x55, 0, 1, b"\x55", 0)], "can0")
     for tail, why in ((b"\x06\x00\x00\x00\x40", "block 4: cut block header"),
@@ -522,6 +526,29 @@ def test_blf_damage():
         reader.problems
     print("BLF: other objects passed over, each kind of damage ends the file with its reason "
           "and the frames before it, oversized headers and broken .gz refuse it  OK")
+
+
+def test_blf_object_in_many_pieces():
+    """An object cut into many small containers is joined once: the time grows with the
+    file, not with its square."""
+    def cost(n: int) -> float:
+        other = _LOBJ.pack(b"LOBJ", 16, 1, n, 65) + bytes(n - _LOBJ.size)
+        stream = _blf_msg(0x10, b"\x01", 1000) + other + _blf_msg(0x20, b"\x02", 2000)
+        data = _blf_header() + b"".join(_container(stream[i:i + 16]) for i in range(
+            0, len(stream), 16))
+        best = float("inf")
+        for _ in range(3):
+            t = time.process_time()
+            got, reader = _read(data, "blf")
+            best = min(best, time.process_time() - t)
+            assert [f.can_id for _, f in got] == [0x10, 0x20] and not reader.skipped, \
+                (len(got), reader.problems)
+        return best
+
+    small, large = cost(64 << 10), cost(1 << 20)
+    # (16 times as large: about 16 times as long; each piece joined anew made it 100 and more)
+    assert large < 50 * max(small, 0.005), (round(small, 4), round(large, 3))
+    print("BLF: an object in 65536 containers read in time that grows with the file  OK")
 
 
 def test_blf_writer():
@@ -848,6 +875,7 @@ def main():
     test_pcap_damage()
     test_pcapng_blocks()
     test_blf_damage()
+    test_blf_object_in_many_pieces()
     test_blf_writer()
     test_fuzz_roundtrip()
     test_fuzz_broken_input()

@@ -25,13 +25,16 @@ asyncssh's own server for SFTP):
     not offered; another change (a name) leaves it offered.
 
 Servers listen on 127.0.0.1 (run it in a network namespace locally, as the other socket
-tests). Run: python3 tests/test_history_archive_protocols.py
+tests). Run: python3 tests/history/test_history_archive_protocols.py
 """
 import asyncio
+import ftplib
 import hashlib
+import io
 import os
 import random
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -297,9 +300,10 @@ def test_sftp_rsa_pin_round():
             for change, offered in (
                     (None, True), ({"name": "renamed"}, True),
                     ({"host_key": P.key_line(other), **pw}, False),
-                    # (the form sends the confirmed key back with another port)
+                    # (the form sends the confirmed key back with another port, where it is
+                    # to be confirmed again)
                     ({"port": port + 1, "host_key": P.key_line(other), **pw}, False)):
-                arch._open = lambda d, *_k, change=change: Racing(change)
+                arch._open = lambda d, *_a, change=change, **_k: Racing(change)
                 try:
                     assert _round(a, dest) is False
                 finally:
@@ -310,7 +314,8 @@ def test_sftp_rsa_pin_round():
                 else:
                     assert st["state"] != "host-key" and st["host_key"] is None, (change, st)
                     assert st["next_try"] is None, "tried at the next check, as it is now"
-                    assert arch.destination(dest.id).host_key == P.key_line(other)
+                    assert arch.destination(dest.id).host_key == (
+                        "" if "port" in change else P.key_line(other)), change
                 dest = arch.destination(dest.id)
         finally:
             server.close()
@@ -413,6 +418,103 @@ def test_sftp_off_the_loop():
 
 
 # ---------------------------------------------------------------------------- FTP / FTPS
+def test_ftps_session_reuse():
+    """vsftpd (require_ssl_reuse) and others refuse a data connection that doesn't resume the
+    control connection's TLS session: the client resumes it on TLS 1.2 and 1.3."""
+    if not need("cryptography", what="FTPS TLS session reuse (a test CA)"):
+        return
+
+    def upload(client, version) -> None:
+        ctx = srv.server_context(cert, key)
+        ctx.minimum_version = ctx.maximum_version = version
+        server = srv.FtpServer(tmp, "arch", "pw", ctx)
+        try:
+            with client(context=P.tls_context(ca.path), timeout=20) as ftp:
+                ftp.connect("127.0.0.1", server.port)
+                ftp.login("arch", "pw")
+                ftp.prot_p()
+                for _ in range(2):
+                    ftp.storbinary("STOR reuse.bin", io.BytesIO(b"x" * 70_000))
+                assert "reuse.bin" in ftp.nlst(".")
+        finally:
+            server.close()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ca, _ctx = _pki(tmp)
+        cert, key = os.path.join(tmp, "server.pem"), os.path.join(tmp, "server.key")
+        for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+            upload(P._ReusingFTP_TLS, version)
+            try:   # ftplib's own starts a new session: the test server sees the difference
+                upload(ftplib.FTP_TLS, version)
+            except (ftplib.Error, OSError):
+                pass
+            else:
+                raise AssertionError(f"{version.name}: a data connection with a new TLS session "
+                                     "was taken")
+    print("FTPS: data connections resume the control connection's TLS session (1.2, 1.3)  OK")
+
+
+def test_ca_file_is_the_anchor():
+    """Every certificate in the CA file is trusted as it is, on every Python: the server's own
+    one alone, and a CA whose server certificate has no authority key identifier."""
+    if not need("cryptography", what="the CA file of FTPS, WebDAV and S3 destinations"):
+        return
+    import datetime
+    import ipaddress
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    def shakes(ca_file, cert, key) -> None:
+        a_in, a_out, b_in, b_out = (ssl.MemoryBIO() for _ in range(4))
+        server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server.load_cert_chain(cert, key)
+        c = P.tls_context(ca_file).wrap_bio(a_in, a_out, server_hostname="127.0.0.1")
+        s = server.wrap_bio(b_in, b_out, server_side=True)
+        done = set()
+        for _ in range(10):
+            for name, side, out, to in (("c", c, a_out, b_in), ("s", s, b_out, a_in)):
+                try:
+                    side.do_handshake()
+                    done.add(name)
+                except ssl.SSLWantReadError:
+                    pass
+                to.write(out.read())
+        assert done == {"c", "s"}, done
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ca, _ctx = _pki(tmp)
+        cert, key = os.path.join(tmp, "server.pem"), os.path.join(tmp, "server.key")
+        shakes(ca.path, cert, key)
+        shakes(cert, cert, key)
+        k = ec.generate_private_key(ec.SECP256R1())
+        now = datetime.datetime.now(datetime.timezone.utc)
+        plain = (x509.CertificateBuilder().subject_name(x509.Name([])).issuer_name(ca.name)
+                 .public_key(k.public_key()).serial_number(x509.random_serial_number())
+                 .not_valid_before(now - datetime.timedelta(hours=1))
+                 .not_valid_after(now + datetime.timedelta(days=2))
+                 .add_extension(x509.SubjectAlternativeName([x509.IPAddress(
+                     ipaddress.ip_address("127.0.0.1"))]), critical=True)
+                 .sign(ca.key, hashes.SHA256()))
+        cert, key = os.path.join(tmp, "plain.pem"), os.path.join(tmp, "plain.key")
+        with open(cert, "wb") as fh:
+            fh.write(plain.public_bytes(serialization.Encoding.PEM))
+        with open(key, "wb") as fh:
+            fh.write(k.private_bytes(serialization.Encoding.PEM,
+                                     serialization.PrivateFormat.PKCS8,
+                                     serialization.NoEncryption()))
+        shakes(ca.path, cert, key)
+        other, _ctx = _pki(tempfile.mkdtemp(dir=tmp))
+        try:
+            shakes(other.path, cert, key)
+        except ssl.SSLCertVerificationError:
+            pass
+        else:
+            raise AssertionError("another CA's certificate was taken")
+    print("the CA file: any certificate in it is an anchor, another CA's is refused  OK")
+
+
 def test_ftps_and_ftp():
     tls_ok = need("cryptography", what="FTPS (a test CA)")
     with tempfile.TemporaryDirectory() as tmp, App(config()) as a:
@@ -515,7 +617,7 @@ def test_webdav():
             methods = [r[0] for r in server.requests]
             assert "MKCOL" in methods and "MOVE" in methods, methods
             puts = [r[1] for r in server.requests if r[0] == "PUT"]
-            assert re.search(r"/\.PLC_000001\.csv\.[0-9a-f]{8}\.part$", puts[0]), puts
+            assert re.search(r"/\.PLC_000001\.csv\.[0-9a-f]{8}\.tmp$", puts[0]), puts
             data = open(os.path.join(root, files[0]), "rb").read()
             _sidecar_ok(data, open(os.path.join(root, files[1]), "rb").read(), "PLC_000001.csv")
             # MOVE never writes over a file: the name taken meanwhile is refused
@@ -895,6 +997,8 @@ if __name__ == "__main__":
     test_smb_mocked()
     test_s3()
     test_webdav()
+    test_ca_file_is_the_anchor()
+    test_ftps_session_reuse()
     test_ftps_and_ftp()
     test_sftp()
     test_sftp_rsa_pin_round()

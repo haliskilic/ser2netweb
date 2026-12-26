@@ -53,7 +53,7 @@ server.
 Also checked here: who sees what in the console and the hex view (the to-device
 direction is for operators), see test_traffic_feed.
 
-Run: python3 tests/test_route_access.py
+Run: python3 tests/web/test_route_access.py
 """
 from __future__ import annotations
 
@@ -156,7 +156,7 @@ ROUTES = {
     ("POST", "/settings/oidc"): (ADMIN, FORM),
     ("POST", "/settings/cluster"): (ADMIN, FORM),
     ("POST", "/settings/cluster/identity"): (ADMIN, FORM),
-    ("GET", "/settings/config/export"): (OPERATOR, NONE),  # mappings carry the MQTT password
+    ("GET", "/settings/config/export"): (OPERATOR, NONE),  # mappings carry the MQTT password; CAN buses: admins only
     ("POST", "/settings/config/import"): (OPERATOR, FORM),
     ("POST", "/settings/pools"): (OPERATOR, FORM),  # as the mappings they hand clients to
     ("POST", "/settings/config/import/apply"): (OPERATOR, FORM),
@@ -341,11 +341,11 @@ ROUTES = {
     ("PUT", "/api/v1/mappings/{mid}/bootloader"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/mappings/{mid}/bootenv/apply"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/bootenv/factory"): (TOKEN_ADMIN, NONE),
-    ("POST", "/api/v1/mappings/{mid}/bootenv/vars/{name}/read"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/mappings/{mid}/bootenv/vars/{name:path}/read"): (TOKEN_WRITE, NONE),
     ("DELETE", "/api/v1/mappings/{mid}/bootenv/dirty"): (TOKEN_ADMIN, NONE),
-    ("GET", "/api/v1/mappings/{mid}/bootenv/vars/{name}"): (TOKEN_OPERATOR, NONE),
-    ("PUT", "/api/v1/mappings/{mid}/bootenv/vars/{name}"): (TOKEN_WRITE, NONE),
-    ("DELETE", "/api/v1/mappings/{mid}/bootenv/vars/{name}"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/mappings/{mid}/bootenv/vars/{name:path}"): (TOKEN_OPERATOR, NONE),
+    ("PUT", "/api/v1/mappings/{mid}/bootenv/vars/{name:path}"): (TOKEN_WRITE, NONE),
+    ("DELETE", "/api/v1/mappings/{mid}/bootenv/vars/{name:path}"): (TOKEN_WRITE, NONE),
     ("GET", "/api/v1/mappings/{mid}/bootenv"): (TOKEN_OPERATOR, NONE),
     ("GET", "/api/v1/mappings/{mid}/bootenv/{name}"): (TOKEN_OPERATOR, NONE),
     ("PUT", "/api/v1/mappings/{mid}/bootenv/{name}"): (TOKEN_WRITE, NONE),
@@ -628,10 +628,10 @@ ROUTES = {
     ("PUT", "/api/mappings/{mid}/bootloader"): (ADMIN, HEADER),
     ("POST", "/api/mappings/{mid}/bootenv/apply"): (OPERATOR, HEADER),
     ("POST", "/api/mappings/{mid}/bootenv/factory"): (ADMIN, HEADER),
-    ("POST", "/api/mappings/{mid}/bootenv/vars/{name}/read"): (OPERATOR, HEADER),
+    ("POST", "/api/mappings/{mid}/bootenv/vars/{name:path}/read"): (OPERATOR, HEADER),
     ("DELETE", "/api/mappings/{mid}/bootenv/dirty"): (ADMIN, HEADER),
-    ("PUT", "/api/mappings/{mid}/bootenv/vars/{name}"): (OPERATOR, HEADER),
-    ("DELETE", "/api/mappings/{mid}/bootenv/vars/{name}"): (OPERATOR, HEADER),
+    ("PUT", "/api/mappings/{mid}/bootenv/vars/{name:path}"): (OPERATOR, HEADER),
+    ("DELETE", "/api/mappings/{mid}/bootenv/vars/{name:path}"): (OPERATOR, HEADER),
     # ---- routes/console.py (the to-device direction: see test_traffic_feed) ----
     ("WS", "/api/mappings/{mid}/console"): (VIEWER, ORIGIN),
     ("WS", "/api/mappings/{mid}/traffic"): (VIEWER, ORIGIN),
@@ -818,7 +818,7 @@ def test_inventory():
     unclassified = sorted(routes - set(ROUTES))
     stale = sorted(set(ROUTES) - routes)
     assert not unclassified, ("routes without an access class; add them to ROUTES in "
-                              "tests/test_route_access.py:\n  " + "\n  ".join(map(str, unclassified)))
+                              "tests/web/test_route_access.py:\n  " + "\n  ".join(map(str, unclassified)))
     assert not stale, "ROUTES names routes the app no longer has:\n  " + "\n  ".join(map(str, stale))
     assert web_server.PUBLIC_PREFIXES == PUBLIC_PREFIXES, web_server.PUBLIC_PREFIXES
     assert web_server._CLUSTER_PEER_PREFIXES == CLUSTER_PEER_PREFIXES, \

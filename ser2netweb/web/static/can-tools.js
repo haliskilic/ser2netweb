@@ -88,7 +88,9 @@
       var mods = Object.keys(r.modules).map(function (name) {
         var m = r.modules[name];
         return name + ": " + (m.loaded ? t("h_loaded", "loaded") : m.builtin ? t("h_builtin", "built in")
-                              : m.available ? t("h_available", "available") : t("h_missing", "missing"));
+                              : m.available ? t("h_available", "available")
+                              : m.available === null ? t("h_unseen", "not loaded (this service can’t see which modules are installed)")
+                              : t("h_missing", "missing"));
       });
       row(body, t("h_modules", "Kernel modules"), list(mods));
     }
@@ -471,28 +473,34 @@
     function render(box, jobs, empty) {
       if (!box) return;
       CAN.redraw(box, function () {
-        var keep = {};
-        if (!jobs.length) {
+        var keep = {}, pre = box === self.scan ? "s" : "";
+        // the cards of jobs that are gone: out of the list and of the page's memory
+        jobs.forEach(function (j) { keep[j.id] = true; });
+        Array.prototype.slice.call(box.querySelectorAll("[data-job]")).forEach(function (c) {
+          var id = c.getAttribute("data-job");
+          if (keep[id]) return;
+          box.removeChild(c);
+          delete cards[pre + id];
+        });
+        var p = box.querySelector("p.muted");
+        if (p && p.parentNode !== box) p = null;
+        if (!jobs.length) {   // (a live region: its text is put in once, not at every poll)
+          if (p && p.textContent === empty && box.children.length === 1) return;
           box.textContent = "";
           box.appendChild(el("p", "muted", empty));
           return;
         }
-        var p = box.querySelector("p.muted");
-        if (p && p.parentNode === box) box.removeChild(p);
+        if (p) box.removeChild(p);
         jobs.forEach(function (j, i) {
-          var key = JSON.stringify(j), c = cards[box === self.scan ? "s" + j.id : j.id];
-          keep[j.id] = true;
+          var key = JSON.stringify(j), c = cards[pre + j.id];
           if (!c || c._key !== key) {
             var made = card(j);
             made._key = key;
             if (c && c.parentNode === box) box.replaceChild(made, c);
             c = made;
-            cards[box === self.scan ? "s" + j.id : j.id] = c;
+            cards[pre + j.id] = c;
           }
           if (box.children[i] !== c) box.insertBefore(c, box.children[i] || null);
-        });
-        Array.prototype.slice.call(box.querySelectorAll("[data-job]")).forEach(function (c) {
-          if (!keep[c.getAttribute("data-job")]) box.removeChild(c);
         });
       });
     }
@@ -502,7 +510,9 @@
       api("GET", bus(page) + "/jobs").then(function (res) {
         inFlight = false;
         if (!res.ok) return;
-        var jobs = res.data.jobs || [];
+        var jobs = res.data.jobs || [], known = {};
+        jobs.forEach(function (j) { known[j.id] = true; });
+        Object.keys(open).forEach(function (id) { if (!known[id]) delete open[id]; });
         // (captures, exports and replays are the Recording and Replay tabs')
         render(self.list, jobs.filter(function (j) { return j.kind !== "bitrate-scan" && RECORDING.indexOf(j.kind) < 0; }),
                t("jobs_none", "No job ran on this bus in the last hour."));
@@ -516,13 +526,17 @@
     Array.prototype.forEach.call(form.querySelectorAll("[data-p]"), function (f) {
       var k = f.getAttribute("data-p"), type = f.getAttribute("data-t"), v = f.value;
       if (type === "bool") params[k] = f.checked;
-      else if (type === "int") params[k] = parseInt(v, 10) || 0;
+      else if (type === "int") {
+        params[k] = v.trim() ? CAN.whole(v) : 0;
+        if (params[k] === null) problem = t("tool_bad_int", "{0}: enter a whole number.", k);
+      }
       else if (type === "float") params[k] = +v || 0;
       else if (type === "ints" || type === "floats" || type === "strs") {
         params[k] = v.split(/[\s,;]+/).filter(function (x) { return x; }).map(function (x) {
-          return type === "strs" ? x : type === "ints" ? parseInt(x, 10) : +x;
+          return type === "strs" ? x : +x;
         });
         if (type !== "strs" && params[k].some(function (x) { return isNaN(x); })) problem = t("tool_bad_number", "{0}: numbers only, separated by commas.", k);
+        else if (type === "ints" && params[k].some(function (x) { return CAN.whole(x) === null; })) problem = t("tool_bad_int", "{0}: enter a whole number.", k);
       } else if (type === "lines") params[k] = v.split(/\n/).map(function (x) { return x.trim(); }).filter(function (x) { return x; });
       else if (type === "json") {
         try { params[k] = v.trim() ? JSON.parse(v) : []; } catch (e) { problem = t("tool_bad_json", "{0} is not valid JSON: {1}", k, e.message); }
@@ -560,6 +574,7 @@
               if (!res.ok) { if (res.status !== 401) CAN.say("error", CAN.failText(res)); return false; }
               got.params.expected = res.data.frames;
               if (res.data.truncated) CAN.say("warn", t("tool_truncated", "Only the first {0} frames of the file are expected.", res.data.count));
+              if (res.data.unreadable) CAN.say("warn", CAN.tn("tool_unreadable", "{0} line of the file could not be read and is not among them ({1}).", "{0} lines of the file could not be read and are not among them ({1}).", res.data.unreadable, res.data.unreadable_first));
               return true;
             })
           : Promise.resolve(true);

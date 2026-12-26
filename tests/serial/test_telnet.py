@@ -1,6 +1,6 @@
 """Telnet-mode test: BINARY negotiation + IAC escaping in both directions.
 
-Run: python3 tests/test_telnet.py
+Run: python3 tests/serial/test_telnet.py
 """
 import asyncio
 import os

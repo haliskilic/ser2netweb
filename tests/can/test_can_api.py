@@ -33,7 +33,7 @@ the session cookie and the CSRF header), against a real server with simulated bu
 
 It binds 127.0.0.1: run it inside a network namespace locally.
 
-Run: python3 tests/test_can_api.py
+Run: python3 tests/can/test_can_api.py
 """
 from __future__ import annotations
 
@@ -530,6 +530,20 @@ def test_modes_and_raw_dlc(srv: Server, admin: Api, operator: Api, viewer: Api) 
     assert st == 200 and s["ok"], out
     assert (s["wanted"]["tdc_mode"], s["wanted"]["tdco"], s["wanted"]["fd_non_iso"]) == (
         "", 0, False), s["wanted"]
+    # another bit rate: the time segments of the old one, which would decide, go back to 0
+    before = s["wanted"]
+    seg = {"tq": 100, "prop_seg": 13, "phase_seg1": 16, "phase_seg2": 10}
+    rate = {"bitrate": 250000, "sample_point": 0.0, "sjw": 0}
+    st, out = admin.put(f"/buses/{LAB}/settings", {**rate, **seg})
+    assert st == 200 and out["settings"]["wanted"]["tq"] == 100, out
+    st, out = admin.put(f"/buses/{LAB}/settings", {"bitrate": 250000, "restart_ms": 200})
+    assert out["settings"]["wanted"]["tq"] == 100, "the rate it has: they stay"
+    st, out = admin.put(f"/buses/{LAB}/settings", {"bitrate": before["bitrate"]})
+    assert st == 200 and [out["settings"]["wanted"][k] for k in seg] == [0] * 4, out
+    st, out = admin.put(f"/buses/{LAB}/settings", {k: before[k] for k in (*rate, "restart_ms")})
+    assert st == 200, out
+    since = admin.get(f"/buses/{LAB}/status")[1]["since"]
+    assert admin.get(f"/buses/{LAB}/frames")[1]["since"] == since
     for bid in (LAB, PEER):   # (as they were)
         st, out = admin.put(f"/buses/{bid}/settings", {"cc_len8_dlc": False,
                                                        "triple_sampling": False})

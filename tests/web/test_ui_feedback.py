@@ -19,7 +19,7 @@ Checks:
     dashboard, a form post or /api); the sign-in leads back there, also after a failed
     try and across the language switch; a next that is not a page here leads to "/";
 
-Run: python3 tests/test_ui_feedback.py
+Run: python3 tests/web/test_ui_feedback.py
 """
 import json
 import os

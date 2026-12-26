@@ -23,6 +23,7 @@ import ipaddress
 import socket
 import struct
 import threading
+import time
 from collections.abc import Callable
 from typing import Any, Optional, Protocol
 
@@ -41,6 +42,7 @@ if (DEVICE.size, INTERFACE.size, OP_COMMON.size) != (312, 4, 8):  # (the protoco
     raise ImportError("the USB/IP record layouts are wrong")
 
 HANDSHAKE_S = 10.0     # a client that hasn't sent its request by then is dropped
+ACCEPT_PAUSE_S = 0.5   # after an accept() that failed
 MAX_HANDSHAKES = 8     # connections in the handshake at a time (more are closed at once)
 _FIELDS = (("busnum", 0xFFFFFFFF), ("devnum", 0xFFFFFFFF), ("speed", 0xFFFFFFFF),
            ("idVendor", 0xFFFF), ("idProduct", 0xFFFF), ("bcdDevice", 0xFFFF),
@@ -113,11 +115,16 @@ def unpack_device(data: bytes) -> dict[str, Any]:
     return out
 
 
-def recv_exact(sock: socket.socket, size: int) -> bytes:
+def recv_exact(sock: socket.socket, size: int, deadline: Optional[float] = None) -> bytes:
     """Exactly `size` bytes, with recv() calls that never ask for more. EOFError when the
-    peer closes first."""
+    peer closes first; TimeoutError when they are not there by `deadline` (monotonic)."""
     buf = bytearray()
     while len(buf) < size:
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("timed out")
+            sock.settimeout(left)
         chunk = sock.recv(size - len(buf))
         if not chunk:
             raise EOFError(f"the client closed the connection after {len(buf)} of {size} "
@@ -159,19 +166,21 @@ def serve_connection(conn: socket.socket, peer: tuple[Any, ...], registry: Regis
         if not registry.admits(ip):
             log(f"rejected {ip}: not an allowed client of USB/IP lending")
             return "refused"
-        conn.settimeout(handshake_s)
-        version, code, _status = OP_COMMON.unpack(recv_exact(conn, OP_COMMON.size))
+        deadline = time.monotonic() + handshake_s     # (for the whole request)
+        version, code, _status = OP_COMMON.unpack(recv_exact(conn, OP_COMMON.size, deadline))
         if version != USBIP_VERSION:
             log(f"rejected {ip}: USB/IP version {version:#06x}, not {USBIP_VERSION:#06x}")
             return "bad version"
         if code == OP_REQ_DEVLIST:  # (its request has no body)
             devices = registry.devlist(ip)
+            conn.settimeout(handshake_s)
             conn.sendall(devlist_reply(devices))
             return f"devlist {len(devices)}"
         if code != OP_REQ_IMPORT:
             log(f"rejected {ip}: USB/IP request {code:#06x} is not supported")
             return "bad request"
-        raw = recv_exact(conn, BUSID_SIZE)
+        raw = recv_exact(conn, BUSID_SIZE, deadline)
+        conn.settimeout(handshake_s)
         busid = raw.split(b"\0", 1)[0].decode("utf-8", "replace")
         status, record = registry.attach(ip, port, busid, conn)
         conn.sendall(import_reply(status, record, busid))
@@ -224,15 +233,22 @@ class UsbipServer:
 
     def _accept(self) -> None:
         sock = self._sock
+        said = ""
         while sock is not None and not self._stop.is_set():
             try:
                 conn, peer = sock.accept()
-            except TimeoutError:
+            except (TimeoutError, ConnectionError):   # (nobody; one that left meanwhile)
                 continue
-            except OSError:
+            except OSError as e:
+                # (no file descriptor left, ...: it fails at once until there is one)
                 if self._stop.is_set():
                     break
+                if str(e) != said:
+                    said = str(e)
+                    self.log(f"accepting USB/IP clients failed, trying on: {e}")
+                self._stop.wait(ACCEPT_PAUSE_S)
                 continue
+            said = ""
             if not self._slots.acquire(blocking=False):
                 self.log(f"rejected {client_ip(str(peer[0]))}: too many USB/IP handshakes "
                          "at once")

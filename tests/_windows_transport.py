@@ -1,5 +1,5 @@
 """The Windows branch of ser2netweb's serial transport, driven by stand-in ports (a helper of
-tests/test_serial_compat.py, which runs it in a child process: python _windows_transport.py).
+tests/serial/test_serial_compat.py, which runs it in a child process: python _windows_transport.py).
 
 pyserial-asyncio-fast polls a Windows port on event-loop timers (no file descriptors), and
 serial_compat.Transport overrides those polls. That code is plain Python, so off Windows it
@@ -37,7 +37,7 @@ import ser2netweb.engine  # noqa: F401
 from _fake_win32 import FakeWin32
 from ser2netweb import envvars
 
-# tests/test_serial_compat.py's run as if pyserial-asyncio-fast weren't installed: the
+# tests/serial/test_serial_compat.py's run as if pyserial-asyncio-fast weren't installed: the
 # transport is then serial_compat's built-in copy of it
 if envvars.get("SER2NETWEB_TEST_WITHOUT_SAF") == "1":
     sys.modules["serial_asyncio_fast"] = None  # (importing it fails)

@@ -25,7 +25,7 @@ way a container starts:
     UI certificate that can't be read.
 Cross-platform (the unreadable-file case is POSIX only).
 
-Run: python3 tests/test_boot_config.py
+Run: python3 tests/config/test_boot_config.py
 """
 import contextlib
 import errno

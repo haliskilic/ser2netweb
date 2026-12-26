@@ -220,7 +220,7 @@ def _admin_plan(v_board: dict[str, Any], v_default: Optional[dict[str, Any]], no
                     reset["method"] = "none"
                     out.reset_none = True
             try:
-                board = boardmod.parse_board(body, None, PATH)
+                board = boardmod.parse_board(body, body, PATH)   # (the secrets: stored ones)
             except SequenceError as e:
                 why = str(e)
         if why or board is None:   # (left: what it would lack is no matter now)

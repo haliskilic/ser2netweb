@@ -123,6 +123,19 @@ def busy(state: Any, live: bool = True) -> list[str]:
             out.append(_("Mapping “{0}”: a power-on request of a two-step reset is not "
                          "answered yet (the board may be powered off).")
                        .format(p.get("mapping_name") or mid))
+    sequences = getattr(state, "sequences", None)
+    if sequences is not None:
+        # (a sequence or a file transfer cut in the middle may leave a device half written;
+        # a command that only repeats, for up to a day, is no reason to wait)
+        try:
+            jobs = [s for s in sequences.listing() if s.get("state") in ("queued", "running")
+                    and s.get("kind") not in ("bootenv", "repeat")]
+        except Exception:
+            jobs = []
+        for s in jobs:
+            out.append(_("Mapping “{0}”: a console job is running ({1}).")
+                       .format(s.get("mapping_name") or s.get("mapping") or "?",
+                               s.get("title") or "?"))
     now = time.monotonic()
     for item in list((getattr(state, "pending_imports", None) or {}).values()):
         if isinstance(item, dict) and now - float(item.get("created") or 0.0) <= IMPORT_WAIT_S:

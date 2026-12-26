@@ -553,6 +553,7 @@ def main():
     test_fuzz_envtext()
     test_fuzz_plans()
     test_fuzz_csv()
+    print("\nPASS: the bootloader environment's refusals, and its fuzz")
 
 
 if __name__ == "__main__":

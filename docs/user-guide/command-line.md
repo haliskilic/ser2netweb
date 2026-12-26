@@ -52,7 +52,7 @@ feature):
 | `SER2NETWEB_PUBLIC_URL`, `SER2NETWEB_TRUSTED_PROXIES` | what Settings → Reverse proxy sets |
 | `SER2NETWEB_LOG_STDOUT=off` | the log lines in `all.log` only |
 | `SER2NETWEB_LOW_PORTS=1` | Docker: ports below 1024 on the host network |
-| `SER2NETWEB_LOOP_WATCHDOG` | the event loop watchdog's limit in seconds (`0`: off) |
+| `SER2NETWEB_LOOP_WATCHDOG` | the event loop watchdog's limit in seconds (at least 10; `0`: off) |
 | `SER2NETWEB_WINDOWS_LOOP=proactor`, `SER2NETWEB_WINDOWS_SERIAL=pyserial` | Windows: the event loop, the serial port class |
 | `SER2NETWEB_LIB_OVERRIDE` | a folder whose Python modules load before the bundled ones (ldap3, LGPL) |
 | `SER2NETWEB_SOURCE_URL` | the footer's source code link, for a modified copy |

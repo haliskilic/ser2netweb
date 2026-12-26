@@ -10,7 +10,7 @@ listed when net_if_stats() fails (they count as up), IPv4 and IPv6, a down inter
 still left out when it works, and the beacons go to each interface's directed broadcast
 too.
 
-Run: python3 tests/test_netinfo.py
+Run: python3 tests/ops/test_netinfo.py
 """
 import socket
 import sys

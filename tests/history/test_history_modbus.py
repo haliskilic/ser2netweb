@@ -12,7 +12,7 @@ FC3 and FC6) and a history store of its own:
   * the mapping form's test read is recorded in the name of the session it is given;
   * the poll (edge mode) is ser2netweb's own: session 0, no META.
 
-Run: python3 tests/test_history_modbus.py
+Run: python3 tests/history/test_history_modbus.py
 """
 import asyncio
 import contextlib
@@ -166,7 +166,9 @@ async def t_writes_and_test_read() -> None:
         assert by[web_sid] == [(3, None)], by
         assert of(evs, R.SESSION_OPEN, kind="web")[0].attrs["user"] == "ali"
         replies = [e for e in evs if e.type == R.FROM_DEVICE]
-        assert {e.sid for e in replies} == {mq[0].sid, sp[0].sid, web_sid}, replies
+        # (0, ser2netweb's own: the one read before the first write, for an adapter's echo)
+        assert {e.sid for e in replies} == {0, mq[0].sid, sp[0].sid, web_sid}, replies
+        assert by[0] == [(3, None)], by
         closes = {e.sid: e.attrs for e in of(evs, R.SESSION_CLOSE)}
         assert closes[mq[0].sid]["reason"] == "mapping stopped" and \
             closes[mq[0].sid]["writes"] == 1, closes

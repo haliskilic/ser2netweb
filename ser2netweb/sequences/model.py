@@ -35,8 +35,9 @@ Steps:
 Each step may have a "note" (shown in the results).
 
 Parameters: {name} in a send's text or hex and in a wait's or verify's pattern is replaced
-by the value given when the sequence runs ({{ and }} are literal braces; in a regex the
-value is matched literally). A value is at most PARAM_VALUE_MAX characters without control
+by the value given when the sequence runs ({{name}} is the text {name}, {{{name}}} the
+value in braces; every other brace stays as it is typed; in a regex the value is matched
+literally). A value is at most PARAM_VALUE_MAX characters without control
 characters, of its kind (PARAM_KINDS) and matches the parameter's own pattern, if any (in the
 regex worker, regexwork.check_params). No user's regular expression is compiled or matched
 in this process: here they are text (at most REGEX_TOTAL_MAX characters of them in a
@@ -64,6 +65,8 @@ STEPS_MAX = 500
 PARAMS_MAX = 32
 ERRORS_MAX = 16
 PARAM_VALUE_MAX = 256
+FILLED_MAX = 65536       # a step's text, hex or pattern with its values filled in ...
+FILLED_TOTAL_MAX = 1024 * 1024   # ... and what the values add to a sequence's in all
 CHOICES_MAX = 64
 TIMEOUT_RANGE_S = (0.1, 3600.0)
 DELAY_RANGE_S = (0.0, 3600.0)
@@ -85,9 +88,15 @@ KEYS: dict[str, bytes] = {
 ITEM_KINDS = ("command", "sequence")
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,31}")
-_PLACEHOLDER = re.compile(r"\{\{|\}\}|\{([A-Za-z_][A-Za-z0-9_]{0,31})\}")
+# {{{name}}} (the value in braces), {{name}} (the text {name}), {name} (the value)
+_PLACEHOLDER = re.compile(r"(?<!\{)\{\{\{([A-Za-z_][A-Za-z0-9_]{0,31})\}\}\}"
+                          r"|\{(\{[A-Za-z_][A-Za-z0-9_]{0,31}\})\}"
+                          r"|\{([A-Za-z_][A-Za-z0-9_]{0,31})\}")
+# what ser2netweb 3.12.0 and earlier replaced: every {{ and }} was one brace
+_PLACEHOLDER_3_12_0 = re.compile(r"\{\{|\}\}|\{([A-Za-z_][A-Za-z0-9_]{0,31})\}")
 _HEX_SEP = re.compile(r"[\s:,-]+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 _MAC = re.compile(r"[0-9A-Fa-f]{2}([:-])[0-9A-Fa-f]{2}(\1[0-9A-Fa-f]{2}){4}")
 
 
@@ -241,6 +250,14 @@ def _keys(d: dict[str, Any], allowed: set[str], path: str) -> None:
         raise SequenceError(path, _("unknown fields: {0}").format(", ".join(unknown)))
 
 
+def _whole(value: str, path: str) -> str:
+    """`value`, unless it holds half of a surrogate pair (a client cut a text inside an
+    emoji): it can't be written to a file or sent (SequenceError)."""
+    if _SURROGATE.search(value):
+        raise SequenceError(path, _("holds half of a character (such as an emoji cut in two)"))
+    return value
+
+
 def _str(d: dict[str, Any], key: str, path: str, limit: int = TEXT_MAX,
          default: str = "") -> str:
     value = d.get(key, default)
@@ -250,7 +267,7 @@ def _str(d: dict[str, Any], key: str, path: str, limit: int = TEXT_MAX,
         raise SequenceError(f"{path}{key}", _("must be text"))
     if len(value) > limit:
         raise SequenceError(f"{path}{key}", _("is longer than {0} characters").format(limit))
-    return value
+    return _whole(value, f"{path}{key}")
 
 
 def _number(d: dict[str, Any], key: str, path: str, low: float, high: float,
@@ -343,6 +360,8 @@ def parse_param(raw: Any, path: str) -> Param:
             isinstance(c, str) and 0 < len(c) <= PARAM_VALUE_MAX for c in choices):
         raise SequenceError(f"{p}choices", _("must be a list of at most {0} texts").format(
             CHOICES_MAX))
+    for c in choices:
+        _whole(c, f"{p}choices")
     if kind == "choice" and not choices:
         raise SequenceError(f"{p}choices", _("a choice needs its choices"))
     pattern = _str(d, "pattern", p, 500)   # (compiled in the regex worker: module docstring)
@@ -468,27 +487,40 @@ def item_kind(item: Command | Sequence) -> str:
 # ------------------------------------------------------------------ parameters
 def placeholders(text: str) -> set[str]:
     """The parameter names {name} in `text`."""
-    return {m.group(1) for m in _PLACEHOLDER.finditer(text or "") if m.group(1)}
+    return {m.group(1) or m.group(3) for m in _PLACEHOLDER.finditer(text or "")
+            if not m.group(2)}
 
 
 def substitute(text: str, values: dict[str, str], quote=None, missing=None) -> str:
     """`text` with each {name} replaced by values[name] (through `quote`, e.g. re.escape;
-    `missing(name)` for a name without a value, else KeyError); {{ and }} become braces."""
+    `missing(name)` for a name without a value, else KeyError), {{name}} written {name}
+    and {{{name}}} the value in braces; every other brace stays (JSON, Lua, ...)."""
     def repl(m: re.Match[str]) -> str:
-        tok = m.group(0)
-        if tok == "{{":
-            return "{"
-        if tok == "}}":
-            return "}"
-        name = m.group(1)
+        if m.group(2):
+            return m.group(2)
+        name = m.group(1) or m.group(3)
         if name in values:
             value = values[name]
         elif missing is not None:
             value = missing(name)
         else:
             raise KeyError(name)
-        return quote(value) if quote is not None else value
+        if quote is not None:
+            value = quote(value)
+        return "{" + value + "}" if m.group(1) else value
     return _PLACEHOLDER.sub(repl, text)
+
+
+def braces_changed(text: str) -> bool:
+    """Does `text` go out otherwise than with ser2netweb 3.12.0, which sent one brace for
+    every {{ and }}?"""
+    if "{{" not in text and "}}" not in text:
+        return False
+
+    def before(m: re.Match[str]) -> str:
+        return f"\0{m.group(1)}\0" if m.group(1) else m.group(0)[0]
+    return _PLACEHOLDER_3_12_0.sub(before, text) != substitute(
+        text, {}, missing=lambda name: f"\0{name}\0")
 
 
 def check_value(param: Param, value: Any, path: str = "") -> str:
@@ -502,6 +534,7 @@ def check_value(param: Param, value: Any, path: str = "") -> str:
         raise SequenceError(where, _("is longer than {0} characters").format(PARAM_VALUE_MAX))
     if _CONTROL.search(value):
         raise SequenceError(where, _("can't hold control characters (line breaks, tabs, ...)"))
+    _whole(value, where)
     kind = param.kind
     if kind == "integer" and not re.fullmatch(r"[+-]?[0-9]+", value):
         raise SequenceError(where, _("must be a whole number"))
@@ -612,8 +645,23 @@ def compile_sequence(seq: Sequence, values: dict[str, str], encoding: str = "utf
                      ) -> list[Action]:
     """The engine's actions for `seq` with `values` (resolve_params): text encoded in the
     mapping's console encoding. Raises SequenceError (a character the encoding lacks, hex
-    that is no hex once filled in)."""
+    that is no hex once filled in, a step over FILLED_MAX or values that add more than
+    FILLED_TOTAL_MAX in all)."""
     out: list[Action] = []
+    added = 0
+
+    def fill(text: str, where: str, quote=None) -> str:
+        nonlocal added
+        filled = substitute(text, values, quote=quote)
+        added += max(0, len(filled) - len(text))
+        if len(filled) > FILLED_MAX:
+            raise SequenceError(where, _("is longer than {0} characters with its values "
+                                         "filled in").format(FILLED_MAX))
+        if added > FILLED_TOTAL_MAX:
+            raise SequenceError(where, _("the values filled in make the sequence too long "
+                                         "(more than {0} KB added)").format(
+                                             FILLED_TOTAL_MAX // 1024))
+        return filled
     for i, step in enumerate(seq.steps):
         path = f"steps[{i}]"
         if step.type == "send":
@@ -622,7 +670,7 @@ def compile_sequence(seq: Sequence, values: dict[str, str], encoding: str = "utf
             elif step.key:
                 out.append(Action(i, "send", f"key {step.key}", step.note, data=KEYS[step.key]))
             elif step.hex:
-                filled = substitute(step.hex, values)
+                filled = fill(step.hex, f"{path}.hex")
                 try:
                     data = hex_bytes(filled)
                 except ValueError as e:
@@ -630,7 +678,7 @@ def compile_sequence(seq: Sequence, values: dict[str, str], encoding: str = "utf
                 out.append(Action(i, "send", f"hex {data.hex(' ')}", step.note, data=data))
             else:
                 eol = LINE_ENDINGS[step.eol or seq.eol]
-                text = substitute(step.text, values)
+                text = fill(step.text, f"{path}.text")
                 texts = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
                 try:
                     lines = [t.encode(encoding) for t in texts]
@@ -644,11 +692,11 @@ def compile_sequence(seq: Sequence, values: dict[str, str], encoding: str = "utf
         elif step.type in ("wait", "verify"):
             timeout = step.timeout_s if step.timeout_s is not None else seq.timeout_s
             if step.regex:
-                filled = substitute(step.regex, values, quote=re.escape)
+                filled = fill(step.regex, f"{path}.regex", quote=re.escape)
                 out.append(Action(i, step.type, f"{step.type} /{filled}/", step.note,
                                   regex=filled, timeout=timeout))
             else:
-                filled = substitute(step.text, values)
+                filled = fill(step.text, f"{path}.text")
                 out.append(Action(i, step.type, f"{step.type} “{filled}”", step.note,
                                   pattern=filled, timeout=timeout))
         else:

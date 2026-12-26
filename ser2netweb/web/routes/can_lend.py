@@ -74,9 +74,10 @@ def _error(e: LendError) -> JSONResponse:
 
 def _host(request: Request, bind_ip: str) -> str:
     """The address a developer PC reaches the USB/IP listener at: its own bind address,
-    else the host name this request came to."""
+    else the host name this request came to. An IPv6 one without brackets: usbip's -r takes
+    the bare address only."""
     if bind_ip not in WILDCARDS:
-        return f"[{bind_ip}]" if ":" in bind_ip else bind_ip
+        return bind_ip
     return request.url.hostname or "<this server>"
 
 
@@ -265,7 +266,7 @@ def openapi_schemas() -> dict[str, Any]:
                                         "device's and a random part"}}}
     return {
         "CanLease": lease,
-        "CanLend": {"type": "object", "additionalProperties": True, "properties": {
+        "CanLendState": {"type": "object", "additionalProperties": True, "properties": {
             "bus": {"type": "string"}, "enabled": {"type": "boolean"},
             "available": {"type": "boolean"},
             "problem": {"type": "string", "description": "why it can't be lent now: the "
@@ -301,7 +302,7 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
     return {PATH: {
         "parameters": [bid],
         "get": op("A CAN bus's lending over USB/IP (exclusive mode) and its lease",
-                  ("200", "CanLend", "the lending"), "NotFound"),
+                  ("200", "CanLendState", "the lending"), "NotFound"),
         "post": op("Take a lease of a CAN bus's USB adapter (or extend one's own)",
                    ("201", "CanLendTaken", "taken (200: extended); the command lines that "
                                            "attach it"),

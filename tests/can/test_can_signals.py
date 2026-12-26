@@ -34,7 +34,7 @@ Checked:
   * the `signals` section of a bus: off by default, read with notes, edits refused.
 
 Starts parser processes; the hub runs on the simulated bus (no sockets).
-Run: python3 tests/test_can_signals.py
+Run: python3 tests/can/test_can_signals.py
 """
 import asyncio
 import json
@@ -162,6 +162,8 @@ def test_store():
             store.load("missing.dbc")
         except sg.SignalsError as e:
             assert e.code == "not-found"
+        else:
+            raise AssertionError("store.load: not refused")
         assert store.remove("bus.dbc") and not store.remove("bus.dbc")
         assert store.names() == []
     print("store: parsed before it is written, names and sizes checked, the model kept  OK")
@@ -207,6 +209,8 @@ def test_live_decoding():
         sig.history("Fast", "Nope")
     except sg.SignalsError as e:
         assert e.code == "unknown-signal"
+    else:
+        raise AssertionError("sig.history: not refused")
     updates = [u for batch in got for u in batch]
     assert len([u for u in updates if u.message.name == "Fast"]) == 5
     assert [u.changed for u in updates if u.message.name == "Fast"][:2] == [True, False]
@@ -266,6 +270,8 @@ def test_encode_and_send():
         sig.send(s, "Nope", {})
     except sg.SignalsError as e:
         assert e.code == "unknown-message"
+    else:
+        raise AssertionError("sig.send: not refused")
     # the policy applies: allow_ids, a viewer, transmission off
     assert sig.send(s, "Wide", {}) in ("id-not-allowed", "fd-on-classic-bus")
     viewer = hub.open_session("web", "bob", "viewer", "", True, CollectSink())

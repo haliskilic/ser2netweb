@@ -29,7 +29,7 @@ Checks:
     may not have arrived; Settings warns that SMTP security "none" with a user name
     sends the password unencrypted.
 
-Run: python3 tests/test_notifications.py
+Run: python3 tests/ops/test_notifications.py
 """
 import asyncio
 import base64

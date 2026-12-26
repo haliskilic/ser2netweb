@@ -36,7 +36,7 @@ device.
    - **Disconnect clients while the serial device is unavailable**
      (`network.disconnect_without_device`, off by default) lets a virtual-COM redirector see
      an unplugged adapter instead of staying connected.
-3. **Apply and save as default.**
+3. **Create and save as default.**
 4. **Connect the client** (`HOST` is the ser2netweb computer):
    - pySerial, no driver:
      ```python

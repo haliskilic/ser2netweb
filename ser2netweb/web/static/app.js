@@ -66,13 +66,28 @@ document.addEventListener("htmx:configRequest", function (e) {
   var m = document.querySelector('meta[name="csrf-token"]');
   if (m) e.detail.headers["X-CSRF-Token"] = m.getAttribute("content");
 });
-document.addEventListener("htmx:afterRequest", function (e) {
-  var xhr = e.detail.xhr, t = xhr && xhr.status ? xhr.getResponseHeader("X-CSRF-Token") : null;
+function takeCsrf(t) {
   if (!t) return;
   var m = document.querySelector('meta[name="csrf-token"]');
   if (m) m.setAttribute("content", t);
   document.querySelectorAll('input[name="_csrf"]').forEach(function (i) { i.value = t; });
+}
+document.addEventListener("htmx:afterRequest", function (e) {
+  var xhr = e.detail.xhr;
+  if (xhr && xhr.status) takeCsrf(xhr.getResponseHeader("X-CSRF-Token"));
 });
+// ... and with the answer to a script's call (fetch, with the token in options.headers): one
+// refused for its old token is made once more with the new one (nothing was done yet). A
+// page's own script may run before this one: it uses fetch until then
+window.csrfFetch = function (url, options) {
+  return fetch(url, options).then(function (r) {
+    var t = r.headers.get("X-CSRF-Token"), h = options.headers || {};
+    takeCsrf(t);
+    if (!t || r.status !== 403 || !h["X-CSRF-Token"] || h["X-CSRF-Token"] === t) return r;
+    h["X-CSRF-Token"] = t;
+    return fetch(url, options);
+  });
+};
 
 // 1a) Detected-ports panel: "show / hide the ports without hardware" sticks across the
 //     5-second refreshes and the Refresh button (the panel carries the choice; it is the
@@ -195,7 +210,9 @@ document.addEventListener("htmx:beforeSwap", function (e) {
   var asked = d.requestConfig && d.requestConfig.triggeringEvent;   // none: its own timer
   if (!xhr || xhr.status !== 200 || !panel || !polls(el) || asked) return;
   var log = panel.querySelector ? panel.querySelector(".logbox") : null;
-  if (busyIn(panel) || (log && log.scrollTop > 0)) {
+  // (the mappings' answer brings the summary strip too, out of band: a press on it holds)
+  var strip = panel.id === "mappings" ? document.getElementById("summary") : null;
+  if (busyIn(panel) || (strip && busyIn(strip)) || (log && log.scrollTop > 0)) {
     d.shouldSwap = false;
     xhr.keptOld = true;
   }
@@ -219,7 +236,8 @@ document.addEventListener("htmx:afterSwap", function () {
 // 1e) Connection times in the mappings table count on in the browser, from when each
 //     client connected (data-since, by the server's clock, which each answer of the table
 //     gives in X-Server-Time): the table is not sent again every second for them. As the
-//     duration filter in ser2netweb/web/routes/common.py.
+//     duration filter in ser2netweb/web/routes/common.py. They stand still while the table
+//     is marked as not up to date (7).
 var serverSkew = 0;
 document.addEventListener("htmx:afterRequest", function (e) {
   var xhr = e.detail.xhr, t = xhr && xhr.status ? xhr.getResponseHeader("X-Server-Time") : null;
@@ -233,7 +251,8 @@ function fmtDuration(secs) {   // in the page's language, as the server's durati
            : m ? tr("dur_ms", "{0}m {1}s", m, two(s)) : tr("dur_s", "{0}s", s);
 }
 function tickDurations() {
-  if (document.hidden) return;
+  var table = document.getElementById("mappings");
+  if (document.hidden || !table || table.classList.contains("stale")) return;
   var now = Date.now() / 1000 + serverSkew;
   document.querySelectorAll("#mappings [data-since]").forEach(function (chip) {
     var dur = chip.querySelector(".dur"), since = +chip.getAttribute("data-since");
@@ -241,8 +260,8 @@ function tickDurations() {
     var text = fmtDuration(now - since);
     if (dur.textContent === text) return;
     dur.textContent = text;
-    chip.title = tr("connected", "connected {0}", text) +
-                 (chip.classList.contains("peer-prio") ? " · " + tr("priority", "priority") : "");
+    var more = chip.title.indexOf(" · ");   // what the title says after the time stays
+    chip.title = tr("connected", "connected {0}", text) + (more < 0 ? "" : chip.title.slice(more));
   });
 }
 setInterval(tickDurations, 1000);
@@ -292,9 +311,22 @@ function syncPortPaths(root, focus) {
   });
 }
 
+// 2a') "Find this device by its USB identity" changed: the save then binds the mapping to the
+//      adapter that has the port name now; else it stays bound to its own (routes/forms.py,
+//      apply_usb_match).
+document.addEventListener("change", function (e) {
+  var box = e.target, name = box.name || "";
+  if (!box.form || !/^serial_(b_)?usb_match$/.test(name)) return;
+  var anew = box.form.querySelector('[name="' + name + '_anew"]');
+  if (anew) anew.value = "1";
+});
+
 // 2b) data-show-when="field=v1,v2": show the element only when the form control
 //     named `field` has one of those values; hidden blocks are also disabled so
-//     their inputs neither submit nor block validation (CSP-safe; no inline JS).
+//     their inputs neither submit nor block validation (CSP-safe; no inline JS). A block
+//     inside a hidden one follows its own condition: its fields are posted all the same (an
+//     older cluster peer reads them), but for one the browser would refuse, which can't be
+//     seen there to be corrected.
 function applyShowWhen(root) {
   var form = (root && root.closest) ? root.closest("form") : null;
   var scope = form || document;
@@ -322,6 +354,11 @@ function applyShowWhen(root) {
     }
     el.querySelectorAll("input,select,textarea").forEach(function (inp) {
       inp.disabled = !show || customUnused(inp);
+    });
+  });
+  scope.querySelectorAll("[data-show-when][hidden] [data-show-when]:not([hidden])").forEach(function (el) {
+    el.querySelectorAll("input,select,textarea").forEach(function (inp) {
+      if (!inp.disabled && !inp.validity.valid) inp.disabled = true;
     });
   });
 }
@@ -469,6 +506,30 @@ document.addEventListener("htmx:beforeRequest", function (e) {
   if (f && e.detail.target === document.getElementById("form-panel") &&
       !f.contains(e.detail.elt) && !mayDiscard())
     e.preventDefault();
+});
+// ... and so does an answer that comes late (a slow cluster node): one that is not the
+// panel's newest request's leaves what was opened since as it is, and one that would replace
+// changes typed after it was asked for asks first. A save refused that late is said in the
+// feedback area (7). A panel's own refresh is no request of the user's: it is left out once
+// the panel it was sent from is gone. The answer to the form that is still open counts also
+// after a newer request (one that failed, say, and so replaced nothing): what it saved is done.
+var panelAsks = 0;
+document.addEventListener("htmx:beforeRequest", function (e) {
+  var xhr = e.detail.xhr;
+  if (e.defaultPrevented || !xhr || e.detail.target !== document.getElementById("form-panel")) return;
+  if (!polls(e.detail.elt)) panelAsks++;
+  xhr.panelAsk = panelAsks;
+  xhr.panelDirty = dirtyForm();   // (asked about already, or the form that is sent)
+});
+document.addEventListener("htmx:beforeSwap", function (e) {
+  var d = e.detail, xhr = d.xhr, el = d.askedBy, f = dirtyForm();
+  if (!xhr || !xhr.panelAsk || d.shouldSwap === false) return;
+  if (polls(el) ? document.contains(el)
+                : (el && el.closest && document.contains(el) && el.closest("#form-panel form.mform")) || xhr.panelAsk === panelAsks && (!f || f === xhr.panelDirty || f.contains(el) || mayDiscard()))
+    return;
+  d.shouldSwap = false;
+  xhr.panelKept = true;
+  if (xhr.status >= 400) d.isError = true;
 });
 window.addEventListener("beforeunload", function (e) {
   if (dirtyForm()) { e.preventDefault(); e.returnValue = ""; }
@@ -682,6 +743,7 @@ function closedText(code, opened) {
     case 4002: return tr("ws_access", "closed: signed out, or your access changed");
     case 4003: return tr("ws_slow", "closed: this browser took nothing for too long");
     case 4004: return tr("ws_gone", "the mapping no longer exists");
+    case 4005: return tr("ws_port", "closed: the serial port takes nothing of what was typed");
   }
   return tr("disconnected", "console disconnected");
 }
@@ -761,9 +823,10 @@ document.addEventListener("click", function (e) {
   if (el && el._term) connectTerm(el, el._mode === "hex" ? "text" : "hex");
 });
 
-// close any open console socket BEFORE the form panel is replaced by a new swap
+// close any open console socket BEFORE the form panel is replaced by a new swap (an answer
+// that is not swapped in, such as another row's failed Edit, leaves the console as it is)
 document.addEventListener("htmx:beforeSwap", function (e) {
-  if (e.target && e.target.id === "form-panel") closeTerm();
+  if (e.target && e.target.id === "form-panel" && e.detail.shouldSwap !== false) closeTerm();
 });
 
 // 5) Dashboard mappings table: search / state filter / sort / bulk actions, applied
@@ -1009,7 +1072,8 @@ document.addEventListener("htmx:beforeSwap", function (e) {
 //    htmx shows nothing of a 4xx/5xx answer or a network error by itself. A server
 //    text goes in with textContent only, never as HTML. A panel that refreshes itself
 //    ("every Ns") is marked as not up to date while its refreshes fail, until the next
-//    answer that works (also a 204 "unchanged").
+//    answer that works (also a 204 "unchanged"). A refresh without an answer for
+//    NO_ANSWER_MS has failed (a connection lost without a word can stay open for minutes).
 //    The answers are taken from htmx:afterRequest, not htmx:responseError: when the
 //    element that asked was replaced meanwhile (a row button while the table
 //    refreshed), htmx sends afterRequest on to the nearest element still in the page,
@@ -1073,6 +1137,11 @@ var feedback = (function () {
   return { show: show, drop: drop };
 })();
 
+var NO_ANSWER_MS = 20000;
+document.addEventListener("htmx:configRequest", function (e) {
+  if (polls(e.detail.elt)) e.detail.timeout = NO_ANSWER_MS;
+});
+
 (function () {
   // the framework's own status texts (English, and saying no more than the status)
   var STATUS_TEXTS = ["Bad Request", "Unauthorized", "Forbidden", "Not Found",
@@ -1088,6 +1157,12 @@ var feedback = (function () {
     if (/^text\/plain/i.test(type) && body && body.length <= 2000 &&
         STATUS_TEXTS.indexOf(body) === -1)
       return body;
+    if (xhr.panelKept && /^text\/html/i.test(type)) {   // a form sent back, not shown (3): its banner
+      // (its text alone, with the characters the templates escape; shown as text)
+      var why = /<div class="banner error"[^>]*>([^<]+)</.exec(body);
+      if (why) return why[1].trim().replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#34;/g, '"')
+                            .replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+    }
     return xhr.status >= 500
       ? tr("server_error", "Something went wrong on the server (HTTP {0}).", xhr.status)
       : tr("failed", "That did not work (HTTP {0}).", xhr.status);
@@ -1136,7 +1211,7 @@ var feedback = (function () {
         try { n = JSON.parse(decodeURIComponent(n)); } catch (err) { n = null; }
         if (n && n.text) feedback.show(null, n.kind === "warn" ? "warn" : "ok", String(n.text),
                                        null, n.detail ? String(n.detail) : "");
-        if (n && n.focus) panelFocus.want(String(n.focus));   // when the panel closes (8)
+        if (n && n.focus && !xhr.panelKept) panelFocus.want(String(n.focus));   // when the panel closes (8)
       }
       return;
     }
@@ -1147,11 +1222,60 @@ var feedback = (function () {
 
   // no answer at all: the server is down or the network is gone. The refreshes go on,
   // and the first answer that works takes this away again.
-  document.addEventListener("htmx:sendError", function (e) {
-    var el = e.detail.askedBy || e.detail.elt;
-    if (polls(el)) setStale(el, true);
+  function offline() {
     feedback.show("offline", "error", tr("offline", "The server can’t be reached: this page is not up to date. It updates again as soon as the server answers."));
+  }
+  ["htmx:sendError", "htmx:timeout"].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      var el = e.detail.askedBy || e.detail.elt;
+      if (polls(el)) setStale(el, true);
+      offline();
+    });
   });
+
+  // the calls of the pages' own scripts (history.js, history_overview.js, archive.js): a
+  // promise of {ok, status, data (JSON or null), text} that never fails (status 0: no
+  // answer, or one that broke off). An ended session and a server that can't be reached are
+  // said as above, until the next answer that works. `limit`: ms to wait for the answer.
+  feedback.call = function (method, url, body, limit) {
+    var headers = {"Accept": "application/json"}, stop = null, timer = 0;
+    var m = document.querySelector('meta[name="csrf-token"]');
+    if (method !== "GET") headers["X-CSRF-Token"] = m ? m.getAttribute("content") : "";
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (limit && window.AbortController) {
+      stop = new AbortController();
+      timer = setTimeout(function () { stop.abort(); }, limit);
+    }
+    return csrfFetch(url, {
+      method: method, credentials: "same-origin", headers: headers, cache: "no-store",
+      body: body === undefined ? undefined : JSON.stringify(body), signal: stop ? stop.signal : undefined
+    }).then(function (r) {
+      return r.text().then(function (text) {
+        var data = null;
+        try { data = JSON.parse(text); } catch (e) {}
+        return {ok: r.ok, status: r.status, data: data, text: text};
+      });
+    }).catch(function () { return {ok: false, status: 0, data: null, text: ""}; }).then(function (r) {
+      clearTimeout(timer);
+      if (r.status === 401) sessionEnded();
+      else if (!r.status) offline();
+      else if (r.ok) { feedback.drop("session"); feedback.drop("offline"); }
+      return r;
+    });
+  };
+  // why such a call was refused: the server's text (a JSON detail, a plain text), else the
+  // status; "" for what is said in the feedback area already
+  feedback.why = function (r) {
+    if (r.status === 401 || !r.status) return "";
+    var said = r.data ? r.data.detail || r.data.error : "", text = (r.text || "").trim();
+    if (said) return String(said);
+    if (!r.data && text && text.length <= 2000 && text.charAt(0) !== "<" && STATUS_TEXTS.indexOf(text) === -1)
+      return text;
+    return r.status >= 500
+      ? tr("server_error", "Something went wrong on the server (HTTP {0}).", r.status)
+      : tr("failed", "That did not work (HTTP {0}).", r.status);
+  };
+  feedback.stale = setStale;
 })();
 
 // 7b) Copy a one-time token or key: a [data-copy] button copies the .token-box next to

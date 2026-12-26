@@ -4,7 +4,7 @@ Pure stdlib, cross-platform -- request PDUs are checked byte-for-byte against th
 examples in the Modbus Application Protocol spec v1.1b3 (section 6), plus the
 write-echo check, range errors and encode_value/decode_value round trips, and what a
 plain-MQTT /set value may be (one coil state or one number, never a list). Run:
-    python3 tests/test_modbus_write.py
+    python3 tests/modbus/test_modbus_write.py
 """
 import os
 import struct

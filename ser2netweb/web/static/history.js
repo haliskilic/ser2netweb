@@ -14,10 +14,6 @@
     var m = document.querySelector('meta[name="ser2net-base"]');
     return m ? m.getAttribute("content") : "";
   }
-  function csrf() {
-    var m = document.querySelector('meta[name="csrf-token"]');
-    return m ? m.getAttribute("content") : "";
-  }
   // what could turn a cell's text around or break it (controls, line separators, bidi
   // controls: a user name, an address, a line event's text) shown as a symbol
   var UNSAFE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
@@ -53,7 +49,7 @@
   }
   function label(tr, heads) {
     Array.prototype.forEach.call(tr.children, function (td, i) {
-      if (i && heads[i]) td.setAttribute("data-label", heads[i].textContent);
+      if (i && heads[i]) td.setAttribute("data-label", heads[i]);
       else if (!i) td.classList.add("col-name");
     });
   }
@@ -74,6 +70,8 @@
     var d = new Date(value);
     return isNaN(d.getTime()) ? "" : d.toISOString();
   }
+
+  var ASK_MS = 20000;   // how long the header and Follow wait for an answer
 
   function History(root) {
     this.root = root;
@@ -97,6 +95,9 @@
     this.events = [];
     this.sessions = {};
     this.busy = false;
+    this.seq = 0;          // the newest events call: an older one's answer is left out
+    this.applied = null;   // the filters of the events shown (the form may have others typed)
+    this.loadFailed = false;
     this.lastHead = 0;
     this.line = null;
     this.bind();
@@ -105,11 +106,18 @@
     this.tick();
   }
 
+  // (a text with a count {0} is [the form for 1, the form for other numbers])
   History.prototype.t = function (key) {
     var s = this.texts[key];
     if (s === undefined) s = key;
+    if (Array.isArray(s)) s = s[arguments[1] === 1 ? 0 : 1];
     for (var i = 1; i < arguments.length; i++) s = String(s).split("{" + (i - 1) + "}").join(arguments[i]);
     return s;
+  };
+  // a text with a count: [the form for 1, the form for other numbers]
+  History.prototype.tn = function (key, n) {
+    var forms = this.texts[key];
+    return String(Array.isArray(forms) ? forms[n === 1 ? 0 : 1] : forms || key).split("{0}").join(n);
   };
   History.prototype.q = function (sel) { return this.root.querySelector(sel); };
   // Is there a replay to hand a session or a range to? A CAN bus: the page's replay dialog
@@ -139,20 +147,15 @@
   };
   History.prototype.visible = function () { return this.root.offsetParent !== null; };
 
-  History.prototype.api = function (method, path, body) {
-    var headers = {"Accept": "application/json"};
-    if (method !== "GET") headers["X-CSRF-Token"] = csrf();
-    if (body !== undefined) headers["Content-Type"] = "application/json";
-    return fetch(base() + this.apiPath + path, {
-      method: method, credentials: "same-origin", headers: headers, cache: "no-store",
-      body: body === undefined ? undefined : JSON.stringify(body)
-    }).then(function (r) {
-      return r.text().then(function (text) {
-        var data = null;
-        try { data = JSON.parse(text); } catch (e) {}
-        return {ok: r.ok, status: r.status, data: data, text: text};
-      });
-    }, function () { return {ok: false, status: 0, data: null, text: ""}; });
+  // (`limit`: ms to wait for the answer; a failed call resolves too, app.js 7)
+  History.prototype.api = function (method, path, body, limit) {
+    return feedback.call(method, base() + this.apiPath + path, body, limit);
+  };
+  // the header and Follow ask by themselves: while they fail, the tab is marked as not up
+  // to date (a line without a history, or a server busy for a moment, is no failure)
+  History.prototype.fresh = function (r) {
+    if (r.ok) feedback.stale(this.root, false);
+    else if (r.status !== 404 && r.status !== 429) feedback.stale(this.root, true);
   };
 
   History.prototype.notice = function (text, kind) {
@@ -167,8 +170,8 @@
     // the page's language)
     if (r.status === 429) { this.notice(this.t("busy"), "warn"); return; }
     if (r.status === 507) { this.notice(this.t("no_room"), "error"); return; }
-    var detail = r.data && (r.data.detail || r.data.error);
-    this.notice(detail ? String(detail) : this.t("failed", r.status), "error");
+    var why = feedback.why(r);   // ("": an ended session or no answer, said by app.js)
+    if (why) this.notice(why, "error");
   };
 
   History.prototype.size = function (n) {
@@ -204,18 +207,20 @@
     if (more) more.addEventListener("click", function () { self.loadSessions(true); });
     var filters = this.q("[data-h-filters]");
     if (filters) {
-      filters.addEventListener("submit", function (e) { e.preventDefault(); self.load("newest"); });
-      filters.addEventListener("reset", function () { setTimeout(function () { self.load("newest"); }, 0); });
+      filters.addEventListener("submit", function (e) { e.preventDefault(); self.load("newest", true); });
+      filters.addEventListener("reset", function () {   // (a session row's click loads by itself)
+        if (!self.clearing) setTimeout(function () { self.load("newest", true); }, 0);
+      });
     }
     var on = function (sel, fn) { var b = self.q(sel); if (b) b.addEventListener("click", fn); };
-    on("[data-h-newest]", function () { self.load("newest"); });
-    on("[data-h-older]", function () { self.load("older"); });
-    on("[data-h-newer]", function () { self.load("newer"); });
-    on("[data-h-jump]", function () { self.load("jump"); });
-    on("[data-h-continue-go]", function () { self.load("continue"); });
+    on("[data-h-newest]", function () { self.load("newest", true); });
+    on("[data-h-older]", function () { self.load("older", true); });
+    on("[data-h-newer]", function () { self.load("newer", true); });
+    on("[data-h-jump]", function () { self.load("jump", true); });
+    on("[data-h-continue-go]", function () { self.load("continue", true); });
     var follow = this.q("[data-h-follow]");
     if (follow) follow.addEventListener("change", function () {
-      if (follow.checked) self.load("newest");
+      if (follow.checked) self.load("newest", true);
     });
     var redraw = function () { self.render(); };
     var utc = this.q("[data-h-utc]");
@@ -223,7 +228,7 @@
     var showSel = this.q("[data-h-show]");
     if (showSel) showSel.addEventListener("change", redraw);
     var modbus = this.q("[data-h-modbus]");
-    if (modbus) modbus.addEventListener("change", function () { self.load("newest"); });
+    if (modbus) modbus.addEventListener("change", function () { self.load("newest", true); });
     var toggle = this.q("[data-h-download-toggle]"), form = this.q("[data-h-download]");
     if (toggle && form) {
       toggle.addEventListener("click", function () {
@@ -265,7 +270,7 @@
     Array.prototype.forEach.call(this.root.querySelectorAll("[data-h-view]"), function (p) {
       p.hidden = p.getAttribute("data-h-view") !== view;
     });
-    if (view === "events" && !this.eventsLoaded) this.load("newest");
+    if (view === "events" && !this.eventsLoaded) this.load("newest", true);
   };
 
   History.prototype.tick = function () {
@@ -287,7 +292,8 @@
   History.prototype.head = function () {
     var self = this;
     this.lastHead = Date.now();
-    return this.api("GET", "").then(function (r) {
+    return this.api("GET", "", undefined, ASK_MS).then(function (r) {
+      self.fresh(r);
       if (!r.ok || !r.data) return;
       var l = self.line = r.data;
       var used = self.q("[data-h-used]");
@@ -348,9 +354,12 @@
 
   // ------------------------------------------------------------ sessions
   History.prototype.loadSessions = function (more) {
-    var self = this;
+    var self = this, seq = this.sessionsSeq = (this.sessionsSeq || 0) + 1, btn = this.q("[data-h-sessions-more]");
+    if (btn) btn.disabled = true;
     var path = "/sessions?limit=100" + (more && this.sessionsNext ? "&cursor=" + encodeURIComponent(this.sessionsNext) : "");
     return this.api("GET", path).then(function (r) {
+      if (seq !== self.sessionsSeq) return;
+      if (btn) btn.disabled = false;
       if (!r.ok || !r.data) { self.failed(r); return; }
       self.sessionRows = (more ? self.sessionRows || [] : []).concat(r.data.sessions || []);
       self.sessionsNext = r.data.next;
@@ -407,12 +416,15 @@
   History.prototype.sessionEvents = function (sid) {
     var f = this.q("[data-h-filters]");
     if (f) {
+      this.clearing = true;
       f.reset();
+      this.clearing = false;
       var inp = f.querySelector('input[name="session"]');
       if (inp) inp.value = sid;
     }
+    this.eventsLoaded = true;   // (loaded here, not by show())
     this.show("events");
-    this.load("newest");
+    this.load("newest", true);
   };
 
   // ------------------------------------------------------------ events
@@ -433,8 +445,13 @@
     var c = this.q("[data-h-modbus]");
     return c && c.checked ? "1" : "0";
   };
-  History.prototype.load = function (mode) {
-    var self = this, parts = this.query(), order = "desc", cursor = null;
+  // `user`: a button of the view (Follow's calls and the reload after a deletion are not:
+  // what the notice says stays then). The filters of the form apply with a new view (Apply,
+  // Clear, Newest, Go, a session); paging and Follow go on with those of the events shown.
+  History.prototype.load = function (mode, user) {
+    var self = this, order = "desc", cursor = null;
+    var filters = user && (mode === "newest" || mode === "jump") || !this.applied ? this.query() : this.applied;
+    var parts = filters.slice(), status = this.q("[data-h-status]");
     var f = this.q("[data-h-filters]");
     if (mode === "older") cursor = this.olderCursor;
     else if (mode === "newer") { order = "asc"; cursor = this.newerCursor; }
@@ -445,19 +462,37 @@
       var at = inputTime(f && f.elements.jump && f.elements.jump.value);
       if (at) parts = parts.filter(function (p) { return p.indexOf("from=") !== 0; }).concat(["from=" + encodeURIComponent(at)]);
     }
-    if ((mode === "older" || mode === "newer") && !cursor) return;
+    var asked = parts.slice();
+    if ((mode === "older" || mode === "newer") && !cursor) {
+      if (this.events.length) {
+        if (status) status.textContent = this.t(mode === "older" ? "none_older" : "none_newer");
+        return;
+      }
+      // (nothing shown: from the end, or from where a jump found nothing)
+      if (mode === "newer" && this.jumped) parts = this.jumped.slice();
+    }
+    var seq = ++this.seq;
     if (mode !== "follow") { var follow = this.q("[data-h-follow]"); if (follow && mode !== "newest") follow.checked = false; }
     parts.push("order=" + order, "limit=" + this.page);
     if (cursor) parts.push("cursor=" + encodeURIComponent(cursor));
     if (this.content && this.kind === "mapping") parts.push("text=1", "modbus=" + this.modbus());
     this.busy = true;
-    var status = this.q("[data-h-status]");
     if (status && mode !== "follow") status.textContent = this.t("loading");
-    return this.api("GET", "/events?" + parts.join("&")).then(function (r) {
+    return this.api("GET", "/events?" + parts.join("&"), undefined, mode === "follow" ? ASK_MS : 0).then(function (r) {
+      if (seq !== self.seq) return;   // another call was made since: its answer is the one to show
       self.busy = false;
-      if (!r.ok || !r.data) { if (mode !== "follow") self.failed(r); return; }
-      if (mode !== "follow") self.notice("");
+      if (mode === "follow") self.fresh(r);
+      if (!r.ok || !r.data) {
+        if (mode === "follow") return;
+        if (status) status.textContent = "";
+        self.loadFailed = true;
+        self.eventsLoaded = !!self.applied;   // (nothing shown yet: the tab asks again when chosen)
+        self.failed(r);
+        return;
+      }
+      if (mode !== "follow" && (user || self.loadFailed)) { self.notice(""); self.loadFailed = false; }
       self.eventsLoaded = true;
+      self.applied = filters;
       var d = r.data, evs = d.events || [];
       Object.keys(d.sessions || {}).forEach(function (k) { self.sessions[k] = d.sessions[k]; });
       if (order === "desc") evs = evs.slice().reverse();
@@ -480,8 +515,16 @@
         if (evs.length) { self.render(true); self.rangeButton(); }
         return;
       }
-      self.events = evs;
-      if (order === "desc") {
+      var cut = !d.complete && !d.full && evs.length < self.page && d.next;
+      // nothing older or newer (so far): the events shown stay, and so does where they end
+      var kept = !evs.length && self.events.length && (mode === "older" || mode === "newer" || mode === "continue");
+      if (!kept) self.events = evs;
+      if (mode === "jump") self.jumped = asked;
+      else if (mode !== "newer" || evs.length) self.jumped = null;
+      if (kept) {
+        if (cut && order === "desc") self.olderCursor = d.next;
+        else if (cut) self.newerCursor = d.next;
+      } else if (order === "desc") {
         self.olderCursor = d.next || null;
         self.newerCursor = hi !== null ? String(hi) : (cursor || null);
         self.followCursor = mode === "newest" ? (hi !== null ? String(hi) : (d.last !== null && d.last !== undefined ? String(d.last) : null)) : self.followCursor;
@@ -492,7 +535,6 @@
       // a search cut short by the time limit (or ended by a newer one): where to go on
       var cont = self.q("[data-h-continue]");
       if (cont) {
-        var cut = !d.complete && !d.full && evs.length < self.page && d.next;
         cont.hidden = !cut;
         if (cut) {
           self.continueAt = d.next;
@@ -500,11 +542,13 @@
           self.q("[data-h-continue-text]").textContent = d.cancelled ? self.t("search_replaced") : self.t("searched", d.next);
         }
       }
-      if (status) status.textContent = self.t("shown", evs.length);
+      if (status) status.textContent = !kept ? self.tn("shown", evs.length)
+        : cut ? "" : self.t(order === "desc" ? "none_older" : "none_newer");
       if (mode === "newest" && self.behind !== null) {
         if (lo !== null && lo > self.behind + 1) self.notice(self.t("follow_skipped", lo - self.behind - 1));
         self.behind = null;
       }
+      if (kept) return;
       self.rangeButton();
       self.render(mode === "newest");
     });
@@ -578,7 +622,9 @@
   History.prototype.canText = function (e) {
     var id = e.can_id >>> 0, ext = (id & 0x80000000) !== 0;
     var shown = ext ? pad((id & 0x1FFFFFFF).toString(16).toUpperCase(), 8) + "x" : pad((id & 0x7FF).toString(16).toUpperCase(), 3);
-    return shown + " [" + e.len + "] " + this.hexText(e.hex || "").toUpperCase() + (e.result && e.result !== "ok" ? " (" + e.result + ")" : "");
+    // (a remote request has no data: the length it asks for)
+    var rtr = (id & 0x40000000) !== 0, n = rtr && e.can_len !== undefined ? e.can_len : e.len;
+    return shown + " [" + n + "] " + (rtr ? "RTR" : this.hexText(e.hex || "").toUpperCase()) + (e.result && e.result !== "ok" ? " (" + e.result + ")" : "");
   };
 
   History.prototype.render = function (toBottom) {
@@ -617,8 +663,9 @@
         var a = e.attrs || {}, what = (self.texts.types || {})[e.type] || e.type;
         if (e.type === "line_event") what = a.what || what;
         if (e.type === "gap") {
-          var n = ["bytes", "frames", "records"].filter(function (u) { return a[u]; }).map(function (u) { return a[u] + " " + u; }).join(", ");
-          what = self.t("gap", n || a.why || "?") + (a.why ? " (" + a.why + ")" : "");
+          var n = ["bytes", "frames", "records"].filter(function (u) { return a[u]; }).map(function (u) { return self.tn("gap_" + u, a[u]); }).join(", ");
+          var why = a.why ? (self.texts.gap_whys || {})[a.why] || a.why : "";
+          what = self.t("gap", n || why || "?") + (n && why ? " (" + why + ")" : "");
         }
         c.appendChild(el("strong", "", what));
         var by = e.type === "gap" ? "" : self.userText(a);
@@ -645,6 +692,7 @@
     var fmt = form.elements.format.value;
     parts.unshift("format=" + encodeURIComponent(fmt));
     if (fmt === "raw") parts = parts.filter(function (p) { return /^(format|from|to)=/.test(p); });
+    else if (/^sessions-/.test(fmt)) parts = parts.filter(function (p) { return /^(format|from|to|session)=/.test(p); });
     if (form.elements.gzip.checked) parts.push("gzip=1");
     if (form.elements.utc.checked) parts.push("utc=1");
     if (form.elements.content && fmt === "text") parts.push("content=" + encodeURIComponent(form.elements.content.value));
@@ -658,7 +706,7 @@
       if (r.ok) {
         // (this site's own path, never another site's or another kind of address)
         var api = self.apiPath;
-        if (!/^\/(?![\/\\])/.test(api)) { self.failed({status: 0, data: null}); return; }
+        if (!/^\/(?![\/\\])/.test(api)) { self.notice(self.t("failed", 0), "error"); return; }
         window.location.href = window.location.origin + base() + api + path;
         return;
       }
@@ -688,8 +736,23 @@
       if (!r.ok || !r.data) { self.failed(r); return; }
       self.notice(r.data.done === "deleted" ? self.t("deleted_done") : self.t("cleared_done"), "ok");
       self.head();
-      self.loadSessions(false);
-      if (self.eventsLoaded) self.load("newest");
+      if (r.data.done !== "deleted") {
+        self.loadSessions(false);
+        if (self.eventsLoaded) self.load("newest");
+        return;
+      }
+      // (the line is gone too: there is nothing left to ask for)
+      self.seq++;
+      self.sessionsSeq = (self.sessionsSeq || 0) + 1;
+      self.busy = false;
+      self.sessionRows = self.events = [];
+      self.sessionsNext = self.olderCursor = self.newerCursor = self.followCursor = null;
+      self.drawSessions();
+      self.render();
+      self.rangeButton();
+      var status = self.q("[data-h-status]"), cont = self.q("[data-h-continue]");
+      if (status) status.textContent = "";
+      if (cont) cont.hidden = true;
     });
   };
 

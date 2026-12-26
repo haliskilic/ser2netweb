@@ -37,7 +37,7 @@ at the paths installed systems use, the APT and DNF / zypper repositories, with 
 instructions at /packages/ (tools/release/package_repo.py), and after the deployment sends the
 pages it changed to IndexNow. ci.yml builds and checks the site on every pull request.
 MkDocs and Material for MkDocs are CI-only tools, pinned with their hashes in
-requirements-docs.txt; the landing page itself needs the standard library only.
+requirements/docs.txt; the landing page itself needs the standard library only.
 """
 from __future__ import annotations
 
@@ -101,11 +101,13 @@ def fail(message: str) -> NoReturn:
 
 
 def default_version() -> str:
+    """The X.Y.Z of ser2netweb/__init__.py (3.13.0 while it is at 3.13.0-rc.1: the page names
+    releases only; package-repo.yml passes the released version itself)."""
     with open(os.path.join(ROOT, "ser2netweb", "__init__.py"), encoding="utf-8") as fh:
         m = re.search(r'^__version__ = "([^"]+)"', fh.read(), re.M)
     if not m:
         fail("no __version__ in ser2netweb/__init__.py")
-    return m.group(1)
+    return m.group(1).split("-", 1)[0]
 
 
 def guide_redirects() -> dict[str, dict[str, str]]:

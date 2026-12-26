@@ -82,7 +82,8 @@ no path and no switch from the request or from its environment.
 A binary run by hand (not the unit's) replaces itself: begin() copies the staged file next
 to the program the same way (checked against the request ser2netweb made from the release
 it verified), keeps the running one as <name>.previous, and whoever runs ser2netweb
-restarts it.
+restarts it. Until then the running process reads the modules it loads for the first time
+from <name>.previous (onefile.py), and no other release is put in place.
 
 Standard library only.
 """
@@ -117,12 +118,13 @@ from ... import __version__, layout
 from .. import MANIFEST, SUMS, github, howto
 from ..manifest import (MANIFEST_MAX_BYTES, NAME, SUMS_MAX_BYTES, Asset, Manifest,
                         ManifestError, check_sums, parse, parse_sums)
-from ..net import FetchError, fetch
+from ..net import FetchError, fetch, file_address
 from ..version import newer
 from . import (FAILED, FORMAT, HEALTH_TIMEOUT_S, INSTALLED, JSON_MAX_BYTES, LINUX_EXE,
                LINUX_SYSTEMD, OUTCOME_FILE, PENDING_FILE, REQUEST_FILE, RESULT_FILE,
                ROLLED_BACK, STAGED_DIR, UPDATES_DIR, InstallError, Installer, new_outcome,
                new_pending, valid_pending, valid_request)
+from .onefile import LAUNCHER_ARCHIVE, point_at, running_archive, same_file
 
 # what ser2netweb-install.sh installs (packaging/systemd/ser2netweb-update.service has the same paths)
 BINARY = howto.INSTALL_SCRIPT_EXECUTABLE
@@ -140,7 +142,7 @@ LOCK_WAIT_S = 300.0          # a run that finds another update in progress waits
 BUSY_EXIT = 75               # ... and then ends with this (EX_TEMPFAIL): the unit's command
                              # never hands such a run over to the binary before
 COOL_DOWN_S = 30.0           # ... and one that could not take the request away, before it ends
-SYSTEMCTL_TIMEOUT_S = 150.0  # a restart (the service's stop may take its 90 s)
+SYSTEMCTL_TIMEOUT_S = 240.0  # a restart: the unit's TimeoutStopSec (180 s), and the start
 TRUST_PATH_MAX, TRUST_URL_MAX = 1024, 2048
 # the note of an update between its swap and its end, beside the program (module docstring)
 NOTE_FILE = posixpath.join(posixpath.dirname(BINARY), f".{posixpath.basename(BINARY)}.update")
@@ -184,11 +186,21 @@ class System:
 
 
 class _Refused(Exception):
-    """Why nothing is installed (English, one line)."""
+    """Why nothing is installed (English, one line). `retry`: for a reason that passes (a
+    source could not be asked now), so the same request may work later."""
+
+    def __init__(self, why: str, retry: bool = False) -> None:
+        super().__init__(why)
+        self.retry = retry
 
 
 class _No(Exception):
-    """Why one source has no release to install (English, one line): the next is asked."""
+    """Why one source has no release to install (English, one line): the next is asked.
+    `retry`: it could not be asked now (no connection, GitHub's limit of requests)."""
+
+    def __init__(self, why: str, retry: bool = False) -> None:
+        super().__init__(why)
+        self.retry = retry
 
 
 def _line(text: object, limit: int = 300) -> str:
@@ -493,7 +505,7 @@ def _from_github(version: str, key: str, trust: Trust, current: str) -> _Found:
         if e.status == 404:
             raise _No(f"GitHub has no release {tag}") from None
         raise _No(f"GitHub's API could not be asked for {tag} ({_line(e, 80)}): try again "
-                  "later") from None
+                  "later", retry=True) from None
     if release.tag != tag or not github.is_release(release):
         raise _No(f"GitHub's {tag} is a draft or a pre-release")
     try:
@@ -501,7 +513,8 @@ def _from_github(version: str, key: str, trust: Trust, current: str) -> _Found:
     except FetchError as e:
         if e.status == 404:
             raise _No(f"GitHub's release {tag} has no update manifest or no {SUMS}") from None
-        raise _No(f"GitHub's files of {tag} could not be fetched ({_line(e, 80)})") from None
+        raise _No(f"GitHub's files of {tag} could not be fetched ({_line(e, 80)})",
+                  retry=True) from None
     manifest, asset = _checked(raw_manifest, raw_sums, version, key, f"GitHub {tag}", current)
     for a in manifest.assets.values():  # (any file of the release: the manifest is one piece)
         listed = (release.files.get(a.name) or {}).get("digest", "")
@@ -522,7 +535,7 @@ def _from_github(version: str, key: str, trust: Trust, current: str) -> _Found:
                    "unknown": f"GitHub's API could not be asked ({attested.detail}): try "
                               "again later"}.get(attested.state, attested.state)
             raise _No(f"no attestation that {github.WORKFLOW} built {name} for {tag} "
-                      f"({_line(why, 160)})")
+                      f"({_line(why, 160)})", retry=attested.state == "unknown")
     return _Found(manifest, asset, "GitHub", (
         f"the manifest agrees with {SUMS} and with the SHA-256 GitHub's API lists, and "
         f"GitHub attests that {github.WORKFLOW} built {MANIFEST} and {asset.name} for {tag}"))
@@ -538,7 +551,7 @@ def _same_as_github(manifest: Manifest, where: str, trust: Trust) -> None:
             raise _No(f"GitHub has no release {manifest.version} with an update manifest to "
                       f"compare {where} with") from None
         raise _No(f"GitHub could not be reached to compare {where} with its release "
-                  f"({_line(e, 80)})") from None
+                  f"({_line(e, 80)})", retry=True) from None
     except (ManifestError, RecursionError) as e:
         raise _No(f"GitHub's manifest of {manifest.tag} can't be read ({_line(e, 80)})") from None
     if not manifest.same_release(theirs):
@@ -591,12 +604,11 @@ def _from_url(url: str, version: str, key: str, trust: Trust, current: str) -> _
     where = f"the web server {url}"
     if not trust.require_github_match and not url.lower().startswith("https://"):
         raise _No(f"{where} is not https://: not trusted without the comparison with GitHub")
-    base = url if url.endswith("/") else url + "/"
     try:
-        raw_manifest = fetch(base + MANIFEST, max_bytes=MANIFEST_MAX_BYTES).body
-        raw_sums = fetch(base + SUMS, max_bytes=SUMS_MAX_BYTES).body
+        raw_manifest = fetch(file_address(url, MANIFEST), max_bytes=MANIFEST_MAX_BYTES).body
+        raw_sums = fetch(file_address(url, SUMS), max_bytes=SUMS_MAX_BYTES).body
     except FetchError as e:
-        raise _No(f"{where}: {_line(e, 80)}") from None
+        raise _No(f"{where}: {_line(e, 80)}", retry=e.status != 404) from None
     manifest, asset = _checked(raw_manifest, raw_sums, version, key, where, current)
     if trust.require_github_match:
         _same_as_github(manifest, where, trust)
@@ -611,10 +623,11 @@ def _trusted_release(version: str, key: str, trust: Trust, current: str,
                      service: tuple[int, int], root: int,
                      say: Callable[[str], None]) -> _Found:
     """The release `version` from the first trusted source that has it, verified by that
-    source's rules. Raises _Refused with every source's reason."""
+    source's rules. Raises _Refused with every source's reason (`retry`: one of them could
+    only not be asked now)."""
     if trust.problem:
         raise _Refused(trust.problem)
-    reasons = []
+    reasons, retry = [], False
     for source in trust.sources:
         try:
             if source["kind"] == "github":
@@ -625,10 +638,11 @@ def _trusted_release(version: str, key: str, trust: Trust, current: str,
         except _No as e:
             say(f"not from this source: {e}")
             reasons.append(str(e))
+            retry = retry or e.retry
     if not reasons:
         raise _Refused("root's updater trusts no source (the trust file lists none it can use)")
     raise _Refused(f"no source root's updater trusts has a verified release {version}: "
-                   + "; ".join(reasons))
+                   + "; ".join(reasons), retry=retry)
 
 
 # ---------------------------------------------------------------------------------------
@@ -802,15 +816,20 @@ class _Program:
             if aside:
                 self._rename(self.before, self.previous)
             raise
-        os.fsync(self.fd)
+        self._sync()
 
-    def commit(self) -> None:
-        """The update holds: the .previous of the update before goes."""
-        _unlink_at(self.fd, self.before)
+    def _sync(self) -> None:
+        """The folder's changes onto the disk, best effort: they are made by now, so a
+        failure here must not be taken for one of theirs."""
         try:
             os.fsync(self.fd)
         except OSError:
             pass
+
+    def commit(self) -> None:
+        """The update holds: the .previous of the update before goes."""
+        _unlink_at(self.fd, self.before)
+        self._sync()
 
     def roll_back(self) -> None:
         """The program before back into place (atomic), and its own .previous back under
@@ -818,7 +837,7 @@ class _Program:
         self._rename(self.previous, self.name)
         if self.exists(self.before):
             self._rename(self.before, self.previous)
-        os.fsync(self.fd)
+        self._sync()
 
     # ---- the note of an update under way (module docstring) ----
     def note(self, doc: dict[str, Any]) -> None:
@@ -839,10 +858,7 @@ class _Program:
     def forget(self) -> None:
         """The update has ended: its note goes."""
         _unlink_at(self.fd, self.note_name)
-        try:
-            os.fsync(self.fd)
-        except OSError:
-            pass
+        self._sync()
 
     def _digest(self, name: str) -> tuple[int, str]:
         """(size, SHA-256) of a regular file of the folder. Raises OSError."""
@@ -877,7 +893,7 @@ class _Program:
             previous = None
         if previous is None and self.exists(self.before):
             self._rename(self.before, self.previous)
-        os.fsync(self.fd)
+        self._sync()
 
 
 # ---------------------------------------------------------------------------------------
@@ -935,11 +951,11 @@ class _Run:
         finally:
             os.close(data)
 
-    def outcome(self, state: str, detail: str) -> None:
+    def outcome(self, state: str, detail: str, retry: bool = False) -> None:
         """outcome.json for ser2netweb (step 6); `from` is this binary's version (the
         note's, for an update a run before began), not what a request said."""
         doc = new_outcome({"id": self.rid, "from": self.ran, "version": self.version},
-                          state, _line(detail, 1000))
+                          state, _line(detail, 1000), retry=retry)
         if self.updates < 0:
             self.say(f"{OUTCOME_FILE} could not be written (no updates folder)")
             return
@@ -948,9 +964,9 @@ class _Run:
         except OSError as e:
             self.say(f"{OUTCOME_FILE} could not be written ({_why(e)})")
 
-    def refuse(self, why: str) -> int:
+    def refuse(self, why: str, retry: bool = False) -> int:
         self.say(f"refused, nothing changed: {_line(why, 1000)}")
-        self.outcome(FAILED, why)
+        self.outcome(FAILED, why, retry)
         return 1
 
     def failed(self, e: Exception) -> int:
@@ -1124,7 +1140,7 @@ class _Run:
                 raise _Refused(f"{program.folder} has no room for {asset.size} bytes")
             program.copy(src, asset.size, asset.sha256)
         except _Refused as e:
-            return self.refuse(str(e))
+            return self.refuse(str(e), e.retry)
         except OSError as e:
             return self.refuse(f"{program.folder}: {_why(e)}")
         self.say(f"the staged file is the release's {asset.name} ({asset.size} bytes, SHA-256 "
@@ -1434,7 +1450,7 @@ class _Run:
                     f"{asset.sha256})")
             src = self.staged(asset.name)
         except _Refused as e:
-            return self.refuse(str(e))
+            return self.refuse(str(e), e.retry)
         try:
             return self.install(self.program, found, src)
         finally:
@@ -1480,7 +1496,7 @@ class _Run:
             except OSError as e:
                 raise _Refused(f"{staged_file} can't be used ({_why(e)})") from None
         except _Refused as e:
-            return self.refuse(str(e))
+            return self.refuse(str(e), e.retry)
         try:
             return self.install(program, found, src)
         finally:
@@ -1614,6 +1630,9 @@ class SystemdInstaller(Installer):
                                f"in {data_dir}: update it with {INSTALL_SCRIPT}")
 
 
+_replaced: list[str] = []   # the version this process put in its binary's place
+
+
 @dataclasses.dataclass
 class ExeInstaller(Installer):
     """The binary run by hand: replaced in place, restarted by whoever runs it."""
@@ -1630,6 +1649,9 @@ class ExeInstaller(Installer):
         exe = self._executable()
         if not exe:
             return False, "this is not the standalone binary"
+        if _replaced:
+            return False, (f"ser2netweb {_replaced[0]} is in place already and runs from the "
+                           "next start: restart ser2netweb first")
         folder = os.path.dirname(exe)
         if not os.path.isfile(exe) or os.path.islink(exe):
             return False, f"{exe} is not a regular file: replace it by hand"
@@ -1639,6 +1661,9 @@ class ExeInstaller(Installer):
                                f"or with {INSTALL_SCRIPT} of the new release")
             return False, (f"this account can't write {folder}: replace {exe} with the new "
                            "release's file by hand")
+        if running_archive(exe) is None:
+            return False, ("this build can't replace its program file while it runs: stop "
+                           f"ser2netweb and put the new file in place of {exe}")
         return True, ""
 
     def begin(self, data_dir: str, request: dict[str, Any]) -> None:
@@ -1653,10 +1678,13 @@ class ExeInstaller(Installer):
         if asked is None or not NAME.fullmatch(asked["asset"]["name"]):
             raise InstallError("the request does not name a release file")
         asset = asked["asset"]
+        exe = self._executable()
+        reader, launcher = running_archive(exe), os.environ.get(LAUNCHER_ARCHIVE)
+        named = launcher is not None and same_file(launcher, exe)   # (while the file is there)
         try:
-            program = _Program(self._executable())
+            program = _Program(exe)
         except OSError as e:
-            raise InstallError(f"{self._executable()}: {_why(e)}") from None
+            raise InstallError(f"{exe}: {_why(e)}") from None
         try:
             src = -1
             try:
@@ -1671,6 +1699,9 @@ class ExeInstaller(Installer):
                     os.close(at)
                 program.copy(src, asset["size"], asset["sha256"])
                 program.swap()
+                was = os.path.join(program.folder, program.previous)
+                point_at(reader, was, was if named else None)
+                _replaced.append(asked["version"])
                 program.commit()
             except _Refused as e:
                 raise InstallError(str(e)) from None

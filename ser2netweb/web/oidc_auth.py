@@ -190,6 +190,11 @@ def discover(issuer: str, fetch: Callable[[str], Any] = _get_json) -> dict:
     doc = fetch(secure_url(issuer + "/.well-known/openid-configuration", "discovery document"))
     if not isinstance(doc, dict):
         raise ValueError("the discovery document is not a JSON object")
+    try:   # one that can't be used is asked for again: corrected at the provider, it works
+        for name in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
+            secure_url(doc.get(name), name)
+    except InsecureEndpoint:
+        return doc   # (refused, with its reason, where the address is used)
     _DISCOVERY_CACHE[issuer] = (doc, time.monotonic())
     return doc
 

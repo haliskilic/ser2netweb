@@ -13,7 +13,7 @@
   * nothing here sets a clock: the tests move the wall clock of the module they check
     (tests/_clock.py).
 
-Run: python3 tests/test_clock_check.py
+Run: python3 tests/ops/test_clock_check.py
 """
 from __future__ import annotations
 

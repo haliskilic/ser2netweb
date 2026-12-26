@@ -21,8 +21,15 @@
   function t(key, fallback) {
     var s = load()[key];
     if (s === undefined || s === null) s = fallback;
+    if (Array.isArray(s)) s = s[1];
     s = String(s);
     for (var i = 2; i < arguments.length; i++) s = s.split("{" + (i - 2) + "}").join(arguments[i]);
+    return s;
+  }
+  // a text with a count: its key holds [the form for 1, the form for other numbers]
+  function tn(key, one, other, n) {
+    var forms = load()[key], s = Array.isArray(forms) ? forms[n === 1 ? 0 : 1] : n === 1 ? one : other;
+    for (var i = 3; i < arguments.length; i++) s = s.split("{" + (i - 3) + "}").join(arguments[i]);
     return s;
   }
   function base() {
@@ -33,15 +40,7 @@
     var m = document.querySelector('meta[name="csrf-token"]');
     return m ? m.getAttribute("content") : "";
   }
-  function fresh(r) {
-    var tok = r.headers.get("X-CSRF-Token");
-    if (tok) {
-      var m = document.querySelector('meta[name="csrf-token"]');
-      if (m) m.setAttribute("content", tok);
-    }
-  }
   function answer(r) {
-    fresh(r);
     return r.text().then(function (text) {
       var data = null;
       try { data = JSON.parse(text); } catch (e) {}
@@ -53,7 +52,7 @@
     var headers = {"Accept": "application/json"};
     if (method !== "GET") headers["X-CSRF-Token"] = csrf();
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    return fetch(base() + "/api/console" + path, {
+    return (window.csrfFetch || fetch)(base() + "/api/console" + path, {
       method: method, credentials: "same-origin", headers: headers, cache: "no-store",
       body: body === undefined ? undefined : JSON.stringify(body)
     }).then(answer, function () { return {ok: false, status: 0, data: null, text: ""}; });
@@ -71,6 +70,22 @@
     return b;
   }
   function clear(node) { node.innerHTML = ""; }
+  // (as can.js CAN.redraw) a list drawn again by its polls: only when what it shows (`key`)
+  // changed, and not while a pointer is pressed in it, Space is held on a control in it or
+  // text in it is selected (app.js busyIn: the next poll draws it); the keyboard focus goes
+  // to the control with the same id. `force`: at once (an action of the user's asks for it).
+  // False: kept as it was
+  function redraw(box, key, draw, force) {
+    if (!force && box._drawn === key) return true;
+    if (!force && typeof busyIn === "function" && busyIn(box)) return false;
+    var had = document.activeElement, id = had && had.id && box.contains(had) ? had.id : "";
+    box._drawn = key;
+    clear(box);
+    draw();
+    var again = id ? document.getElementById(id) : null;
+    if (again && box.contains(again)) again.focus({preventScroll: true});
+    return true;
+  }
   function field(label, input) {
     var l = el("label", "", label);
     l.appendChild(input);
@@ -107,7 +122,7 @@
   }
 
   // ------------------------------------------------------------ the panel's state
-  var P = null;   // {root, mid, name, admin, account, lib, timer, pane, jobs, open}
+  var P = null;   // {root, mid, name, admin, account, lib, timer, pane, jobs, open, steps}
 
   function say(text, bad) {
     if (!P) return;
@@ -124,7 +139,7 @@
          name: root.getAttribute("data-mapping-name"),
          admin: root.getAttribute("data-admin") === "1",
          account: root.getAttribute("data-account") === "1",
-         lib: null, timer: 0, pane: document.getElementById("cmds-pane"), jobs: [], open: {}};
+         lib: null, timer: 0, pane: document.getElementById("cmds-pane"), jobs: [], open: {}, steps: {}};
     root.querySelector("[data-cmd-new]").addEventListener("click", function () { openEditor(null); });
     root.querySelector("[data-cmd-bulk]").addEventListener("click", function () { openBulk(null); });
     root.querySelector("[data-cmd-transfer]").addEventListener("click", openTransfer);
@@ -149,8 +164,9 @@
     return out;
   }
   function refreshLibrary() {
+    var mine = P;   // (another console opened meanwhile: this answer is not its library)
     return api("GET", "/library?mapping=" + encodeURIComponent(P.mid)).then(function (r) {
-      if (!alive()) return;
+      if (mine !== P || !alive()) return;
       if (!r.ok) { say(why(r), true); return; }
       P.lib = r.data;
       ["personal", "mapping", "shared"].forEach(function (lv) {
@@ -182,11 +198,13 @@
   }
   function runItem(it) {
     if (it.kind === "sequence") { openRun(it); return; }
+    var mine = P;   // (an answer that comes once another console is open is not said there)
     var running = P.jobs.filter(function (j) {
       return j.item === it.id && j.kind === "repeat" && (j.state === "running" || j.state === "queued");
     })[0];
     if (running) {   // a repeating command's button stops it
       api("POST", "/jobs/" + running.id + "/stop").then(function (r) {
+        if (mine !== P) return;
         if (!r.ok) say(why(r), true);
         poll();
       });
@@ -194,6 +212,7 @@
     }
     if (it.repeat_s) { openRepeat(it); return; }
     api("POST", "/run", {item: it.id, mapping: P.mid}).then(function (r) {
+      if (mine !== P) return;
       if (!r.ok) { say(why(r), true); return; }
       say(t("sent", "“{0}” sent.", it.name));
       poll();
@@ -211,12 +230,13 @@
     var msg = el("p", "err");
     var bar = el("div", "btn-group mt-sm");
     bar.appendChild(btn(t("start", "Start"), "primary", function (ev) {
-      var m = Number(mins.value), req = {item: it.id, mapping: P.mid};
+      var m = Number(mins.value), req = {item: it.id, mapping: P.mid}, mine = P;
       if (!(m >= 1 && m <= 1440)) { msg.textContent = t("repeat_for", "For (minutes, at most 1440)"); return; }
       req.repeat_for_s = Math.round(m * 60);
       if (count.value !== "") req.repeat_count = Math.floor(Number(count.value));
       ev.target.disabled = true;
       api("POST", "/run", req).then(function (r) {
+        if (mine !== P) return;
         ev.target.disabled = false;
         if (!r.ok) { msg.textContent = why(r); return; }
         say(t("repeat_on", "“{0}” is sent every {1} s until {2} (or until you stop it or close the console).",
@@ -254,7 +274,6 @@
     if (!P) return;
     clear(P.pane);
     P.pane.hidden = true;
-    if (P.bulkTimer) { clearTimeout(P.bulkTimer); P.bulkTimer = 0; }
   }
   function writersBox(box, mid) {
     box.textContent = t("loading", "Loading…");
@@ -278,6 +297,12 @@
       return w;
     });
   }
+  // a parameter's kind of value, in the page's language
+  function kindText(kind) {
+    var names = {text: t("kind_text", "text"), integer: t("kind_integer", "a whole number"), ipv4: "IPv4", mac: "MAC",
+                 hex: "hex", choice: t("kind_choice", "a choice")};
+    return names[kind] || kind;
+  }
   function paramInputs(form, params, values) {
     var inputs = {};
     (params || []).forEach(function (p) {
@@ -286,7 +311,7 @@
         i = select((p.choices || []).map(function (c) { return [c, c]; }), values[p.name] || p.default || "");
       } else {
         i = input("text", values[p.name] !== undefined ? values[p.name] : (p.default || ""),
-                  {placeholder: p.kind && p.kind !== "text" ? p.kind : "", spellcheck: "false"});
+                  {placeholder: p.kind && p.kind !== "text" ? kindText(p.kind) : "", spellcheck: "false"});
       }
       form.appendChild(field((p.label || p.name) + " {" + p.name + "}", i));
       inputs[p.name] = i;
@@ -326,8 +351,10 @@
       });
     }));
     bar.appendChild(btn(t("start", "Start"), "primary", function (ev) {
+      var mine = P;
       ev.target.disabled = true;
       api("POST", "/run", {item: it.id, mapping: P.mid, params: valuesOf(inputs)}).then(function (r) {
+        if (mine !== P) return;
         ev.target.disabled = false;
         if (!r.ok) { clear(prev); prev.appendChild(el("p", "err", why(r))); return; }
         say(t("started", "“{0}” started.", it.name));
@@ -350,7 +377,23 @@
     if (withDefault) opts.unshift(["", t("eol_default", "as the sequence")]);
     return select(opts, value || (withDefault ? "" : "cr"));
   }
-  function payloadOf(o) { return o.key ? "key" : (o.hex ? "hex" : "text"); }
+  // (by what is there, not by its value: hex bytes not typed yet are no text)
+  function payloadOf(o) { return o.key ? "key" : (typeof o.hex === "string" && !o.text ? "hex" : "text"); }
+  // the field of a text or hex bytes: a text of several lines in a textarea (an <input>
+  // drops the line breaks); `payloadIn` gives the text as it was while it was not edited
+  function payloadField(value, attrs) {
+    var many = /[\r\n]/.test(value), v;
+    if (many) {
+      v = el("textarea");
+      v.rows = Math.min(8, value.split(/\r\n|\r|\n/).length);
+      Object.keys(attrs).forEach(function (k) { v.setAttribute(k, attrs[k]); });
+      v.value = value;
+    } else v = input("text", value, attrs);
+    v._was = value;
+    v._shown = v.value;
+    return v;
+  }
+  function payloadIn(v) { return v.value === v._shown ? v._was : v.value; }
 
   function openEditor(it) {
     var isNew = !it;
@@ -392,7 +435,7 @@
         var mode = form.querySelector("[data-f=mode]").value;
         var v = form.querySelector("[data-f=value]");
         if (mode === "key") out.key = form.querySelector("[data-f=key]").value;
-        else out[mode] = v.value;
+        else out[mode] = payloadIn(v);
         var eol = form.querySelector("[data-f=eol]").value;
         if (eol) out.eol = eol;
         var rep = parseFloat(form.querySelector("[data-f=repeat]").value);
@@ -448,7 +491,7 @@
       var mode = select([["text", t("mode_text", "text")], ["hex", t("mode_hex", "hex bytes")], ["key", t("mode_key", "a key")]],
                         payloadOf(item));
       mode.setAttribute("data-f", "mode");
-      var v = input("text", item.text || item.hex || "", {"data-f": "value", spellcheck: "false"});
+      var v = payloadField(item.text || item.hex || "", {"data-f": "value", spellcheck: "false"});
       var key = select(KEYS.map(function (k) { return [k, k]; }), item.key || "ctrl-c");
       key.setAttribute("data-f", "key");
       var eol = eolSelect(item.eol || "", true);
@@ -505,17 +548,20 @@
           n.addEventListener("input", function () { p.name = n.value.trim(); });
           var l = input("text", p.label || "", {placeholder: t("param_label", "Label"), "aria-label": t("param_label", "Label")});
           l.addEventListener("input", function () { p.label = l.value; });
-          var k = select([["text", "text"], ["integer", "integer"], ["ipv4", "IPv4"], ["mac", "MAC"], ["hex", "hex"], ["choice", "choice"]], p.kind || "text");
+          var k = select(["text", "integer", "ipv4", "mac", "hex", "choice"].map(function (x) { return [x, kindText(x)]; }), p.kind || "text");
           k.setAttribute("aria-label", t("param_kind", "Value"));
-          k.addEventListener("change", function () { p.kind = k.value; });
+          k.addEventListener("change", function () { p.kind = k.value; setRule(); });
           var d = input("text", p.default || "", {placeholder: t("param_default", "Default"), "aria-label": t("param_default", "Default")});
           d.addEventListener("input", function () { p.default = d.value; });
           var r = input("text", p.kind === "choice" ? (p.choices || []).join(", ") : (p.pattern || ""),
                         {placeholder: t("param_rule", "Pattern or choices"), "aria-label": t("param_rule", "Pattern or choices")});
-          r.addEventListener("input", function () {
+          // (the field is the choices or the pattern by the kind there is now, also when
+          // it was typed before the kind was chosen)
+          function setRule() {
             if (p.kind === "choice") p.choices = r.value.split(",").map(function (s) { return s.trim(); });
             else p.pattern = r.value;
-          });
+          }
+          r.addEventListener("input", setRule);
           [n, l, k, d, r].forEach(function (x) { row.appendChild(x); });
           row.appendChild(btn("✕", "danger", function () { state.params.splice(i, 1); renderParams(); }));
           plist.appendChild(row);
@@ -563,8 +609,8 @@
             li.appendChild(key);
           } else {
             var m = payloadOf(s);
-            var v = input("text", s[m] || "", {spellcheck: "false", "aria-label": t("what", "Send"), "class": "cmds-grow"});
-            v.addEventListener("input", function () { s[m] = v.value; });
+            var v = payloadField(s[m] || "", {spellcheck: "false", "aria-label": t("what", "Send"), "class": "cmds-grow"});
+            v.addEventListener("input", function () { s[m] = payloadIn(v); });
             li.appendChild(v);
             var eol = eolSelect(s.eol || "", true);
             eol.setAttribute("aria-label", t("eol", "Line ending"));
@@ -687,9 +733,11 @@
       var f = file.files && file.files[0];
       if (!f) return;
       var rd = new FileReader();
-      rd.onload = function () { csv.value = String(rd.result || ""); };
+      rd.onload = function () { csv.value = String(rd.result || ""); fill(); };
       rd.readAsText(f);
     });
+    csv.addEventListener("paste", function () { setTimeout(function () { if (csv.value.trim()) fill(); }, 0); });
+    var filled = "";   // the CSV the table was filled from
     var values = {};   // mapping id -> {param: value}
     var boxes = {};
     function seq() { return seqs.filter(function (s) { return s.id === pick.value; })[0]; }
@@ -736,21 +784,35 @@
       });
       renderTable();
     });
-    pick.addEventListener("change", function () { values = {}; renderTable(); });
+    pick.addEventListener("change", function () { values = {}; filled = ""; renderTable(); });
     var results = el("div", "cmds-results");
     var bar = el("div", "btn-group mt-sm");
-    bar.appendChild(btn(t("bulk_fill", "Fill the table from the CSV"), "", function () {
-      api("POST", "/targets", {item: pick.value, csv: csv.value}).then(function (r) {
+    // the table from the CSV (`said`: what to say then)
+    function fill(said) {
+      var text = csv.value, item = pick.value;
+      return api("POST", "/targets", {item: item, csv: text}).then(function (r) {
+        if (item !== pick.value || text !== csv.value) return;   // (changed meanwhile)
         if (!r.ok) { msg.textContent = why(r); return; }
-        msg.textContent = "";
+        msg.textContent = said || "";
+        filled = text;
         Object.keys(boxes).forEach(function (k) { boxes[k].checked = false; });
         r.data.targets.forEach(function (x) {
           if (boxes[x.mapping]) { boxes[x.mapping].checked = true; values[x.mapping] = Object.assign({}, x.params); }
         });
         renderTable();
       });
-    }));
+    }
+    bar.appendChild(btn(t("bulk_fill", "Fill the table from the CSV"), "", function () { fill(); }));
     bar.appendChild(btn(t("start", "Start"), "primary", function (ev) {
+      // a CSV the table does not show yet: it is filled first, for a look before anything
+      // is written to a device
+      if (csv.value.trim() && csv.value !== filled) {
+        ev.target.disabled = true;
+        fill(t("bulk_filled", "The table was filled from the CSV: check it, then press Start again.")).then(function () {
+          ev.target.disabled = false;
+        });
+        return;
+      }
       var targets = Object.keys(boxes).filter(function (k) { return boxes[k].checked; })
         .map(function (k) { return {mapping: k, params: values[k] || {}}; });
       if (!targets.length) { msg.textContent = t("bulk_none", "Choose at least one mapping."); return; }
@@ -766,23 +828,39 @@
           return;
         }
         msg.textContent = "";
-        followBulk(r.data.bulk.id, results);
+        // (each run has a block of its own; those of runs that ended make room)
+        Array.prototype.slice.call(results.children).forEach(function (b) { if (b._ended) results.removeChild(b); });
+        var block = el("div", "cmds-run");
+        results.insertBefore(block, results.firstChild);
+        followBulk(r.data.bulk.id, block);
       });
     }));
     body.appendChild(bar);
     body.appendChild(msg);
     body.appendChild(results);
   }
+  // a bulk run in a block of its own, polled until it ends (or the pane is closed); a poll
+  // that fails is said above the results, and it goes on, with growing pauses
   function followBulk(bid, box) {
-    if (!P) return;
-    api("GET", "/bulks/" + bid).then(function (r) {
-      if (!alive() || !r.ok) return;
-      clear(box);
-      var b = r.data;
+    var note = el("p", "err"), out = el("div"), fails = 0;
+    note.hidden = true;
+    box.appendChild(note);
+    box.appendChild(out);
+    function trouble(text) {
+      if (note.textContent !== text) note.textContent = text;
+      note.hidden = !text;
+    }
+    function draw(b) {
       var head = el("div", "form-head");
       head.appendChild(el("h4", "", t("bulk_result", "Results")));
-      if (b.state === "running") head.appendChild(btn(t("bulk_stop", "Stop all"), "danger", function () { api("POST", "/bulks/" + bid + "/stop"); }));
-      box.appendChild(head);
+      if (b.state === "running") {
+        var stop = btn(t("bulk_stop", "Stop all"), "danger", function () {
+          api("POST", "/bulks/" + bid + "/stop").then(function (r) { if (!r.ok) trouble(why(r)); });
+        });
+        stop.id = "cmds-bulk-" + bid + "-stop";
+        head.appendChild(stop);
+      }
+      out.appendChild(head);
       var table = el("table", "grid");
       var tr = el("tr");
       [t("mapping", "Mapping"), t("state", "State"), t("detail", "Detail"), ""].forEach(function (h) { tr.appendChild(el("th", "", h)); });
@@ -795,17 +873,36 @@
         row.appendChild(el("td", "", j.mapping_name));
         row.appendChild(stateCell(j));
         row.appendChild(el("td", "", resultText(j)));
-        var td = el("td");
-        td.appendChild(transcriptLink(j));
+        var td = el("td"), link = transcriptLink(j);
+        link.id = "cmds-bulk-" + j.id + "-transcript";
+        td.appendChild(link);
         row.appendChild(td);
         tb.appendChild(row);
       });
       table.appendChild(tb);
       var wrap = el("div", "table-scroll");
       wrap.appendChild(table);
-      box.appendChild(wrap);
-      if (b.state === "running") P.bulkTimer = setTimeout(function () { followBulk(bid, box); }, 1500);
-    });
+      out.appendChild(wrap);
+    }
+    function tick() {
+      if (!document.body.contains(box)) return;
+      api("GET", "/bulks/" + bid).then(function (r) {
+        if (!document.body.contains(box)) return;
+        if (!r.ok) {
+          fails += 1;
+          box._ended = r.status === 404;
+          trouble(why(r) + (box._ended ? "" : " " + t("retrying", "No current answer: trying again…")));
+          if (!box._ended) setTimeout(tick, Math.min(15000, 1500 * fails));
+          return;
+        }
+        if (fails) trouble("");
+        fails = 0;
+        var shown = redraw(out, JSON.stringify(r.data), function () { draw(r.data); });
+        box._ended = r.data.state !== "running";
+        if (!box._ended || !shown) setTimeout(tick, 1500);
+      });
+    }
+    tick();
   }
 
   // ------------------------------------------------------------ send a file
@@ -844,7 +941,7 @@
         files.forEach(function (f) { payload.append("file", f, f.name); });
       }
       ev.target.disabled = true;
-      fetch(url, {
+      (window.csrfFetch || fetch)(url, {
         method: "POST", credentials: "same-origin", cache: "no-store", body: payload, headers: headers
       }).then(answer, function () { return {ok: false, status: 0, data: null, text: ""}; }).then(function (r) {
         ev.target.disabled = false;
@@ -865,6 +962,7 @@
     td.appendChild(el("span", "state state-job-" + j.state, t("state_" + j.state, j.state)));
     return td;
   }
+  function sentText(n) { return tn("progress_sent", "sent {0} time", "sent {0} times", n); }
   function resultText(j) {
     var r = j.result || {};
     if (j.state === "running" || j.state === "queued") return progressText(j);
@@ -876,19 +974,21 @@
     } else if (j.kind === "transfer" && j.progress) {
       out = t("progress_bytes", "{0} of {1} bytes", j.progress.bytes, j.progress.total);
     } else if (j.kind === "repeat" && j.progress) {
-      out = t("progress_sent", "sent {0} times", j.progress.sent);
+      out = sentText(j.progress.sent);
     }
-    if (j.discarded && j.discarded.bytes) out += (out ? " " : "") + t("discarded", "{0} bytes from other writers were discarded.", j.discarded.bytes);
+    if (j.discarded && j.discarded.bytes) out += (out ? " " : "") + tn("discarded", "{0} byte from other writers was discarded.", "{0} bytes from other writers were discarded.",
+                                                                                          j.discarded.bytes);
     var refused = ((j.discarded && j.discarded.sources) || []).reduce(function (n, s) {
       return n + (s.breaks || 0) + (s.settings || 0) + (s.messages || 0);
     }, 0);
-    if (refused) out += (out ? " " : "") + t("refused", "{0} requests from other writers were refused (MQTT writes, BREAKs, line settings).", refused);
+    if (refused) out += (out ? " " : "") + tn("refused", "{0} request from other writers was refused (MQTT writes, BREAKs, line settings).",
+                                              "{0} requests from other writers were refused (MQTT writes, BREAKs, line settings).", refused);
     return out;
   }
   function progressText(j) {
     if (j.kind === "transfer" && j.progress) return t("progress_bytes", "{0} of {1} bytes", j.progress.bytes || 0, j.progress.total || 0);
     if (j.kind === "repeat" && j.progress) {
-      return t("progress_sent", "sent {0} times", j.progress.sent || 0)
+      return sentText(j.progress.sent || 0)
         + (j.progress.ends_at ? ", " + t("until", "until {0}", clock(j.progress.ends_at)) : "");
     }
     if (typeof j.step === "number" && j.steps_total) return t("progress_step", "step {0} of {1}", j.step + 1, j.steps_total);
@@ -900,13 +1000,18 @@
     a.setAttribute("download", "job-" + j.id + ".txt");
     return a;
   }
-  function renderJobs(jobs) {
-    var box = P.root.querySelector(".cmds-joblist");
+  // the last jobs, drawn again when one of them changed (redraw); `force`: Details clicked
+  function renderJobs(force) {
+    var box = P.root.querySelector(".cmds-joblist"), jobs = P.jobs.slice(0, 6);
     if (!box) return;
-    clear(box);
+    var key = JSON.stringify([jobs, jobs.map(function (j) { return !!P.open[j.id]; })]);
+    redraw(box, key, function () { drawJobs(box, jobs); }, force);
+  }
+  function drawJobs(box, jobs) {
+    var mine = P;
     if (!jobs.length) { box.appendChild(el("span", "muted", t("no_jobs", "No job ran on this mapping yet."))); return; }
-    jobs.slice(0, 6).forEach(function (j) {
-      var row = el("div", "cmd-job");
+    jobs.forEach(function (j) {
+      var row = el("div", "cmd-job"), jid = "cmd-job-" + j.id;
       var top = el("div", "cmd-job-top");
       top.appendChild(el("span", "state state-job-" + j.state, t("state_" + j.state, j.state)));
       top.appendChild(el("strong", "", " " + j.title));
@@ -920,32 +1025,48 @@
       }
       var acts = el("div", "btn-group");
       if (j.state === "running" || j.state === "queued") {
-        acts.appendChild(btn(t("stop", "Stop"), "danger", function () {
+        var stop = btn(t("stop", "Stop"), "danger", function () {
           api("POST", "/jobs/" + j.id + "/stop").then(function (r) { if (!r.ok) say(why(r), true); poll(); });
-        }));
+        });
+        stop.id = jid + "-stop";
+        acts.appendChild(stop);
       }
-      acts.appendChild(btn(t("details", "Details"), "", function () {
+      var more = btn(t("details", "Details"), "", function () {
         P.open[j.id] = !P.open[j.id];
-        poll();
-      }));
-      acts.appendChild(transcriptLink(j));
+        renderJobs(true);
+      });
+      more.id = jid + "-details";
+      more.setAttribute("aria-expanded", P.open[j.id] ? "true" : "false");
+      acts.appendChild(more);
+      var link = transcriptLink(j);
+      link.id = jid + "-transcript";
+      acts.appendChild(link);
       row.appendChild(acts);
       if (P.open[j.id]) {
+        // (the steps known so far until the answer is there: the list does not jump)
         var det = el("div", "cmd-job-detail");
         row.appendChild(det);
+        steps(det, P.steps[j.id]);
         api("GET", "/jobs/" + j.id + "?transcript=0").then(function (r) {
-          if (!r.ok || !r.data.result || !r.data.result.steps) return;
-          var ol = el("ol", "cmds-steps");
-          r.data.result.steps.forEach(function (s) {
-            var li = el("li", "step-" + s.state, s.shown + " — " + t("state_" + (s.state === "ok" ? "done" : s.state), s.state)
-                        + (s.detail ? ": " + s.detail : ""));
-            ol.appendChild(li);
-          });
-          det.appendChild(ol);
+          if (mine !== P) return;
+          if (!r.ok) { box._drawn = ""; return; }   // (asked again with the next poll)
+          if (!r.data.result || !r.data.result.steps) return;
+          P.steps[j.id] = r.data.result.steps;
+          clear(det);
+          steps(det, r.data.result.steps);
         });
       }
       box.appendChild(row);
     });
+  }
+  function steps(det, list) {
+    if (!list) return;
+    var ol = el("ol", "cmds-steps");
+    list.forEach(function (s) {
+      ol.appendChild(el("li", "step-" + s.state, s.shown + " — " + t("state_" + (s.state === "ok" ? "done" : s.state), s.state)
+                                                 + (s.detail ? ": " + s.detail : "")));
+    });
+    det.appendChild(ol);
   }
   function poll() {
     if (!P) return;
@@ -954,7 +1075,7 @@
     var mine = P;
     api("GET", "/jobs?mapping=" + encodeURIComponent(P.mid)).then(function (r) {
       if (mine !== P || !alive()) return;
-      if (r.ok) { P.jobs = r.data.jobs; renderJobs(P.jobs); }
+      if (r.ok) { P.jobs = r.data.jobs; renderJobs(); }
       var busy = P.jobs.some(function (j) { return j.state === "running" || j.state === "queued"; });
       P.timer = setTimeout(poll, busy ? 1000 : 5000);
     });

@@ -11,7 +11,10 @@ when the bus has none (also when having the store write what it collected fails)
 session the history no longer has; a replay whose window leaves no frame ends as a bad
 request after its first loop; loops larger than the loop cache read the history again and
 send every frame each time; the preview: its refusals, a failing flush, a count cut short
-by its time budget.
+by its time budget. With the real store and reader: a range over a restart of the computer
+is timed by the recorded times there; what the history drops while a replay runs ends it with
+an error, as a clear does (what it kept for its loops is gone); one session is looked up
+without reading the others.
 
 Pure Python on the simulated bus (no sockets). Run:
 python3 tests/can/test_can_history_replay_edge.py
@@ -21,22 +24,31 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+import shutil
 import sys
+import tempfile
 import time
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
+from ser2netweb import clockwatch
 from ser2netweb.can import history_replay as HR
 from ser2netweb.can.config import CanBusConfig
-from ser2netweb.can.frame import CAN_EFF_FLAG
+from ser2netweb.can.frame import CAN_EFF_FLAG, Frame
+from ser2netweb.can.history import BusHistory
 from ser2netweb.can.history_replay import (HistoryReplayJob, HistoryReplaySpec, history_frames,
                                            history_name, parse_time, preview)
 from ser2netweb.can.hub import CanHub
 from ser2netweb.can.jobs import JobError, JobRegistry
+from ser2netweb.can.record import RecordManager, set_signal_hook
 from ser2netweb.can.sim import SimBus, SimNode
 from ser2netweb.history import records as R
+from ser2netweb.history.manager import Line
+from ser2netweb.history.pool import WriterPool
+from ser2netweb.history.reader import HistoryReader
 from ser2netweb.history.records import Event
+from ser2netweb.history.store import HistoryStore
 
 RATE = 125000
 LOG = logging.getLogger("test_can_history_replay_edge")
@@ -84,10 +96,10 @@ class Reader:
     def usage(self):
         return {"segments": 1 if self.has_segments else 0, "records": len(self.events)}
 
-    def session_table(self):
-        return self.sessions
+    def session(self, sid):
+        return self.sessions.get(sid)
 
-    def iter_events(self, from_ns=None, to_ns=None, session=None, types=None):
+    def iter_events(self, from_ns=None, to_ns=None, session=None, types=None, **_kw):
         self.iterations += 1
         for ev in self.events:
             if from_ns is not None and ev.ts < from_ns or to_ns is not None and ev.ts > to_ns:
@@ -116,6 +128,9 @@ def test_times_and_settings():
     for bad, text in ((True, "replay.from must be a time."), (1.5, "replay.from must be a time."),
                       ([1], "replay.from must be a time."),
                       (-1, "replay.from must not be before 1970."),
+                      (10**22, "replay.from is too large for a time"),
+                      ("9" * 25, "replay.from is too large for a time"),
+                      ("\u00b2", "replay.from: '\u00b2' is not a time"),
                       ("yesterday", "replay.from: 'yesterday' is not a time (ns since 1970")):
         _refused(lambda bad=bad: parse_time(bad, "from"), text=text)
     _refused(lambda: HistoryReplaySpec.from_dict(None), text="replay.from (a time) or "
@@ -299,6 +314,230 @@ def test_preview_edges():
           "by its budget (not complete)  OK")
 
 
+# ------------------------------------------------------------------------ the real store
+SEC = 10**9
+
+
+class Boot:
+    """ser2netweb running from `uptime` s after a start of the computer, at wall time
+    `wall`: its store and the bus's feed on clocks of their own."""
+
+    def __init__(self, folder, wall, uptime, boot):
+        self.steady, self.off = int(uptime * SEC), wall - int(uptime * SEC)
+        self.old_id, clockwatch.boot_id = clockwatch.boot_id, lambda: boot
+        self.pool = WriterPool(threads=1)
+        self.store = HistoryStore(folder, "c-x", limit=64 << 20, kind="can", pool=self.pool,
+                                  wall_ns=self.wall, ref_ns=lambda: self.steady)
+        line = Line("c-x")
+        line.store = self.store
+        hub = SimpleNamespace(bus=SimpleNamespace(label=lambda: "x", id="x"))
+        self.feed = BusHistory(hub, line, wall_ns=self.wall, steady_ns=lambda: self.steady)
+        self.seq = 0
+
+    def wall(self):
+        return self.steady + self.off
+
+    def frames(self, first_id, n):
+        out = []
+        for i in range(n):
+            self.steady += 10 * MS
+            self.seq += 1
+            out.append(Frame(self.seq, self.wall(), 0, first_id + i, 0, 1, bytes([i]), 0))
+        self.feed.frames(out)
+        self.feed._drain()
+        self.store.flush().result(60)
+
+    def end(self):
+        self.store.close()
+        self.pool.stop()
+        clockwatch.boot_id = self.old_id
+
+
+def test_range_over_a_restart_of_the_computer():
+    wall0 = T0
+    # up for days, or for seconds only, before the restart; 60 s between the two runs
+    for before, after in ((864_000, 40), (30, 40), (30, 90)):
+        d = tempfile.mkdtemp(prefix="s2n_can_boot_")
+        folder = os.path.join(d, "c-x")
+        try:
+            run = Boot(folder, wall0, before, "one")
+            run.frames(0x100, 3)
+            run.off += 7200 * SEC           # (a step of the clock in the first run ...)
+            run.frames(0x110, 2)
+            run.end()
+            run = Boot(folder, wall0 + 7200 * SEC + 60 * SEC, after, "two")
+            run.frames(0x200, 3)
+            run.off -= 3600 * SEC           # (... and one in the second)
+            run.frames(0x210, 2)
+            run.end()
+            reader = HistoryReader(folder)
+            spec = HistoryReplaySpec.from_dict({"from": wall0 - 86400 * SEC})
+            got = [f for _k, f in history_frames(reader, spec, until_no=1 << 60, to_ns=None)]
+            times = [(f.ts - got[0].ts) // MS for f in got]
+            want = [0, 10, 20, 30, 40, 60_000, 60_010, 60_020, 60_030, 60_040]
+            assert times == want, ((before, after), times)
+            out = preview(reader, spec)
+            assert out["frames"] == 10 and abs(out["duration_s"] - 60.04) < 0.001, out
+            reader.close()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    print("a range over a restart of the computer: the pause is that of the recorded times, "
+          "steps of the clock before and after it are none  OK")
+
+
+class Kept:
+    """A small history of `n` frames 1 ms apart, an hour ago."""
+
+    def __init__(self, n, limit=256 * 1024):
+        self.dir = tempfile.mkdtemp(prefix="s2n_can_kept_")
+        folder = os.path.join(self.dir, "c-x")
+        self.pool = WriterPool(threads=1)
+        self.store = HistoryStore(folder, "c-x", limit=limit, kind="can", pool=self.pool)
+        self.line = Line("c-x")
+        self.line.store = self.store
+        self.t0 = time.time_ns() - 3600 * SEC
+        for k in range(0, n, 256):       # (a block each)
+            self.put(1 + k, min(256, n - k), self.t0 + k * MS, MS)
+        self.reader = HistoryReader(folder)
+
+    def put(self, first, n, t0, step):
+        rnd = os.urandom(4 * n)       # (nothing to compress)
+        out = [Frame(first + i, t0 + i * step, 0, 0x100 + (i & 0xFF), 0, 8,
+                     (first + i).to_bytes(4, "big") + rnd[4 * i:4 * i + 4], 0) for i in range(n)]
+        for k in range(0, n, 256):
+            deadline = time.monotonic() + 30
+            while not self.line.offer_can(out[k:k + 256]):
+                assert time.monotonic() < deadline, "the store takes nothing"
+                time.sleep(0.005)
+        self.store.flush().result(60)
+
+    def push_out(self):
+        """New traffic until the store has dropped the frames of the hour before."""
+        first = 100_000
+        while self.store.usage()["oldest"] < self.t0 + 600 * SEC:
+            assert first < 3_000_000, self.store.usage()
+            self.put(first, 20_000, time.time_ns(), 1000)
+            first += 20_000
+
+    def close(self):
+        self.reader.close()
+        self.store.close()
+        self.pool.stop()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def test_dropped_while_it_plays():
+    from ser2netweb.history import reader as reader_module
+    env, kept = Env("hr-edge-drop"), Kept(3000)
+    budget = reader_module._CACHE.budget
+    reader_module._CACHE.budget = 0        # (blocks are read from the files each time)
+    held = sum(1 for _ in kept.reader.iter_events(types=("can_rx",)))
+    try:
+        # undisturbed: all of it
+        job = env.job({"from": kept.t0 - SEC, "gap_ms": 0, "speed": 1000}, kept.reader)
+        job.check_source()
+        job = env.reg.add(job)
+        assert job.wait(60) and job.state == "done", job.status()
+        assert job.status()["result"]["sent"] == held, (held, job.status()["result"])
+        # new traffic makes the store drop the range while it plays
+        for loops in (1, 0):
+            job = env.job({"from": kept.t0 - SEC, "asap": True, "loops": loops,
+                           "step": True}, kept.reader)
+            job.check_source()
+            job = env.reg.add(job)
+            job.step(3)
+            assert _wait(lambda job=job: job.sent == 3, 20), job.status()
+            if loops:
+                kept.push_out()
+            else:
+                kept.store.clear("admin").result(60)
+            job.set_step(False)
+            assert job.wait(60), job.status()["result"]
+            assert job.sent < held, "it was dropped too late for this test"
+            assert job.state == "error" and job.error["code"] == "history-trimmed", \
+                job.status()
+            if loops:         # (for the second round)
+                kept.close()
+                kept = Kept(3000)
+        # a loop that begins when the start of the range is gone
+        kept.close()
+        kept = Kept(3000)
+        job = env.job({"from": kept.t0 - SEC, "speed": 1}, kept.reader)
+        job.check_source()
+        kept.push_out()
+        job = env.reg.add(job)
+        assert job.wait(60) and job.state == "error", job.status()
+        assert job.error["code"] == "history-trimmed" and not job.sent, job.status()
+    finally:
+        reader_module._CACHE.budget = budget
+        kept.close()
+        env.close()
+    print("what the history drops while a replay of it runs ends the replay with an error  OK")
+
+
+def test_cleared_while_it_loops():
+    env, kept = Env("hr-edge-clear"), Kept(50)
+    told = []
+    history = SimpleNamespace(on_clear=told, store=lambda _key: kept.store,
+                              reader=lambda _key: kept.reader)
+    bus = env.hub.bus
+    can = SimpleNamespace(
+        jobs=env.reg, loggers={}, traces_dir="", hub=lambda _bid: env.hub,
+        extras=lambda _bid: None, job_audit=lambda _bid: None,
+        state=SimpleNamespace(history=history, config=SimpleNamespace(
+            get_can_bus=lambda _bid: bus)))
+    records = RecordManager(can)
+    try:
+        spec = {"from": kept.t0 - SEC, "loops": 0}
+        jobs = [records.history_replay(bus.id, spec, user="op", role="operator")
+                for _ in range(2)]
+        assert len(told) == 1, "told once"
+        assert _wait(lambda: all(j._cache is not None for j in jobs), 20)
+        told[0]("c-another", "cleared")
+        assert not any(j._ended() for j in jobs)
+        told[0]("c-" + bus.id, "cleared")
+        for job in jobs:
+            assert job.wait(10) and job.state == "error", job.status()
+            assert job.error["code"] == "history-cleared" and job._cache is None, job.error
+        told[0]("c-" + bus.id, "deleted")       # (nothing to end any more)
+        assert jobs[0].error["code"] == "history-cleared"
+    finally:
+        set_signal_hook(None)
+        env.close()
+        kept.close()
+    print("a clear of the history ends its replays, also from what they kept in memory  OK")
+
+
+def test_one_session_of_many():
+    evs = [_tx(i + 1, T0 + i * MS, 5) for i in range(5)]
+
+    class One(Reader):
+        def session_table(self):
+            raise AssertionError("every session read")
+    env = Env("hr-edge-session")
+    try:
+        reader = One(evs, sessions={5: {"open_no": 0, "close_no": None}})
+        assert preview(reader, HistoryReplaySpec.from_dict({"session": 5}))["frames"] == 5
+        job = env.job({"session": 5}, reader)
+        job.check_source()
+        job = env.reg.add(job)
+        assert job.wait(10) and job.state == "done", job.status()
+        assert job.status()["result"]["sent"] == 5
+    finally:
+        env.close()
+    # the reader's own limits are given: a scan that finds nothing looks at them too
+    seen = []
+
+    class Seen(Reader):
+        def iter_events(self, *a, **kw):
+            seen.append(kw)
+            return super().iter_events(*a, **kw)
+    list(history_frames(Seen(evs), HistoryReplaySpec.from_dict({"from": 1}), until_no=9,
+                        to_ns=None, deadline=5.0, stop=lambda: True))
+    assert seen[0]["deadline"] == 5.0 and seen[0]["cancel"].is_set()
+    print("a session's replay looks up that session alone  OK")
+
+
 def main():
     test_times_and_settings()
     test_history_frames_bounds()
@@ -306,6 +545,10 @@ def main():
     test_window_leaves_nothing()
     test_loops_larger_than_the_cache()
     test_preview_edges()
+    test_range_over_a_restart_of_the_computer()
+    test_dropped_while_it_plays()
+    test_cleared_while_it_loops()
+    test_one_session_of_many()
     print("\nPASS: CAN history replay edges")
 
 

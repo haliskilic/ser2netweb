@@ -18,7 +18,7 @@ forwarded to raw TCP / UDP clients as frames instead of as it is read.
     delimiter of real CR / LF is shown escaped (the same bytes) and kept as it is stored by
     an unchanged save; a blank box turns it off.
 
-Run: python3 tests/test_packing.py
+Run: python3 tests/serial/test_packing.py
 """
 import asyncio
 import os

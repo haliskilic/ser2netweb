@@ -1,6 +1,6 @@
 """The markup the long-text layout fix relies on (issue #26) — no browser needed.
 
-tests/test_ui_layout.py measures the real layout in Chromium (opt-in); this
+tests/web/test_ui_layout.py measures the real layout in Chromium (opt-in); this
 portable test guards the template side of the contract on every platform:
 
   * the `softbreak` filter escapes first and only then adds <wbr> after
@@ -27,7 +27,7 @@ portable test guards the template side of the contract on every platform:
     and admins, the profile editor without the board's settings, the console pane's
     snapshots, comparisons and jobs — static/bootenv.js run on a DOM stand-in with node.
 
-Run: python3 tests/test_ui_markup.py
+Run: python3 tests/web/test_ui_markup.py
 """
 import glob
 import html
@@ -1399,10 +1399,9 @@ def test_mapping_form_protocols_and_ignored_settings():
 
     assert banners(out) == [], banners(out)
     mqtt = {"enabled": True, "host": "b", "base_topic": "t"}
+    # (a bridge's kept MQTT settings: hidden there, so no warning; the REST API names them)
     assert banners(render({"kind": "serialbridge", "serial_b": {"port": "COM4"},
-                           "mqtt": mqtt})) == [
-        "MQTT is on, but a serial-to-serial bridge does not publish to MQTT: its MQTT "
-        "settings are not used."]
+                           "mqtt": mqtt})) == []
     assert "nothing is published" in banners(render(
         {"network": {"protocol": "modbus", "port": 502}, "mqtt": mqtt}))[0]
     assert "no connections to close" in banners(render(
@@ -2873,6 +2872,20 @@ def test_bootenv_dom():
           "changed; the revision; another type's default; profiles that can't be used)  OK")
 
 
+def test_no_text_key_twice():
+    """A key written twice in a template's dictionary: the later text silently wins."""
+    from jinja2 import nodes
+    env = make_templates().env
+    twice, seen = [], 0
+    for name in env.list_templates(extensions=["html"]):
+        for d in env.parse(env.loader.get_source(env, name)[0]).find_all(nodes.Dict):
+            keys = [i.key.value for i in d.items if isinstance(i.key, nodes.Const)]
+            seen += len(keys)
+            twice += [f"{name}: {k}" for k in sorted({k for k in keys if keys.count(k) > 1})]
+    assert seen > 300 and not twice, (seen, twice)
+    print("no key twice in a template's dictionary  OK")
+
+
 def main():
     test_softbreak()
     test_mappings_table()
@@ -2918,6 +2931,7 @@ def main():
     test_console_commands_panel()
     test_bootenv_pane()
     test_bootenv_dom()
+    test_no_text_key_twice()
     print("\nPASS: UI markup contract")
 
 

@@ -26,7 +26,8 @@ before; `config.json`'s format is unchanged.
 - **Saving and going back:** per row **Save as default** and **Back to default** (in the
   row's **More** menu: a mapping's, and from 3.11.0 a CAN bus's and a peer's mapping's in
   the fleet view; on the row itself once it is deleted live; each asks first), and in the
-  forms **Apply** (live) or **Apply and save as default** (both at once;
+  forms **Apply** (live) or **Apply and save as default** (both at once; on a new
+  entry's form **Create mapping** / **Create CAN bus** and **Create and save as default**;
   when the save is refused, the change stays live and the notice says why). *Back to
   default* puts the default back and what runs follows at once: a mapping added live is
   deleted, one deleted live comes back, a CAN bus whose adapter settings were set live starts

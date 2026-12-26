@@ -34,8 +34,10 @@ def new_secret() -> str:
 
 
 def is_secret(value: object) -> bool:
-    """Is `value` a secret verify() can use (base32, at least 80 bits)?"""
-    return isinstance(value, str) and _BASE32.fullmatch(value) is not None
+    """Is `value` a secret verify() can use (base32, at least 80 bits)? Base32 text has no
+    length of 1, 3 or 6 characters more than a multiple of 8 (one with a character lost)."""
+    return (isinstance(value, str) and _BASE32.fullmatch(value) is not None
+            and len(value) % 8 not in (1, 3, 6))
 
 
 def _key(secret: str) -> bytes:

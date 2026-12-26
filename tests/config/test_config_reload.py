@@ -19,7 +19,7 @@ Settings -> Configuration backups -> Reload config.json.
     (all.log, the audit log, Settings with a restore link);
   * a backup restore is applied the same way (an unchanged mapping keeps its client).
 
-Run: python3 tests/test_config_reload.py
+Run: python3 tests/config/test_config_reload.py
 """
 from __future__ import annotations
 
@@ -219,9 +219,8 @@ def test_reload() -> None:
         assert any("WARNING: config.json not reloaded (command line)" in ln
                    for ln in reload_lines(srv, mark)), srv.output()[mark:]
         twice = json.loads(json.dumps(cfg))
-        twice["mappings"].append(mapping("d1", "D again", free_port()))
+        twice["mappings"].append(dict(mapping("d1", "D again", free_port()), enabled=False))
         for broken, why in (({**cfg, "users": []}, "no user accounts"),
-                            (twice, "the mapping id d1 is used more than once"),
                             (None, "is not a valid configuration")):
             if broken is None:
                 with open(srv.config_path, "w") as fh:
@@ -231,8 +230,21 @@ def test_reload() -> None:
             code, out = cli_reload(srv.data)
             assert code == 1 and "not reloaded" in out and why in out, out
         assert still_connected(ca) and names(srv) == ["A", "B2", "D"]
-        print("a clash, no accounts, an id used twice, broken JSON: not reloaded (CLI exit 1, "
-              "all.log says why), nothing changes  OK")
+        print("a clash, no accounts, broken JSON: not reloaded (CLI exit 1, all.log says "
+              "why), nothing changes  OK")
+
+        # an id used twice (a block copied by hand): the later mapping gets its own, as at a
+        # start; both are there
+        mark = len(srv.output())
+        write_config(srv, twice)
+        code, out = cli_reload(srv.data)
+        assert code == 0, out
+        assert names(srv) == ["A", "B2", "D", "D again"] and still_connected(ca)
+        assert "its id d1 is the id of a mapping before it" in srv.output()[mark:]
+        write_config(srv, cfg)
+        code, out = cli_reload(srv.data)
+        assert code == 0 and names(srv) == ["A", "B2", "D"], out
+        print("an id used twice: reloaded, the later mapping gets an id of its own  OK")
 
         # a changed admin UI address waits for the next start
         moved = free_port()
@@ -308,7 +320,7 @@ def test_mapping_tls_renewal() -> None:
         os.replace(cert2, cert)
         os.replace(key2, key)
         line = sighup(srv, len(srv.output()))
-        assert "TLS certificate loaded again by 1 mapping listener(s)" in line, line
+        assert "TLS certificate loaded again by 1 mapping listener" in line, line
         assert peer() == der(cert), "a new connection gets the renewed certificate"
         held.settimeout(0.5)
         try:

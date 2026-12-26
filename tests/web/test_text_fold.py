@@ -11,7 +11,7 @@ Checks (one table of test vectors, used for every side):
   * app.js folds what is typed into the dashboard filter the same way (searchKey, run
     with node when it is installed; the Chromium test types into the real page).
 
-Run: python3 tests/test_text_fold.py
+Run: python3 tests/web/test_text_fold.py
 """
 import json
 import os

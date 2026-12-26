@@ -22,7 +22,8 @@ image (`python:3.12-slim-trixie`: CPython 3.12 on Debian 13) has moved since `:l
 built. If it has, it rebuilds the latest release from its tag on the new base — the same
 ser2netweb code and the same hash-locked Python packages — smoke-tests it on every platform
 `:latest` has (amd64 and arm64 natively, arm/v7 under QEMU) and moves `:X.Y` and `:latest` to it. `:X.Y.Z` always stays the image its
-release published. So `:latest` / `:X.Y` get Debian, OpenSSL and CPython 3.12.x fixes within
+release published. A release published while a refresh runs keeps its tags (the refresh then
+moves none), and a `:latest` that isn't the latest release is rebuilt the same way. So `:latest` / `:X.Y` get Debian, OpenSSL and CPython 3.12.x fixes within
 a week; an auto-updater (Watchtower and the like) restarts the container when that happens.
 Use `:X.Y.Z` (or a digest) to change only when you decide to. The base is a Debian codename
 tag, so a refresh never switches to a new Debian major release; only a ser2netweb release does.
@@ -187,7 +188,7 @@ container with this command finds its data.)
   `-e SER2NETWEB_LOW_PORTS=1` (compose: under `environment:`). That keeps the
   `CAP_NET_BIND_SERVICE` capability for the server, and only it, so whoever may edit
   mappings can then open any free port below 1024 of the host. It needs the capability in
-  the container (Docker's default set has it); with `--cap-drop ALL` or
+  the container (Docker's default set has it); with
   `--cap-drop NET_BIND_SERVICE` the start says it can't keep it. Without either, a mapping
   on such a port fails with a hint on the dashboard, and an admin UI port below 1024 is
   named in a start-up warning.
@@ -303,7 +304,7 @@ helper and is not available from a container. Everything else about CAN buses:
   So that a stuck event loop doesn't leave a container that runs but forwards nothing,
   ser2netweb exits by itself when its loop has not run for 90 s (its threads' stacks in
   `/data/hang.log`), and the restart policy starts it again; `SER2NETWEB_LOOP_WATCHDOG` sets
-  the limit in seconds (`0` = off). A busy container is not affected: it gets back to its
+  the limit in seconds (at least 10; `0` = off). A busy container is not affected: it gets back to its
   loop within about a second, and `docker pause` is not counted.
 - **Logs.** Every log line goes to `/data/all.log` (rotated at 10 MB, 5 old files kept) and to the
   container's output, which Docker keeps without a limit by default: cap it with
@@ -339,8 +340,16 @@ helper and is not available from a container. Everything else about CAN buses:
   that an image wrote (owned by root, as with the images before v2.8, or by uid 10001)
   are handed to the folder's owner first (logged). A volume or host folder mounted
   inside `/data` (`-v /etc/letsencrypt:/data/certs`) is never taken over. The groups
-  given with `--group-add` are kept, root's group is not. With `docker run --user …` the
-  entrypoint just runs as that user.
+  given with `--group-add` are kept, root's group is not: a folder that belongs to a user but to
+  root's group (`chown 1000 folder`) is used as that user with the group 10001. With
+  `docker run --user …` the entrypoint just runs as that user.
+- **Dropped capabilities.** Changing from root to that account takes the capabilities
+  `SETUID` and `SETGID`, which Docker's default set has. With `--cap-drop ALL` (compose:
+  `cap_drop: [ALL]`) the start stops with a line that says so. Start the container as the
+  account instead: `--user 10001:10001` (compose: `user:`), with a `/data` that account
+  owns (a new named volume is) and `--group-add` for the serial devices' group. Or give the
+  two back with `--cap-add SETUID --cap-add SETGID`; taking files over then needs `CHOWN`,
+  `DAC_OVERRIDE` and `FOWNER` too.
 - **When files can't be taken over** (a read-only mount, NFS with `root_squash`), the
   start goes on and ser2netweb says what it can't use: a `config.json` it can't read stops
   the start with one line naming its owner and mode, the account ser2netweb runs as and the
@@ -355,7 +364,8 @@ helper and is not available from a container. Everything else about CAN buses:
   preserve mappings and the admin password. `config.json` and `backups/` hold secrets in
   plain text (the LDAP, OIDC, SMTP and MQTT passwords, MQTT client and TLS key passwords,
   the webhook URL,
-  the cluster key, the session key and two-factor sign-in keys; see the guide's
+  the cluster key, the session key and two-factor sign-in keys, the archive destinations' and
+  the boards' credentials, the tokens for remote nodes; see the guide's
   [*Configuration & state files*](user-guide/configuration.md)), so keep a copy of
   `/data` like a password vault. `/data` must be writable: mount the whole
   directory, not `config.json` on its own (it is replaced atomically, which a single-file

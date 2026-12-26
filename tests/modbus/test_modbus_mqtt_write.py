@@ -45,11 +45,10 @@ anywhere without a broker or hardware. Checks:
     the poll asks for the setpoint) is not followed by the value the poll read before it:
     plain and Sparkplug B report new, then new again, never new, old, new.
 
-Run: python3 tests/test_modbus_mqtt_write.py
+Run: python3 tests/modbus/test_modbus_mqtt_write.py
 """
 import asyncio
 import contextlib
-import socket
 import struct
 import sys
 import time
@@ -59,7 +58,7 @@ from unittest import mock
 
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from tests._server import ROOT  # noqa: F401  (sys.path setup)
+from tests._server import free_port
 
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine import modbus, serial_io, sparkplug
@@ -73,14 +72,6 @@ SEEN = []   # every request PDU the fake slave got
 ON_REQUEST = []  # callables the fake slave calls with each request PDU before it answers
 HOLD_WRITES = []  # an asyncio.Event here: the fake slave answers a write once it is set
 WRITE_TAKES = [0.0]  # seconds the fake slave takes to carry out a write (then answers)
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 def answer(pdu: bytes) -> bytes:

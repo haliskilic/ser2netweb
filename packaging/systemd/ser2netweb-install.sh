@@ -49,7 +49,8 @@
 #   --replace-unit    install over another ser2netweb.service (stop and disable it first)
 #   --remove-old-user also remove 2.9.x's user ser2net, unless something may still use it
 #                     (the classic ser2net daemon is installed, or a process runs as it)
-#   --uninstall       stop, disable and remove the service, the updater and the binary,
+#   --uninstall       stop, disable and remove the service, the updater and the binary, the
+#                     CAN buses' root helper (ser2netweb-helper.service) that runs it,
 #                     and a 2.9.x install of ser2net-install.sh not moved over yet (the
 #                     data directories and the users stay)
 #   --root DIR        put the files under DIR only (a staged tree: no user is created and
@@ -136,11 +137,42 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+# (snap/hooks/configure has the same two functions)
+valid_ipv4() (  # ADDRESS: four numbers 0-255 (a subshell: IFS and set stay inside)
+    case $1 in *[!0-9.]*|*.) exit 1 ;; esac
+    IFS=.
+    # shellcheck disable=SC2086
+    set -- $1
+    [ $# = 4 ] || exit 1
+    for n; do
+        case $n in ''|0?*|????*) exit 1 ;; esac
+        [ "$n" -le 255 ] || exit 1
+    done
+)
+valid_ip() (  # ADDRESS: an IPv4 or IPv6 address, as ser2netweb takes it (no zone, no name)
+    a=$1
+    case $a in
+        ''|*[!0-9A-Fa-f.:]*) exit 1 ;;
+        *:*:*) ;;
+        *) valid_ipv4 "$a"; exit ;;
+    esac
+    case $a in *:::*|*::*::*|:[!:]*|*[!:]:) exit 1 ;; esac
+    case $a in *.*) valid_ipv4 "${a##*:}" || exit 1; a=${a%:*}:0:0 ;; esac  # (::ffff:1.2.3.4)
+    short=0 groups=0
+    case $a in *::*) short=1 ;; esac
+    IFS=:
+    # shellcheck disable=SC2086
+    set -- $a
+    for g; do
+        case $g in '') continue ;; *.*|?????*) exit 1 ;; esac
+        groups=$((groups + 1))
+    done
+    if [ "$short" = 1 ]; then [ "$groups" -le 7 ]; else [ "$groups" = 8 ]; fi
+)
 valid_address() {  # $ip and $port make a listen address
     case $port in ''|*[!0-9]*) return 1 ;; esac
     [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
-    case $ip in ''|*[!0-9A-Fa-f.:]*) return 1 ;; esac
-    return 0
+    valid_ip "$ip"
 }
 ip="" port=""
 if [ -n "$listen" ]; then
@@ -150,7 +182,7 @@ if [ -n "$listen" ]; then
     ip=${ip%]}
     case $port in ''|*[!0-9]*) die "--listen $listen: give IP:PORT (e.g. 0.0.0.0:8080)" ;; esac
     [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "--listen $listen: the port must be 1-65535"
-    valid_address || die "--listen $listen: give an IP address (e.g. 0.0.0.0, ::)"
+    valid_address || die "--listen $listen: give a whole IP address (e.g. 0.0.0.0, 192.168.1.10, [::])"
 fi
 listen_given=0
 [ -z "$listen" ] || listen_given=1
@@ -225,6 +257,16 @@ other_ser2net() {  # another ser2net (the classic daemon, a source install) is t
     done
     return 1
 }
+HELPER=$NAME-helper
+HELPER_DEST=/etc/systemd/system/$HELPER.service
+HELPER_ALLOW=/etc/$NAME/helper.json
+HELPER_DROPIN_DIR=/etc/systemd/system/$HELPER.service.d
+noexec_dropin_ours() {  # FILE: a drop-in this script wrote (its first line says so)
+    head -n 1 "$1" 2>/dev/null | grep -q "^# written by $NAME-install\.sh"
+}
+helper_ours() {  # the CAN buses' root helper, set up by hand (docs/CAN.md), runs this binary
+    [ -f "$root$HELPER_DEST" ] && grep -q "^ExecStart=$BIN_DEST " "$root$HELPER_DEST"
+}
 old_user_removed=0
 drop_old_user() {  # --remove-old-user: 2.9.x's account, when nothing else may use it
     if [ "$live" = 0 ]; then
@@ -257,9 +299,9 @@ drop_old_user() {  # --remove-old-user: 2.9.x's account, when nothing else may u
 }
 
 # --- the updater's units ------------------------------------------------------------
-# systemd/ser2netweb-update.path and systemd/ser2netweb-update.service as this release has
+# packaging/systemd/ser2netweb-update.path and packaging/systemd/ser2netweb-update.service as this release has
 # them, carried here so that a release's four files stay all there is to download
-# (tests/test_install_script.py keeps the copies the same)
+# (tests/packaging/test_install_script.py keeps the copies the same)
 update_path_unit() {
     cat <<'UNIT'
 [Unit]
@@ -446,11 +488,25 @@ if [ "$uninstall" = 1 ]; then
     if [ "$live" = 1 ] && [ -e "$UNIT_DEST" ]; then
         systemctl disable --now "$NAME.service" 9>&- || true
     fi
-    rm -f "$root$UNIT_DEST" "$root$DROPIN_DIR/listen.conf" "$root$DROPIN_DIR/tmpdir.conf" "$root$BIN_DEST"
+    rm -f "$root$UNIT_DEST" "$root$DROPIN_DIR/listen.conf" "$root$BIN_DEST"
+    # (one the ser2netweb package wrote stays: its service needs it)
+    for f in "$root$DROPIN_DIR/tmpdir.conf" "$root$HELPER_DROPIN_DIR/tmpdir.conf"; do
+        if noexec_dropin_ours "$f"; then rm -f "$f"; fi
+    done
+    rmdir "$root$HELPER_DROPIN_DIR" 2>/dev/null || true
     rmdir "$root$DROPIN_DIR" 2>/dev/null || true
     # the updater, and what it keeps next to the binary (the binary before, its lock, the
     # note of an update it began)
     if remove_update_units; then say "removed the updater ($UPDATE_PATH_DEST, $UPDATE_SERVICE_DEST)"; fi
+    # the root helper, which starts the binary removed here (your drop-ins stay)
+    if helper_ours; then
+        if [ "$live" = 1 ]; then systemctl disable --now "$HELPER.service" 9>&- || true; fi
+        rm -f "$root$HELPER_DEST"
+        say "removed the CAN buses' root helper too ($HELPER_DEST)"
+        if [ -e "$root$HELPER_ALLOW" ]; then
+            say "kept $HELPER_ALLOW (the interfaces it may set up; to remove it: sudo rm $HELPER_ALLOW)"
+        fi
+    fi
     bin_dir=$root$(dirname "$BIN_DEST")
     rm -f "$root$BIN_DEST.previous" "$bin_dir/.$NAME.new" "$bin_dir/.$NAME.previous.old" "$bin_dir/.$NAME.lock" "$bin_dir/.$NAME.update" "$bin_dir/.$NAME.update".*.tmp
     removed="$BIN_DEST and $UNIT_DEST"
@@ -634,6 +690,15 @@ if [ "$noexec_tmp" = 1 ]; then
         "Environment=TMPDIR=$CACHE" > "$root$DROPIN_DIR/tmpdir.conf"
     chmod 0644 "$root$DROPIN_DIR/tmpdir.conf"
     say "/tmp is mounted noexec: the service unpacks into $CACHE ($DROPIN_DIR/tmpdir.conf)"
+    # the root helper runs the same binary (not where a drop-in sets TMPDIR already)
+    if helper_ours && ! grep -qs '^Environment=.*TMPDIR=' "$root$HELPER_DROPIN_DIR"/*.conf; then
+        mkdir -p "$root$HELPER_DROPIN_DIR"
+        printf '%s\n' "# written by $NAME-install.sh: /tmp is mounted noexec here, and the binary" \
+            "# unpacks itself on every start (into its cache directory instead)" \
+            "[Service]" "CacheDirectory=$HELPER" "CacheDirectoryMode=0700" \
+            "Environment=TMPDIR=/var/cache/$HELPER" > "$root$HELPER_DROPIN_DIR/tmpdir.conf"
+        chmod 0644 "$root$HELPER_DROPIN_DIR/tmpdir.conf"
+    fi
 fi
 
 # --- the updater ----------------------------------------------------------------------
@@ -757,6 +822,9 @@ if [ "$live" = 0 ]; then
     else
         echo "  systemctl daemon-reload && systemctl enable --now $NAME"
     fi
+    if helper_ours; then
+        echo "  systemctl try-restart $HELPER    # the root helper runs this binary too"
+    fi
     exit 0
 fi
 
@@ -772,7 +840,18 @@ if [ "$start" = 0 ]; then
     else
         say "enabled; (re)start it with: sudo systemctl restart $NAME"
     fi
+    if helper_ours; then
+        say "the root helper runs this binary too: sudo systemctl try-restart $HELPER"
+    fi
     exit 0
+fi
+# the root helper, when it runs: first, so that ser2netweb finds its own version of it
+if helper_ours && systemctl is-active --quiet "$HELPER.service" 9>&-; then
+    if systemctl restart "$HELPER.service" 9>&-; then
+        say "restarted $HELPER.service, which runs this binary too"
+    else
+        say "note: $HELPER.service could not be restarted (journalctl -u $HELPER)"
+    fi
 fi
 systemctl restart "$NAME.service" 9>&-
 say "started; waiting for it to answer ..."

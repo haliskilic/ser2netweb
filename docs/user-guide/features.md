@@ -39,12 +39,13 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   `send brk` in telnet) and an RFC 2217 client's (SET-CONTROL BREAK on/off, or IAC BRK)
   reach the serial line after the data sent before them (a telnet BREAK lasts 0.25 s); a
   read-only mapping sends none, and a BREAK an RFC 2217 client leaves on is turned off when
-  it disconnects. Raw TCP has no in-band BREAK. Commands keep their order with the data:
-  what a client sends before an RFC 2217 setting change goes out at the old setting. An
-  RFC 2217 client is also answered on SIGNATURE (`ser2net`, or the mapping's **RFC 2217
-  signature**), on the BREAK / DTR / RTS and inbound flow control queries and on the
-  line/modem state masks; flow control is one mode at a time. An unsupported telnet option
-  is refused each time it is asked for.
+  it disconnects. BREAKs sent in one go with no data between them are one, and at most a few
+  are carried out from one go. Raw TCP has no in-band BREAK. Commands keep their order with
+  the data: what a client sends before an RFC 2217 setting change goes out at the old
+  setting. An RFC 2217 client is also answered on SIGNATURE (`ser2net`, or the mapping's
+  **RFC 2217 signature**), on the BREAK / DTR / RTS and inbound flow control queries and on
+  the line/modem state masks; flow control is one mode at a time. An unsupported telnet
+  option is refused each time it is asked for.
 - **Client-side virtual COM:** recipes to surface a remote port as a local `COMx`/`tty`
   (pySerial `rfc2217://`; Linux ttynvt for an rfc2217 mapping, `socat` for a raw one;
   Windows com0com + hub4com's `com2tcp-rfc2217.bat`, HW VSP3) — see
@@ -138,7 +139,7 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   ends that). Its serial port and MQTT connection are opened only once its listener is up,
   so the retries don't touch the device.
 - **Per-mapping access control:** allowed IP/CIDR list, **high-priority** client IPs
-  (a priority client evicts the oldest when the port is full), max connections,
+  (a priority client evicts the oldest when the port is full), max connections (1 by default),
   kick-old-user (a new client evicts the oldest non-priority one, never a priority
   client: while only priority clients are connected it is refused), read-only, banner,
   open/close strings, `closeon` (a Modbus gateway uses no banner, open/close strings or
@@ -191,10 +192,10 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
     away; the mapping then stays *device missing* with the reason while it waits, and
     the notifications say *device lost* once and *device back* only after an open that
     works) and closes it **Keep the port open after the last client (s)**
-    (`port_linger_s`, 2 by default) after the last one left, so another program can use
-    the device in between. The open string then goes out at each of those opens, and RTS /
-    DTR are set each time. The web console counts as a client; the hex view, MQTT and the
-    poll string do not open the port.
+    (`port_linger_s`, 2 by default) after the last one left, and once the device has taken
+    what that one sent, so another program can use the device in between. The open string
+    then goes out at each of those opens, and RTS / DTR are set each time. The web console
+    counts as a client; the hex view, MQTT and the poll string do not open the port.
   - **Port pools** (classic ser2net's rotators; **Settings → Port pools**, `pools` in
     `config.json`): one listening TCP port for several mappings. A mapping joins by the
     pool's name (**Port pool**, `network.pool`: TCP server, raw / telnet / rfc2217, no
@@ -307,7 +308,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   `ser2net_mapping_bytes_out_total` in `/metrics`) are the bytes read from and written to
   the serial device, counted once however many clients share it (serial↔serial: A → B /
   B → A). Data from the network that could not be written to the device (its port was not
-  open, or a UDP datagram found the queue full) is counted as dropped (`bytes_dropped`,
+  open or closed before the device took it, the client's session ended first, or a UDP
+  datagram found the queue full) is counted as dropped (`bytes_dropped`,
   `ser2net_mapping_bytes_dropped_total`), flagged on the dashboard and logged.
 - **Traffic history** (3.6.0): every mapping and CAN bus keeps who connected, when and from
   where, what went to the device and came back, and what happened on the line, in a
@@ -326,7 +328,9 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
 
 - **Notifications:** a webhook (JSON, Slack, Microsoft Teams, Discord, Telegram) and/or
   e-mail (SMTP). On by default: a device is lost or comes back, a mapping fails to start, a
-  connect-out mapping loses or regains its remote server. Ticked in Settings when wanted:
+  connect-out mapping loses or regains its remote server, a **board may be powered off** (a
+  reset's power-on request failed: [Bootloader environment](bootloader.md)). Ticked in Settings
+  when wanted:
   clients come and go, a sign-in fails, the data disk is almost full (below the free space
   at which traces pause; all.log warns in any case), **no data from a device** (a mapping's *No-data alarm*, in its
   form's *Alarms*: the port is open but the device has sent nothing for that many seconds, or, for
@@ -350,14 +354,21 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   (once per release), **ser2netweb updated** (the first start of a newer version), an
   **update failed** (see [*Updates*](updates.md)), **traffic content matched** (a mapping's content
   rules: a text, regular expression or hex bytes in what the device sends or is sent, with
-  a short excerpt) and a **content rule switched off** (its regular expression took too
-  long; see [Content alerts](content-alerts.md)).
+  a short excerpt), a **content rule switched off** (its regular expression took too
+  long; see [Content alerts](content-alerts.md)), a **CAN bus alert** raised or over
+  ([CAN buses](can.md)), a line's **traffic history** not recording, with a gap or with a
+  broken chain ([Traffic history](traffic-history.md)), and an **archive destination** failing
+  or behind ([Archive destinations](archives.md)).
   Settings → *Notifications* lists the events in eight areas — *Serial lines*, *Network and
   clients*, *LAN cluster*, *Updates*, *Traffic history and archive*, *CAN buses*,
   *Bootloader and power* and *System* — each with an **All** box that ticks or clears its
   events; under an event a short line explains it, and says what personal data it sends
   where it sends any.
-  Repeats are suppressed, and a test message can be sent. The same events are logged in all.log whether or not they are
+  Repeats are suppressed (a device or a remote server lost again, or back again, within the
+  repeat interval is sent when the interval ends, if it is still so), at most 20 messages go out
+  a minute, 15 of them for clients and failed sign-ins (all.log names what was left out), and a
+  test message can be sent. The webhook and the e-mail are sent at the same time: one that
+  doesn't answer doesn't hold up the other. The same events are logged in all.log whether or not they are
   sent.
   With a public URL (Settings → Reverse proxy) each message ends with it, and the JSON
   format has a `url` field. The client events send the client's IP address, a failed
@@ -367,7 +378,16 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   and e-mail can go to each recipient separately. Messages are in the default language set
   under *Web UI access* (English while that is the browser's language). SMTP user names and passwords and webhook URLs may contain Turkish
   (any non-ASCII) letters: the credentials are sent UTF-8 encoded (SMTP AUTH PLAIN / LOGIN /
-  CRAM-MD5), the URL IDNA- and percent-encoded.
+  CRAM-MD5), the URL IDNA- and percent-encoded. A user name and password in the webhook URL
+  (`https://user:password@host/path`) are sent as HTTP Basic authentication.
+  **Microsoft 365** (`smtp.office365.com`, `smtp-mail.outlook.com`): ser2netweb signs in to a
+  mail server with a user name and password, and Microsoft turns that sign-in (SMTP AUTH with
+  Basic authentication) off by default for existing organizations, step by step from the end of
+  January 2027. Settings → *Notifications* and the start-up log say so when such a server is
+  set. An admin of the organization can
+  [exempt up to 50 mailboxes](https://techcommunity.microsoft.com/blog/exchange/reminder-smtp-auth-basic-authentication-will-be-disabled-by-default-soon/4583078)
+  until 31 March 2027; for good, send through a mail relay of your own or another mail server,
+  or use a webhook (Teams, for example).
 
 ## Security and accounts
 

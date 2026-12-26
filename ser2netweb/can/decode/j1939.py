@@ -372,6 +372,8 @@ class J1939Decoder:
                 s.waiting, s.since = "hold", ts
             else:
                 s.cts_left = cm.packets
+                if 0 < cm.next_packet < s.next_seq:    # (packets asked for again)
+                    del s.buf[(cm.next_packet - 1) * 7:]
                 s.next_seq = cm.next_packet or s.next_seq
                 s.waiting, s.since = "dt", ts
         elif cm.kind == "EoMA":

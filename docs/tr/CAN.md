@@ -73,6 +73,8 @@ aşmış olarak gider; **Boşalt** onu bırakır. Diğer python-can arayüzleri 
 doğrulamaz: onlarda eskisi gibi yalnızca pencere geçerlidir. En uzun bekleme süresi (varsayılan 2 sn) içinde
 hatta çıkmayan bir çerçeveden vazgeçilir (`expired`) ve 300 ms boyunca hiçbir çerçeveyi
 doğrulamamış bir gönderme yolu, çerçevesiyle birlikte herkese **takılı** olarak gösterilir.
+Bu sırada alınan çerçeveler kaybolduysa ([Kayıp çerçeveler](#kayıp-çerçeveler)) doğrulama da
+onların arasında olabilir: o çerçeve o zaman `failed` (`lost`) olarak biter ve sıradaki gider.
 Çerçeve düşürebilen her yer düşürdüklerini sayar ve söyler (başlıktaki **Kayıp**, `lost`
 olayları, pcapng'nin düşürme sayıları): kayıp asla sessiz kalmaz.
 
@@ -145,8 +147,11 @@ kuyruklarında bekler ve adaptör onları yeniden almaya başlayınca gider.
 python-can üzerinden diğer adaptörler (PCAN, Vector, IXXAT, gs_usb, SLCAN seri adaptörleri …)
 python-can'in onları desteklediği her sistemde çalışır; sadece dinleme yalnızca kendi sessiz
 (silent) modu olan arayüzlerde çalışır (diğerlerinde hat *Hatta katıl* ile çalışmalıdır).
-python-can'in arayüzleri arasında hata durumunu, hata sayaçlarını ve çalıştırdığı ayarları
-yalnızca Kvaser'in CANlib'i bildirir. **Benzetilmiş hat**
+Listeden seçilen bir Vector, IXXAT ya da neoVI cihazı seri numarasıyla (IXXAT: donanım
+kimliğiyle) açılır; böylece birden fazlası takılıyken doğru olan açılır. Bir SLCAN adaptörü
+CAN FD'yi 2 ya da 5 Mbit/s veri bit hızıyla çalıştırır; CAN FD olmadan açılan bir arayüz bunu
+günlükte ve hattın sayfasında söyler. python-can'in arayüzleri arasında hata durumunu, hata
+sayaçlarını ve çalıştırdığı ayarları yalnızca Kvaser'in CANlib'i bildirir. **Benzetilmiş hat**
 (`sim` arka ucu) donanım istemez ve CAN kurallarına uyar (tahkim, onay, hata sayaçları,
 bus-off): sayfaları ve istemcileri denemek için iyidir.
 
@@ -171,7 +176,7 @@ söyler.
 
 Form temel ayarlarla başlar (ad, **Etkin**, adaptör, bit zamanlaması ve *Dinle ya da hatta
 katıl*); diğer kısımlar katlanmış bölümlerdir: her birinde içinde ne olduğunu söyleyen bir
-satır ve *2 değişti* gibi bir sayaç vardır, yani ayarlarından kaçının yeni bir hattınkinden
+satır ve *2 değişiklik* gibi bir etiket vardır, yani ayarlarından kaçının yeni bir hattınkinden
 farklı olduğu. *Ödünç* yalnızca bir SocketCAN adaptöründe görünür; tarayıcının geçersiz
 bulduğu bir alan kendi bölümünü açar. 1100 px ya da daha geniş bir ekranda formun yanındaki
 bir içindekiler listesi her bölüme götürür; 721 px'ten itibaren düğmeler pencerenin altında
@@ -182,14 +187,18 @@ kalır (3.11.0).
   benzetilmiş hat); birini seçmek alanları doldurur. Bir Linux arayüz adı (`can0`)
   adaptörler başka bir sırayla takılınca değişebilir: **USB seri numarası** (ya da **USB
   portu**, `1-2.3`) adı ne olursa olsun aynı adaptörü bulur; aynı türden iki adaptörü
-  bunlardan biri ayırt eder.
+  bunlardan biri ayırt eder. Birden fazla kanalı olan bir adaptörde sonuna `:N` ekleyin
+  (`014244-27449:1`, port için `1-2.3:1`): 0'dan sayılan N numaralı kanal. Eklenmezse kanal
+  arayüz adından bulunur; o ad artık başka bir adaptörünse ilk kanal kullanılır (günlük bunu
+  söyler). Seri numarasında `:N` olan bir adaptörü ödünç vermek için USB portunu da yazın.
 - **Bit zamanlaması.** Bit hızı (5 kbit/s ile 1 Mbit/s arası), veri bit hızıyla **Klasik
   CAN** ya da **CAN FD** (15 Mbit/s'e kadar; Leaf v3 8'e kadar çıkar) ve bus-off sonrası
   yeniden başlama süresi (100 ms; 0: yalnızca elle). *Gelişmiş bit zamanlaması*: iki evrenin
   örnekleme noktaları, SJW (128'e kadar), zaman kuantumu (1 ms'ye kadar) ve segmentleri (her
   biri 256 kuantuma kadar) — bunların verdiği bit hızı da bit hızı gibi denetlenir —, tek
   deneme (kimsenin onaylamadığı bir çerçeve yeniden denenmez), *Her hat hatasını bildir*
-  (berr-reporting) ve **Adaptörün bit zamanlamasını ve modlarını ayarla**: işaretini
+  (berr-reporting; sürücüsünde bu mod olmayan bir adaptör, örneğin bir MCP2515, onsuz
+  ayarlanır) ve **Adaptörün bit zamanlamasını ve modlarını ayarla**: işaretini
   kaldırırsanız ser2netweb adaptörü hiç değiştirmez, yalnızca çalıştırdığını okur
   (`bus.manage`).
 - **Sürücü testleri için modlar** (*Gelişmiş bit zamanlaması* içinde): bir CAN sürücüsü
@@ -276,8 +285,9 @@ katılıyorsa uyarır (reddetmez): adaptör yine de her çerçeveyi onaylar.
 **Kilitler.** Bir operatör, birkaç dakikalığına ve herkesin gördüğü bir notla **gönderme
 kilidini** (yalnızca onun oturumları gönderebilir; diğerlerinin bekleyen çerçeveleri `locked`
 ile reddedilir) ve/veya **ayar kilidini** (bit zamanlamasını yalnızca o değiştirebilir) alır
-(Gönder sekmesi, `ser2netweb-can lock`, REST API). Bir kilit süresi dolunca kendiliğinden
-biter; yöneticiler bir kilidi kırabilir. Kilidin sahibi bir kişidir: bir tarayıcının ya da
+(Gönder sekmesi, `ser2netweb-can lock`, REST API). Bir kilit, hat bu sırada yeniden başlatılsa
+da süresi dolunca kendiliğinden biter (ser2netweb'in kendisi yeniden başlarsa kilit kalkar);
+yöneticiler bir kilidi kırabilir. Kilidin sahibi bir kişidir: bir tarayıcının ya da
 kişisel erişim token'ının hesabı (aynı kilidi paylaşırlar) ya da bir yöneticinin verdiği bir
 token için `api-token:NAME`.
 
@@ -386,7 +396,8 @@ ip -details link show can0                                    # adaptörün çal
 ```
 
 Sonra hattın formunda da aynı ayarları verin (bit hızı, FD, sadece dinle ya da hatta katıl,
-yeniden başlama süresi, hat hatası bildirimi) ya da **Adaptörün bit zamanlamasını ve
+yeniden başlama süresi, hat hatası bildirimi: formda açıktır, `ip link`'te
+`berr-reporting on` verilmezse kapalıdır) ya da **Adaptörün bit zamanlamasını ve
 modlarını ayarla** işaretini kaldırın: yoksa hat sayfası adaptörün istenenden farklı
 ayarlarla çalıştığını söyler. Aynı arayüz için networkd'yi ve yardımcıyı birlikte
 kullanmayın. Elle, bir kez:
@@ -414,8 +425,9 @@ verir: yapılandırmanın onu değiştiren sürümleri, farklar ve *O hâline ge
 `/can/timeline` seri + CAN zaman çizelgesi (operatörler). Bir operatör, adaptör
 destekliyorsa hattının sayfasındaki **LED'ini yakıp söndür** ile adaptörün LED'ini yakıp
 söndürür (`POST
-/api/v1/can/buses/{id}/identify {"seconds": 5}`; CANlib üzerinden bir Kvaser ya da yardımcı
-üzerinden bir SocketCAN adaptörü).
+/api/v1/can/buses/{id}/identify {"seconds": 5}`; CANlib üzerinden bir Kvaser ya da Linux'ta
+yardımcı üzerinden, Linux 6.17'den itibaren `kvaser_usb` sürücüsünün bir adaptörü; diğer
+SocketCAN sürücülerinde düğme yoktur, daha eski bir çekirdek de LED'i yakıp söndüremez).
 
 ![CAN hatları: benzetilmiş tek bir hatta iki adaptör ve durdurulmuş bir hat](../screenshots/tr/can-01-buses.png)
 
@@ -558,7 +570,9 @@ import can
 bus = can.Bus(interface="ser2netweb", channel="lab-can")   # url, token: yukarıdaki değişkenler
 ```
 
-Süzgeçler sunucuda uygulanır, `send_periodic()` sunucunun periyodik bir işi olur, `bitrate=`
+Süzgeçler sunucuda uygulanır, `send_periodic()` sunucunun periyodik bir işi olur (bir istemci
+için en fazla 256, bir hattın bütün istemcileri için 1024; fazlası `too-many` ile reddedilir),
+`bitrate=`
 / `fd=` / `timing=` hattı yalnızca buna yetkiniz varsa ve çalıştırdığından farklıysa
 değiştirir (yoksa açma nedeniyle başarısız olur). `state` hattı okur: `PASSIVE` sadece
 dinleme demektir, asla *hata pasif* değil (`bus.link_state` denetleyicinin durumunu verir).
@@ -618,7 +632,8 @@ istemci olmadan çalışır: `nc lab-pc PORT | wireshark -k -i -`. Wireshark 5
 
 SavvyCAN'in socketcand bağlantısı (klasik CAN), hattın socketcand servisine: host
 `lab-pc`, port 29536, hattın adı. Ya da SavvyCAN'i Linux'ta,
-`ser2netweb-can attach`'ın bir vcan'i üzerinde çalıştırın.
+`ser2netweb-can attach`'ın bir vcan'i üzerinde çalıştırın. (Bağlantısı koptuktan sonra
+`attach`, hattın bir saniyeden eski çerçevelerini yazmaz ve sayar; `--replay` onları da yazar.)
 
 ### cannelloni
 
@@ -828,7 +843,8 @@ Bağlantıyı ayırmadan kaybolan bir PC, bağlantının keepalive'ı ile yakla�
 fark edilir ve yeniden bağlanma süresi o andan başlar. Yardımcı, ser2netweb yeniden başlarken
 bağlı bir ödüncü tutar ve ser2netweb onu yeniden devralır (hangi token'la alındığını
 bilmeden: bir hesabın ödüncü o zaman, web arayüzündekiler gibi hesabını izler); hiç
-bağlanmamış bir ödünç yeniden başlatmada kaybolur.
+bağlanmamış bir ödünç yeniden başlatmada kaybolur. Sunucunun saati ayarlanınca ödünç yine
+alındığı dakika kadar sürer, gösterilen bitişi de onunla kayar.
 
 ### Güvenlik
 
@@ -880,9 +896,14 @@ PC'ye takın.
   `canfdtest -g`'siyle uyumlu bir host), `sequence` (sayaç denetimi), `id-sweep` (kabul
   süzgeçleri), `generator` (cangen benzeri yük, hedef bir hat yükü, DLC 9..15),
   `timing-matrix` (sırayla bit zamanlamaları, sonra geri yüklenir; her CAN FD adımında TDC
-  sürücüye bırakılır), `latency` (adaptörün saatiyle istekten yanıta), `expect` (bayt bayt
-  beklenen çerçeveler, bir kayıt dosyasının ilk 10 000'i de), `responder` (tetiklenen ve
-  uzak isteğe verilen yanıtlar), `bitrate-scan`.
+  sürücüye bırakılır), `latency` (adaptörün saatiyle istekten yanıta; adaptör gönderdiğini
+  onaylamıyorsa tahmini), `expect` (bayt bayt beklenen çerçeveler, bir kayıt dosyasının ilk
+  10 000'i de; sonuç `missing`, `different`, `extra` ve `timing` listelerinin her birinde ilk
+  200 kaydı verir, tam sayılar `missing_count`, `different_count`, `extra_count` ve
+  `timing_count` alanlarındadır; uyarım yoksa
+  zamanlar tutan ilk çerçeveden sayılır), `responder` (tetiklenen ve
+  uzak isteğe verilen yanıtlar), `bitrate-scan`. İstenen sayıya ulaşmadan biten bir
+  `canfdtest` ya da `sequence` karar vermez, kaç çerçevenin eksik olduğunu söyler.
 
 ![Bit zamanlaması sekmesi: 500 kbit/s ve 2 Mbit/s CAN FD veri evresi için ayarlar, TDC ile](../screenshots/tr/can-06-bit-timing.png)
 
@@ -899,28 +920,46 @@ PC'ye takın.
   önce*: imlecin altında ya da odaklanmış bir grafikte klavyeden ← → Home End ile, Escape
   onu gizler), trace'teki bir çerçeve sinyallerini gösterir ve operatörler sinyal
   değerleriyle bir mesaj gönderir; dönen sayaçlar ve sağlama toplamları (XOR, CRC-8 SAE
-  J1850, CRC-8 AUTOSAR, toplam) hattın E2E kurallarından doldurulur.
+  J1850, CRC-8 AUTOSAR, toplam) hattın E2E kurallarından doldurulur. Çoğullanmış
+  (multiplexed) bir mesajın görülen her sayfasının son değerleri listelenir; gönderilen bir
+  değer bulunduğu sayfayı kendisi seçer, bu mümkün değilse gereken çoğullayıcı değeri
+  belirtilerek reddedilir.
 - **Rest-bus simülasyonu** (Simülasyon sekmesi, `.../restbus`): veritabanlarının seçilen
   düğümlerini canlandırır: mesajları çevrim sürelerinde, değerler canlı değiştirilebilir,
   sayaçlar ve sağlama toplamları doldurulur; onu başlatan operatörün tek bir işidir, hattın
   yük tavanının üstünde bekletilir, hat gönderemezken reddedilir. `signals.autostart` onu
-  hatla birlikte başlatır.
+  hatla birlikte ya da hat gönderebilir olur olmaz (gönderme açıldı, bir kilit bırakıldı)
+  başlatır, bir kişi durdurmadıysa; arada seçilen başka düğümler onu yeniden başlatır. Canlı
+  verilen değerler bir kişi simülasyonu durdurana kadar geçerlidir: sonraki başlatma
+  başlangıç değerleriyle başlar.
 - **Alarmlar** (formun *Alarmlar* bölümü): bus-off, hata pasif, sessiz bir hat, eksik bir
   kimlik, bir sinyalin bir sınırın üstünde, altında, bir aralığın dışında, içinde, bir değere
   eşit olması ya da değişmesi, hata çerçevesi oranı; gecikmeler, histerezis ve dakika başına
-  bir üst sınırla. Günlüğe yazılırlar ve *CAN hattı alarmı* ile *CAN hattı alarmı geçti*
+  bir üst sınırla. Adaptör kimse bakmadan önce kendiliğinden yeniden başlamış olsa da bir
+  bus-off sayılır (gecikme verilmediyse). Günlüğe yazılırlar ve *CAN hattı alarmı* ile *CAN hattı alarmı geçti*
   bildirimleri olarak gönderilirler (Ayarlar → Bildirimler, *CAN hatları* altında;
-  işaretlenene kadar kapalı).
+  işaretlenene kadar kapalı). Bildirilen bir alarmın bitişi de bildirilir: sınırları
+  değiştirilirken ve hat yeniden başlarken alarm sürer; kuralı silinince ya da alarmlar
+  kapatılınca bittiği bildirilir. Hattı kapatmak ya da silmek bir bildirim göndermez: yeniden
+  açılan hat, bu arada ser2netweb yeniden başlatılmadıysa, süren alarmlarıyla devam eder.
 - **MQTT ve Sparkplug B** (formun *MQTT* bölümü, paho-mqtt ister): çerçeveler
   (`<base>/frames/<id>` ya da `<base>/frames` üzerinde toplu), çözülmüş sinyaller
-  (`<base>/signals/<message>/<signal>`), hattın durumu (`<base>/bus`, retained) ve
+  (`<base>/signals/<message>/<signal>`, `signals_ms` başına en çok bir kez: en son değerler,
+  çoğullanmış bir mesajın her sayfasınınkiler; 0: 50 ms'de bir), hattın durumu (`<base>/bus`, retained) ve
   *commands* ile `<base>/send` üzerinden gönderilecek çerçeveler (`<base>/send/result`
   üzerinde yanıtlanır, gönderim kurallarından geçer); ya da her mesaj için bir cihazla bir
   Sparkplug B edge düğümü olarak hat. Yüklemeden, bağlamadan ya da hat başladıktan hemen
   sonra gelen ve bir mesajın adını veren bir komut (`<base>/send` üzerinde ya da bir DCMD)
   veritabanları okunana kadar en çok 10 saniye bekler, sonra her zamanki gibi işlenir;
   ondan sonra gelen komutlar onun arkasında bekler ve geldikleri sırayla gönderilir (en çok
-  500 komut; fazlası reddedilir). MQTT parolaları API'nin hiçbir yanıtında yer almaz.
+  500 komut; fazlası reddedilir). Gönderilecek bir çerçevede REST API'deki gibi `id` ve `data`
+  metin, `fd`, `brs` ve `rtr` ise true ya da false olmalıdır; `id` ya da `data` olarak verilen
+  bir tam sayının rakamları hex okunur (`123`, `0x123` demektir) ve bu, log'a bir kez yazılır.
+  Yavaş bir broker
+  bağlantısının yetişemediği çerçeveler, en eskisinden başlanarak atılır ve sayılır (hattın
+  durumunda ve `<base>/bus` içinde `frames_dropped`). Broker'a ulaşılamazken çerçeveler QoS
+  0'da atılır ve sayılır; QoS 1 ve 2'de sınırlı sayıda çerçeve sonraki bağlantı için
+  saklanır, fazlası atılır ve sayılır. MQTT parolaları API'nin hiçbir yanıtında yer almaz.
   Bağlantı ayarları bir eşlemenin MQTT'sininkilerle aynıdır:
   [MODBUS-MQTT.md](MODBUS-MQTT.md).
 
@@ -943,7 +982,8 @@ kayıtları için birlikte, saatte bir (ve sürekli iz kaydının her yeni dosya
 `record.keep_days`'ten eski dosyalar gider (0: Ayarlar'daki trace saklama süresi), sonra
 `record.keep_mb`'tan (varsayılan 1024 MB; 0: sınır yok) fazla yer kapladıkları sürece en
 eskiler; yazılan ya da oynatılan dosyalar kalır. Trace'lerin boş alan tabanının altında bir
-kayıt duraklar ve yer açılınca yeni bir dosyada devam eder.
+kayıt duraklar ve yer açılınca yeni bir dosyada devam eder. Saat geri alındığında ASC, TRC
+ya da BLF kaydı yeni bir dosyada sürer (bunlarda zamanlar dosyanın ilk çerçevesinden sayılır).
 
 **Kayıp asla sessiz kalmaz.** Bir kayıt hattı kendine ait bir oturumla okur; zamanında
 alamadığı çerçeveler sonradan halka tampondan okunur, halkanın artık tutmadığı sayılır
@@ -965,7 +1005,9 @@ durumunun değişmesi (hata uyarısına, hata pasife, bus-off'a, yeniden hata et
 herhangi birine), bir sinyalin değeri (bir veritabanıyla: üstünde, en az, altında, en
 fazla, eşittir, değildir, içinde, dışında, şundan fazla değişir), bir seri konsoldaki bir
 metin (bir eşleme: düz metin ya da düzenli ifade; cihazın gönderdiğinde, ona gönderilende
-ya da ikisinde) ya da *Şimdi tetikle* (`POST .../captures/{job}/fire`). Sonra tetikleyiciden
+ya da ikisinde; cihaza gönderilende bulunan bir metnin yalnızca deseni yazılır, çünkü bir
+hattın yakalamalarını ve logunu viewer'lar da görür; deneme metinlerinde çok uzun süren bir
+düzenli ifade kabul edilmez) ya da *Şimdi tetikle* (`POST .../captures/{job}/fire`). Sonra tetikleyiciden
 önceki saniyeleri, halkadan ulaşabildiği kadar geriye giderek (dosya daha azı olduğunda
 bunu söyler), ve sonraki saniyeleri yazar; ya da onu bitiren bir şeyle (aynı türlerden), o
 şeye kadar ve ondan sonraki saniyeleri; ikisi de yoksa *Durdur*'a kadar. Sınırlar:
@@ -989,7 +1031,9 @@ oynatma bitince silinir), dosyanın zamanlarında, onu başlatan kişi olarak, h
 kuralları ve kilitleri üzerinden gönderilir: hat gönderemiyorsa reddedilir (çalışmıyor,
 sadece dinliyor, gönderme kapalı, başka birinin gönderme kilidi), bu durum değişince biter;
 tek başına reddedilen bir çerçeve (hattın gönderemeyeceği bir kimlik, hız sınırı) sayılır ve
-atlanır; dosyanın hata çerçeveleri asla gönderilmez. Hız 0,01 ile 1000 arası, turlar (0:
+atlanır; dosyanın hata çerçeveleri asla gönderilmez, okunamayan satırlar sayılır. Başlatan
+kişi artık gönderemiyorsa da (token iptal edildi, hesap silindi ya da operatörün altına
+indi) biter; gönderen her iş böyledir. Hız 0,01 ile 1000 arası, turlar (0:
 durdurulana kadar), başlangıç ve bitiş (dosyanın saniyeleri), yalnızca bazı kimlikler ya da
 onlar dışındakilerin hepsi, *Başka bir ID ile gönder* (`123=456, 18DAF110x=7E0`), yalnızca
 dosyada alınmış ya da gönderilmiş olarak geçen çerçeveler, birkaç hattı olan bir dosyanın
@@ -1000,7 +1044,9 @@ zaman aralığı ya da bir oturumu da aynı şekilde oynatılır
 ([Trafik geçmişi](#trafik-geçmişi)). Çerçeveler mutlak zamanlarda gider (gecikmeler asla
 birikmez); kart kaçının gittiğini, kaçının geciktiğini ve zamanlarından ne kadar sonra hatta
 olduklarını gösterir. Hattın alabileceğinden hızlı bir dosya (yüksek bir hız, daha düşük bir
-bit hızı) geç, hattın hızında gider: bu yüzden hiçbir çerçeve atılmaz. Açıldığında 4 MB'tan
+bit hızı) geç, hattın hızında gider: bu yüzden hiçbir çerçeve atılmaz. Hâlâ yazılan bir
+kaydın, oynatma başladığında dosyada olan kadarı oynatılır (sıkıştırılmış ya da BLF bir
+kayıt ancak dosyası kapandıktan sonra oynatılabilir). Açıldığında 4 MB'tan
 büyük olan bir BLF kabı dosyayı orada bitirir (hiçbir araç böylesini yazmaz: bu bir
 sıkıştırma bombasıdır).
 
@@ -1014,8 +1060,10 @@ yakalamasını başlatabilir, böylece yakalamada metinden önceki çerçeveler 
 çerçevesi, hata çerçevesi ya da hat durumu seri tarafı işaretler ve isteğe bağlı olarak
 eşlemelerin trace dosyaları yazılırken onlara bir not ekler. Bir tetikleyici varsayılan
 olarak saniyede en fazla bir kez ateşlenir. Bir zaman çizelgesi en yeni 100 000 öğesini ya
-da 16 MB'ı tutar (en eskiler gider, sayılır), en fazla bir gün çalışır ve durdurulduktan
-sonra kaldırılana kadar okunabilir kalır (sunucu son bitenleri tutar); *Şu biçimde kaydet*
+da 16 MB'ı tutar, bu da yaklaşık 30 000 CAN çerçevesidir (`max_mb`, en çok 512; en eskiler
+gider, sayılır), en fazla bir gün çalışır ve durdurulduktan sonra kaldırılana kadar okunabilir
+kalır (sunucu son bitenleri bir gün tutar). Bir kullanıcının aynı anda 4, hepsinin birlikte 16
+zaman çizelgesi çalışabilir. *Şu biçimde kaydet*
 tuttuğunu (ya da bir zaman penceresini, bir kaynağı) metin, CSV ya da JSON olarak dışa
 aktarır.
 
@@ -1070,7 +1118,9 @@ geçmişinde neler vardır:
   SLCAN / cannelloni / pcapng istemcisi, MQTT köprüsü ve iş (oynatmalar, yakalamalar,
   sürücü testleri): türü, kullanıcısı (hesap ya da token adı), rolü, adresi ve gönderip
   gönderemeyeceği, ne zaman açılıp kapandığı, neden ve giren ve çıkan, reddedilen (ret
-  türüne göre), süresi dolan ve başarısız olan çerçeveleri.
+  türüne göre), süresi dolan ve başarısız olan çerçeveleri. Kimin gönderdiği denetim kaydında
+  da vardır: hemen bir `can_send` kaydı, sonra kullanıcı ve adres başına dakikada bir, o
+  zamandan beri gönderilen çerçeve sayısıyla.
 - **Hatta ne olduğu**, her biri, bir kişi yaptıysa kimin yaptığıyla ve olduğu zamanla:
   başlatıldı ve durduruldu, adaptör açıldı, kayboldu ya da hata verdi, hat durumu (hata etkin,
   hata uyarısı, hata pasif, bus-off) ve denetleyicinin bus-off sonrası yeniden başlamaları,
@@ -1131,7 +1181,8 @@ geçmişin de kaydettiği kendi çerçeveleri sonraki bir turda asla yeniden oyn
 giderken geçmişten okunur (kartın çerçeve sayısı ilk tur bitene kadar bir üst tahmindir;
 *Durdur* onu hemen bitirir, büyük bir aralıkta da; birkaç turda, bir turun çerçeveleri 8 MB'a,
 yaklaşık 320 000 klasik çerçeveye sığarsa sonraki turlar için tutulur, yoksa her tur geçmişi
-yeniden okur). Oynatma, geçmişin çerçevelerle birlikte tuttuğu monoton saat damgalarıyla
+yeniden okur). Bu sırada geçmiş aralığın bir bölümünü boyut sınırı yüzünden atarsa ya da
+temizlenirse oynatma bir hatayla biter. Oynatma, geçmişin çerçevelerle birlikte tuttuğu monoton saat damgalarıyla
 zamanlanır; böylece bilgisayar saatinin bir sıçraması (ileri, geri, pil destekli saati olmayan
 bir bilgisayarın ilk zaman eşitlemesi) ne bir duraklama ne de bir patlama olur; `from` ve `to`
 kaydedilen zamanlardır. Olabildiğince hızlı oynatmada turlar arası bekleme korunur ve kartın
@@ -1151,8 +1202,8 @@ token'ları). Geçmişin kendisi (oturumlar, olaylar, indirmeler, zincir denetim
 ## REST API, akış protokolü, metrikler
 
 - **REST:** bearer token ile `/api/v1/can/...`; gövdeleri ve yanıtlarıyla tüm liste
-  `GET /api/v1/openapi.json`'dadır (token gerekmez), bir özet de README'nin *REST API*
-  bölümünde. `GET /api/v1/info` `can`, `can-lend`, `can-record` ve `live-settings`
+  `GET /api/v1/openapi.json`'dadır (token gerekmez), bir özet de rehberin
+  [*REST API*](kilavuz/rest-api.md) sayfasında. `GET /api/v1/info` `can`, `can-lend`, `can-record` ve `live-settings`
   özelliklerini listeler: bir hattın yanıtında `live_change` (`null`, `changed`, `added`), bir
   değişikliğin yanıtında `"saved": false` vardır; `GET .../buses/{id}/default` `config.json`'un
   tuttuğudur, `POST .../save-default` ve `.../revert` (admin token'ı; canlı silinmiş bir hat
@@ -1179,7 +1230,8 @@ token'ları). Geçmişin kendisi (oturumlar, olaylar, indirmeler, zincir denetim
   denetim istekleri (süzgeçler, periyodik çerçeveler, kilitler, ayarlar, boşaltma, yeniden
   başlatma), bir yeniden bağlanmadan sonra bir sıra numarasından devam etme (hattın son
   çerçevesinin ötesindeki, hat yeniden başlamadan önceki döneme ait bir numara, sunucunun
-  tuttuğu çerçeveleri ve `reset: true` alır). Mesajlar `ser2netweb/can/stream.py` içinde
+  tuttuğu çerçeveleri ve `reset: true` alır). `subscribe` ile kendine bir ad veren (`client`)
+  bir istemci, sunucunun hâlâ açık sanabileceği önceki bağlantısını böylece bitirir. Mesajlar `ser2netweb/can/stream.py` içinde
   tanımlıdır (istemci paketinde bayt bayt aynı bir kopyası var). Kullanıcı ve hat başına en
   fazla 4, hat başına 16, toplamda 64 akış.
 - **Metrikler** (`/metrics`, yalnızca CAN hatları varken): `ser2net_can_buses`,
@@ -1196,7 +1248,7 @@ token'ları). Geçmişin kendisi (oturumlar, olaylar, indirmeler, zincir denetim
   adaptörün LED'ini yakıp söndürür.
 - **Dosyalar:** veri dizininde `can/<bus id>/` (veritabanları; `replay/`: çalışan bir
   oynatma için yüklenen kayıt dosyaları), `logs/can/<bus id>.log`, `traces/can/`
-  (kayıtları); yedekler ve eşlemelerin dışa aktarımı hatları da taşır (`can_buses`). Bir 3.1
+  (kayıtları); yedekler ve bir yöneticinin eşleme dışa aktarımı hatları da taşır (`can_buses`). Bir 3.1
   sürümü ilk kaydedişinde `can_buses`'ı `config.json`'dan atar (en yeni yedek onları
   tutar).
 
@@ -1352,16 +1404,17 @@ Kvaser'in 5.53 sürücüleri (CANlib) ve CanKing 7.6 ile gösterdikleri:
   kuantumlar) çalıştırır, böylece iki düğüm anlaşır; verilen örnekleme noktaları ikisinde de
   olduğu gibi kullanılır.
 - **CANlib üzerinden gönderme hızı.** Her çerçeve yankısı geri gelene kadar pencerede
-  (`tx.window`, 4) bekler; bu, Windows'ta CANlib üzerinden yaklaşık 9 ms sürer: oradaki bir
-  hat, bit hızı ne olursa olsun saniyede yaklaşık 450 çerçeve gönderdi (8'lik bir pencereyle
-  yaklaşık 900). Linux'ta aynı Leaf 1 Mbit/s'te saniyede 3300 çerçeve gönderdi. İkisi de
-  3.12.0'dan önce ölçüldü: tek başına gönderen bir istemcinin artık en fazla 8 ms'lik, en
-  fazla 32 çerçevesi yankılarını birlikte bekler (grup, `tx.burst_ms`; SocketCAN'de en fazla
-  arayüzün `txqueuelen` değeri kadar). Aynı hesapla CANlib üzerinden hat hiçbir hızda tam
-  dolmaz; en az 1 Mbit/s'te dolar (yaklaşık yarısı: yankı süresi başına 32 çerçeve, saniyede
-  yaklaşık 3500 çerçeve), 500 kbit/s'te yaklaşık %85, 125 kbit/s'te %75 (Leaf'te henüz
-  ölçülmedi). Rest-bus zamanlaması ve saniyede 100 çerçevelik bir dayanıklılık testi (soak)
-  bunun çok altında kalır; hattın sınırına yakın bir yük testi için yükü Linux'tan üretin.
+  (`tx.window`, 4) bekler. Windows'ta CANlib üzerinden bir hat, bit hızı ne olursa olsun
+  saniyede yaklaşık 450 çerçeve gönderdi (8'lik bir pencereyle yaklaşık 900); Linux'ta aynı
+  Leaf 1 Mbit/s'te saniyede 3300 çerçeve gönderdi. İkisi de 3.12.0'dan önce ölçüldü.
+  Windows'taki değerin büyük kısmı ser2netweb'in kendi beklemesiydi: 3.12.0'a kadar (dahil)
+  Windows'ta gönderme iş parçacığı, bekleyen çerçeve varken bir yankıyı 10 ms'ye kadar geç
+  fark ediyordu. Artık yaklaşık bir milisaniye içinde devam eder ve tek başına gönderen bir
+  istemcinin en fazla 8 ms'lik, en fazla 32 çerçevesi yankılarını birlikte bekler (grup,
+  `tx.burst_ms`; SocketCAN'de en fazla arayüzün `txqueuelen` değeri kadar). Bir Leaf'in
+  CANlib üzerinden şimdi ulaştığı hız henüz ölçülmedi: hattın sınırına yakın bir yük testi
+  için yükü Linux'tan üretin. Rest-bus zamanlaması ve saniyede 100 çerçevelik bir
+  dayanıklılık testi (soak) eski hızın da çok altındaydı.
 - **Windows'ta bus-off.** Leaf CANlib üzerinden bus-off'tan kendiliğinden çıkar. Yeniden
   başlama süresi 0 iken ser2netweb bus-off anında tutamaçlarını hattan çeker (off bus),
   böylece hat, Linux'taki gibi, elle yeniden başlatılana kadar bus-off kalır. Bu, başka bir
@@ -1380,7 +1433,7 @@ Kvaser'in 5.53 sürücüleri (CANlib) ve CanKing 7.6 ile gösterdikleri:
   status'taki "restarts" kurulumları ve boşaltmaları da sayar; bus-off'lar ayrı sayılır.
 - **Zaman damgaları.** Linux 7.0 alınan ve gönderilen çerçeveleri adaptörün saatiyle
   damgalar.
-- **LED.** "LED'ini yakıp söndür" Linux'ta (`ethtool --identify`) ve Windows'ta çalışır;
+- **LED.** "LED'ini yakıp söndür" Linux'ta (`ethtool --identify`, Linux 6.17'den itibaren) ve Windows'ta çalışır;
   Windows'ta LED'leri sırayla yakıp söndürür (kanal hattayken tek bir uzun "açık" hiçbir şey
   göstermez).
 - **Sonradan takılan, yeniden numaralanan.** CANlib, ser2netweb başladıktan sonra takılan
@@ -1389,7 +1442,8 @@ Kvaser'in 5.53 sürücüleri (CANlib) ve CanKing 7.6 ile gösterdikleri:
   (Kvaser adaptörleri seri numarasıyla; sanal kanallar `0:0`, `0:1` olarak, yani sanal
   cihazdaki kanallarıyla).
 - **Seri numarası** Linux'ta ve Aygıt Yöneticisi'nde `014244-27449` (EAN'ın sonu, sonra seri),
-  CANlib'de `27449`'dur; ser2netweb ikisini de kabul eder.
+  CANlib'de `27449`'dur; ser2netweb CANlib üzerinden ikisini de, Linux'ta (SocketCAN ve
+  adaptörü ödünç vermek) uzun olanı kabul eder.
 - **Ödünç verme.** usbip-win2 0.9.8.1 (imzalı, yeniden başlatma gerektirmez, bağlamak için
   yönetici gerekmez) ödünç alınmış bir Leaf'te CanKing'i yereldeki gibi çalıştırır;
   Windows'tan "LED'ini yakıp söndür" sunucudaki Leaf'i yakıp söndürür. Ağda kısa bir kesinti

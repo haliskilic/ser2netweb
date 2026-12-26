@@ -25,14 +25,19 @@ always to a configured reply address.
 
 Traffic counters (RunnerStatus) count at the device, once: bytes_in what was read from
 it, bytes_out what was handed to it, bytes_dropped what the network sent for it that
-was not written (the port was not open, or the UDP queue was full).
+was not written (the port was not open, the UDP queue was full, the client's session or the
+port ended before the port took it).
 
 What a telnet / RFC 2217 client sends is carried out in order (ProtocolSession.
 from_network_parts): its data, a serial BREAK it asks for (IAC BRK) and the commands that
 act on the port (RFC 2217 SET-* / PURGE-DATA), each after the data before it was written
 and, for a BREAK or a setting, has left the port (at most SETTLE_MAX_S). A BREAK holds the
 line in the break condition for BREAK_S without blocking the event loop (pyserial's
-send_break() sleeps in the calling thread); a read-only mapping sends none.
+send_break() sleeps in the calling thread); a read-only mapping sends none. BREAKs without
+data in between are one, and at most BREAKS_PER_READ of a read are carried out.
+
+While a client's data waits for the port, nothing is read from the client: _ClientConn._look
+then sees whether it is still there, and whether the port gets on.
 
 With MQTT, the device's lines are published; with mqtt.tx_enabled each message on
 <base_topic>/tx is written to the port as it is, in one piece between what TCP clients
@@ -86,12 +91,13 @@ import math
 import os
 import queue
 import re
+import select
 import socket
 import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 # asyncio.TaskGroup and exception groups are native on Python 3.11+. On 3.10 we
 # use the pure-Python backports (bundled in vendor/wheels: taskgroup +
@@ -116,7 +122,8 @@ from .access import AccessPolicy, connection_order, server_ssl
 from .protocols import make_session
 from .protocols.base import BREAK, ProtocolError, ProtocolSession
 from .serial_link import (
-    Backoff, FailureLog, NoteLog, SerialLink, close_stream, explain, fmt_duration, sent_within,
+    SENT_POLL_S, Backoff, FailureLog, Hints, NoteLog, SerialLink, Steadiness, close_stream,
+    fmt_duration, sent_within, unsent,
 )
 from .writerhold import WriterHold
 
@@ -150,6 +157,10 @@ UDP_NEW_SESSIONS_PER_S = 20
 # long; a peer that keeps the connection up but reads nothing is then cut off, instead of
 # holding one of the mapping's connection slots for as long as TCP takes to give up
 TCP_CLOSE_TIMEOUT_S = 5.0
+# ... and after a closeon close has sent everything, the client gets this long to close too:
+# what it still sends meanwhile would reset a connection closed at once, and it would lose
+# what it has not read yet
+CLOSE_LINGER_S = 2.0
 # a serial BREAK (telnet IAC BRK, the web console): the line is held in the break condition
 # this long, as pyserial's send_break() and most terminal programs do
 BREAK_S = 0.25
@@ -158,9 +169,25 @@ BREAK_S = 0.25
 # its output (flow control, a driver that never reports an empty queue) delays the command
 # no more than this, since an RFC 2217 client waits about 3 s for its answer
 SETTLE_MAX_S = 2.0
+# before the port is closed for want of a client (open on connect) or put back to the
+# mapping's settings, it gets this long without any progress to send what it holds: an OS
+# that reports no output queue (a PTY, some USB adapters) takes many KB in one piece and
+# then nothing for seconds. More at a low baud rate (twice the line time of 4 KiB), at most
+# PORT_STALL_MAX_S.
+PORT_STALL_S = 10.0
+PORT_STALL_MAX_S = 60.0
 # packing without a gap (a delimiter and / or a frame size only): an unfinished frame is
 # sent after this long without a byte from the device, so nothing is held back for good
 PACK_IDLE_FLUSH_S = 1.0
+# while a client's data waits for the port, the client itself is looked at this often: nothing
+# is read from it meanwhile, so the end of its connection would go unnoticed
+LOOK_S = 0.5
+# ... and one that ended its connection gets this long without the port taking anything
+# before its slot is freed, on a mapping without TCP keepalive (else the keepalive's window)
+GONE_AFTER_S = 90.0
+# BREAKs carried out per read from a client (one after another without data in between are
+# one): what a stuck key or a script queues can't hold the line for minutes
+BREAKS_PER_READ = 8
 # errno/winerror values for "the peer stopped answering" (keepalive or retransmission
 # timeout): ETIMEDOUT, plus on Windows WSAETIMEDOUT, WSAENETRESET and the overlapped-I/O
 # ERROR_SEM_TIMEOUT.
@@ -169,6 +196,12 @@ _PEER_TIMEOUT_ERRNOS = {errno.ETIMEDOUT, 10060, 10052, 121}
 
 class _Disconnect(ConnectionError):
     """Ends a client session for a known reason (the message is logged)."""
+
+
+def _abort_opened(opening: asyncio.Future) -> None:
+    """Drop a connection made for somebody who was cancelled meanwhile."""
+    if not opening.cancelled() and opening.exception() is None:
+        opening.result()[1].transport.abort()
 
 
 async def _close_client(writer: asyncio.StreamWriter) -> None:
@@ -183,6 +216,64 @@ async def _close_client(writer: asyncio.StreamWriter) -> None:
     if not done:
         with contextlib.suppress(Exception):
             writer.transport.abort()
+
+
+def _data_ended(reader: Any) -> bool:
+    """The peer has ended its data (what it sent before may still be in the reader)."""
+    return bool(getattr(reader, "_eof", False)) or reader.at_eof()
+
+
+def _left_early(reader: Any, writer: Any, protocol: str) -> bool:
+    """A client that waited for the serial port is gone: its connection is lost, or it
+    ended its data and left nothing for the device (an RFC 2217 client's requests are
+    nothing without a client that waits for the answers)."""
+    if reader.exception() is not None:
+        return True
+    if _data_ended(reader):
+        return protocol == "rfc2217" or reader.at_eof()
+    return writer.is_closing()
+
+
+def _keep_after_end(reader: asyncio.StreamReader) -> None:
+    """Once the peer has ended its data, a later error of the connection (what the device
+    says can't be delivered to a client that closed) no longer hides what the reader still
+    holds: StreamReader.read() raises such an error before it returns the rest."""
+    inner = reader.set_exception
+
+    def set_exception(exc: BaseException) -> None:
+        if not _data_ended(reader):
+            inner(exc)  # type: ignore[arg-type]
+
+    reader.set_exception = set_exception  # type: ignore[method-assign]
+
+
+def _socket_events(sock: Any) -> tuple[bool, bool]:
+    """(the connection is lost, its peer has ended its data) as the OS has it, also while
+    nothing is read from it (POSIX; elsewhere nothing is known: False, False)."""
+    if sys.platform == "win32" or sock is None or not hasattr(select, "poll"):
+        return False, False
+    fd = sock.fileno()
+    if fd < 0:
+        return False, False
+    rdhup = getattr(select, "POLLRDHUP", 0)
+    poll = select.poll()
+    poll.register(fd, rdhup)  # (POLLERR and POLLHUP are always told)
+    events = sum(ev for _fd, ev in poll.poll(0))
+    return bool(events & (select.POLLERR | select.POLLHUP)), bool(events & rdhup)
+
+
+def _unacknowledged(sock: Any) -> int:
+    """What the OS still holds for the peer (Linux; 0 where that can't be told): it goes
+    down while a slow peer reads, long before the socket takes more."""
+    if sys.platform == "win32" or sock is None or sock.fileno() < 0:
+        return 0
+    import fcntl
+    import termios
+    try:
+        return int.from_bytes(fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, bytes(4)),
+                              sys.byteorder)
+    except OSError:
+        return 0
 
 
 class Packer:
@@ -709,7 +800,9 @@ class RunnerStatus:
     bytes_in: int = 0       # read from the serial device
     bytes_out: int = 0      # handed to the serial device (from clients, datagrams, the console)
     bytes_dropped: int = 0  # sent for the device but not written: the port was not open,
-    #                         or a UDP datagram found UDP_BACKLOG_MAX bytes waiting
+    #                         a UDP datagram found UDP_BACKLOG_MAX bytes waiting, or the
+    #                         port closed before the device took them (those are in
+    #                         bytes_out too: the port had been handed them)
     reconnects: int = 0     # serial port: attempts to open it again (failed opens + losses)
     open_failures: int = 0  # of which: opens that failed
     device_lost: int = 0    # times the open port went away
@@ -786,6 +879,12 @@ class RunnerStatus:
         self.clients = [{"peer": c.peer, "connected_at": c.connected_at, "priority": c.priority,
                          "listen_only": getattr(c, "listen_only", False)}
                         for c in sorted(clients, key=lambda c: c.seq)]
+
+    def count_own(self, n: int) -> None:
+        """``n`` bytes of the mapping's own (the open or close string) went to the device:
+        in bytes_out, but watch_traffic does not wait for an answer to them."""
+        self.bytes_out += n
+        self._seen = (self._seen[0], self._seen[1] + n)
 
     def watch_traffic(self, now: float) -> None:
         """Compare the counters with the last look (as_dict, every POLL_S at least: the
@@ -924,8 +1023,29 @@ class _ClientConn:
         self._protocol_log = _LogEvery(lambda msg: runner._log(f"client {self.peer}: {msg}"))
         self._last_activity = time.monotonic()
         self._closing = False
+        self._kicked = asyncio.Event()  # the session ends now, whatever it waits for
         self.close_reason = ""  # why the session ended (first cause wins; for the log)
-        self._unsettled = 0  # bytes written to the port since its last BREAK / setting change
+        if isinstance(reader, asyncio.StreamReader):
+            _keep_after_end(reader)
+        # what was read from the client and not carried out yet, in order
+        self._parts: collections.deque = collections.deque()
+        self.waits = False  # it waits for the port to be put back (MappingRunner._line_ready)
+        self._breaks_left = BREAKS_PER_READ
+        # the client ended its data and can't be written to any more: the device's output
+        # is no longer kept for it, while its own data still goes to the port
+        self._deaf = False
+        # looking at the client while its data waits for the port (_look)
+        self._look_timer: Optional[asyncio.TimerHandle] = None
+        self._peer_ended = False
+        self._port_sent: Optional[int] = None  # what the port had sent at the last look
+        self._port_moved = 0.0                 # time.monotonic() when it last sent something
+        net = runner.mapping.network
+        self._gone_after = (float(net.keepalive_idle_s + net.keepalive_interval_s
+                                  * net.keepalive_count) if net.tcp_keepalive else GONE_AFTER_S)
+        # a graceful close under way: when it last got on (_close_look)
+        self._close_timer: Optional[asyncio.TimerHandle] = None
+        self._close_left: Optional[tuple[int, int]] = None
+        self._linger = True   # it waits for the client to close as well (_end_output)
         # its traffic history session (None: none yet), what it sent that reached the port
         # and what it was given of the device's output
         self.session: Optional[Session] = None
@@ -949,7 +1069,7 @@ class _ClientConn:
 
     # called synchronously from the runner's serial read loop (broadcast)
     def feed_from_serial(self, data: bytes) -> None:
-        if self._closing or self._session is None:
+        if self._closing or self._deaf or self._session is None:
             return
         try:
             net = self._session.from_serial(data)
@@ -965,14 +1085,11 @@ class _ClientConn:
         except asyncio.QueueFull:
             # slow client: protect the others by dropping this one. This loses the
             # current chunk for THIS client only — surface it instead of hiding it.
-            self._closing = True
-            self.close_reason = self.close_reason or "dropped: output queue full (slow client)"
             self.runner.status.queue_overflows += 1
             self.runner.status.dropped_clients += 1
             self.runner._log(f"dropping slow client {self.peer}: output queue full "
                              f"({self._queue_max} chunks) — data lost for this client")
-            with contextlib.suppress(Exception):
-                self.writer.transport.abort()
+            self.kick("dropped: output queue full (slow client)")
 
     def serial_changed(self, serial) -> None:
         """The runner's serial port was reopened (the new pyserial object) or closed
@@ -1019,8 +1136,14 @@ class _ClientConn:
         try:
             if init:  # (a client that resets right after connecting fails this write)
                 self.writer.write(bytes(init))
-                await self.writer.drain()
+                try:
+                    await self.writer.drain()
+                except (ConnectionError, OSError):
+                    if self._closing or not _data_ended(self.reader):
+                        raise
+                    self._deaf = True  # (it sent its data and left: that still goes out)
             async with TaskGroup() as tg:
+                tg.create_task(self._until_kicked())
                 tg.create_task(self._pump_net_to_serial())
                 tg.create_task(self._pump_serial_to_net())
                 if self._session.poll_interval:
@@ -1049,8 +1172,30 @@ class _ClientConn:
                     raise base_only from None
         finally:
             self._closing = True
+            if self._close_timer is not None:
+                self._close_timer.cancel()
             await _close_client(self.writer)
+            self._count_unwritten()
             self.runner.unless_held(self._release_break)
+
+    async def _until_kicked(self) -> None:
+        """Ends the session as soon as it is kicked, also while it waits for the port (its
+        data, a BREAK, a setting that waits for the data before it)."""
+        await self._kicked.wait()
+        raise _Disconnect(self.close_reason)
+
+    def _count_unwritten(self) -> None:
+        """The session is over: what was received from the client for the device and never
+        written counts as dropped."""
+        runner, session = self.runner, self._session
+        if (session is None or self.listen_only or runner.mapping.network.read_only
+                or runner._stop.is_set()):
+            return
+        parts = list(self._parts)
+        with contextlib.suppress(Exception):  # (what can't be parsed is no data)
+            parts += session.from_network_parts(bytes(getattr(self.reader, "_buffer", b"")))
+        runner._drop(sum(len(p) for p in parts if isinstance(p, bytes)),
+                     f"the session of client {self.peer} ended before the port took it")
 
     def _release_break(self) -> None:
         """An RFC 2217 client that set BREAK on (SET-CONTROL) and left without turning it
@@ -1087,51 +1232,133 @@ class _ClientConn:
         runner = self.runner
         session = self._session
         assert session is not None  # noqa: S101 - the pumps start after run() created it
-        while not self._closing:
-            data = await self.reader.read(READ_CHUNK)
-            if not data:
-                break  # client closed
+        while data := await self.reader.read(READ_CHUNK):
+            if self._closing:
+                # a graceful close: what is queued for the client still goes out, what it
+                # sends now is read (unread data would reset the connection) and dropped
+                if not m.network.read_only and not self.listen_only:
+                    runner._drop(len(data), f"the connection of client {self.peer} is being "
+                                            "closed")
+                await asyncio.sleep(0)
+                continue
             self._last_activity = time.monotonic()
-            parts = session.from_network_parts(data)
+            self._parts.extend(session.from_network_parts(data))
             self._send_net(session.take_net_out())
-            written = False
-            # in order: the data for the port, a BREAK, the commands that act on the port
-            # (each after what came before it; see the module docstring)
-            for part in parts:
-                if self.listen_only and (isinstance(part, bytes) or part is BREAK):
-                    self._refuse_input(len(part) if isinstance(part, bytes) else 0)
-                    continue
-                if isinstance(part, bytes):
-                    if not m.network.read_only and await runner.serial_write(
-                            part, f"client {self.peer}", sid=self.sid):
-                        written = True
-                        self._unsettled += len(part)
-                        self.bytes_in += len(part)
-                    continue
-                if part is BREAK or part.settle:
-                    if self._unsettled:
-                        await runner.serial_settled(self._unsettled)
-                        self._unsettled = 0
-                if part is BREAK:
-                    await runner.send_break(f"client {self.peer}", sid=self.sid)
-                elif runner.writer_hold is not None and hasattr(session, "port_blocked"):
-                    # a job writes alone: an RFC 2217 request that changes the port is
-                    # answered as on a read-only mapping (the setting as it is), and counted
-                    if part.settle:
-                        runner.writer_hold.refuse(f"client {self.peer}", "settings")
-                    with session.port_blocked():
-                        part.apply()
-                    self._send_net(session.take_net_out())
-                else:
-                    part.apply()
-                    self._send_net(session.take_net_out())
+            if not self._gone():
+                self._breaks_left = BREAKS_PER_READ
+            self._port_sent, self._port_moved = None, time.monotonic()
+            self._look_timer = asyncio.get_running_loop().call_later(LOOK_S, self._look)
+            try:
+                written = await self._carry_out()
+            finally:
+                self._look_timer.cancel()
             if not written:
                 # Nothing reached the port (read-only, only telnet/RFC 2217 commands, or
                 # the port is not open), so no serial drain() paces this client: let the
                 # other tasks run before the next read, which returns at once while the
                 # socket buffer holds more.
                 await asyncio.sleep(0)
-        raise _Disconnect("closed by peer")
+        if not self._closing:  # (else the graceful close, or the kick, ends the session)
+            raise _Disconnect("closed by peer")
+
+    async def _carry_out(self) -> bool:
+        """What was read from the client, in order: the data for the port, a BREAK, the
+        commands that act on the port (each after what came before it; see the module
+        docstring). Returns whether something was written to the port."""
+        runner, session, parts = self.runner, self._session, self._parts
+        assert session is not None  # noqa: S101 - as in _pump_net_to_serial
+        read_only = runner.mapping.network.read_only
+        written = False
+        before: Any = None
+        while parts and not self._kicked.is_set():
+            part = parts.popleft()
+            repeated, before = part is BREAK and before is BREAK, part
+            if self.listen_only and (isinstance(part, bytes) or part is BREAK):
+                self._refuse_input(len(part) if isinstance(part, bytes) else 0)
+                continue
+            if isinstance(part, bytes):
+                if not read_only and await self._write_port(part):
+                    written = True
+                    self.bytes_in += len(part)
+                continue
+            if part is BREAK:
+                if repeated or not self._breaks_left:
+                    runner._break_log(f"serial BREAK from client {self.peer} not sent: too "
+                                      "many at once")
+                    continue
+                self._breaks_left -= 1
+            if (part is BREAK or part.settle) and runner.writer_hold is None:
+                await runner.settle()
+                if self._kicked.is_set():  # (the next client may have the port by now)
+                    break
+            if part is BREAK:
+                await runner.send_break(f"client {self.peer}", sid=self.sid)
+            elif runner.writer_hold is not None and hasattr(session, "port_blocked"):
+                # a job writes alone: an RFC 2217 request that changes the port is
+                # answered as on a read-only mapping (the setting as it is), and counted
+                if part.settle:
+                    runner.writer_hold.refuse(f"client {self.peer}", "settings")
+                with session.port_blocked():
+                    part.apply()
+                self._send_net(session.take_net_out())
+            else:
+                part.apply()
+                self._send_net(session.take_net_out())
+        return written
+
+    async def _write_port(self, data: bytes) -> bool:
+        """Write the client's data to the port, waiting while that is full. False when it
+        was dropped, or the port went away meanwhile: SerialLink reopens it, and the client
+        stays connected (or is kicked, with disconnect_without_device)."""
+        try:
+            return await self.runner.serial_write(data, f"client {self.peer}", sid=self.sid)
+        except OSError:  # (Windows' transport tells the waiting writer; SerialException too)
+            return False
+
+    def _gone(self) -> bool:
+        """The client has ended its data (it may still read)."""
+        if not self._peer_ended:
+            self._peer_ended = _data_ended(self.reader)
+        return self._peer_ended
+
+    def _look(self) -> None:
+        """Every LOOK_S while the client's data waits for the port: the port that goes on
+        sending is traffic (the idle timeout), and the client may be gone. One whose
+        connection is lost has its session ended at once; one that ended its data and
+        closed once the port has taken nothing for as long as a silent peer is given."""
+        now = time.monotonic()
+        sent = self.runner.port_sent()
+        if self._port_sent is not None and sent > self._port_sent:
+            self._port_moved = self._last_activity = now
+        self._port_sent = sent
+        if not self._gone():
+            why = self._lost()
+            if why:
+                self.kick(why)
+                return
+        if self._peer_ended and now - self._port_moved >= self._gone_after:
+            self.kick("closed by peer, and the serial port has taken nothing for "
+                      + fmt_duration(self._gone_after))
+            return
+        self._look_timer = asyncio.get_running_loop().call_later(LOOK_S, self._look)
+
+    def _lost(self) -> str:
+        """Why the client's connection is lost ("": it is not, or not as far as can be
+        told). Notes in _peer_ended an end of its data that asyncio has not read yet."""
+        error = self.reader.exception()
+        if error is not None:
+            return describe_disconnect(error)
+        sock = self.writer.get_extra_info("socket")
+        lost, self._peer_ended = _socket_events(sock)
+        if not lost:
+            return ""
+        code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+        # (Linux: EPIPE for a reset that came after the end of the peer's data, which it all
+        # sent and which can still be read; the error is cleared by asking)
+        self._peer_ended = code == errno.EPIPE
+        if self._peer_ended:
+            return ""
+        return describe_disconnect(OSError(code or errno.ECONNRESET, os.strerror(code)))
 
     def _refuse_input(self, n: int) -> None:
         """A listen-only client sent ``n`` bytes for the device (0: a BREAK): dropped and
@@ -1149,19 +1376,54 @@ class _ClientConn:
             data = await self._out.get()
             if data is None:
                 # graceful-close sentinel (e.g. closeon): flush queued bytes, then close
+                # (_close_look cuts off a peer that reads nothing)
                 while not self._out.empty():
                     d = self._out.get_nowait()
                     if d:
                         self.writer.write(d)
-                try:
-                    await asyncio.wait_for(self.writer.drain(), timeout=TCP_CLOSE_TIMEOUT_S)
-                except asyncio.TimeoutError:  # a peer that reads nothing: cut it off
-                    with contextlib.suppress(Exception):
-                        self.writer.transport.abort()
+                await self.writer.drain()
+                if self._linger:
+                    await self._end_output()
                 raise _Disconnect("closed by closeon match")
-            self.writer.write(data)
-            await self.writer.drain()
+            try:
+                self.writer.write(data)
+                await self.writer.drain()
+            except (ConnectionError, OSError):
+                if self._closing or not _data_ended(self.reader):
+                    raise
+                # it sent its data and closed: that still goes to the port (the other pump
+                # ends the session after it), what the device says reaches nobody
+                self._deaf = True
+                while not self._out.empty():
+                    self._out.get_nowait()
+                return
             self._last_activity = time.monotonic()
+
+    async def _end_output(self) -> None:
+        """A graceful close, everything written: tell the client that this was all, and go on
+        reading (and dropping: _pump_net_to_serial) what it sends until it has closed too,
+        CLOSE_LINGER_S after it took the last byte at most. (TLS can't end one direction
+        alone: closed at once.)"""
+        if not self.writer.can_write_eof():
+            return
+        self.writer.write_eof()   # (goes out behind what is still queued)
+        end = 0.0
+        while not _data_ended(self.reader):
+            if self._unsent():    # (_close_look cuts off one that takes nothing)
+                end = 0.0
+            elif not end:
+                end = time.monotonic() + CLOSE_LINGER_S
+            elif time.monotonic() >= end:
+                return
+            await asyncio.sleep(0.05)
+
+    def _unsent(self) -> int:
+        """Bytes written for the client that it has not taken yet (as far as can be told)."""
+        waiting = 0
+        with contextlib.suppress(Exception):
+            waiting = self.writer.transport.get_write_buffer_size()
+            waiting += _unacknowledged(self.writer.get_extra_info("socket"))
+        return waiting
 
     async def _pump_poll(self) -> None:
         session = self._session
@@ -1185,23 +1447,45 @@ class _ClientConn:
         raise _Disconnect(f"max connection time reached ({fmt_duration(limit)})")
 
     def kick(self, reason: str = "kicked") -> None:
+        """End the session now, whatever it waits for (_until_kicked)."""
         self._closing = True
         self.close_reason = self.close_reason or reason
+        self._kicked.set()
         with contextlib.suppress(Exception):
             self.writer.transport.abort()
 
-    def request_graceful_close(self, reason: str = "closed by closeon match") -> None:
+    def request_graceful_close(self, reason: str = "closed by closeon match",
+                               linger: bool = True) -> None:
         """Stop feeding new serial data, but let already-queued bytes flush to the
-        client before closing (used by closeon so the triggering data is delivered)."""
+        client before closing (used by closeon so the triggering data is delivered). A
+        client that takes none of them for TCP_CLOSE_TIMEOUT_S is cut off. ``linger``: wait
+        for it to close too, a moment (_end_output); not when another link is waiting to
+        take over."""
         if self._closing:
+            return
+        self._linger = linger
+        if self._deaf:  # nothing can be delivered to it any more
+            self.kick(reason)
             return
         self._closing = True
         self.close_reason = self.close_reason or reason
         try:
             self._out.put_nowait(None)  # sentinel handled by _pump_serial_to_net
         except asyncio.QueueFull:
-            with contextlib.suppress(Exception):
-                self.writer.transport.abort()
+            self.kick(reason)
+            return
+        self._close_look()
+
+    def _close_look(self) -> None:
+        """Every TCP_CLOSE_TIMEOUT_S of a graceful close: go on while the client takes what
+        is queued for it, else end the session."""
+        left = (self._out.qsize(), self._unsent())
+        if left == self._close_left:
+            self.kick(self.close_reason)
+            return
+        self._close_left = left
+        self._close_timer = asyncio.get_running_loop().call_later(TCP_CLOSE_TIMEOUT_S,
+                                                                  self._close_look)
 
 
 class MappingRunner:
@@ -1252,6 +1536,16 @@ class MappingRunner:
         # long it has been idle, leaving out its own writes (bootenv: no reset while
         # someone may have a command running)
         self.inputs: dict[str, float] = {}
+        # the bytes_out up to which a setting change or a BREAK has waited for the port to
+        # send them (settle)
+        self._settled_out = 0
+        # rfc2217_restore_on_disconnect: a restore waits for the port to send what the client
+        # that left wrote (_restore_when_sent), until this time.monotonic() at most once
+        # something waits for it
+        self._restored = asyncio.Event()  # not set while one waits
+        self._restored.set()
+        self._restore_by: Optional[float] = None
+        self._leaving = 0  # clients gone whose close string may still follow (_serve)
         self._deferred: dict = {}    # fn -> what it does (for the log), in order
         self._after_hold: set[asyncio.Future] = set()   # (deferred work under way)
         co = mapping.options.closeon
@@ -1411,6 +1705,7 @@ class MappingRunner:
         the port, then the line put back, the close / open string) is done — at most
         SETTLE_MAX_S and those actions: a new job takes the port only then, so it never
         runs with a leaving client's line settings."""
+        self._hurry_restore()
         while self._after_hold:
             await asyncio.wait(set(self._after_hold))
 
@@ -1611,8 +1906,13 @@ class MappingRunner:
         for task in (self._serial_task, self._main_task, self._tx_task, self._poll_task):
             if task:
                 task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
+                try:
                     await task
+                except asyncio.CancelledError:
+                    pass
+                except Exception as e:  # it had died: say why, and stop the rest
+                    self._log(f"{task.get_name().partition(':')[0]} task had ended with an "
+                              f"error: {type(e).__name__}: {e}")
         self._serial_task = self._main_task = self._tx_task = self._poll_task = None
         self._tx_queue.clear()
         self._tx_queued = 0
@@ -1810,10 +2110,51 @@ class MappingRunner:
         await w.drain()
         return True
 
+    def port_sent(self) -> int:
+        """How many bytes the port has sent to the device so far: what it was handed less
+        what it still holds (it grows while the port gets on; a closed port holds nothing)."""
+        return self.status.bytes_out - self._port_unsent()
+
+    async def settle(self) -> None:
+        """Before a client's BREAK or setting change: serial_settled() for what was written
+        to the port since the last one, whoever wrote it (this client, or the one before
+        it, whose last bytes may still go out at its own settings). Nothing written since:
+        no wait, also on a port that never reports an empty queue."""
+        upto = self.status.bytes_out
+        if upto > self._settled_out:
+            await self.serial_settled(upto - self._settled_out)
+            self._settled_out = upto  # (not when a kick ended the wait)
+
+    def _line_busy(self) -> bool:
+        """What follows a client that left (its settings put back, the close string) is not
+        done yet."""
+        return bool(self._leaving or self._after_hold)
+
+    async def _port_sent_out(self, give_up: Callable[[], bool],
+                             more: Callable[[], bool] = lambda: False) -> None:
+        """Wait while the port gets on with sending what it holds: until all of it is out
+        (and no ``more`` is to come), the port has sent nothing for PORT_STALL_S, or
+        ``give_up``."""
+        sent, moved = self.port_sent(), time.monotonic()
+        baud = getattr(self._link.serial, "baudrate", 0) or self.mapping.serial.baudrate
+        stall = min(PORT_STALL_MAX_S, max(PORT_STALL_S, 2 * 4096 * 11 / max(1, int(baud))))
+        while (self._port_unsent() or more()) and not give_up():
+            now, before = time.monotonic(), sent
+            sent = self.port_sent()
+            if sent > before:
+                moved = now
+            elif now - moved >= stall:
+                return
+            await asyncio.sleep(SENT_POLL_S)
+
+    def _port_unsent(self) -> int:
+        w = self._link.writer
+        return unsent(w) if w is not None else 0
+
     async def serial_settled(self, written: int) -> None:
-        """Wait until the port has sent what it holds (``written``: the bytes a client
-        wrote since its last BREAK / setting change), at most their line time twice plus
-        0.2 s and never more than SETTLE_MAX_S."""
+        """Wait until the port has sent what it holds (``written``: the bytes written to it
+        since the last BREAK / setting change), at most their line time twice plus 0.2 s
+        and never more than SETTLE_MAX_S."""
         w = self._link.writer
         if w is None or w.is_closing():
             return
@@ -1899,32 +2240,94 @@ class MappingRunner:
                 or sw.is_closing()):
             return
         with contextlib.suppress(Exception):
-            text = self.mapping.options.closestr.encode("utf-8", "replace")
-            sw.write(text)
-            self.history.to_device(0, text)
-            await sw.drain()
+            await self._send_own(sw, self.mapping.options.closestr)
 
     async def _send_open_string(self) -> None:
         """The open string (a port opened while a job held it), when the port is open."""
         sw = self._link.writer
         if not self.mapping.options.openstr or sw is None or sw.is_closing():
             return
-        text = self.mapping.options.openstr.encode("utf-8", "replace")
-        sw.write(text)
-        self.history.to_device(0, text)
-        await sw.drain()
+        await self._send_own(sw, self.mapping.options.openstr)
 
-    def _restore_port_settings(self) -> None:
+    async def _send_own(self, writer: asyncio.StreamWriter, text: str) -> None:
+        """Write the open or close string: recorded and counted like everything that goes
+        to the device. No answer to it is waited for (RunnerStatus.reply_wait_s): neither
+        is a question of a client's."""
+        data = text.encode("utf-8", "replace")
+        if self._tracer:
+            self._tracer.write("net>ser", data)
+        self.history.to_device(0, data)
+        self._feed_traffic(TO_DEVICE, data)
+        writer.write(data)
+        self.status.count_own(len(data))
+        await writer.drain()
+
+    def _restore_port_settings(self) -> Optional[Awaitable[None]]:
         """rfc2217_restore_on_disconnect: once the RFC 2217 client has left, put the port
         back to this mapping's settings, so what comes next (the next client, the console,
         MQTT, a trace) runs at what the mapping says. Only what the mapping sets and a
         client can change over RFC 2217 (baud rate, data bits, parity, stop bits, flow
-        control): RTS/DTR stay as they are, since toggling them can reset a device."""
-        m = self.mapping
-        ser = self._link.serial
-        if (m.network.protocol != "rfc2217" or not m.options.rfc2217_restore_on_disconnect
-                or ser is None or self._clients or self._stop.is_set()):
+        control): RTS/DTR stay as they are, since toggling them can reset a device. While
+        the port still sends what the client wrote, which must go out at the client's
+        settings, an awaitable that waits for that first (unless_held)."""
+        if not self._restored.is_set() or not self._to_restore():
+            return None
+        if self._port_unsent():
+            self._restored.clear()
+            return self._restore_when_sent()
+        self._restore_now()
+        return None
+
+    @property
+    def _restores(self) -> bool:
+        return (self.mapping.network.protocol == "rfc2217"
+                and bool(self.mapping.options.rfc2217_restore_on_disconnect))
+
+    def _to_restore(self) -> bool:
+        """The port is open and nobody uses it at its settings of now (a client that waits
+        for the restore, or that was kicked, does not)."""
+        return (self._restores and self._link.serial is not None and not self._stop.is_set()
+                and all(getattr(c, "waits", False) or getattr(c, "closing", False)
+                        for c in self._clients))
+
+    async def _restore_when_sent(self) -> None:
+        def give_up() -> bool:
+            return (self._hold is not None or not self._to_restore()
+                    or (self._restore_by is not None and time.monotonic() >= self._restore_by))
+        try:
+            await self._port_sent_out(give_up)
+            if self._hold is None and self._to_restore():
+                self._restore_now()
+        finally:
+            self._restore_by = None
+            self._restored.set()
+        if self._hold is not None:  # (a job took the port meanwhile: after it)
+            self.unless_held(self._restore_port_settings)
+
+    def _hurry_restore(self) -> None:
+        """Something waits for the restore: it waits SETTLE_MAX_S more at most."""
+        if not self._restored.is_set() and self._restore_by is None:
+            self._restore_by = time.monotonic() + SETTLE_MAX_S
+
+    async def _line_ready(self, client: _ClientConn) -> None:
+        """Before an RFC 2217 client's session begins: the port is put back first (with
+        rfc2217_restore_on_disconnect) from what the client before it set, which may have
+        been kicked for it a moment ago and not be done yet."""
+        if not self._restores:
             return
+        client.waits = True
+        try:
+            end = time.monotonic() + SETTLE_MAX_S + 0.5
+            while time.monotonic() < end and not client.closing and (
+                    not self._restored.is_set() or any(getattr(c, "closing", False)
+                                           for c in self._clients)):
+                self._hurry_restore()
+                await asyncio.sleep(0.01)
+        finally:
+            client.waits = False
+
+    def _restore_now(self) -> None:
+        m, ser = self.mapping, self._link.serial
         restored = False
         for name, value in serial_io.port_settings(m.serial).items():
             try:
@@ -1969,10 +2372,7 @@ class MappingRunner:
             if self._hold is not None:   # (a port reopened while a job holds it: after it)
                 self.unless_held(self._send_open_string, "the open string goes")
             else:
-                text = self.mapping.options.openstr.encode("utf-8", "replace")
-                writer.write(text)
-                self.history.to_device(0, text)
-                await writer.drain()
+                await self._send_own(writer, self.mapping.options.openstr)
         try:
             await self._serial_read_loop(reader)
         finally:
@@ -1982,7 +2382,8 @@ class MappingRunner:
     async def _serial_on_demand(self) -> None:
         """open_on_connect: keep the port open (SerialLink.run, as always: reopened when it
         goes away) only while it is wanted, and close it port_linger_s after the last
-        client left, so another program can use it until the next one connects."""
+        client left (and once the port has sent what that wrote, and the close string), so
+        another program can use it until the next one connects."""
         linger = port_linger(self.mapping.network)
         st, demand = self.status, self._demand
         self._log("the serial port is opened while a client is connected, and closed "
@@ -1998,6 +2399,9 @@ class MappingRunner:
                     # (stop() cancels it: asyncwait, never a lost cancellation)
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncwait.wait_for(demand.wanted.wait(), timeout=linger)
+                    # what the last client sent may still be on its way to the device, and
+                    # the restored settings and the close string come after it
+                    await self._port_sent_out(demand.wanted.is_set, self._line_busy)
                     # (a client taken just as the linger ran out wants the port, too)
                     if not demand.wanted.is_set():
                         break
@@ -2173,7 +2577,11 @@ class MappingRunner:
                     self._refused(peer_ip, peer_label, "port-not-open")
                     writer.close()
                 return None
-            if self._stop.is_set():
+            gone = _left_early(reader, writer, self.mapping.network.protocol)
+            if gone:
+                self._refusal_log(f"{peer_label} left while it waited for the serial port")
+            if gone or self._stop.is_set():
+                self._demand_changed()  # (open on connect: not wanted for this one)
                 if not handed:
                     writer.close()
                 return None
@@ -2244,23 +2652,33 @@ class MappingRunner:
     async def _serve(self, client: _ClientConn) -> None:
         """An admitted client (_admit), until it is gone; then what its leaving does."""
         try:
+            await self._line_ready(client)
             await client.run()
         finally:
-            self._clients.discard(client)
-            self._refresh_clients()
-            held = fmt_duration(time.monotonic() - client.connected_at)
-            why = f" — {client.close_reason}" if client.close_reason else ""
-            self._log(f"client disconnected: {client.peer} after {held}{why} "
-                      f"({len(self._clients)} total)")
-            self._end_session(client)
-            self.unless_held(self._restore_port_settings)
-            # closestr to device when the last client leaves (not into a job's data: while a
-            # job holds the port it goes once the hold ends, if no client came back then)
-            if not self._clients and self.mapping.options.closestr and self._link.writer:
-                if self._hold is not None:
-                    self.unless_held(self._send_close_string, "the close string goes")
-                else:
-                    await self._send_close_string()
+            self._leaving += 1  # (open on connect: the port stays open for what follows)
+            try:
+                await self._after_client(client)
+            finally:
+                self._leaving -= 1
+
+    async def _after_client(self, client: _ClientConn) -> None:
+        """A client is gone: its slot, the port's settings and the close string."""
+        self._clients.discard(client)
+        self._refresh_clients()
+        held = fmt_duration(time.monotonic() - client.connected_at)
+        why = f" — {client.close_reason}" if client.close_reason else ""
+        self._log(f"client disconnected: {client.peer} after {held}{why} "
+                  f"({len(self._clients)} total)")
+        self._end_session(client)
+        self.unless_held(self._restore_port_settings)
+        # closestr to device when the last client leaves (not into a job's data: while a
+        # job holds the port it goes once the hold ends, if no client came back then)
+        if not self._clients and self.mapping.options.closestr and self._link.writer:
+            if self._hold is not None:
+                self.unless_held(self._send_close_string, "the close string goes")
+            else:
+                await self._restored.wait()  # (it goes at the mapping's settings)
+                await self._send_close_string()
 
     def _end_session(self, client: _ClientConn) -> None:
         if client.session is not None:
@@ -2294,12 +2712,19 @@ class MappingRunner:
         ssl_ctx = self._client_ssl()
         error: BaseException = ConnectionError(f"no address for {host}")
         for family, _type, _proto, _name, sockaddr in infos:
-            try:
-                reader, writer = await asyncio.wait_for(
-                    asyncio.open_connection(
-                        str(sockaddr[0]), int(sockaddr[1]), family=family, ssl=ssl_ctx,
-                        server_hostname=host if ssl_ctx else None),
-                    timeout=net.connect_timeout_s or None)
+            address = str(sockaddr[0])
+            if family == socket.AF_INET6 and len(sockaddr) > 3 and sockaddr[3] \
+                    and "%" not in address:
+                address += f"%{sockaddr[3]}"  # a link-local address: only with its zone
+            opening = asyncio.ensure_future(asyncio.open_connection(
+                address, int(sockaddr[1]), family=family, ssl=ssl_ctx,
+                server_hostname=host if ssl_ctx else None))
+            try:  # (stop() cancels it: asyncwait, never a lost cancellation)
+                reader, writer = await asyncwait.wait_for(opening,
+                                                          net.connect_timeout_s or None)
+            except asyncio.CancelledError:
+                opening.add_done_callback(_abort_opened)  # (made in that very moment)
+                raise
             except asyncio.TimeoutError as e:
                 if getattr(e, "errno", None) is not None:
                     error = e  # the OS's own connect timeout, not ours
@@ -2333,8 +2758,12 @@ class MappingRunner:
                 raise
             except Exception as e:
                 st.connect_failures += 1
-                errors.append(str(e) if len(targets) == 1
-                              else f"{host_port(*targets[i])}: {e}")
+                why = str(e)
+                if not why and self.mapping.network.tls and isinstance(e, ConnectionError):
+                    why = "the server closed the connection during the TLS handshake"
+                why = why or describe_disconnect(e)
+                errors.append(why if len(targets) == 1
+                              else f"{host_port(*targets[i])}: {why}")
             if self._stop.is_set():
                 break
         raise ConnectionError("; ".join(errors))
@@ -2352,7 +2781,7 @@ class MappingRunner:
             except Exception:  # still away (said when the link went to another target)
                 continue
             client.request_graceful_close(
-                f"the first target {host_port(*target)} answers again")
+                f"the first target {host_port(*target)} answers again", linger=False)
             return conn
 
     async def _client_supervisor(self) -> None:
@@ -2384,6 +2813,9 @@ class MappingRunner:
                         index, reader, writer, tls_note = await self._connect_round(
                             targets, first)
                         current = first
+                    if self._stop.is_set():  # (stopped just as the connection was made)
+                        writer.transport.abort()
+                        break
                     target = host_port(*targets[index])
                     st.link_target = target
                     self._enable_keepalive(writer, target)
@@ -2408,6 +2840,7 @@ class MappingRunner:
                         name=f"connectout-return:{self.mapping.name}")
                         if index and back else None)
                     try:
+                        await self._line_ready(client)
                         await client.run()
                     finally:
                         if returner is not None:
@@ -2456,6 +2889,7 @@ class MappingRunner:
         backoff = self._bridge_backoff = Backoff()
         notes = NoteLog(self._log)
         failures = FailureLog(self._log, "serial bridge error")
+        steady, hints = Steadiness(backoff, failures), Hints(self._log)
         st = self.status
         sides = (self.mapping.serial, self.mapping.serial_b)
         first = 0  # the side opened first: 0 = A, 1 = B
@@ -2481,9 +2915,13 @@ class MappingRunner:
                     portdiag.Note("side", (side, note))
                     for side, ser in (("A", sa), ("B", sb)) for note in serial_io.open_notes(ser))
                 self.status.state = "running"
-                backoff.reset()
-                self._log(f"serial bridge open: {da} <-> {db}{failures.recovered()}")
-                said = ""
+                if not steady.quiet:
+                    said = ""
+
+                def say(both: str = f"{da} <-> {db}") -> None:
+                    self._log(f"serial bridge open: {both}{failures.recovered()}")
+
+                steady.opened(st.bytes_in + st.bytes_out, say)
                 self.history.event("port-open", device=f"{da} <-> {db}",
                                    settings=f"{sides[0].compact()} <-> {sides[1].compact()}")
                 notes(self.status.warnings)
@@ -2496,10 +2934,14 @@ class MappingRunner:
                 raise
             except Exception as e:
                 if not self._stop.is_set():
-                    # TaskGroup raises an ExceptionGroup; flatten its messages
+                    # TaskGroup raises an ExceptionGroup; flatten its messages, the same
+                    # one of both sides once (else the text changes with whether the other
+                    # side had failed too by then, and each change is logged)
                     inner = getattr(e, "exceptions", None)
-                    st.last_error = "; ".join(str(x) for x in inner) if inner else str(e)
+                    st.last_error = "; ".join(dict.fromkeys(str(x) for x in inner)) \
+                        if inner else str(e)
                     if was_open:
+                        steady.lost(st.bytes_in + st.bytes_out)
                         st.device_lost += 1
                         st.state = "reconnecting"
                     else:
@@ -2510,20 +2952,23 @@ class MappingRunner:
                         said = st.last_error
                         self.history.event("port-error", error=st.last_error, lost=was_open,
                                            side="" if was_open else "AB"[first])
-                    hint = None if was_open else await asyncio.to_thread(
-                        explain, e, sides[first])
+                    hint = None if was_open else await hints(e, sides[first])
                     st.hint = portdiag.Note("side", ("AB"[first], hint)) if hint else None
             finally:
+                steady.closed()
                 self.status.warnings = ()
                 if was_open:
                     self.history.event("port-close")
-                await asyncio.gather(*(close_stream(port[1], self._log)
+                await asyncio.gather(*(close_stream(port[1], self._log, self._close_dropped)
                                        for port in opened if port is not None))
             if self._stop.is_set():
                 break
             self.status.reconnects += 1
             if not await backoff.wait(self._stop):
                 break
+
+    def _close_dropped(self, n: int) -> None:
+        self.status.bytes_dropped += n
 
     async def _pump_serial_pair(self, reader, writer, tag: str) -> None:
         # port A is "the device" of the counters and the live view: A -> B counts as in,

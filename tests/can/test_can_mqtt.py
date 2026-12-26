@@ -20,7 +20,7 @@ simulated bus. Checked:
     the bus's folder.
 Needs paho-mqtt for the broker parts (SKIP without it; SER2NETWEB_OPTIONAL_TESTS=1 makes
 that a failure). Binds 127.0.0.1: run it through tests/run_all.py or in a network
-namespace. Run: python3 tests/test_can_mqtt.py
+namespace. Run: python3 tests/can/test_can_mqtt.py
 """
 import asyncio
 import json
@@ -322,6 +322,8 @@ async def commands_off(broker):
     bridge = cm.CanMqttBridge(hub, signals=sig, state_dir="")
     assert await bridge.start()
     db = load_db()
+    # (a value decoded before the births would be in them, and no DDATA would come)
+    assert await until(lambda: _metrics(broker, "DBIRTH", "Slow"))
     peer.send(0x102, dbc.encode(db, "Slow", {"Flag": 0, "Value": 4}))
     assert await until(lambda: _metrics(broker, "DDATA", "Slow"))
     n = len(_metrics(broker, "DDATA", "Slow"))

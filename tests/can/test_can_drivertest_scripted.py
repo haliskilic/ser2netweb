@@ -9,8 +9,10 @@ test gives, so each is reported exactly once.
   * sequence: error and remote frames apart, frames too short for the counter, the end at
     max_problems, at duration_s with nothing received (fail), loss on this side in the
     summary;
-  * id sweep: both formats of 29-bit filters, ranges cut at max_probes, a fixed reply
-    identifier, probes the hub refuses (listed) or refuses for good (the job ends), probes
+  * id sweep: both formats of 29-bit filters, ranges cut at max_probes (said, and no
+    pass), a fixed reply identifier (also from an adapter without transmit echoes, whose
+    device answers before the frame shows as sent), probes the hub refuses (listed; not
+    started only when it refuses them all) or refuses for good (the job ends), probes
     not sent, late replies and other frames, the bus closing the session;
   * generator: CAN FD lengths, bursts held above the bus-load ceiling and by a full
     outstanding limit, a catch-up after it fell behind, every transmit result (expired,
@@ -19,10 +21,11 @@ test gives, so each is reported exactly once.
   * timing matrix: bit rates x data bit rates, settings the adapter did not take, a refusal
     during the echo, listening with error frames, a cancel between steps, steps given as
     a dataclass that BusSettings does not know;
-  * latency: a refusal, a failed request, an early and a non-matching response, error
+    also: a 29-bit range, no gap, a target load after a hold, results that never come;
+  * latency (also on an adapter without transmit echoes): a refusal, a failed request, an early and a non-matching response, error
     frames, the bus closing the session, a cancel during the interval;
   * expectation: a stimulus refused, not sent, or never confirmed; events, the bus
-    closing the session, a cancel (no verdict);
+    closing the session, a cancel (no verdict); thousands of frames;
   * responder: its replies refused, failed, unknown results, events, remote and short
     frames, every rule spent, duration_s, the bus closing the session.
 
@@ -190,6 +193,15 @@ def test_sequence_paths():
     assert job.wait(WAIT)
     r = job.status()["result"]
     assert r["gaps"] == 2 and r["problems"]["counts"] == {"gap": 2}, r
+    # the device stops long before the count: no verdict, and what is missing is said
+    hub = FakeHub()
+    job = _start(hub, "sequence", {"id": "2", "count": 100, "duration_s": 0.3})
+    for i in range(5):
+        hub.reply(hub.sessions[0], 0x2, bytes([i]))
+    assert job.wait(WAIT)
+    st = job.status()
+    assert st["verdict"] is None and st["result"]["short_of_count"] == 95, st
+    assert "95 frames are missing to the count" in st["summary"], st["summary"]
     # duration_s with nothing received: a fail, no frames
     job, st = _run(FakeHub(), "sequence", {"id": "2", "duration_s": 0.2})
     assert st["verdict"] == "fail" and st["result"]["received"] == 0, st
@@ -257,6 +269,76 @@ def test_id_sweep_paths():
     assert st["state"] == "error" and st["error"]["code"] == "closed", st
     print("id sweep: 29-bit filters in both formats, fixed reply identifier, ranges cut, "
           "refused and unsent probes, late replies, other frames, closed  OK")
+
+
+def test_id_sweep_cut():
+    """A range longer than max_probes is cut: said in the result and the summary, and what was
+    not tried is no pass."""
+    params = {"filters": ["18DA0000x/1FFF0000"], "neighbours": False, "max_probes": 6,
+              "in_flight": 4, "reply_timeout_ms": 2000}
+
+    def answers(hub, s, req):
+        hub.echo(s, req)
+        hub.reply(s, req.can_id + 1, b"\x01")
+
+    for ids, probes, cut in (("18DA0000x-18DAFFFFx", 6, True), ("18DA0010x-18DA0014x", 6, False),
+                             ("18DA0010x-18DA0015x", 6, True),
+                             # (many short ranges: the rest is not even looked at)
+                             (", ".join(["18DA0010x-18DA0014x"] * 5 + ["18DA0020x"]), 6, True)):
+        job, st = _run(FakeHub(dut=answers), "id-sweep", {**params, "ids": ids})
+        r = st["result"]
+        assert (r["probes"], r["truncated"]) == (probes, cut), (ids, r["probes"], r["truncated"])
+        assert r["reacted"] == probes and r["unexpected_reject_count"] == 0, r["reacted"]
+        assert st["verdict"] == (None if cut else "pass"), (ids, st["verdict"])
+        assert ("the sweep was cut at 6 probes" in st["summary"]) is cut, st["summary"]
+    print("id sweep: a range cut at max_probes is said, without a pass  OK")
+
+
+def test_id_sweep_refused_identifiers():
+    """An identifier the bus may not send is listed as refused, wherever it stands; the sweep
+    is refused when none may be sent, or for any other reason."""
+    def hub_allowing(*ids):
+        hub = FakeHub(dut=lambda hub, s, req: hub.echo(s, req) and None
+                      if req.can_id in ids else "id-not-allowed")
+        hub.tx_refusal = lambda s, can_id, flags, raw: None if can_id in ids else "id-not-allowed"
+        return hub
+
+    job, st = _run(hub_allowing(0x110, 0x111), "id-sweep", {"ids": "10E-111",
+                                                            "reply_timeout_ms": 5})
+    r = st["result"]
+    assert (r["tried"], r["refused"]) == (2, 2), r
+    assert [row["id"] for row in r["rows"] if row["refused"]] == ["10E", "10F"], r["rows"]
+    for hub, code in ((hub_allowing(), "id-not-allowed"), (FakeHub(refusal="listen-only"),
+                                                           "listen-only")):
+        try:
+            _start(hub, "id-sweep", {"ids": "10E-111"})
+            raise AssertionError(f"started though refused with {code}")
+        except jobs.JobError as e:
+            assert e.code == code, e.code
+    print("id sweep: identifiers that may not be sent are listed as refused, the first one "
+          "too; refused when none may be  OK")
+
+
+def test_id_sweep_fixed_answer_without_echoes():
+    """An adapter without transmit echoes: the hub shows a probe as sent when its estimated
+    time is over, after a quick device's answer (which has a fixed identifier here)."""
+    def quick(hub, s, req):
+        time.sleep(0.002)                                 # its time on the wire and more
+        if req.can_id & 0x7F0 == 0x120:
+            hub.reply(s, 0x7E8, b"\x01")
+        hub.echo(s, req)
+        hub.tx(s, req, "sent")
+
+    params = {"filters": ["120/7F0"], "ids": "11E-131", "neighbours": False, "reply_id": "7E8",
+              "reply_timeout_ms": 20}
+    job, st = _run(FakeHub(dut=quick, confirms=False), "id-sweep", params)
+    r = st["result"]
+    assert (r["accepted"], st["verdict"]) == (["120-12F"], "pass"), (r["accepted"], r["late"])
+    # with echoes, an answer before the probe's own echo is not that probe's
+    job, st = _run(FakeHub(dut=quick), "id-sweep", {**params, "ids": "120"})
+    assert st["result"]["reacted"] == 0, st["result"]
+    print("id sweep with a fixed answer on an adapter without echoes: an answer before the "
+          "probe shows as sent counts  OK")
 
 
 # ---------------------------------------------------------------------------- generator
@@ -339,6 +421,78 @@ def test_generator_held_behind_and_closed():
     assert st["result"]["error_frames"] >= 1, st["result"]
     print("generator: held above the load ceiling and by the outstanding limit, no "
           "catching-up burst after falling behind, frames never confirmed, closed  OK")
+
+
+def test_generator_range_format():
+    """An x on a limit of the range makes it one of 29-bit identifiers, whatever `extended`
+    says; the first of them is what the bus is asked about."""
+    asked = []
+    for mode, low, high in (("random", "18DA0000x", "18DAFFFFx"), ("increment", "0", "3x"),
+                            ("increment", "18DA0000x", "18DA0003x")):
+        hub = FakeHub(dut=_confirming())
+        hub.tx_refusal = lambda s, can_id, flags, raw: asked.append(can_id)
+        _job, st = _run(hub, "generator", {"id_mode": mode, "id_min": low, "id_max": high,
+                                           "count": 8, "gap_ms": 0, "burst": 8, "seed": 5})
+        ids = [req.can_id for _s, req in hub.sent]
+        first, last = dt._id(low, "") | CAN_EFF_FLAG, dt._id(high, "")
+        assert len(ids) == 8 and all(first <= i <= last for i in ids), [hex(i) for i in ids]
+        assert asked[-1] == first, hex(asked[-1])
+        if mode == "increment":
+            assert ids == [first + i % 4 for i in range(8)], [hex(i) for i in ids]
+    hub = FakeHub(dut=_confirming())
+    _run(hub, "generator", {"count": 8, "gap_ms": 0, "burst": 8, "seed": 5})
+    assert all(req.can_id <= 0x7FF for _s, req in hub.sent), "11 bit without an x"
+    print("generator: a range with an x sends 29-bit identifiers in it  OK")
+
+
+def test_generator_without_a_gap():
+    """gap_ms 0: with its frames all queued the job waits for a result; it doesn't loop."""
+    hub = FakeHub()                                  # (nothing is ever confirmed)
+    looks = []
+    hub.load_percent = lambda: looks.append(1) or 0.0
+    job = _start(hub, "generator", {"duration_s": 1, "gap_ms": 0, "max_outstanding": 64})
+    assert _wait(lambda: len(hub.sent) == 64)
+    before = len(looks)
+    time.sleep(0.5)
+    passes = len(looks) - before
+    job.cancel()
+    assert job.wait(WAIT)
+    assert passes < 200, f"{passes} looks at the bus load in 0.5 s"
+    # confirmed at once: as many as a full bus carries, not as many as the computer can
+    hub = FakeHub(dut=_confirming())
+    _job, st = _run(hub, "generator", {"duration_s": 0.5, "gap_ms": 0})
+    r = st["result"]
+    assert 500 < r["sent"] <= 40_000 * r["elapsed_s"], (r["sent"], r["elapsed_s"])
+    print("generator without a gap: waits while its frames are queued, a full bus's rate  OK")
+
+
+def test_generator_after_a_hold():
+    """What a target load could not send while the load ceiling held it is not made up for."""
+    hub = FakeHub(dut=_confirming(), tx={"max_load_percent": 50.0}, load=80.0)
+    batches = []
+    submit = hub.submit
+    hub.submit = lambda s, reqs: (batches.append(len(reqs)), submit(s, reqs))[1]
+    job = _start(hub, "generator", {"target_load_percent": 50, "duration_s": 60,
+                                    "len_mode": "fixed", "length": 8, "max_outstanding": 5000})
+    assert _wait(lambda: job.status()["result"].get("held", 0) >= 20)       # (1 s and more)
+    hub.load = 0.0
+    assert _wait(lambda: len(batches) >= 5)
+    job.cancel()
+    assert job.wait(WAIT)
+    # (1 s at 50 % is 1850 frames of 135 bits; since the last look 0.05 s: about 95)
+    assert max(batches) < 900, batches[:5]
+    print("generator: a target load goes on at its pace after the ceiling held it  OK")
+
+
+def test_generator_never_confirmed():
+    hub = FakeHub(tx={"max_age_ms": 100})
+    t0 = time.monotonic()
+    job = _start(hub, "generator", {"count": 3, "duration_s": 0, "gap_ms": 0})
+    assert job.wait(20), "still running without a result for its frames"
+    st = job.status()
+    assert (st["state"], st["result"]["outstanding"]) == ("done", 3), st
+    assert time.monotonic() - t0 >= 3.0, "gave up at once"
+    print("generator with a count and no time limit: ends when no result comes any more  OK")
 
 
 # ---------------------------------------------------------------------------- timing matrix
@@ -473,7 +627,72 @@ def test_latency_paths():
           "refusal, closed, a cancel during the interval  OK")
 
 
+def test_latency_without_echoes():
+    """An adapter without transmit echoes: a quick device answers before the request shows as
+    sent. That answer counts, from the estimated end of the request; the echo that comes
+    after it is not the next request's."""
+    def quick(hub, s, req):
+        time.sleep(0.005)                                 # (its 0.27 ms on the wire and more)
+        hub.reply(s, 0x7E8, b"\x41")
+        hub.echo(s, req)
+        hub.tx(s, req, "sent")
+
+    params = {"count": 5, "interval_ms": 0, "timeout_ms": 100, "max_us": 1e6}
+    _job, st = _run(FakeHub(dut=quick, confirms=False), "latency", params)
+    r = st["result"]
+    assert (r["ok"], r["early"], r["timeouts"], st["verdict"]) == (5, 0, 0, "pass"), r
+    assert r["clock"] == {"estimated": 5} and r["latency_us"]["min"] >= 4000, r
+    # an answer sooner than the request can be on the wire is no answer to it
+    def before(hub, s, req):
+        hub.reply(s, 0x7E8, b"\x41")
+        time.sleep(0.05)
+        hub.echo(s, req)
+
+    params["count"] = 1
+    _job, st = _run(FakeHub(dut=before, confirms=False, actual={"bitrate": 100}), "latency",
+                    {**params, "timeout_ms": 20})
+    assert (st["result"]["early"], st["result"]["timeouts"]) == (1, 1), st["result"]
+    # with echoes nothing changed: what comes before the echo is early
+    _job, st = _run(FakeHub(dut=quick), "latency", params)
+    assert (st["result"]["ok"], st["result"]["early"]) == (0, 1), st["result"]
+    print("latency on an adapter without echoes: an answer before the request shows as sent "
+          "counts  OK")
+
+
 # ---------------------------------------------------------------------------- expectation
+def test_expectation_is_bounded():
+    """A long log file against a busy bus and a silent device: compared in no time, the first
+    entries listed and all counted, the job's parameters short."""
+    hub = FakeHub()
+    frames = [{"id": "200", "data": f"{i:04X}"} for i in range(5000)]
+    job = _start(hub, "expect", {"expected": frames, "all_ids": True, "window_ms": 3000})
+    for i in range(0, 20_000, 500):
+        hub.deliver(hub.sessions[0], *[hub.frame(0x300 + n % 7, b"\x01") for n in range(500)])
+    t0 = time.monotonic()
+    assert job.wait(60)
+    took = time.monotonic() - t0
+    st = job.status()
+    r = st["result"]
+    assert took < 15, f"{took:.1f} s"
+    assert (r["missing_count"], r["extra_count"], r["received"]) == (5000, 20_000, 20_000), {
+        k: v for k, v in r.items() if not isinstance(v, list)}
+    assert (len(r["missing"]), len(r["extra"])) == (dt.EXPECT_KEPT, dt.EXPECT_KEPT)
+    assert "0 of 5000 expected frames matched; 5000 missing, 0 different, 20000 extra" in \
+        st["summary"], st["summary"]
+    assert len(json.dumps(st)) < 150_000, len(json.dumps(st))
+    assert st["verdict"] == "fail" and r["expected"] == 5000, r["expected"]
+    # the timed frames out of tolerance are listed before the others
+    expected = [dt.parse_frame({"id": "100", "data": "01", "t_ms": i}) for i in range(1000)]
+    t0_ns = 1_000_000_000
+    got = [dt.Frame(i, t0_ns + (i + (50 if i == 900 else 0)) * 1_000_000, 0, 0x100, 0, 1,
+                    b"\x01", 0) for i in range(1000)]
+    r = dt.compare(expected, got, t0_ns=t0_ns)
+    assert (r["matched"], r["timing_count"], r["timing_failures"]) == (1000, 1000, 1), r["matched"]
+    assert [t["index"] for t in r["timing"] if not t["ok"]] == [900], len(r["timing"])
+    print("expectation: 5000 frames against 20000 others, the first entries listed and all "
+          "counted  OK")
+
+
 def test_expectation_paths():
     job, st = _run(FakeHub(dut=lambda h, s, req: "tx-disabled"), "expect",
                    {"expected": ["200#01"], "stimulus": ["100#01"], "window_ms": 50})
@@ -509,6 +728,29 @@ def test_expectation_paths():
                                                    "stimulus": ["100#01"],
                                                    "window_ms": 10_000})
     assert st["state"] == "error" and st["error"]["code"] == "closed", st
+    # without a stimulus the times count from the first frame that matches, not from the start
+    hub = FakeHub()
+    timed = [{"id": "200", "data": f"{i:02X}", "t_ms": 20 * i} for i in range(4)]
+    job = _start(hub, "expect", {"expected": timed, "tolerance_ms": 5})
+    time.sleep(0.15)
+    t0 = time.time_ns()
+    hub.deliver(hub.sessions[0], *[dt.Frame(i + 1, t0 + (20 * i + (9 if i == 3 else 0)) * 10**6,
+                                            0, 0x200, 0, 1, bytes([i]), 0) for i in range(4)])
+    assert job.wait(WAIT)
+    st = job.status()
+    assert [t["ok"] for t in st["result"]["timing"]] == [True] * 3 + [False], st["result"]
+    assert st["verdict"] == "fail" and "1 came outside its time tolerance" in st["summary"], st
+    for bad in (float("nan"), float("inf"), 10**400):
+        try:
+            _start(FakeHub(), "expect", {"expected": [{"id": "1", "t_ms": bad}]})
+            raise AssertionError(f"{bad} was taken")
+        except jobs.JobError as e:
+            assert e.code == "bad-request", e
+    try:
+        jobs.read_params(dt.SequenceParams, {"duration_s": 10**400})
+        raise AssertionError("taken")
+    except jobs.JobError as e:
+        assert e.code == "bad-request", e
     hub = FakeHub()
     job = _start(hub, "expect", {"expected": ["200#01"], "window_ms": 60_000})
     assert job.summary() == ""
@@ -563,13 +805,41 @@ def test_responder_paths():
           "short frames, every rule spent, duration_s, closed  OK")
 
 
+def test_responder_offset_is_checked():
+    """A rule that answers with an identifier offset is checked for the identifier it sends."""
+    def start(allowed, rule):
+        hub = FakeHub()
+        hub.tx_refusal = lambda s, can_id, flags, raw: None if can_id == allowed \
+            else "id-not-allowed"
+        try:
+            job = _start(hub, "responder", {"rules": [rule]})
+        except jobs.JobError as e:
+            return e.code
+        job.cancel()
+        assert job.wait(WAIT)
+        return ""
+
+    assert start(0x7E8, {"id": "7E0", "reply_offset": 8}) == ""
+    assert start(0x7E0, {"id": "7E0", "reply_offset": 8}) == "id-not-allowed"
+    assert start(0x18DA0002 | CAN_EFF_FLAG, {"id": "18DA0001x", "reply_offset": 1}) == ""
+    # (a wider mask: the reply's identifier varies; the hub refuses each one)
+    assert start(0x7E9, {"id": "7E0", "mask": "7F0", "reply_offset": 8}) == ""
+    assert start(0x7E8, {"id": "7E0", "reply_id": "7E9"}) == "id-not-allowed"
+    print("responder: checked for the identifier its first rule answers with  OK")
+
+
 def main():
     logging.basicConfig(level=logging.CRITICAL)
     for test in (test_canfdtest_faults, test_canfdtest_out_of_order_and_no_echo,
                  test_canfdtest_refused_and_closed, test_sequence_paths, test_id_sweep_paths,
+                 test_id_sweep_cut, test_id_sweep_refused_identifiers,
+                 test_id_sweep_fixed_answer_without_echoes,
                  test_generator_results_and_fd, test_generator_held_behind_and_closed,
-                 test_timing_matrix_paths, test_latency_paths, test_expectation_paths,
-                 test_responder_paths):
+                 test_generator_range_format, test_generator_without_a_gap,
+                 test_generator_after_a_hold, test_generator_never_confirmed,
+                 test_timing_matrix_paths, test_latency_paths, test_latency_without_echoes,
+                 test_expectation_is_bounded, test_expectation_paths, test_responder_paths,
+                 test_responder_offset_is_checked):
         t0 = time.monotonic()
         test()
         print(f"  ({test.__name__}: {time.monotonic() - t0:.1f} s)")

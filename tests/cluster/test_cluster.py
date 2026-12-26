@@ -20,7 +20,7 @@ Parts:
 Also the fleet view's edit of a mapping on a stand-in v2.7/v2.8 peer whose id this
 version would not take (kept as the peer's).
 
-Run: python3 tests/test_cluster.py
+Run: python3 tests/cluster/test_cluster.py
 """
 import contextlib
 import html as htmllib
@@ -57,15 +57,7 @@ from ser2netweb.engine.cluster import (AUTH_HEADER, PEER_TTL, ClusterDiscovery, 
                                 canonical_target, format_auth, key_header, parse_auth,
                                 reply_mac, request_mac)
 from ser2netweb.web.auth import hash_password
-from tests._server import server_log, ui_cookie
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+from tests._server import free_port, free_udp_port, server_log, ui_cookie
 
 
 def wait_port(port, timeout=15):
@@ -201,7 +193,7 @@ def test_endpoints():
     key = "test-cluster-key-123"
     with open(cfg, "w") as fh:
         json.dump({"admin_ui": {"bind_ip": "127.0.0.1", "port": ui},
-                   "cluster": {"enabled": True, "key": key, "discovery_port": free_port()}}, fh)
+                   "cluster": {"enabled": True, "key": key, "discovery_port": free_udp_port("")}}, fh)
     log = open(os.path.join(tmp, "server.out"), "wb")
     srv = subprocess.Popen([sys.executable, "ser2netweb.py", "--no-bootstrap", "--config", cfg],
                            cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
@@ -398,7 +390,7 @@ def test_endpoints():
         # legacy authentication off: the raw key is refused, signed requests still work
         st = post("/settings/cluster", {"_csrf": csrf(), "cluster_form": "2", "enabled": "on",
                                         "key": key, "discovery": "on",
-                                        "discovery_port": str(free_port())}).status
+                                        "discovery_port": str(free_udp_port(""))}).status
         assert st == 200
         code, body = raw_request(ui, "/api/cluster/local", {"X-Cluster-Key": key})
         assert code == 403 and json.loads(body)["reason"] == "legacy", (code, body)
@@ -413,7 +405,7 @@ def test_endpoints():
         print("legacy authentication off: raw key refused; refusals and raw-key use logged and "
               "audited once per change  OK")
 
-        print("\nPASS: LAN cluster discovery + key-guarded aggregated view")
+        print("LAN cluster discovery + key-guarded aggregated view  OK")
     finally:
         srv.terminate()
         try:
@@ -490,7 +482,7 @@ def test_manual_peer_and_remote_control():
     ui_a, ui_b = free_port(), free_port()
     # different discovery ports so the nodes DON'T auto-discover each other — the
     # manual peer is the only link, making the test deterministic.
-    dp_a, dp_b = free_port(), free_port()
+    dp_a, dp_b = free_udp_port(""), free_udp_port("")
     map_port, map_port2 = free_port(), free_port()
     node_b = {"admin_ui": {"bind_ip": "127.0.0.1", "port": ui_b},
               "users": [{"username": "admin", "password_hash": hash_password("clusteradmin1"),
@@ -750,10 +742,8 @@ def test_manual_peer_and_remote_control():
             got = post_page("/api/cluster/peer-save", browser_post(page))
             assert got == (200, ""), (sink["name"], got)
         after = b_mappings()
-        assert form_cases.relevant(after) == form_cases.relevant(before), [
-            (a["name"], a, b_) for a, b_ in zip(form_cases.relevant(before),
-                                                form_cases.relevant(after), strict=True)
-            if a != b_][:1]
+        assert after == before, [(a["name"], a, b_) for a, b_ in zip(before, after, strict=True)
+                                 if a != b_][:1]
         print(f"remote edit: {len(form_cases.mappings())} kitchen-sink mappings saved "
               "unchanged through the rendered form keep every setting  OK")
 
@@ -836,7 +826,7 @@ def test_manual_peer_and_remote_control():
         proxy.close()
         print("peer calls ignored HTTP(S)_PROXY / ALL_PROXY  OK")
 
-        print("\nPASS: manual peers + per-node health + remote control + remote edit")
+        print("manual peers + per-node health + remote control + remote edit  OK")
     finally:
         for proc, tmp in ((pa, ta), (pb, tb)):
             proc.terminate()
@@ -924,7 +914,7 @@ def test_edit_on_a_peer_with_its_own_id():
     stub_port = stub.server_address[1]
     ui_a = free_port()
     pa, ta = start_node({"admin_ui": {"bind_ip": "127.0.0.1", "port": ui_a},
-                         "cluster": {"enabled": True, "key": key, "discovery_port": free_port(),
+                         "cluster": {"enabled": True, "key": key, "discovery_port": free_udp_port(""),
                                      "peers": [f"127.0.0.1:{stub_port}"]}})
     try:
         assert wait_port(ui_a), "node did not start"
@@ -1128,14 +1118,14 @@ def test_signed_legacy_and_mismatch():
               "role": "admin", "pwd_version": 1}]
     old = OldNode(key)
     pb, tb = start_node({"admin_ui": {"bind_ip": "127.0.0.1", "port": ui_b}, "users": users,
-                         "cluster": {"enabled": True, "key": key, "discovery_port": free_port()}})
+                         "cluster": {"enabled": True, "key": key, "discovery_port": free_udp_port("")}})
     relay = Relay(ui_b)
     pd, td = start_node({"admin_ui": {"bind_ip": "127.0.0.1", "port": ui_d}, "users": users,
                          "cluster": {"enabled": True, "key": "another-fleet-key-98765",
-                                     "discovery_port": free_port()}})
+                                     "discovery_port": free_udp_port("")}})
     pa, ta = start_node({
         "admin_ui": {"bind_ip": "127.0.0.1", "port": ui_a}, "users": users,
-        "cluster": {"enabled": True, "key": key, "discovery_port": free_port(),
+        "cluster": {"enabled": True, "key": key, "discovery_port": free_udp_port(""),
                     "peers": [f"127.0.0.1:{relay.port}", f"127.0.0.1:{old.port}",
                               f"127.0.0.1:{ui_d}"]}})
     try:
@@ -1207,7 +1197,7 @@ def test_signed_legacy_and_mismatch():
             f"http://127.0.0.1:{ui_a}/settings/cluster", method="POST",
             data=urllib.parse.urlencode({
                 "_csrf": csrf, "cluster_form": "2", "enabled": "on", "key": key, "discovery": "on",
-                "discovery_port": str(free_port()),
+                "discovery_port": str(free_udp_port("")),
                 "peers": "\n".join(f"127.0.0.1:{p}" for p in (relay.port, old.port, ui_d))
             }).encode()), timeout=10).status
         assert st == 200
@@ -1239,6 +1229,7 @@ def main():
     test_manual_peer_and_remote_control()
     test_edit_on_a_peer_with_its_own_id()
     test_signed_legacy_and_mismatch()
+    print("\nPASS: LAN cluster")
 
 
 if __name__ == "__main__":

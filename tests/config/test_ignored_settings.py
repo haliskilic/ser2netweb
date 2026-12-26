@@ -8,17 +8,17 @@
     English, also when started from a Turkish web UI), the edit form, the REST API and
     the import preview show them; UDP no longer logs "closing N client(s)" for close-on.
 
-Run: python3 tests/test_ignored_settings.py
+Run: python3 tests/config/test_ignored_settings.py
 """
 import asyncio
 import json
 import os
-import socket
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from tests._server import free_udp_port
 from ser2netweb import i18n
 from ser2netweb.config import AppConfig, MappingConfig
 from ser2netweb.engine.bridge import MappingRunner, log_ignored_settings
@@ -99,12 +99,6 @@ def test_import_preview():
     assert "Mapping #1 (bridge): MQTT is on, but a serial-to-serial bridge" in text, text
     assert "Mapping #2 (udp): Telnet is not supported over UDP" in text, text
     print("import preview: names the ignored settings and telnet-over-UDP  OK")
-
-
-def free_udp_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 async def test_udp_closeon_runner():

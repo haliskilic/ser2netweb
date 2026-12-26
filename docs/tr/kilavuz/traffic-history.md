@@ -39,8 +39,13 @@ dosyaları, süreli kayıtlar ve CAN kayıtlarıyla yan yana çalışır.
   hattın en yenisi kalır (canlı olarak silinmiş bir hattınki de, silme kaydedilene kadar);
   all.log ilk silmeyi, sonra en fazla dakikada bir satırı yazar. Başka bir programın
   doldurduğu disk de aynı şekilde ele alınır: geçmiş ortak tabana yazmak yerine kendi en eski
-  segmentlerini siler ve bir hat ancak geçmişten silinecek bir şey kalmadığında duraklar (bir
-  boşluk kaydı ne kadarının eksik olduğunu söyler).
+  segmentlerini siler ve bir hat ancak geçmişten silinecek bir şey kalmadığında ya da silmek
+  yer açmadığında duraklar (bir boşluk kaydı ne kadarının eksik olduğunu söyler). Bazı dosya
+  sistemleri (btrfs, ZFS) silinen bir dosyanın yerini ancak saniyeler sonra gösterir: bu yer o
+  arada boş sayılır, böylece gerekenden fazlası silinmez. Bir dakika sonra hâlâ görünmüyorsa
+  (dosya sistemi anlık görüntüleri dosyaları tutuyordur) başka segment silinmez, all.log bunu
+  yazar ve hatlar diskte daha çok boş yer olunca devam eder; her saat bir segment daha
+  denenir.
 - **Özet zinciri:** her segment kendinden öncekinin üzerine bir SHA-256 zincir değeri taşır
   ve her saat her hattın zincir başı satırları da kendi aralarında bir özet zinciri olan
   `data/history/anchors.log` dosyasına, en yeni satırının özeti denetim kaydına yazılır
@@ -69,7 +74,10 @@ sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** se
   kapsıyorsa (yoğun bir CAN hattı) bir ipucu ne kadarını kapsadığını söyler; adminler için
   boyut formuyla birlikte.
 - **Oturumlar:** numara, tür, kim (hesap ya da token), adres, açılış, kapanış, süre, gelen ve
-  giden bayt (çerçeve), kapanma nedeni. Tıklamak o oturumun olaylarını gösterir. Oturumlarda ve
+  giden bayt (çerçeve), kapanma nedeni. Tıklamak o oturumun olaylarını gösterir. Liste
+  okunabilenlerden hazırlanır: bir segment açılamadığı sürece, onun içinde başlayıp biten bir
+  oturum listede yer almaz, yalnızca onun içinde biten bir oturum ise açık görünebilir
+  (olaylarda orada bir boşluk görünür, listenin indirilmesi de yarıda kesilir). Oturumlarda ve
   olaylarda bir kullanıcının adının yanında nasıl davrandığı yazar: *[yerel hesap]*, *[LDAP]*,
   *[Tek oturum açma (OIDC)]*, *[oturum açmadan]*, *[API token]* ya da *[küme düğümü, hub
   üzerinden]* (başka bir düğümün ilettiği bir çağrı): adı yalnızca bir başkasınınkine benzeyen
@@ -89,12 +97,13 @@ sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** se
 - **Modbus:** bir Modbus ağ geçidinin çerçeveleri baytlarının altında çözülmüş olarak
   gösterilir (birim, fonksiyon, adres, adet, değerler, bir istisna ve adı, hatalı CRC, bir
   Modbus/TCP çerçevesinin işlem numarası); her istek yanıtıyla eşlenir ve yanıt süresi
-  gösterilir. Modbus RTU taşıyan başka bir eşlemede **Modbus’ı çöz** işaretlenir. Yalnızca
+  gösterilir. Modbus RTU taşıyan başka bir eşlemede **Modbus’ı çöz** işaretlenir (master ağ
+  tarafında olmalı: cihaza gidenler istek olarak okunur; seri↔seri köprü çözülmez). Yalnızca
   görüntüdür: geçmiş baytları olduğu gibi tutar.
 - **Adminler** sekmede hattın boyutunu da (varsayılan, kendi boyutu ya da kapalı) ve **Bu
   geçmişi sil** düğmesini bulur.
 - **Yeniden oynatma:** geçmişin yeniden oynatılması varsa (bir eşleme: *Sanal cihaz olarak
-  yeniden oynat*; bir CAN hattı: *Trafik geçmişinden yeniden oynat*, operatörler), her oturum
+  oynat*; bir CAN hattı: *Trafik geçmişinden oynat*, operatörler), her oturum
   satırında **Yeniden oynat…**, Olaylar görünümünde **Bu aralığı yeniden oynat…** (gösterilen
   olaylar) bulunur ve yeniden oynatmayı doldurur.
 
@@ -105,18 +114,18 @@ sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** se
 | Biçim | Ne için |
 |---|---|
 | Metin (`.log`) | ms, UTC farkı, oturum ve adresiyle iz biçimi: `2026-12-12 19:52:07.123+03:00 #3 10.0.0.5:51234 net>ser [8] 01 03 ...`; oturumlar, hat olayları ve boşluklar kendi satırlarında, Modbus ` \| ` ardından çözülmüş |
-| CSV | olay başına bir satır: UTC zaman, epoch ns, kayıt, tür, oturum, oturumun türü, kullanıcısı ve adresi, yön, uzunluk, CAN kimliği (candump'ın yazdığı gibi: `123`, `18FF50E5x`) ve bayrakları (FD, BRS, ESI, RTR, ERR), hex, metin, ayrıntılar. BOM'lu UTF-8: bir hesap tablosu onu UTF-8 olarak okur. `=`, `+`, `-`, `@` (tam genişlikli biçimleri de), sekme ya da CR ile, boşluklardan ya da sıfır genişlikli karakterlerden sonra da, başlayan bir metin hücresinin önüne `'` konur; böylece hiçbir hesap tablosu bir cihazın ya da istemcinin baytlarını formül olarak çalıştırmaz; hex sütunu baytları tam olarak tutar |
+| CSV | olay başına bir satır: UTC zaman, epoch ns, kayıt, tür, oturum, oturumun türü, kullanıcısı ve adresi, yön, uzunluk, CAN kimliği (candump'ın yazdığı gibi: `123`, `18FF50E5x`) ve bayrakları (FD, BRS, ESI, RTR, ERR), hex, metin, ayrıntılar. BOM'lu UTF-8: bir hesap tablosu onu UTF-8 olarak okur. `=`, `+`, `-`, `@` (tam genişlikli biçimleri de), sekme ya da CR ile, boşluklardan ya da sıfır genişlikli karakterlerden sonra da, başlayan bir metin hücresinin önüne, hücre içinde de `;` ardından (Türkçe ya da Almanca bölge ayarlı bir hesap tablosu satırı orada böler) `'` konur; böylece hiçbir hesap tablosu bir cihazın ya da istemcinin baytlarını formül olarak çalıştırmaz; hex sütunu baytları tam olarak tutar |
 | JSON Lines | her alan, satır başına bir nesne (betikler, bir SIEM); satır ayırıcıları, bidi ve diğer denetim karakterleri metin biçimindeki gibi `\uXXXX` olarak yazılır, her kayıt tek satırdır |
-| pcapng | Wireshark: hat için bir arayüz, her veri kaydı için yönü ve ns zaman damgasıyla bir paket, oturum ve hattın olayları paket yorumlarında; bir CAN hattı SocketCAN çerçeveleri, bir eşlemenin baytları ham yük (`LINKTYPE_USER0`) olarak |
-| candump, ASC, TRC, BLF | can-utils, Vector ve PEAK araçları için bir CAN hattının çerçeveleri (biçimin yorum satırı varsa oturumlar ve olaylar yorum olarak; BLF python-can ister). Bir BLF dosyası ilk baytı gitmeden önce veri diskinde bütün olarak yapılır: en çok 500 000 kayıt (daha fazlası için candump ya da ASC alın) ve disk neredeyse doluyken yapılmaz |
+| pcapng | Wireshark: hat için bir arayüz, her veri kaydı için yönü ve ns zaman damgasıyla bir paket, oturum ve hattın olayları paket yorumlarında (son paketten sonrakiler sonda verisiz bir pakette); bir CAN hattı SocketCAN çerçeveleri, bir eşlemenin baytları ham yük (`LINKTYPE_USER0`) olarak |
+| candump, ASC, TRC, BLF | can-utils, Vector ve PEAK araçları için bir CAN hattının çerçeveleri (biçimin yorum satırı varsa oturumlar ve olaylar yorum olarak; BLF python-can ister). Bir istemcinin reddedilen, süresi geçen ya da gönderilemeyen çerçevesi metin biçimlerinde, sonucu önündeki yorumda olmak üzere bulunur; yorumu olmayan BLF dosyasına yazılmaz. Bir BLF dosyası ilk baytı gitmeden önce veri diskinde bütün olarak yapılır: en çok 500 000 kayıt (daha fazlası için candump ya da ASC alın) ve disk neredeyse doluyken yapılmaz |
 | Ham arşiv (`.zip`) | segmentler ve `manifest.json` saklandığı gibi: `ser2netweb history verify <zip>` çevrimdışı denetler, `ser2netweb history export <zip>` dönüştürür |
-| Oturumlar (CSV, JSON) | yalnızca oturum listesi, trafik olmadan; oturumların bittiği sırayla (hâlâ açık olanlar sonda) |
+| Oturumlar (CSV, JSON) | yalnızca oturum listesi, trafik olmadan (süzgeçlerden zaman aralığı ve oturum uygulanır); oturumların bittiği sırayla (hâlâ açık olanlar sonda) |
 
-Her indirme denetim kaydına yazılır (`history_export`, `api_history_export`: kim, hat, biçim,
-aralık, süzgeçler). Sonuna kadar okunamayan bir indirme (hasarlı bir blok, sınırın bu arada
-sildiği bir segment) yarıda kesilir: tarayıcı ya da istemci eksik bir indirme bildirir, asla
-tam bir indirme değil; all.log `broken off` yazar; `ser2netweb history export` 2 ile çıkar ve
-başladığı dosyayı siler.
+Her indirme denetim kaydına yazılır (`history_export`, `api_history_export`: kim, hat,
+biçim, aralık, süzgeçler). Sonuna kadar okunamayan bir indirme (hasarlı bir blok, açılamayan
+ya da sınırın bu arada sildiği bir segment) yarıda kesilir: tarayıcı ya da istemci eksik bir
+indirme bildirir, asla tam bir indirme değil; all.log `broken off` yazar; `ser2netweb
+history export` 2 ile çıkar ve başladığı dosyayı siler.
 
 Geçmişi okumak köprüleri hiç bekletmez: sayfalar, zincir denetimleri ve indirmeler kendi
 iş parçacıklarında çalışır; kullanıcı başına aynı anda en çok 2 okuma (sayfalar, zincir
@@ -160,7 +169,7 @@ kartta hatlar meşgulken büyük indirmeler daha uzun sürer.
 Bir izleyicinin Olaylar görünümü hangi yöne ne kadar gittiğini gösterir, neyin gittiğini asla.
 API token'ları rollerine uyar (viewer, operator); **hiçbir token boyut değiştirmez ya da
 silmez** (bir adminin token'ı da: bunu bir admin web arayüzünde yapar). **Geçmiş: okuma**
-(History: read) kapsamlı bir token (*Ayarlar → REST API token → Diğer token'lar*) her hattın
+(History: read) kapsamlı bir token (*Ayarlar → REST API token'ı → Diğer token'lar*) her hattın
 geçmişini trafiği ve indirmeleri dahil okur, başka hiçbir şeyi okuyamaz (`GET /api/v1/info`
 de): bir toplayıcı ya da SIEM için.
 
@@ -183,8 +192,8 @@ küçültmek en eski kayıtları hemen siler.
 
 | Hattaki trafik | Diskte | 100 MB yaklaşık |
 |---|---|---|
-| Bir GPS alıcısı: saniyede 2 NMEA cümlesi | 30 B/sn | 5 hafta |
-| Modbus RTU: saniyede 10 sorgu | 170 B/sn | 7 gün |
+| Bir GPS alıcısı: saniyede 2 NMEA cümlesi | 120 B/sn | 10 gün |
+| Modbus RTU: saniyede 10 sorgu | 230–300 B/sn | 4–5 gün |
 | CAN: saniyede 1000 çerçeve (500 kbit/s'in yaklaşık %35'i) | 3,5 KB/sn | 8 saat |
 | 115200 baud, iki yönde yarı yüklü, sıkıştırılamayan veri | 12 KB/sn | 2 saat |
 | Kimsenin kullanmadığı bir hat | yalnızca oturumlar ve olaylar | aylar |
@@ -211,12 +220,14 @@ ser2netweb history export plc.zip --format pcapng -o plc.pcapng
 
 `ser2netweb history verify <klasör | data/history | zip> [--anchor METİN] [--json]` bir hattı,
 her hattı ya da bir arşivi denetler (`--anchor` ile denetim kaydındaki bir zincir başına göre;
-`--json` sonucu JSON olarak yazar; çıkış durumu 0 sağlam, 1 bozuk, 2 okunamıyor);
+`--json` sonucu JSON olarak yazar; çıkış durumu 0 sağlam, 1 bozuk, 2 okunamıyor ya da trafik geçmişi değil);
 `ser2netweb history export <klasör | zip> --format BİÇİM [--from --to --session --dir --type
 --text --hex --can-id --can-mask --modbus --content hex|text|both --encoding KODLAMA --utc
 --gzip -o DOSYA]` her indirme biçimini yazar (`--content` ve `--encoding`: metin biçiminde
 baytlar onaltılık, metin ya da ikisi birden, ve metnin kodlaması, bir eşlemenin konsolundaki
-gibi).
+gibi). `-o` ile verilen dosya, yenisi tamamlanınca değiştirilir; dışa aktarma başarısız olursa
+olduğu gibi kalır (yeni dosya aynı klasörde oluşturulur, klasör yazılabilir olmalıdır).
+Okunan geçmişin kendisi çıktı olamaz.
 
 ## Diğer düğümler ve Tüm geçmiş
 
@@ -233,8 +244,8 @@ okuyarak gösterir:
   da trafik almaz — ve bir indirmeyi denetim kaydına `cluster-peer:<bu düğüm>/<kullanıcı>`
   olarak yazar. Bağlantıya dikkat: düz HTTP sunan cluster düğümleri başka bir düğümün
   hattının trafiğini (yazılan parolalar dahil), eşlemelerin ayarlarını zaten taşıdıkları gibi,
-  ağda açık metin olarak taşır — bunun önemli olduğu yerde cluster düğümlerinde *Admin TLS*'i
-  açın.
+  ağda açık metin olarak taşır — bunun önemli olduğu yerde cluster düğümlerinde *Yönetim
+  arayüzü için TLS*'i açın.
 - **Uzak düğümler** ([Filo güncellemeleri](fleet-updates.md#filo-güncellemeleri)'nde adres ve token'la
   eklenenler): geçmişleri, bu düğümün onlar için tuttuğu token'la, onlar için onaylanan
   sertifika üzerinden (düz HTTP yalnızca *Bu ağa güveniyorum* ile) ve **yalnızca o token'ın
@@ -265,15 +276,20 @@ okuyarak gösterir:
   bir indirme sürer). Yolda bozulan bir indirme — değiştirilmiş, kesilmiş, sahibi olan düğüm
   yarıda hata vermiş — bozuk biter (tarayıcı başarısız olduğunu gösterir), asla tamamlanmış bir
   dosya olarak değil. Bir düğüm üzerinden aynı anda en çok 8 indirme geçer, bunların en çok
-  3'ü bir kullanıcının ya da token'ın (sonra `429`). İki düğümün denetim kaydında da yer alır
+  3'ü bir kullanıcının ya da token'ın (sonra `429`); diğer düğümlerin hatlarının zincir
+  denetimleri de bu yerleri kullanır. İki düğümün denetim kaydında da yer alır
   (buradaki `history_export` düğümü adlandırır).
+- **Bir cluster düğümünün hattını okumak** (oturumları ve olayları) için kullanıcı ya da token
+  başına aynı anda 2 yer vardır; cluster düğümlerine geçmişleri için giden tüm isteklerin
+  toplam 6 yeri vardır, böylece cluster'ın geri kalanını bekletmezler. Birkaç saniye içinde yer
+  bulamayan bir okuma `429` yanıtını verir: birazdan yeniden deneyin.
 - **3.6.0 öncesi bir düğümün** okunacak geçmişi yoktur: hattının sayfası ve Tüm geçmiş
   *Geçmiş için <düğüm> üzerinde 3.6 gerekir* der (REST: `501 old_node`).
 
 Üst çubuktaki **Tüm geçmiş** (`/history`; 3.8.0 öncesinde *Geçmiş* bağlantısı ve *Geçmişe
 genel bakış* sayfası) her düğümün — bu düğüm,
 cluster'ınkiler ve uzak düğümler — her hattını gösterir: düğümü, türü, sınırından kullanılan boyutu,
-kapsamı, özet zinciri durumu ve **son arşivi** ile (bir [arşiv hedefine](#trafik-geçmişi) son
+kapsamı, özet zinciri durumu ve **son arşivi** ile (bir [arşiv hedefine](archives.md) son
 yükleme, varsa; yoksa boş). Silinen hatlar işaretlenir, okunamayan bir düğüm nedeniyle
 adlandırılır. Bir hat, Geçmiş sekmesini açar. **Oturumlarda ara**, her düğümdeki oturumları
 adrese, kullanıcıya, türe ve zaman aralığına göre bulur — kim hangi hatta, nereden ve ne zaman

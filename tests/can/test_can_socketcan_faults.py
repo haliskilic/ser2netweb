@@ -12,19 +12,20 @@ of other programs; send(): a full queue, a frame refused, a lost interface; link
 apply(), flush_tx() and restart() against a stand-in kernel: the down / set / up order (up
 also after a refused set), EPERM through the helper (its refusal as it is, its socket
 failing), NotPermitted without one, a restart the driver ignores (down and up); the
-receive buffer: granted, forced, through the helper, the log line; discovery without
+receive buffer: granted, forced, through the helper, the log line (once); a failed set-up
+that leaves the interface down; discovery without
 rtnetlink, a link that can't be read, by USB serial number or port (the first channel of
-an adapter with several); the sysfs walk (driver, USB device, USB/IP) over a copy of
+an adapter with several, or ":N"), a Kvaser's short one; the sysfs walk (driver, USB device, USB/IP) over a copy of
 sysfs; NotSupported on Windows.
 
 Linux: rtnetlink and ethtool against the kernel (a missing interface, EPERM for a change
-without CAP_NET_ADMIN). With vcan0 (tools/in_netns.sh, CI): opening on a kernel without
+without CAP_NET_ADMIN). With vcan0 (CI creates it: .github/workflows/ci.yml): opening on a kernel without
 CAN FD frames (a CAN FD frame refused) or SO_TIMESTAMPING (SO_TIMESTAMPNS stamps), a bind
 that fails, an interface gone between the check and the socket, the adapter's firmware and
 clock in the link info. Without vcan that part prints a SKIP line; SER2NETWEB_VCAN_TESTS=1
 makes it fail instead.
 
-Run: tools/in_netns.sh python3 tests/can/test_can_socketcan_faults.py
+Run (in a network namespace of its own, see ci.yml): python3 tests/can/test_can_socketcan_faults.py
 """
 import contextlib
 import errno
@@ -575,6 +576,72 @@ def test_reader_and_writer():
           "a full queue, a refused frame, a lost interface; close() twice  OK")
 
 
+def test_failed_down_and_up():
+    """A set-up that fails and leaves the interface down is not our own cycle: the reader
+    reports the interface down, so the hub goes on looking at it. A restart is one."""
+    if sys.platform == "win32":
+        print("SKIP a failed down and up: SocketCAN is Linux only")
+        return
+    full = dict(ctrlmode_supported=0x7FF, ctrlmode=0, state="stopped")
+    s = BusSettings(bitrate=250000, listen_only=False)
+
+    def backend(kernel):
+        b = _backend(kernel)
+        b._sock, b._poll = _Sock(), _Poll()
+        return b
+
+    def enetdown():
+        return OSError(errno.ENETDOWN, "Network is down")
+
+    # refused before anything happened (no helper), on an interface that is down
+    k = _Kernel(_link(flags=0, **full))
+    k.fail["down"] = errno.EPERM
+    b = backend(k)
+    with _swap(sc, "_helper", lambda: None):
+        _raises(NotPermitted, b.apply, s)
+    b._sock.items.append(enetdown())        # (what a socket bound to it reports, once)
+    _raises(AdapterMissing, b.recv, 0.01, contains="went down")
+    # down, then it can't come up: the reader has passed over the down by then
+    k = _Kernel(_link(flags=0, **full))
+    k.fail["up"] = errno.EINVAL
+    b = backend(k)
+    k_set = k.set
+
+    def read_meanwhile(body):
+        k_set(body)
+        if k.calls() == ["down"]:
+            b._sock.items.append(enetdown())
+            assert b.recv(0.01) == [], "ours so far"
+
+    k.set = read_meanwhile
+    _raises(BackendError, b.apply, s, contains="Invalid argument")
+    _raises(AdapterMissing, b.recv, 0.01, contains="went down")
+    # the settings refused, and an interface without bit timing refuses to come up too: the
+    # refusal of the settings is what is told
+    k = _Kernel(_link(flags=0, **full))
+    k.fail.update(settings=errno.EOPNOTSUPP, up=errno.EINVAL)
+    _raises(BackendError, backend(k).apply, s,
+            contains=f"failed: {os.strerror(errno.EOPNOTSUPP)}.")
+    assert k.calls() == ["down", "settings", "up"], k.calls()
+    # refused, but up again with what it had: nothing to report
+    k = _Kernel(_link(**full))
+    k.fail["settings"] = errno.EINVAL
+    b = backend(k)
+    _raises(BackendError, b.apply, s)
+    b._sock.items.append(enetdown())
+    assert b.recv(0.01) == [], "our own down and up, though refused"
+    # a restart that needs down and up
+    k = _Kernel(_link(**{**full, "state": "bus-off"}))
+    k.after_up = _link(**full)
+    b = backend(k)
+    b.restart()
+    assert k.calls() == ["restart", "down", "up"], k.calls()
+    b._sock.items.append(enetdown())
+    assert b.recv(0.01) == [], "a restart's own down is no lost interface"
+    print("a set-up that leaves the interface down is reported, with the settings' own "
+          "refusal; a restart's down and up is ours  OK")
+
+
 def test_link_info_paths():
     if sys.platform == "win32":
         print("SKIP link_info: SocketCAN is Linux only")
@@ -642,6 +709,11 @@ def test_receive_buffer():
     with _swap(sc, "_helper", lambda: None):
         assert b._raise_rcvbuf(_BufSock(2000), "vcan0") == 4000
     assert len(log) == 1 and "about 4 frames" in log[0] and "longer than 1 ms" in log[0], log
+    # an interface that is down is opened every 2 s: the same line is logged once
+    with _swap(sc, "_helper", lambda: None):
+        for _i in range(3):
+            assert b._raise_rcvbuf(_BufSock(2000), "vcan0") == 4000
+    assert len(log) == 1, log
     print("receive buffer: granted, forced, through the helper; the helper failing and the "
           "limit logged with what it means  OK")
 
@@ -717,6 +789,58 @@ def test_discovery_faults():
                 contains="No CAN adapter with serial number S1 and USB port 1-3 is plugged in.")
         _raises(AdapterMissing, sc.resolve, "can6", "", "2-1",
                 contains="No CAN adapter with USB port 2-1 is plugged in.")
+        # ":N": channel N, whatever the interfaces are called now
+        for channel in ("can0", "can6", "can7", ""):
+            assert sc.resolve(channel, serial="S1:0") == "can6", channel
+            assert sc.resolve(channel, serial="S1:1") == "can7", channel
+        assert sc.resolve("can0", usb_path="1-2:1") == "can7"
+        assert sc.resolve("can0", serial="S1:1", usb_path="1-2") == "can7"
+        _raises(AdapterMissing, sc.resolve, "can6", "S1:2", contains="serial number S1:2")
+        # without it: said when the name is no longer one of the adapter's channels
+        said = []
+        assert sc.resolve("can6", "S1", "", said.append) == "can6" and not said
+        assert sc.resolve("can5", "S2", "", said.append) == "can5" and not said
+        assert sc.resolve("can1", "S1", "", said.append) == "can6"
+        assert len(said) == 1 and "S1:0" in said[0] and "can6, can7" in said[0], said
+    # a driver that numbers no ports: by their order; a serial number with a colon of its own
+    found = [{"name": n, "usb": {"path": "1-4", "serial": "A:1"}, "dev_port": 0, "dev_id": 0}
+             for n in ("can3", "can2")]
+    with _swap(sc, "adapters", lambda: found):
+        assert sc.resolve("", serial="A:1") == "can2" and sc.resolve("", "A:1:1") == "can3"
+    # a Kvaser by the serial number alone, as CANlib and Kvaser's label tell it
+    def leaf(name, serial, path, vendor="0bfd", port=0):
+        return {"name": name, "usb": {"path": path, "serial": serial, "vendor": vendor},
+                "dev_port": port, "dev_id": 0}
+
+    found = [leaf("can0", "014244-27449", "1-1"), leaf("can1", "009999-00042", "1-2"),
+             leaf("can2", "009999-00042", "1-2", port=1), leaf("can3", "X-77", "1-3", "1d50"),
+             leaf("can4", "000001-55", "1-5"), leaf("can5", "000002-55", "1-6")]
+    with _swap(sc, "adapters", lambda: found):
+        assert sc.resolve("", "014244-27449") == sc.resolve("", "27449") == "can0"
+        assert sc.resolve("", "42") == "can1" and sc.resolve("", "42:1") == "can2"
+        for serial in ("77", "55", "2744"):       # (another vendor's, two adapters', part)
+            _raises(AdapterMissing, sc.resolve, "", serial, contains=f"number {serial} ")
+        assert sc.resolve("", "55", "1-6") == "can5", "the port tells the two apart"
+    # two adapters with one serial number: the USB port says which, then ":N" its channel
+    for ports in ((0, 1), (0, 0)):               # (a driver that numbers its ports, or not)
+        found = [leaf(f"can{2 * i + n}", "S1", f"1-{i + 1}", "1d50", ports[n])
+                 for i in (0, 1) for n in (0, 1)]
+        with _swap(sc, "adapters", lambda found=found: found):
+            for i, path in enumerate(("1-1", "1-2")):
+                for n in (0, 1):
+                    want = f"can{2 * i + n}"
+                    for serial, port in ((f"S1:{n}", path), ("S1", f"{path}:{n}"),
+                                         (f"S1:{n}", f"{path}:{n}"), ("", f"{path}:{n}")):
+                        got = sc.resolve("x", serial, port)
+                        assert got == want, (ports, serial, port, got, want)
+            _raises(AdapterMissing, sc.resolve, "x", "S1:0", "1-1:1", contains="S1:0 and")
+            # without the port: a channel N of either, and it is said
+            for serial, want in (("S1:1", "can1"), ("S1", "can0")):
+                said = []
+                assert sc.resolve("x", serial, "", said.append) == want, serial
+                assert len(said) == 1 and "1-1, 1-2" in said[0] and want in said[0], said
+                assert "serial number S1: " in said[0], said
+                assert sc.resolve("can3", serial, "", said.append) == "can3" and len(said) == 1
     print("discovery: no /sys/class/net, no rtnetlink, a link that can't be read; resolving "
           "by serial number and port (an adapter with several channels)  OK")
 
@@ -880,6 +1004,7 @@ def main():
     test_sysfs_walk()
     test_apply_flush_restart()
     test_reader_and_writer()
+    test_failed_down_and_up()
     test_link_info_paths()
     test_receive_buffer()
     test_helper_lookup()
@@ -896,7 +1021,7 @@ def main():
             print("FAIL SocketCAN tests on vcan requested (SER2NETWEB_VCAN_TESTS=1) but no "
                   "vcan0")
             return 1
-        print("SKIP SocketCAN faults on vcan0: no vcan0 (tools/in_netns.sh creates it); set "
+        print("SKIP SocketCAN faults on vcan0: no vcan0 (the ip commands of .github/workflows/ci.yml create it); set "
               "SER2NETWEB_VCAN_TESTS=1 to fail instead")
     else:
         vcan_open_variants()

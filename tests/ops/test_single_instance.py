@@ -9,7 +9,7 @@ A --set-password / --sign-out-all holds it briefly ("<pid> brief") while it chan
 config.json: a start waits for it (and refuses, saying so, if it takes too long), while
 an ordinary holder is refused at once.
 
-Run: python3 tests/test_single_instance.py
+Run: python3 tests/ops/test_single_instance.py
 """
 import os
 import subprocess

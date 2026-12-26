@@ -53,6 +53,12 @@ enter instead.
   Windows exports it; enter its full path, in Docker for example `/data/corp-ca.pem`).
   **Don't check the server certificate** turns that off (a warning stays on the page).
   Plain `ldap://` without StartTLS sends passwords unencrypted (warned too).
+  Enter the server with `ldap://` or `ldaps://`: a name that begins with `ldaps` without
+  either (`ldapserver.example.com` too) is connected to like `ldaps://`.
+- When the user's groups can't be read (the directory doesn't answer the search, say), they
+  are not taken for lost: a sign-in that would give no role, or a lower one than the account
+  has, is refused with a message of its own, and the account and its open sessions stay as
+  they are.
 - A failed bind, a user not found, a refused certificate and which groups a user had when
   none matched are written to `all.log` (`LDAP login denied for 'name': no group setting
   matches their groups: …`); the password is never logged.
@@ -95,5 +101,8 @@ failed: …` (an `http://` address in the discovery document).
 - Roles are refreshed at sign-in only: a user removed from a group keeps the role until the
   session ends (**Settings → Web UI access → Session lifetime**; **Sign out everyone**
   ends all sessions at once).
+- A sign-in that is refused because the groups give no role any more ends the account's
+  sessions and suspends its access tokens (**Settings → Access tokens** marks them, the REST
+  API answers them with 401); the next sign-in that gives a role makes them work again.
 - A failed directory or SSO sign-in is recorded like a failed password sign-in: in the
   audit log, and with the *Failed sign-in* notification when it is ticked.

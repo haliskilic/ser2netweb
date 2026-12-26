@@ -33,8 +33,9 @@ containers: .github/workflows/distro-packages.yml):
     stay out, and those folders hold pages only;
   * tools/release/bump_recipes.py --check finds nothing to change: the Arch and Alpine checksums of
     the files beside the recipes, the .SRCINFO, the browser libraries' versions;
-  * debian/copyright: DEP-5 with the repacking's Files-Excluded, LICENSE's text as the
-    AGPL-3.0-only licence, a paragraph for every browser library and copied module;
+  * debian/copyright: DEP-5 with the repacking's Files-Excluded, base-files' copy of the
+    AGPL named (lintian refuses its text there since Debian has one), LICENSE in the package
+    where base-files has none, a paragraph for every browser library and copied module;
     packaging/debian/missing_sources.py fetches the sources of every static file;
   * distro-packages.yml runs for a pull request that changes a recipe, by hand (a tag) and
     weekly, builds every target, each of which has to pass, reads only and gates nothing
@@ -214,8 +215,9 @@ def test_versions():
     # raises the version before its tag (and the tarball the recipes hash) exists, and
     # tools/release/bump_recipes.py moves them once it is out
     version = br.debian_version(read("debian", "debian", "changelog"))
-    assert tuple(map(int, version.split("."))) <= tuple(map(int, br.current_version().split("."))), \
-        version
+    # (a pre-release's X.Y.Z: 3.13.0-rc.1 comes after the 3.12.0 the recipes build)
+    current = br.current_version().split("-")[0]
+    assert tuple(map(int, version.split("."))) <= tuple(map(int, current.split("."))), version
     for name in ("fedora", "opensuse"):
         assert br.spec_field(read(name, "ser2netweb.spec"), "Version") == version, name
     fedora = read("fedora", "ser2netweb.spec")
@@ -596,10 +598,19 @@ def test_debian_copyright():
             licences[name[len("License: "):]] = body
         elif block.startswith("Files: "):
             files.append(block)
-    agpl = "\n".join("" if ln == " ." else ln[1:] for ln in licences["AGPL-3.0-only"].split("\n"))
+    agpl = " ".join(licences["AGPL-3.0-only"].split())
+    common = "/usr/share/common-licenses/AGPL-3.0"
+    assert "version 3 of the GNU Affero General Public License" in agpl and \
+        "of no other version" in agpl and f'"{common}"' in agpl, agpl
+    assert "TERMS AND CONDITIONS" not in text, "lintian: copyright-file-contains-full-agpl-license"
     with open(os.path.join(ROOT, "LICENSE"), encoding="utf-8") as fh:
-        assert agpl.strip("\n") == "\n".join(ln.rstrip() for ln in fh.read().splitlines()).strip(
-            "\n"), "the AGPL-3.0-only text is LICENSE's"
+        assert "GNU AFFERO GENERAL PUBLIC LICENSE" in fh.read(200), "LICENSE is the AGPL"
+    # a release without base-files' copy: the package has LICENSE (dh_compress: .gz)
+    docs = "usr/share/doc/ser2netweb/LICENSE"
+    assert f"/{docs}.gz" in agpl, agpl
+    assert (f"\nexecute_after_dh_installdocs:\n\ttest -e {common} || \\\n"
+            f"\t  install -D -m 644 LICENSE debian/ser2netweb/{docs}\n") in read(
+                "debian", "debian", "rules")
     assert set(licences) == {"AGPL-3.0-only", "BSD-3-clause", "Expat", "0BSD"}, set(licences)
     covered = " ".join(re.sub(r"(?m)^(?!Files:| ).*$", "", b) for b in files).split()
     with open(os.path.join(ROOT, "vendor", "npm", "package.json"), encoding="utf-8") as fh:
@@ -611,7 +622,7 @@ def test_debian_copyright():
         assert re.search(rf"(?m)^Files: debian/missing-sources/{re.escape(target)}", text), target
     assert set(missing_sources.WANT) == {e["package"] for e in record["files"].values()}, \
         "missing_sources.py fetches the source of every static file's package"
-    print("debian/copyright: DEP-5, Files-Excluded vendor/wheels, LICENSE as AGPL-3.0-only, a "
+    print("debian/copyright: DEP-5, Files-Excluded vendor/wheels, the AGPL of base-files, a "
           "paragraph per browser library, copied module and missing source  OK")
 
 

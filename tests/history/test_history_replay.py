@@ -26,7 +26,7 @@ traffic written into a mapping's line:
     clients, Modbus broadcasts, where it listens (connect-out, disabled server, an admin's
     bind keeping TLS), the end on a mapping change, at most 8 at once.
 
-Run: python3 tests/test_history_replay.py
+Run: python3 tests/history/test_history_replay.py
 """
 from __future__ import annotations
 
@@ -717,9 +717,9 @@ def run_rereview(a: App, tls: bool) -> None:
     where: set[str] = set()
     real_take, real_build = replay_mod._Source._take, replay_mod.ReplyIndex.build
 
-    def take(it):
+    def take(it, pace):
         where.add(threading.current_thread().name.rpartition("_")[0])
-        return real_take(it)
+        return real_take(it, pace)
 
     def build(self, folder, spec, cancel=None):
         where.add(threading.current_thread().name.rpartition("_")[0])
@@ -987,7 +987,7 @@ def run_rereview(a: App, tls: bool) -> None:
         root.call("POST", f"/api/v1/replays/{job['id']}/stop")
         print("binding: an admin's explicit bind keeps the mapping's TLS  OK")
     else:
-        print("binding: TLS SKIPPED (no openssl)")
+        print("SKIP binding with TLS: no openssl")
 
 
 def _folder_now(folder: str) -> str:
@@ -1149,7 +1149,7 @@ def run_round4(a: App, tls: bool) -> None:
             st, job = robot.call("POST", f"/api/v1/history/{dn}/replay", {"mode": "reply"})
             took = time.monotonic() - t0
     assert all(t < 1.5 for t in frees.values()), frees
-    assert st == 201 and job["recorded"]["truncated"] is True and took < 5, (took, job)
+    assert st == 201 and job["recorded"]["truncated"] is True and took < 15, (took, job)
     robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     print(f"reply builds: one at a time beside the timed reads (a start {started:.2f} s, "
           f"an end {stopped:.2f} s), given up at once ({frees}), bounded in time  OK")

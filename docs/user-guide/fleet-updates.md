@@ -36,16 +36,20 @@ all of this holds:
   node ID — the time Settings → *Updates* and the banner show is this node's own — and
   nothing starts in the window's last five minutes;
 - **nothing runs that it would interrupt** (what *Install* lists: a lent CAN adapter, a
-  capture, a replay, a job, a timeline recording, a mapping's timed capture, an import that
-  waits; live changes not saved as default don't hold it up: its log line says how many
+  capture, a replay, a job (a console sequence or file transfer too), a timeline recording,
+  a mapping's timed capture, an import that waits; live changes not saved as default don't hold it up: its log line says how many
   the restart drops); else it looks again every five minutes until the window ends, then
   the next window.
 
 It then installs as an admin's *Install* does (the backup, the hand-over, the new version's
 check of itself, the rollback), with `auto` as who asked in the audit log (`update_install`).
 It tries once per version and window: an installation that could not be handed over (a
-staged file that changed after it was verified, say) is tried again in the next window; one
-that was rolled back or failed is not tried again by itself (an admin may install it).
+staged file that changed after it was verified, say: it is downloaded again) is tried again
+in the next window; one
+that was rolled back or failed is not tried again by itself (an admin may install it), nor is one
+an admin went back from by hand. When root's updater could only not ask its sources at that
+moment (no connection, GitHub's limit of requests), nothing failed: the next window tries
+again, a rollout may ask for it, and the main ring does not hold it.
 Settings → *Updates* and the dashboard's banner say what it waits for and from when.
 
 **Approvals.** A minor or major release, and one that this node did not verify itself, waits
@@ -54,15 +58,19 @@ for an admin's approval: the banner and Settings → *Updates* say why (*a minor
 **Approve for the window** beside *Install* (now). An approved release is installed in the
 next window by the rules above (as `auto (approved by <admin>)`; one that is not verified is
 downloaded then, and the approval kept in its `staged.json`); **Withdraw the approval** takes
-it back. An approval is for one version on this node: it is kept in `update-state.json` and
+it back. An approval is for one version on this node and for the reasons it was given for: when
+another comes to them (a minor release approved while it was verified is *not verified* at a
+later check, say), it waits for a new approval. It is kept in `update-state.json` and
 the audit log (`update_approve`, `update_unapprove`) and dropped when that version is
 installed or the check offers another release. The notification *New ser2netweb release*
 and the log say "approval needed" for such a release.
 
 **A node that is switched off at night.** *If this node was off during its window*
 (`window.missed`): *wait for the next window* (`wait`, the default), or *install soon after
-it starts* (`at-start`): a node that did not run during its last window installs ten minutes
-after its start, by the same rules, until the next window begins.
+it starts* (`at-start`): a node that did not run during its last window (or only in its last
+five minutes), or slept through it, installs ten minutes after its start, by the same rules,
+until the next window begins. One that ran then has missed nothing, also when its mode or
+its window was another one.
 
 **Other nodes.** *Let an admin of another node of the LAN cluster have a release installed
 here* (`allow_peer_install`, off by default) is for a rollout from the cluster panel. Such a
@@ -127,7 +135,8 @@ server, another node); only *when* the mode *Automatic* installs one differs. Se
 - An early-ring node not heard from for more than 24 hours is not waited for (it is listed
   as *not heard from*), unless the last time it was heard from it was installing that
   release, or running it with its check of itself still under way: that holds it. One not
-  heard from for a week is forgotten (what it failed stays remembered, and so does a release
+  heard from for a week while a release is offered (the time without one does not count) is
+  forgotten (what it failed stays remembered, and so does a release
   it went silent installing: that release stays held until that node's own later
   installation of it holds); once every early-ring node is forgotten, the cluster counts as
   having no early ring.
@@ -156,8 +165,9 @@ audit log has `update_ring_open` and `update_ring_hold` (the mode *Automatic*).
 **How the nodes know.** Each node tells the cluster its ring in the answer the cluster panel
 already reads (`/api/cluster/local`: the cap `update-rings`, `updates.ring` — also while its
 updates are *Off* — and `updates.failed`, the releases whose installation failed there). A
-main-ring node reads those answers only while a release is offered, and only from nodes
-whose link is signed with the cluster key; nothing else is asked and nothing leaves the
+main-ring node reads those answers only while a release is offered (in the mode *Automatic*
+also once after each scheduled check, to know the early ring before the next release comes),
+and only from nodes whose link is signed with the cluster key; nothing else is asked and nothing leaves the
 LAN. In the mode *Automatic* it asks at most every 15 minutes — once an hour while the ring
 changes nothing (no wait, no early-ring node known, no failure noted) — and once more just
 before it installs a release by itself. In the modes *Notify* and *Download* it asks only
@@ -280,8 +290,8 @@ are asked through their REST API with the token this node keeps for them.
 - **Certificates.** From the first contact on, this node talks to the remote node only while
   it presents the certificate confirmed then (its fingerprint is kept as `tls_sha256`) — a
   self-signed certificate is fine — or one a CA this system trusts issued for the address's
-  host name. Another certificate (a new self-signed one after *Generate*, or a man in the
-  middle) is refused before anything is sent, the token included: the table says
+  host name. Another certificate (a new self-signed one after *Generate*, or another
+  server in between) is refused before anything is sent, the token included: the table says
   *certificate changed*, shows the new fingerprint and offers **Confirm this certificate**
   (compare it with that node's Settings → *Admin TLS* first; audited as
   `fleet_node_certificate`).
@@ -301,7 +311,9 @@ are asked through their REST API with the token this node keeps for them.
 **Scan the network…** looks for nodes on this site's own network: a range of at most 256
 addresses (a `/24`, or a `/120` of IPv6) of a private, link-local or loopback network
 (10.x, 172.16–31.x, 192.168.x, fd00::/8, …; a public range is refused: add such a node by its
-address), on up to four ports (default 8080, 8443, 443). Each address is asked
+address; an IPv6 link-local one, fe80::, is refused too: its addresses can't be reached
+without naming a network interface), on up to four ports (default 8080, 8443, 443). Each
+address is asked
 `GET /api/v1/health` — no token, no password — over HTTPS, then HTTP, with short timeouts and
 at most 32 connections at a time; what answers as ser2netweb is listed with its protocol and
 certificate, each with **Add**. It runs only when an admin starts it, never by itself, and

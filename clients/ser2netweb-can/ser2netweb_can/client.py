@@ -18,23 +18,29 @@ still has and says so (a gap event with "reset").
 from __future__ import annotations
 
 import asyncio
+import atexit
 import collections
 import contextlib
 import json
 import logging
+import socket
 import ssl
 import statistics
+import struct
+import sys
 import threading
 import time
-from typing import (Any, AsyncIterator, Callable, Coroutine, Deque, Dict, Iterable, List,
+import uuid
+import weakref
+from typing import (Any, AsyncIterator, Awaitable, Callable, Coroutine, Deque, Dict, Iterable, List,
                     NamedTuple, Optional, Sequence, Set, Tuple, TypeVar)
 
 from . import stream
 from ._version import __version__
 from .errors import (ApiError, AuthError, CanClientError, ConnectError, Disconnected, Forbidden,
-                     NotFound, ProtocolMismatch, RequestRefused, TlsError)
+                     NotFound, ProtocolMismatch, RequestRefused, TlsError, printable)
 from .frames import Event, Filter, Frame, Item, Outgoing, TxResult
-from .rest import RestClient, api_error, parse_url, stream_url, warn_plain
+from .rest import RestClient, api_error, check_token, parse_url, stream_url, warn_plain
 from .tls import TlsOptions, check_peer
 
 log = logging.getLogger("ser2netweb_can")
@@ -58,8 +64,37 @@ FD_ONLY: Dict[str, Any] = {"fd_non_iso": False, "tdc_mode": "", "tdcv": 0, "tdco
 TDC_MODES = ("", "auto", "manual", "off")
 # close codes after which connecting again does not help: access refused
 PERMANENT_CLOSE_CODES = frozenset((4002,))
-STALE_TX_S = 60.0           # a frame without an answer this long is reported as "timeout"
+STALE_TX_S = 60.0           # a frame without an answer this long is reported as "timeout" ...
+STALE_MARGIN_S = 10.0       # ... or this long past its max age, where that is later
 MAX_PENDING_TX = 20000      # frames waiting for their answer at a time
+# nothing heard of the server this long past the max age of the frames that wait for their
+# answer: it is asked (PING); no answer within this time again: the network holds the frames
+STALL_MARGIN_S = 1.0
+STALL_LOOK_S = 0.5
+RETRY_JOBS_S = 2.0          # how often periodic frames the server refused are tried again
+# refusals of a periodic frame that trying again does not change (the others pass: the bus
+# is starting, somebody holds the lock, transmission is off, ...)
+LASTING_REFUSALS = frozenset(("bad-frame", "bad-length", "bad-request", "id-not-allowed",
+                              "not-allowed"))
+# the bit timing in time quanta, which decides over the rate and the sample point
+SEGMENTS = ("tq", "prop_seg", "phase_seg1", "phase_seg2")
+
+
+async def _wait_for(aw: Awaitable[T], timeout: Optional[float]) -> T:
+    """asyncio.wait_for, but a cancellation of the caller is never lost: before Python 3.12
+    asyncio's own returns the result when the cancellation comes just after it."""
+    fut: asyncio.Future[T] = asyncio.ensure_future(aw)
+    try:
+        await asyncio.wait({fut}, timeout=timeout)
+    except BaseException:
+        fut.cancel()
+        raise
+    if not fut.done():
+        fut.cancel()
+        await asyncio.wait({fut})
+        if fut.cancelled():
+            raise asyncio.TimeoutError
+    return fut.result()
 
 
 class ClockEstimate(NamedTuple):
@@ -80,14 +115,23 @@ class PeriodicJob:
         self.period = period
         self.count = count
         self.server_id: Any = None
+        self.connection = 0      # the connection of the client server_id belongs to
+        self.waiting = ""        # why the server does not take it for now (tried again)
+        self.dropped = ""        # why it was given up
         self.started = time.monotonic()
 
     def remaining(self) -> int:
         """Beats left of a counted job (estimated from the time), 0 for an endless one."""
         if not self.count:
             return 0
-        done = int((time.monotonic() - self.started) / self.period) if self.period else 0
+        # (the server sends the first beat at once, the next ones a period apart)
+        done = int((time.monotonic() - self.started) / self.period) + 1 if self.period else 0
         return max(self.count - done, 0)
+
+    def over(self) -> bool:
+        """A counted job whose last beat was at least a period ago."""
+        return bool(self.count) and (
+            time.monotonic() - self.started > self.count * self.period)
 
     def __repr__(self) -> str:
         return (f"PeriodicJob(id={self.server_id!r}, can_id=0x{self.frame.can_id:X}, "
@@ -181,7 +225,7 @@ class _Buffer:
                 if left <= 0:
                     return None
                 try:
-                    await asyncio.wait_for(self._event.wait(), left)
+                    await _wait_for(self._event.wait(), left)
                 except asyncio.TimeoutError:
                     return None
 
@@ -207,8 +251,15 @@ def merged_settings(base: Dict[str, Any], changes: Dict[str, Any]) -> Dict[str, 
     server's PUT .../settings merges them: CAN FD switched off takes what only CAN FD has
     (FD_ONLY) back to not asked for, and a TDC mode takes the values it can't have back
     to 0 (tdcv, tdco and tdcf without TDC, tdcv in auto mode, where the controller measures
-    it), unless `changes` names them."""
+    it), a new bit rate or sample point the time segments of the old one (they would
+    decide), unless `changes` names them."""
     merged = {**{k: v for k, v in base.items() if k in SETTINGS_KEYS}, **changes}
+    for prefix in ("", "data_"):
+        segments = [prefix + key for key in SEGMENTS]
+        new_rate = any(key in changes and changes[key] != base.get(key)
+                       for key in (prefix + "bitrate", prefix + "sample_point"))
+        if new_rate and not any(key in changes for key in segments):
+            merged.update({key: 0 for key in segments if merged.get(key)})
     if changes.get("fd") is False:
         for key, value in FD_ONLY.items():
             if key not in changes:
@@ -251,6 +302,7 @@ class CanClient:
                  clock_interval: float = 60.0, open_timeout: float = 10.0,
                  request_timeout: float = 10.0) -> None:
         parse_url(url)   # (raises ValueError for a URL that is none)
+        check_token(token)
         self.url = url
         self.bus_ref = bus
         self.token = token or None
@@ -293,11 +345,24 @@ class CanClient:
         self._controls: Dict[int, Tuple[str, asyncio.Future[dict[str, Any]],
                                         Optional[Callable[[dict[str, Any]], None]]]] = {}
         self._pongs: Dict[int, asyncio.Future[int]] = {}
+        # ref -> its future, its callback, when to stop waiting for the answer
         self._tx: Dict[int, Tuple[asyncio.Future[TxResult],
                                   Optional[Callable[[TxResult], None]], float]] = {}
+        # while frames wait for their answer: when the server is asked whether it is there
+        # (_probed: it was; when that must have its answer), unless something is heard of it
+        self._answer_by: Optional[float] = None
+        self._answer_s = 0.0
+        self._probed = False
+        # names this client to the server at every connection: a new one ends the one before
+        # (its periodic frames), which the server may still take for alive
+        self._client_id = uuid.uuid4().hex
         self._ref = 0
         self._req = 0
         self._jobs: Dict[int, PeriodicJob] = {}
+        self._jobs_lock: Optional[asyncio.Lock] = None    # one request about them at a time
+        self._jobs_wake: Optional[asyncio.Event] = None   # try the refused ones again now
+        self._had_jobs = False    # a periodic frame of this client was sent
+        self._connection = 0      # counts the connections
         self._sessions: Set[Any] = set()
         self._own_seqs: Deque[int] = collections.deque(maxlen=4096)
         self._own_seq_set: Set[int] = set()
@@ -313,6 +378,8 @@ class CanClient:
         self.loop = asyncio.get_running_loop()
         self._buffer.bind()
         self._clock_lock = asyncio.Lock()
+        self._jobs_lock = asyncio.Lock()
+        self._jobs_wake = asyncio.Event()
         info = await self.loop.run_in_executor(None, self.rest.bus, self.bus_ref)
         self.bus_info = info
         self.bus_id = str(info.get("id") or self.bus_ref)
@@ -411,7 +478,7 @@ class CanClient:
                 raise ProtocolMismatch(f"the server did not take the {stream.SUBPROTOCOL} "
                                        "protocol (is it ser2netweb 3.2 or later?)")
             try:
-                message = await asyncio.wait_for(ws.recv(), self.open_timeout)
+                message = await _wait_for(ws.recv(), self.open_timeout)
             except asyncio.TimeoutError:
                 raise ConnectError("the server sent no hello") from None
             except ConnectionClosed as e:
@@ -442,9 +509,11 @@ class CanClient:
                 self.clock is None or not self.clock.samples):
             self.clock = ClockEstimate(int(server_time) - time.time_ns(), 0, 0, time.monotonic())
         # the connection's own state
+        self._connection += 1
         self._ws = ws
         self._close_code, self._close_text = None, ""
         self._outq = asyncio.Queue()
+        self._answer_by = None
         self._controls, self._pongs = {}, {}
         self._conn_done = asyncio.Event()
         self._conn_tasks = [loop.create_task(self._reader(ws)),
@@ -452,7 +521,7 @@ class CanClient:
         try:
             ring = self.snapshot.get("ring")
             epoch = self.snapshot.get("since")
-            mark = self.last_seq
+            mark = (self._first_after or 0) if first else self.last_seq
             after, reset = self._resume_point(first, ring if isinstance(ring, dict) else {},
                                               epoch)
             # (in the order a reader wants them: back, what is missing, then the frames
@@ -461,20 +530,27 @@ class CanClient:
                 self.stats["reconnects"] += 1
                 self._buffer.put([Event("reconnected", {"after_seq": after})])
             await self._subscribe(after, lambda reply: self._subscribed(
-                reply, after, mark if reset else None, epoch))
+                reply, after, mark if reset or reply.get("reset") else None, epoch))
             if not first:
                 await self._restore_jobs()
-        except BaseException:
+        except BaseException as e:
             await self._teardown()
             if not first:   # (the reader was told "reconnected": it is gone again)
                 self._buffer.put([Event("disconnected", {
-                    "reason": self._close_text or "the stream failed right after connecting"})])
+                    "reason": self._close_text or "the stream failed right after connecting"
+                    + (f": {e}" if isinstance(e, CanClientError) else "")})])
             raise
         self._conn_tasks.append(loop.create_task(self._housekeeping()))
 
     def _report_gap(self, gap: dict[str, Any]) -> None:
         self.stats["gaps"] += 1
-        self.stats["missed"] += int(gap.get("missed") or 0)
+        # (the server counts every frame of the bus: with a filter, or frames of this
+        # client's own that it does not get, how many of them it would have got is not known)
+        if self.filters or not self.errors or not self.own and (
+                self.stats["tx_sent"] or self._had_jobs):
+            gap["filtered"] = True
+        else:
+            self.stats["missed"] += int(gap.get("missed") or 0)
         self._buffer.put([Event("gap", gap)])
 
     def _resume_point(self, first: bool, ring: dict[str, Any], epoch: Any
@@ -485,7 +561,10 @@ class CanClient:
         mean nothing there, so it takes everything the new run still has."""
         last_seq = _int(ring.get("last_seq"))
         if first:
-            if self._first_after is not None:   # (the frames up to it are not wanted)
+            if self._first_after is not None:
+                if last_seq is not None and last_seq < self._first_after:
+                    return 0, True    # (a number of an earlier run: all of this one's)
+                # (the frames up to it are not wanted)
                 self.last_seq = max(self.last_seq, self._first_after)
                 return self._first_after, False
             if last_seq is not None:      # everything after the hello
@@ -524,6 +603,19 @@ class CanClient:
             self._report_gap({"after_seq": after, "first_seq": reply.get("first_seq"),
                               "missed": missed})
 
+    def _resubscribed(self, reply: dict[str, Any], after: Optional[int]) -> None:
+        """The reply to a subscribe() on a stream that goes on."""
+        missed = _int(reply.get("missed")) or 0
+        if after is None:
+            return
+        gap = {"after_seq": after, "first_seq": reply.get("first_seq"), "missed": missed}
+        if reply.get("reset"):   # (after_seq is a number of an earlier run of the bus)
+            self._report_gap({**gap, "reset": True})
+            return
+        self.last_seq = max(self.last_seq, after)
+        if missed > 0:
+            self._report_gap(gap)
+
     async def _supervise(self) -> None:
         """Waits for the connection to end, then connects again (or ends the client)."""
         while True:
@@ -544,16 +636,24 @@ class CanClient:
             delay = 0.5
             while True:
                 await asyncio.sleep(delay)
+                if self._closing:
+                    return
                 try:
                     await self._connect(first=False)
                     log.info("bus %s: connected again", self.bus_name)
                     break
                 except (AuthError, Forbidden, NotFound, ProtocolMismatch, TlsError) as e:
-                    self._finish(str(e), e)
-                    return
+                    # (a reverse proxy answers 404 too while the server behind it is away:
+                    # only the API's own "not_found" says that the bus is gone)
+                    if not isinstance(e, NotFound) or e.code == "not_found":
+                        self._finish(str(e), e)
+                        return
+                    log.info("bus %s: connecting again failed: %s", self.bus_name, e)
                 except (CanClientError, OSError) as e:
                     log.info("bus %s: connecting again failed: %s", self.bus_name, e)
-                    delay = min(delay * 2, 10.0)
+                except Exception:   # (never a client that is neither connected nor closed)
+                    log.exception("bus %s: connecting again failed", self.bus_name)
+                delay = min(delay * 2, 10.0)
 
     async def _teardown(self) -> None:
         """Ends the connection and fails everything that waits for it."""
@@ -596,6 +696,7 @@ class CanClient:
         from websockets.exceptions import ConnectionClosed
         try:
             async for message in ws:
+                self._heard()
                 if isinstance(message, str):
                     continue
                 try:
@@ -622,7 +723,7 @@ class CanClient:
         if code is not None:
             reason = getattr(ws, "close_reason", "") or ""
             self._close_code = code
-            self._close_text = self._close_text or (
+            self._close_text = self._close_text or printable(
                 f"the server closed the stream ({code}{': ' + reason if reason else ''})")
 
     async def _writer(self, ws: Any, queue: asyncio.Queue[Optional[bytes]]) -> None:
@@ -644,9 +745,11 @@ class CanClient:
                 self._conn_done.set()
 
     async def _housekeeping(self) -> None:
-        """The clock estimate (now and every clock_interval) and the frames that never got an
-        answer."""
+        """The clock estimate (now and every clock_interval), the frames that never got an
+        answer, the periodic frames that are over or wait to be taken."""
         next_clock: Optional[float] = 0.0
+        if self.snapshot.get("state") == "starting":   # (it may run since the hello)
+            await self._learn_settings()
         while True:
             now = time.monotonic()
             if next_clock is not None and now >= next_clock:
@@ -655,12 +758,61 @@ class CanClient:
                 except (CanClientError, asyncio.TimeoutError) as e:
                     log.debug("bus %s: clock estimate failed: %s", self.bus_name, e)
                 next_clock = now + self.clock_interval if self.clock_interval > 0 else None
-            stale = [ref for ref, (_f, _c, t) in self._tx.items() if now - t > STALE_TX_S]
+            if self._stalled():
+                return
+            now = time.monotonic()
+            stale = [ref for ref, (_f, _c, until) in self._tx.items() if now > until]
             for ref in stale:
-                fut, callback, _t = self._tx.pop(ref)
+                fut, callback, _until = self._tx.pop(ref)
                 self._settle(ref, fut, callback, TxResult(
-                    ref, "timeout", detail=f"no answer within {STALE_TX_S:g} s"))
-            await asyncio.sleep(2.0)
+                    ref, "timeout", detail="no answer in time"))
+            for key in [key for key, job in self._jobs.items() if job.over()]:
+                del self._jobs[key]
+            if self._jobs_wake is None:
+                return
+            self._jobs_wake.clear()
+            if any(job.waiting for job in self._jobs.values()):
+                try:
+                    await self._restore_jobs()
+                except CanClientError as e:
+                    log.debug("bus %s: periodic frames: %s", self.bus_name, e)
+            waiting = any(job.waiting for job in self._jobs.values())
+            with contextlib.suppress(asyncio.TimeoutError):
+                await _wait_for(self._jobs_wake.wait(), RETRY_JOBS_S
+                                if waiting or self._answer_by is None else STALL_LOOK_S)
+
+    def _heard(self) -> None:
+        """Something came from the server."""
+        self._probed = False
+        self._answer_by = time.monotonic() + self._answer_s if self._tx else None
+
+    def _stalled(self) -> bool:
+        """Whether the network holds back what this client sends (the server answers every
+        frame within its max age). The connection is then cut at once, with what the kernel
+        still has to send: when the network is back those frames would go onto the bus as if
+        they were new."""
+        ws, now = self._ws, time.monotonic()
+        if not self._tx:
+            self._answer_by = None
+        if ws is None or self._answer_by is None or now < self._answer_by:
+            return False
+        if not self._probed:
+            self._probed = True
+            self._answer_by = now + STALL_MARGIN_S + (
+                self.clock.rtt_ns / 1e9 if self.clock else 0.0)
+            self._send_raw(stream.encode_ping(time.time_ns()))
+            return False
+        self._close_text = "the server did not answer in time: frames sent are held back"
+        transport = getattr(ws, "transport", None)
+        if transport is not None:
+            sock = transport.get_extra_info("socket")
+            with contextlib.suppress(Exception):   # (closing drops the unsent data)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack(
+                    "hh" if sys.platform == "win32" else "ii", 1, 0))
+            transport.abort()
+        if self._conn_done is not None:
+            self._conn_done.set()
+        return True
 
     def _send_raw(self, message: bytes) -> None:
         if self._outq is None or self._ws is None:
@@ -709,14 +861,41 @@ class CanClient:
             elif kind == "state":
                 self.snapshot.update(data)
             self._buffer.put([Event(kind, data)])
+            if self._jobs_wake is not None and any(j.waiting for j in self._jobs.values()):
+                self._jobs_wake.set()
+            # (a `state` event has no settings: a bus whose adapter was not open yet when
+            # this client connected has some now)
+            if kind == "state" and data.get("state") == "running" and not _settings_of(
+                    self.snapshot) and self.loop is not None:
+                self._conn_tasks.append(self.loop.create_task(self._learn_settings()))
         elif kind == "closed":
-            self._close_text = f"the server closed the session ({d.get('reason') or 'no reason'})"
+            self._close_text = printable(
+                f"the server closed the session ({d.get('reason') or 'no reason'})")
         elif kind and kind != "hello":
             self._buffer.put([Event(kind, data)])
+
+    async def _learn_settings(self) -> None:
+        """Asks for the bus's settings; a "settings" event when it has some."""
+        try:
+            snapshot = await self.status()
+        except CanClientError as e:
+            log.debug("bus %s: status: %s", self.bus_name, e)
+            return
+        if _settings_of(snapshot):
+            self._buffer.put([Event("settings", {"settings": snapshot["settings"]})])
 
     def _on_reply(self, d: dict[str, Any]) -> None:
         req = d.get("req")
         entry = self._controls.pop(req, None) if isinstance(req, int) else None
+        if entry is None and req is not None:
+            # the answer to a request nobody waits for any more (it came too late): a
+            # periodic frame it started would run on without this client knowing it
+            if d.get("op") == "periodic_add" and d.get("ok") and _job_id(d) is not None:
+                self._req += 1
+                with contextlib.suppress(Disconnected):
+                    self._send_raw(stream.encode_control("periodic_remove", req=self._req,
+                                                         job=_job_id(d)))
+            return
         if entry is None:  # a server that does not echo "req": the oldest of that op
             for key, (op, _f, _h) in self._controls.items():
                 if op == d.get("op"):
@@ -794,13 +973,23 @@ class CanClient:
         this loop) gets the frame's TxResult. Call it on the client's event loop."""
         return [fut for _ref, fut in self._submit(frames, callback)]
 
-    def _submit(self, frames: Iterable[Outgoing], callback: Optional[Callable[[TxResult], None]]
-                ) -> List[Tuple[int, asyncio.Future[TxResult]]]:
+    def tx_option(self, key: str, default: int) -> int:
+        """A number of the bus's transmit settings (max_age_ms, session_queue)."""
+        tx = self.bus_info.get("tx")
+        value = tx.get(key) if isinstance(tx, dict) else None
+        return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 \
+            else default
+
+    def _submit(self, frames: Iterable[Outgoing], callback: Optional[Callable[[TxResult], None]],
+                wait: float = 0.0) -> List[Tuple[int, asyncio.Future[TxResult]]]:
+        """wait: the caller itself waits this long for the results."""
         loop = self._need_loop()
+        bus_age = self.tx_option("max_age_ms", 0)
         checked = [f.checked() for f in frames]
         out: List[Tuple[int, asyncio.Future[TxResult]]] = []
         requests = []
         now = time.monotonic()
+        stalled = self._stalled()
         for f in checked:
             ref = self._next_ref()
             fut: asyncio.Future[TxResult] = loop.create_future()
@@ -809,12 +998,20 @@ class CanClient:
                 self._settle(ref, fut, callback, TxResult(
                     ref, "disconnected", detail=self.closed_reason or "not connected"))
                 continue
+            if stalled:
+                self._settle(ref, fut, callback, TxResult(ref, "expired", detail=self._close_text))
+                continue
             if len(self._tx) >= MAX_PENDING_TX:
                 self._settle(ref, fut, callback, TxResult(
                     ref, "queue-full", detail=f"{MAX_PENDING_TX} frames of this client wait "
                     "for their answer"))
                 continue
-            self._tx[ref] = (fut, callback, now)
+            age = (f.max_age_ms or bus_age) / 1000.0
+            self._tx[ref] = (fut, callback, now + max(STALE_TX_S, age + STALE_MARGIN_S,
+                                                      wait + STALE_MARGIN_S))
+            self._answer_s = (age or STALE_MARGIN_S) + STALL_MARGIN_S
+            if self._answer_by is None:
+                self._answer_by, self._probed = now + self._answer_s, False
             requests.append(stream.WireRequest(ref, f.can_id, f.flags, f.length, f.gap_us,
                                                f.max_age_ms, f.data))
         for i in range(0, len(requests), stream.MAX_BATCH):
@@ -830,7 +1027,7 @@ class CanClient:
     async def send(self, frames: Iterable[Outgoing], timeout: float = 5.0) -> List[TxResult]:
         """Sends frames and waits for their results (in the same order); a frame without an
         answer after `timeout` seconds gets the result "timeout"."""
-        pending = self._submit(frames, None)
+        pending = self._submit(frames, None, timeout)
         futs = [fut for _ref, fut in pending]
         if futs:
             await asyncio.wait(futs, timeout=timeout)
@@ -859,9 +1056,10 @@ class CanClient:
         try:
             reply = await self._answer(fut, timeout or self.request_timeout)
         except asyncio.TimeoutError:
-            self._controls.pop(req, None)
             raise CanClientError(f"{op}: no answer within "
                                  f"{timeout or self.request_timeout:g} s") from None
+        finally:
+            self._controls.pop(req, None)
         if not reply.get("ok", False):
             raise RequestRefused(op, str(reply.get("error") or "refused"),
                                  str(reply.get("detail") or ""))
@@ -872,7 +1070,7 @@ class CanClient:
         asyncio.TimeoutError after `timeout` seconds."""
         ended = self._conn_done
         if ended is None:
-            return await asyncio.wait_for(fut, timeout)
+            return await _wait_for(fut, timeout)
         waiter: asyncio.Future[Any] = asyncio.ensure_future(ended.wait())
         both: Set[asyncio.Future[Any]] = {fut, waiter}
         try:
@@ -887,79 +1085,140 @@ class CanClient:
         raise asyncio.TimeoutError
 
     async def _subscribe(self, after_seq: Optional[int],
-                         hook: Optional[Callable[[dict[str, Any]], None]] = None
+                         hook: Optional[Callable[[dict[str, Any]], None]] = None,
+                         want: Optional[Tuple[Tuple[Filter, ...], bool, bool]] = None
                          ) -> dict[str, Any]:
-        return await self._control("subscribe", hook=hook,
-                                   filters=[list(f) for f in self.filters],
-                                   errors=self.errors, own=self.own, after_seq=after_seq)
+        filters, errors, own = want or (self.filters, self.errors, self.own)
+        return await self._control("subscribe", hook=hook, filters=[list(f) for f in filters],
+                                   errors=errors, own=own, after_seq=after_seq,
+                                   client=self._client_id)
 
     async def subscribe(self, filters: Optional[Iterable[Filter]] = None,
                         errors: Optional[bool] = None, own: Optional[bool] = None,
                         after_seq: Optional[int] = None) -> dict[str, Any]:
-        """Changes what the server sends (kept for later reconnects); after_seq: the frames
-        after it that the server still has come first (a gap event for those it no longer
-        has)."""
-        if filters is not None:
-            self.filters = tuple((int(i), int(m)) for i, m in filters)
-        if errors is not None:
-            self.errors = errors
-        if own is not None:
-            self.own = own
-        return await self._subscribe(after_seq, lambda reply: self._subscribed(
-            reply, after_seq, None, None))
+        """Changes what the server sends (kept for later reconnects; what it refuses, more
+        than 64 filters for one, changes nothing). after_seq: the frames after it that the
+        server still has and has not passed over on this connection yet come first. The
+        frames it already went through, sent or filtered out, do not come again: a new
+        client with after_seq gets those."""
+        want = (self.filters if filters is None else tuple((int(i), int(m)) for i, m in filters),
+                self.errors if errors is None else errors, self.own if own is None else own)
+
+        def taken(reply: dict[str, Any]) -> None:   # (before the frames after the reply)
+            self.filters, self.errors, self.own = want
+            self._resubscribed(reply, after_seq)
+
+        return await self._subscribe(after_seq, taken, want)
+
+    async def status(self) -> dict[str, Any]:
+        """The bus's status now (also in .snapshot from then on)."""
+        def taken(reply: dict[str, Any]) -> None:   # (before the events after the reply)
+            bus = reply.get("bus")
+            if isinstance(bus, dict):
+                self.snapshot = dict(bus)
+
+        await self._control("status", hook=taken)
+        return self.snapshot
 
     async def periodic_add(self, frame: Outgoing, period: float, count: int = 0) -> PeriodicJob:
         """The server sends `frame` every `period` seconds, `count` times (0: until removed or
-        until this client goes; the job is added again after a reconnect)."""
+        until this client goes). The job is added again after a reconnect; while the server
+        does not take it then (the bus is starting, somebody holds the lock, ...) it is
+        tried again, and "periodic" events say so."""
         if period <= 0:
             raise ValueError("the period must be above 0")
         job = PeriodicJob(frame.checked(), float(period), int(count))
-        await self._add_job(job, job.count)
-        self._jobs[id(job)] = job
+        async with self._need_jobs_lock():
+            await self._add_job(job, job.count)
+            self._jobs[id(job)] = job
         return job
 
+    def _need_jobs_lock(self) -> asyncio.Lock:
+        if self._jobs_lock is None:
+            raise RuntimeError("CanClient.open() first")
+        return self._jobs_lock
+
+    def _runs(self, job: PeriodicJob) -> bool:
+        """Whether the server has the job (its id is one of this connection)."""
+        return (job.server_id is not None and job.connection == self._connection
+                and self._ws is not None)
+
     async def _add_job(self, job: PeriodicJob, count: int) -> None:
+        connection = self._connection
         reply = await self._control("periodic_add", frame=job.frame.to_json(),
                                     period_ms=job.period * 1000.0, count=count)
-        for key in ("job", "job_id", "id"):
-            if reply.get(key) is not None:
-                job.server_id = reply[key]
-                break
+        job.server_id, job.connection = _job_id(reply), connection
+        self._had_jobs = True
 
     async def periodic_update(self, job: PeriodicJob, frame: Outgoing) -> None:
         """Another frame (new data, usually) for a periodic job from its next beat on; its
         timing and its count go on as they were. A counted job that has run out takes it
         for nothing."""
         checked = frame.checked()
-        if job.server_id is not None and self._ws is not None:
-            try:
-                await self._control("periodic_update", job=job.server_id,
-                                    frame=checked.to_json())
-            except Disconnected:
-                pass      # (it is added again with the new data after the reconnect)
-            except RequestRefused as e:
-                if e.code != "not_found" or not job.count:
-                    raise
-        job.frame = checked
+        async with self._need_jobs_lock():   # (not while it is being added again)
+            if job.dropped:
+                raise RequestRefused("periodic_update", "not_found", job.dropped)
+            if self._runs(job):
+                try:
+                    await self._control("periodic_update", job=job.server_id,
+                                        frame=checked.to_json())
+                except Disconnected:
+                    pass      # (it is added again with the new data after the reconnect)
+                except RequestRefused as e:
+                    if e.code != "not_found" or not job.count:
+                        raise
+            job.frame = checked
 
     async def periodic_remove(self, job: PeriodicJob) -> None:
         self._jobs.pop(id(job), None)
-        server_id, job.server_id = job.server_id, None
-        if server_id is not None and self._ws is not None:
-            await self._control("periodic_remove", job=server_id)
+        async with self._need_jobs_lock():   # (one that is being added again: then its id)
+            runs, server_id = self._runs(job), job.server_id
+            job.server_id = None
+            if runs:
+                try:
+                    await self._control("periodic_remove", job=server_id)
+                except Disconnected:
+                    pass      # (it ended with the connection)
+                except RequestRefused as e:
+                    if e.code != "not_found" or not job.count:
+                        raise
 
     async def _restore_jobs(self) -> None:
+        """Adds the periodic frames the server does not have (after a reconnect, or refused
+        before). One refused for now stays and is tried again; one refused for good goes."""
         for key, job in list(self._jobs.items()):
-            count = job.remaining()
-            if job.count and not count:
-                del self._jobs[key]
-                continue
-            try:
-                await self._add_job(job, count)
-            except RequestRefused as e:
-                del self._jobs[key]
-                log.warning("bus %s: periodic frame 0x%X not restored: %s", self.bus_name,
-                            job.frame.can_id, e)
+            async with self._need_jobs_lock():
+                if key not in self._jobs or self._runs(job):   # (removed in between)
+                    continue
+                count = job.remaining()
+                if job.count and not count:
+                    del self._jobs[key]
+                    continue
+                was = job.waiting
+                try:
+                    await self._add_job(job, count)
+                except RequestRefused as e:
+                    lasting = e.code in LASTING_REFUSALS
+                    if lasting:
+                        self._jobs.pop(key, None)
+                        job.waiting, job.dropped = "", str(e)
+                    else:
+                        job.waiting = e.code
+                    if lasting or not was:
+                        log.warning("bus %s: periodic frame 0x%X %s: %s", self.bus_name,
+                                    job.frame.can_id, "not restored" if lasting
+                                    else "waits to be restored", e)
+                        self._job_event(job, "dropped" if lasting else "waiting", e.code)
+                    continue
+                job.waiting = ""
+                if was:
+                    log.warning("bus %s: periodic frame 0x%X is sent again", self.bus_name,
+                                job.frame.can_id)
+                    self._job_event(job, "running")
+
+    def _job_event(self, job: PeriodicJob, state: str, error: str = "") -> None:
+        self._buffer.put([Event("periodic", {"can_id": job.frame.can_id, "state": state,
+                                             "error": error})])
 
     async def lock(self, minutes: float, note: str = "",
                    kinds: Sequence[str] = LOCK_KINDS) -> dict[str, Any]:
@@ -1047,9 +1306,17 @@ def _pinned_connection(pin: bytes, failure: dict[str, TlsError]) -> Any:
 def _close_text(e: Exception) -> str:
     rcvd = getattr(e, "rcvd", None)
     if rcvd is not None:
-        reason = f": {rcvd.reason}" if rcvd.reason else ""
+        reason = printable(f": {rcvd.reason}") if rcvd.reason else ""
         return f"the server closed the stream ({rcvd.code}{reason})"
     return "the connection broke"
+
+
+def _job_id(reply: dict[str, Any]) -> Any:
+    """The job's id in the reply to periodic_add."""
+    for key in ("job", "job_id", "id"):
+        if reply.get(key) is not None:
+            return reply[key]
+    return None
 
 
 def _int(value: Any) -> Optional[int]:
@@ -1068,6 +1335,18 @@ async def connect(url: str, bus: str, token: Optional[str] = None, **options: An
 
 
 # ---------------------------------------------------------------------- threads
+# the clients to close when the interpreter ends: after that their threads no longer run, and
+# a close() (python-can's bus calls it as it is deleted) would wait for them in vain
+_open_clients: weakref.WeakSet[SyncCanClient] = weakref.WeakSet()
+
+
+@atexit.register
+def _close_open_clients() -> None:
+    for client in list(_open_clients):
+        with contextlib.suppress(Exception):
+            client.close()
+
+
 class SyncCanClient:
     """CanClient for code without asyncio: its event loop runs in a thread of its own and
     every method may be called from any thread. Opens on construction."""
@@ -1085,6 +1364,7 @@ class SyncCanClient:
         except BaseException:
             self._stop_loop()
             raise
+        _open_clients.add(self)
 
     def _run(self) -> None:
         asyncio.set_event_loop(self._loop)
@@ -1102,7 +1382,7 @@ class SyncCanClient:
         if threading.current_thread() is self._thread:
             coro.close()
             raise RuntimeError("a SyncCanClient method was called on its own event loop")
-        if self._closed and self._loop.is_closed():
+        if self._closed and self._loop.is_closed() or sys.is_finalizing():
             coro.close()
             raise Disconnected("the client is closed")
         fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
@@ -1124,6 +1404,9 @@ class SyncCanClient:
         if self._closed:
             return
         self._closed = True
+        _open_clients.discard(self)
+        if sys.is_finalizing():   # (its thread no longer runs)
+            return
         try:
             self._call(self.client.close(), 15)
         finally:
@@ -1177,6 +1460,9 @@ class SyncCanClient:
                   after_seq: Optional[int] = None) -> dict[str, Any]:
         return self._call(self.client.subscribe(
             None if filters is None else list(filters), errors, own, after_seq), 30)
+
+    def status(self) -> dict[str, Any]:
+        return self._call(self.client.status(), 30)
 
     def periodic_add(self, frame: Outgoing, period: float, count: int = 0) -> PeriodicJob:
         return self._call(self.client.periodic_add(frame, period, count), 30)

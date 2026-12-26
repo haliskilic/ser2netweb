@@ -589,6 +589,7 @@ class _Conn:
     budget: _Budget                  # the file's (shared by its connections)
     v3: bool = False                 # ser2net 3.x (escapes differ slightly)
     enabled: bool = True
+    off: bool = False                # the file itself turns it off (enable: off, state off)
     device: str = ""
     serial: dict[str, Any] = field(default_factory=lambda: {   # ser2net's default: 9600N81
         "baudrate": 9600, "parity": "N", "bytesize": 8, "stopbits": 1})
@@ -717,11 +718,18 @@ def _layer(part: str) -> tuple[str, list[str]]:
     return m.group(1), _split_gensio(m.group(2))
 
 
+def _digits(text: str) -> Optional[int]:
+    """The whole number `text` writes in the digits 0-9; None for anything else, a digit of
+    another script ("²", which int() refuses) or a number of more than 18 digits (int() takes
+    4300 at most) too."""
+    return int(text) if re.fullmatch(r"[0-9]{1,18}", text) else None
+
+
 def _port_number(text: str) -> Optional[int]:
     text = text.strip()
     if text.isdigit():
-        n = int(text)
-        return n if 1 <= n <= 65535 else None
+        n = _digits(text)
+        return n if n is not None and 1 <= n <= 65535 else None
     try:
         return socket.getservbyname(text)
     except (OSError, ValueError):  # (UnicodeError: not ASCII; ValueError: a NUL in it)
@@ -880,7 +888,7 @@ def _tls(c: _Conn) -> None:
                  "certificate and key, then enable it").format(cert, key))
 
 
-_SPEED = re.compile(r"(?:speed=)?(\d+)([NEOMS])?([5-8])?([12])?", re.I)
+_SPEED = re.compile(r"(?:speed=)?([0-9]{1,10})([NEOMS])?([5-8])?([12])?", re.I)
 _PARITY_WORDS = {"NONE": "N", "EVEN": "E", "ODD": "O", "MARK": "M", "SPACE": "S"}
 
 
@@ -1119,9 +1127,9 @@ def _option(c: _Conn, key: str, value: str) -> None:
         if b is not None:
             c.network["kick_old_user"] = b
     elif k == "max-connections":
-        n = value.strip()
-        if n.isdigit() and int(n) >= 1:
-            c.network["max_connections"] = int(n)
+        n = _digits(value.strip())
+        if n is not None and n >= 1:
+            c.network["max_connections"] = n
         else:
             c.note(_("max-connections '{0}' is not a number >= 1, ignored").format(value))
     elif k in ("banner", "openstr", "closestr", "closeon", "signature"):
@@ -1151,13 +1159,13 @@ def _option(c: _Conn, key: str, value: str) -> None:
         if b is not None:
             c.chardelay = b
     elif k in ("chardelay-scale", "chardelay-min", "chardelay-max", "dev-to-net-bufsize"):
-        n = value.strip()
+        n = _digits(value.strip())
         c.drop(k)  # (in the file's order; _packing takes it out again when it is imported)
-        if n.isdigit() and len(n) <= 9:
+        if n is not None and n < 10**9:
             if k == "dev-to-net-bufsize":
-                c.bufsize = int(n)
+                c.bufsize = n
             else:
-                c.chardelay_opts[k[10:]] = int(n)
+                c.chardelay_opts[k[10:]] = n
     elif k == "sendon":
         c.drop(k)
         c.sendon = value
@@ -1179,9 +1187,9 @@ def _trace_mod(c: _Conn, direction: str, mod: str, on: bool) -> None:
 
 def _idle_timeout(c: _Conn, value: str) -> None:
     v = value.strip()
-    if v.isdigit():
-        c.options["idle_timeout_s"] = min(int(v), MAX_TIMER_S)
-        if int(v) > MAX_TIMER_S:
+    if (n := _digits(v)) is not None:
+        c.options["idle_timeout_s"] = min(n, MAX_TIMER_S)
+        if n > MAX_TIMER_S:
             c.note(_("timeout {0} s is longer than the maximum here: set to {1} s")
                    .format(v, MAX_TIMER_S))
     elif v:
@@ -1768,7 +1776,7 @@ class _Yaml:
             c.note(_("enable '{0}' is not on/off: imported disabled").format(enable))
         elif not b:
             c.note(_("imported disabled: the file turns it off (enable: off)"))
-        c.enabled = bool(b)
+        c.enabled, c.off = bool(b), b is False
         for k, v in self.option_defaults.items():
             if k != "remaddr":  # see below
                 self.budget.spend(len(v))
@@ -1926,7 +1934,7 @@ class _V3:
 
     def settings(self, c: _Conn, state: str, timeout: str, device: str, options: str) -> None:
         c.device = device
-        c.enabled = state != "off"
+        c.enabled, c.off = state != "off", state == "off"
         if not c.enabled:
             c.note(_("imported disabled: the file turns it off (state off)"))
         c.network["protocol"] = "telnet" if state == "telnet" else "raw"
@@ -1952,8 +1960,8 @@ class _V3:
             if name == "telnet_brk_on_sync" and _bool(value):
                 _option(c, "telnet-brk-on-sync", "true")
         elif name in ("speed", "databits", "stopbits"):
-            if value.isdigit():
-                c.serial[{"speed": "baudrate", "databits": "bytesize"}.get(name, name)] = int(value)
+            if (n := _digits(value)) is not None:
+                c.serial[{"speed": "baudrate", "databits": "bytesize"}.get(name, name)] = n
         elif name == "parity":
             if value.upper() in _V3_PARITY:
                 c.serial["parity"] = _V3_PARITY[value.upper()]
@@ -1985,8 +1993,8 @@ class _V3:
     def serial(c: _Conn, tok: str) -> bool:
         """The serial keywords (case as ser2net 3.x spells them)."""
         base, on = tok.lstrip("-"), not tok.startswith("-")
-        if tok.isdigit():
-            c.serial["baudrate"] = int(tok)
+        if (n := _digits(tok)) is not None:
+            c.serial["baudrate"] = n
         elif _serial_word(c, tok):
             pass
         elif tok in _V3_PARITY:  # (in small letters too)
@@ -2260,6 +2268,9 @@ class Parsed(NamedTuple):
     mappings: list[dict]   # dicts for MappingConfig.from_dict
     warnings: list[str]    # human-readable (Note: about one mapping)
     pools: list[dict]      # dicts for config.PortPool: the file's rotators
+    # per mapping: it comes in disabled though the file doesn't turn it off (its TLS files
+    # are not here, another connection has its device, ...)
+    held: list[bool]
 
 
 def parse_ser2net_config(text: str, filename: str = "") -> tuple[list[dict], list[str]]:
@@ -2323,7 +2334,7 @@ def parse_ser2net(text: str, filename: str = "") -> Parsed:
         warnings.append(_("ser2net may also have limited its clients with TCP wrappers "
                           "(/etc/hosts.allow, /etc/hosts.deny); those rules are not imported: a "
                           "mapping without allowed client IPs accepts any client"))
-    return Parsed(mappings, warnings, pools)
+    return Parsed(mappings, warnings, pools, [not c.enabled and not c.off for c in kept])
 
 
 def _open_to_all(m: dict) -> bool:

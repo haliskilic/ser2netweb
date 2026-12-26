@@ -28,7 +28,7 @@ the subnet scan.
     own (api_token_enroll, update_check by the token);
   * the fleet view's note when the versions differ only because of the update rings.
 
-Run: python3 tests/test_fleet.py (it binds addresses of 127.0.0.0/8 other than 127.0.0.1:
+Run: python3 tests/updates/test_fleet.py (it binds addresses of 127.0.0.0/8 other than 127.0.0.1:
 run it in a network namespace, as the full suite)
 """
 import asyncio
@@ -423,6 +423,8 @@ def test_scan():
                                   ("2002:808:800::/120", [80], "stands for IPv4"),
                                   ("2001::/120", [80], "stands for IPv4"),
                                   ("64:ff9b::808:800/120", [80], "stands for IPv4"),
+                                  # (its addresses need an interface, which a scan has not)
+                                  ("fe80::/120", [80], "IPv6 link-local"),
                                   ("0.0.0.0/24", [80], "not a private")):
             try:
                 fleetnet.scan_targets(cidr, ports_)
@@ -430,6 +432,7 @@ def test_scan():
             except fleetnet.ScanRefused as e:
                 assert why in str(e), (cidr, str(e))
         assert len(fleetnet.scan_targets("fd00::/120", [8080])) == 256
+        assert len(fleetnet.scan_targets("169.254.7.0/24", [8080])) == 254
         # at most SCAN_PARALLEL connections at a time
         live = peak = 0
 

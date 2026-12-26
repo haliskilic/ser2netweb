@@ -39,8 +39,18 @@
        'busy': _('Too many downloads or searches of the traffic history run now: try again in a moment.'),
        'no_room': _('There is no room on the data disk for this download now.'),
        'follow_skipped': _('Follow fell behind this busy line and jumped to the newest events: about %(num)s records in between are not shown (page back or download them).', num='{0}'),
-       'shown': _('%(num)s events', num='{0}'),
+       'shown': [_('%(num)s event', num='{0}'), _('%(num)s events', num='{0}')],
+       'none_older': _('No older events.'),
+       'none_newer': _('No newer events.'),
        'gap': _('not recorded: %(what)s', what='{0}'),
+       'gap_bytes': [_('%(num)s byte', num='{0}'), _('%(num)s bytes', num='{0}')],
+       'gap_frames': [_('%(num)s frame', num='{0}'), _('%(num)s frames', num='{0}')],
+       'gap_records': [_('%(num)s record', num='{0}'), _('%(num)s records', num='{0}')],
+       'gap_whys': {'queue-full': _('the recording could not keep up'), 'hub-queue-full': _('the recording could not keep up'),
+                    'history-busy': _('the recording could not keep up'), 'adapter-dropped': _('dropped by the adapter'),
+                    'shutdown': _('ser2netweb was stopping'), 'torn-tail': _('ser2netweb did not stop cleanly'),
+                    'damaged': _('damaged on the disk'), 'dropped': _('deleted by the size limit'),
+                    'bad-record': _('it could not be written')},
        'confirm_delete': _('Delete the traffic history of “%(name)s”? What it has recorded is deleted for good (a line that records goes on with an empty history).', name='{0}'),
        'deleted_done': _('The history was deleted.'),
        'cleared_done': _('The history was cleared; recording goes on.'),
@@ -79,7 +89,7 @@
   <p class="muted history-cover-hint" data-h-cover-hint hidden><span data-h-cover-text></span>{% if h.is_admin %} <button type="button" class="btn sm" data-h-resize>{{ _("Change the size…") }}</button>{% endif %}</p>
   <p class="banner warn" data-h-notice hidden></p>
 
-  <form class="history-download mform" id="h-download-{{ h.key }}" data-h-download hidden>
+  <form class="history-download" id="h-download-{{ h.key }}" data-h-download hidden>
     <div class="send-grid">
       <label>{{ _("Format") }}
         <select name="format" data-h-format>
@@ -95,7 +105,7 @@
       <label class="chk"><input type="checkbox" name="utc" value="1"> {{ _("times in UTC") }}</label>
       <button type="submit" class="btn primary">{{ _("Download") }}</button>
     </div>
-    <p class="muted">{{ _("The time range and the filters of the Events view apply (a raw archive takes whole segments of the range). Every download is recorded in the audit log.") }}{% if not h.content %} {{ _("As a viewer you can download the session list only.") }}{% endif %}</p>
+    <p class="muted">{{ _("The time range and the filters of the Events view apply (a raw archive takes whole segments of the range, a session list the time range and the session only). Every download is recorded in the audit log.") }}{% if not h.content %} {{ _("As a viewer you can download the session list only.") }}{% endif %}</p>
   </form>
 
   {% if h.is_admin %}

@@ -17,7 +17,7 @@ account made by 2.8.0. This test:
   * restores a backup 2.8.0 wrote (with its accounts), then the untouched 2.8.0 file: the
     mappings, the notifications and the language come back exactly as 2.8.0 wrote them.
 
-Run: python3 tests/test_upgrade_from_2_8.py
+Run: python3 tests/config/test_upgrade_from_2_8.py
 """
 import copy
 import csv

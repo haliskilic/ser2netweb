@@ -183,12 +183,15 @@ class OutletLocks:
 class _Attempt:
     """How a record's next try goes: after the board's off request (`after`), within the
     reset's outlet lock (`locked`), reporting its place in the queue (`position`), on whose
-    behalf (`ctx`: the audit's ip and user)."""
+    behalf (`ctx`: the audit's ip and user); `started()` is called just before it is
+    sent."""
 
     def __init__(self, after: Optional["asyncio.Future[int]"] = None, locked: bool = False,
                  position: Optional[Callable[[Optional[int]], None]] = None,
-                 ctx: Optional[dict[str, Any]] = None) -> None:
+                 ctx: Optional[dict[str, Any]] = None,
+                 started: Optional[Callable[[], None]] = None) -> None:
         self.after, self.locked, self.position, self.ctx = after, locked, position, ctx or {}
+        self.started = started
 
 
 class PowerOns:
@@ -351,12 +354,14 @@ class PowerOns:
 
     def first(self, record: dict[str, Any], *, after: Optional["asyncio.Future[int]"],
               position: Optional[Callable[[Optional[int]], None]],
-              ctx: dict[str, Any]) -> "asyncio.Future[int]":
+              ctx: dict[str, Any], started: Optional[Callable[[], None]] = None
+              ) -> "asyncio.Future[int]":
         """A reset's own power-on request (within the reset's outlet lock), sent once the
         board's off request (`after`) has ended; its outcome. A failure goes on in the
         background — the record stays."""
         mid = record["mapping"]
-        self._next[mid] = _Attempt(after=after, locked=True, position=position, ctx=ctx)
+        self._next[mid] = _Attempt(after=after, locked=True, position=position, ctx=ctx,
+                                   started=started)
         return self._next_outcome(mid)
 
     def release_owner(self, mid: str) -> None:
@@ -538,7 +543,7 @@ class PowerOns:
                     raise PowerOnFailed(f"its outlet is held by a running job (on another "
                                         f"mapping?) for over {OUTLET_WAIT_S:g} s") from None
             status = await self.env.resetq.run(req, position=attempt.position, context=ctx,
-                                               priority=True)
+                                               priority=True, started=attempt.started)
         except asyncio.CancelledError:
             raise
         except PowerOnFailed as e:
@@ -657,8 +662,11 @@ class PowerOns:
         if mid in self._owners:
             raise PowerOnBusy("the reset's job is sending it (its wait has not ended yet)")
         if record.get("state") == "review":
-            await asyncio.to_thread(self.store.update, mid, lambda old: {
-                **old, "state": "pending"} if old else old)
+            # (a store that can't be written doesn't keep the request from being sent: the
+            # try needs no write; the record stays under review if it fails)
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(self.store.update, mid, lambda old: {
+                    **old, "state": "pending"} if old else old)
         self._next[mid] = _Attempt(ctx=ctx)
         return await self._next_outcome(mid)
 
@@ -667,7 +675,8 @@ class PowerOns:
         record (`token`) and the request (`expect`: resetq.request_digest) the admin saw;
         the record's generation grows, so a try of the older request under way never
         removes it. Old and new target returned (for the audit). Raises PowerOnBusy,
-        PowerOnStale, KeyError, PowerOnFailed (the settings resolve to nothing)."""
+        PowerOnStale, KeyError, PowerOnFailed (the settings resolve to nothing, or the
+        record can't be written)."""
         record = self.store.get(mid)
         if record is None:
             raise KeyError(mid)
@@ -690,7 +699,11 @@ class PowerOns:
             return {**old, "request": on.to_dict(), "target": on.target,
                     "outlet": resetq.outlet_of(reqs), "current": None, "state": "pending",
                     "gen": resetq._int(old.get("gen"), 1) + 1}
-        new = await asyncio.to_thread(self.store.update, mid, change)
+        try:
+            new = await asyncio.to_thread(self.store.update, mid, change)
+        except OSError as e:
+            raise PowerOnFailed(f"the power-on store could not be written: {e}; nothing was "
+                                "changed or sent") from None
         if new is None or new.get("request", {}).get("url") != on.url:
             raise KeyError(mid)   # (it went meanwhile: nothing was re-targeted)
         return old_target, on.target

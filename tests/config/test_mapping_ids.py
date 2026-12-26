@@ -14,7 +14,7 @@ of URLs, so only 1-64 letters, digits or "_" are accepted. Checks:
     dashboard, /metrics and deleting the mappings work.
 Cross-platform (on Windows the backslash cases exercise the native separator).
 
-Run: python3 tests/test_mapping_ids.py
+Run: python3 tests/config/test_mapping_ids.py
 """
 import json
 import os

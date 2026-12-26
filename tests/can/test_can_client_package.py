@@ -5,6 +5,12 @@
   * its packaging: the distribution and import names, MIT with its own LICENSE, Python 3.9
     or later, websockets as the one dependency (python-can as an extra), the command and
     the python-can entry point, none of the server's code imported;
+  * its version: a release of ser2netweb whose client package is not the one recorded in
+    clients/ser2netweb-can/released.json needs a new client version, else PyPI keeps the
+    old code (release.yml skips a version that is there). --record writes the file;
+  * the gaps it sends along with a program's frames, against the server's own scheduler (in
+    virtual time): a program that never pauses is not later and later, a transfer keeps its
+    separation time, a burst goes out as fast as without gaps;
   * its own tests pass (clients/ser2netweb-can/tests, unittest, run in a child process):
     the client library, the command, the python-can interface and the bridges against the
     fake server they bring (127.0.0.1 only). The vcan bridge parts need vcan0/vcan1 (the
@@ -25,8 +31,9 @@ ser2netweb-can and the python-can interface ser2netweb (ser2netweb_can.plugin:Se
 the sdist has the same package, pyproject.toml, README.md, LICENSE and MANIFEST.in, and
 nothing else of the tree (no tests).
 
-Run: python3 tests/test_can_client_package.py
-     python3 tests/test_can_client_package.py --dist pypi-client-dist
+Run: python3 tests/can/test_can_client_package.py
+     python3 tests/can/test_can_client_package.py --dist pypi-client-dist
+     python3 tests/can/test_can_client_package.py --record      # a release with a new client version
 """
 from __future__ import annotations
 
@@ -34,6 +41,8 @@ import argparse
 import ast
 import configparser
 import glob
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -46,6 +55,7 @@ from tests._server import ROOT
 
 CLIENT = os.path.join(ROOT, "clients", "ser2netweb-can")
 PACKAGE = os.path.join(CLIENT, "ser2netweb_can")
+RELEASED = os.path.join(CLIENT, "released.json")
 
 
 def read(*parts: str) -> str:
@@ -108,12 +118,153 @@ def test_packaging():
           "command and the python-can entry point; no server imports  OK")
 
 
+def client_now() -> dict[str, str]:
+    """The client's version, its code's hash (without _version.py, line ends as git keeps
+    them) and the server's version, as released.json has them."""
+    digest = hashlib.sha256()
+    for name, data in sorted(package_files().items()):
+        if not name.endswith("/_version.py"):
+            data = data.replace(b"\r\n", b"\n")
+            digest.update(f"{name} {len(data)}\n".encode() + data)
+    server = re.search(r'__version__ = "([^"]+)"', read(ROOT, "ser2netweb", "__init__.py"))
+    assert server, "ser2netweb/__init__.py has the version"
+    return {"client": client_version()[0], "server": server.group(1),
+            "sha256": digest.hexdigest()}
+
+
+def test_version_follows_the_code():
+    with open(RELEASED, encoding="utf-8") as fh:
+        released = json.load(fh)
+    problem = version_problem(released, client_now())
+    assert not problem, problem
+    # (what it finds: a release with other code under the same version, a version not recorded)
+    was = {"client": "0.1.0", "server": "3.1.0", "sha256": "a"}
+    assert not version_problem(was, {**was, "sha256": "b"}), "development after 3.1.0"
+    assert not version_problem(was, {**was, "server": "3.2.0"}), "the same client again"
+    assert "Raise" in version_problem(was, {**was, "server": "3.2.0", "sha256": "b"})
+    assert "--record" in version_problem(was, {**was, "client": "0.1.1", "sha256": "b"})
+    print("the client's version follows its code  OK")
+
+
+def version_problem(released: dict[str, str], now: dict[str, str]) -> str:
+    if now["client"] != released["client"]:
+        return (f"clients/ser2netweb-can is {now['client']}, released.json says "
+                f"{released['client']}: run tests/can/test_can_client_package.py --record")
+    if now["sha256"] != released["sha256"] and now["server"] != released["server"]:
+        return (f"clients/ser2netweb-can changed since it was released as {now['client']} with "
+                f"{released['server']}: PyPI would keep the old code. Raise ser2netweb_can/"
+                "_version.py, then run tests/can/test_can_client_package.py --record")
+    return ""
+
+
+def paced(writes_ns: list[int], *, echo_ms: float = 0.3, bitrate: int = 500000,
+          carry: bool = True) -> list[tuple[int, int]]:
+    """(start, end) on the bus of the frames a program writes at these times: the client's
+    Pacer, then the server's scheduler, with a clock of their own. [] for one not sent."""
+    from ser2netweb.can import scheduler
+    from ser2netweb.can.config import CanBusConfig
+    from ser2netweb.can.frame import TxRequest, frame_bits
+    if CLIENT not in sys.path:
+        sys.path.insert(0, CLIENT)
+    from ser2netweb_can.frames import TxResult
+    from ser2netweb_can.pacing import Pacer
+    clock = [1_000_000_000]
+    bus = CanBusConfig.from_dict({"name": "x", "adapter": {"backend": "sim", "channel": "x"},
+                                  "bus": {"bitrate": bitrate},
+                                  "tx": {"enabled": True, "session_queue": 5000}})
+    pacer = Pacer(max_age_ms=bus.tx.max_age_ms, clock=lambda: clock[0] / 1e9)
+    sent: dict[int, tuple[int, int]] = {}
+    wire: list[tuple[int, int, tuple]] = []      # start, end, frame
+
+    class Host:
+        def __init__(self) -> None:
+            self.bus = bus
+
+        def tx_refusal(self, *_a: object) -> None: ...
+
+        def tx_state_changed(self) -> None: ...
+
+        def load_percent(self) -> float:
+            return 0.0
+
+        def tx_clean(self) -> int:
+            return len(sent)
+
+        def tx_outcomes(self, outcomes: list) -> None:
+            for o in outcomes:
+                pacer.result(TxResult(0, o.result))
+
+    class Session:
+        id, user = 1, "u"
+
+    class Backend:
+        confirms_tx, tx_capacity = True, 138
+
+        def send(self, *frame: object) -> None:
+            start = max(clock[0], wire[-1][1] if wire else 0)
+            bits = sum(frame_bits(*frame[:3]))
+            wire.append((start, start + int(bits * 1e9 / bitrate), frame))
+
+    saved, scheduler._now_ns = scheduler._now_ns, lambda: clock[0]
+    try:
+        sched = scheduler.TxScheduler(Host())
+        sched.attach(Backend())
+        t0, i = clock[0], 0
+        while i < len(writes_ns) or wire or any(q.items for q in sched._queues.values()):
+            now = clock[0]
+            while i < len(writes_ns) and t0 + writes_ns[i] <= now:
+                gap = pacer.gap_us(writes_ns[i]) if carry else 0
+                pacer.handed()
+                sched.submit(Session, [TxRequest(i + 1, 0x123, 0, 8, i.to_bytes(8, "big"),
+                                                 gap * 1000, 0)])
+                i += 1
+            while wire and wire[0][1] + int(echo_ms * 1e6) <= now:
+                start, end, frame = wire.pop(0)
+                sched.on_echo(*frame)
+                pacer.result(TxResult(0, "sent"))
+                sent[int.from_bytes(frame[3], "big")] = (start - t0, end - t0)
+            out: list = []
+            with sched._cv:     # (which it lets go while the adapter takes a frame)
+                sched._expire(now, out)
+                sched._feed(now, out, [])
+            sched._host.tx_outcomes(out)
+            times = [now + max(1000, int(min(sched._wait_s(now)) * 1e9))]
+            if i < len(writes_ns):
+                times.append(t0 + writes_ns[i])
+            if wire:
+                times.append(wire[0][1] + int(echo_ms * 1e6))
+            clock[0] = max(now + 1, min(t for t in times if t > now))
+    finally:
+        scheduler._now_ns = saved
+    return [sent.get(n, ()) for n in range(len(writes_ns))]
+
+
+def test_gaps_against_the_scheduler():
+    for period_ms, seconds in ((10, 90), (2, 20)):
+        writes = [n * period_ms * 1_000_000 for n in range(seconds * 1000 // period_ms)]
+        got = paced(writes)
+        lost = got.count(())
+        assert not lost, f"{lost} of {len(got)} frames expired, one every {period_ms} ms"
+        late = max(end - at for (_s, end), at in zip(got, writes, strict=True)) / 1e6
+        assert late < 700, f"{late:.0f} ms late, a frame every {period_ms} ms"
+    # an ISO-TP transfer of 4095 bytes, 1 ms from the end of a frame to the next one
+    got = paced([n * 1_000_000 for n in range(587)])
+    least = min(b[0] - a[1] for a, b in zip(got, got[1:], strict=False)) / 1e6
+    assert least > 0.9, f"the separation time went down to {least:.2f} ms"
+    # written back to back: as fast as without gaps
+    burst = [n * 5_000 for n in range(1000)]
+    took, plain = paced(burst)[-1][1], paced(burst, carry=False)[-1][1]
+    assert took <= plain * 1.05, f"{took / 1e6:.0f} ms, {plain / 1e6:.0f} without gaps"
+    print("the client's gaps with the server's scheduler: steady frames stay in time, a "
+          "transfer keeps its separation time, a burst its speed  OK")
+
+
 def test_client_tests():
     env = dict(os.environ, PYTHONPATH=CLIENT, PYTHONIOENCODING="utf-8")
     proc = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s",
                            os.path.join(CLIENT, "tests"), "-v"], cwd=CLIENT, env=env,
                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=220)
+                          timeout=400)
     # the "SKIP ..." lines of skipped parts go on to run_all's summary
     for line in proc.stdout.splitlines():
         if line.startswith("SKIP"):
@@ -263,13 +414,23 @@ def main(argv: list[str]) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--dist", help="the folder python -m build wrote the client's files to: "
                                    "check them instead of running the client's tests")
+    ap.add_argument("--record", action="store_true",
+                    help="write released.json for the client as it is now, and stop")
     args = ap.parse_args(argv)
+    if args.record:
+        with open(RELEASED, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(client_now(), fh, indent=2)
+            fh.write("\n")
+        print(f"recorded: {client_now()}")
+        return
     test_stream_copy_is_identical()
     test_packaging()
+    test_version_follows_the_code()
     if args.dist:
         check_dist(args.dist)
         print("\nPASS: the CAN client package's sdist and wheel")
         return
+    test_gaps_against_the_scheduler()
     test_client_tests()
     print("\nPASS: the CAN client package")
 

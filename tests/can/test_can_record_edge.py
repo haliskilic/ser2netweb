@@ -1090,43 +1090,60 @@ def test_capture_write_failures():
     d = _tmp("wfail")
     lg, logs = _logger("wfail")
     faults, space = Faults(), Space()
+    sent = 0
     try:
         with patched(storage, "check_space", space), faulty_writers(faults):
             hub = FakeHub()
             cap = _capture(hub, {"label": "eio"}, d, log=lg)
-            faults.write = OSError(errno.EIO, "I/O error")
-            for i in range(3):              # each lost: a failed write or while paused
-                hub.add([hub.make(0x100, bytes([i]))])
-            _wait(lambda: "I/O error" in logs.text(logging.WARNING), what="the warning")
-            _wait(lambda: _result(cap)["lost"] == 3, what="3 frames lost")
-            faults.write = None
-            _wait(lambda: not _result(cap)["paused"], what="writing again")
-            hub.add([hub.make(0x100, b"\x03"), hub.make(0x100, b"\x04")])
-            _wait(lambda: _result(cap)["frames"] == 2)
-            # a flush that fails: paused, then on with a new file
+
+            def send(n=1, skip=0):
+                nonlocal sent
+                hub.add([hub.make(0x100, (sent + i).to_bytes(2, "big"), skip=skip)
+                         for i in range(n)])
+                sent += n
+
             def count(text):
                 return sum(text in r.getMessage() for r in logs.records)
-            failed, again = count("not written"), count("written again")
+
+            def go_on(what):
+                """The fault is over: it tries again with a frame, and says so then."""
+                again, frames = count("written again"), _result(cap)["frames"]
+                for _ in range(2000):
+                    send()
+                    if count("written again") > again:
+                        break
+                    time.sleep(0.005)
+                assert count("written again") > again, f"{what}: not written again"
+                _wait(lambda: _result(cap)["frames"] > frames and not _result(cap)["paused"],
+                      what="the status")
+                flushed = faults.flushes
+                _wait(lambda: faults.flushes > flushed, what="a flush")
+
+            faults.write = OSError(errno.EIO, "I/O error")
+            for _ in range(3):              # each lost: a failed write or while paused
+                send()
+            _wait(lambda: "I/O error" in logs.text(logging.WARNING), what="the warning")
+            _wait(lambda: _result(cap)["lost"] == 3, what="3 frames lost")
+            time.sleep(0.2)                 # (several RETRY_S)
+            r = _result(cap)
+            assert r["paused"] and r["write_error"] and not count("written again"), \
+                "nothing was written: it still says so"
+            faults.write = None
+            go_on("a write")
+            # a flush that fails: paused, then on with a new file
+            failed = count("not written")
             faults.flush = OSError(errno.EIO, "I/O error")
             _wait(lambda: count("not written") > failed, what="the flush failing")
             faults.flush = None
-            _wait(lambda: count("written again") > again, what="writing again")
-            hub.add([hub.make(0x100, b"\x05")])
-            _wait(lambda: _result(cap)["frames"] == 3)
-            flushed = faults.flushes
-            _wait(lambda: faults.flushes > flushed, what="frame 5 flushed")
+            go_on("a flush")
             # a gap the ring does not have, whose note can't be written: paused (its frame
             # counted too), on with a new file
-            failed, again = count("not written"), count("written again")
+            failed = count("not written")
             faults.note = OSError(errno.EIO, "I/O error")
-            hub.add([hub.make(0x100, b"\x07", skip=1)])
+            send(skip=1)
             _wait(lambda: count("not written") > failed, what="the note failing")
             faults.note = None
-            _wait(lambda: count("written again") > again, what="writing again")
-            hub.add([hub.make(0x100, b"\x08")])
-            _wait(lambda: _result(cap)["frames"] == 4)
-            flushed = faults.flushes
-            _wait(lambda: faults.flushes > flushed, what="frame 8 flushed")
+            go_on("a note")
             # the last close fails: the capture still ends (done), the error said
             faults.close = OSError(errno.EIO, "I/O error")
             cap.stop()
@@ -1134,8 +1151,6 @@ def test_capture_write_failures():
             faults.close = None
         st = cap.status()
         r = st["result"]
-        assert st["state"] == "done" and r["write_error"] == "I/O error" and r["lost"] == 5, st
-        assert "written again" in logs.text(logging.INFO)
         datas, noted = [], 0
         for name in r["files"]:
             path = os.path.join(d, name)
@@ -1144,12 +1159,16 @@ def test_capture_write_failures():
                 if ln.startswith("#"):
                     assert "the file could not be written meanwhile" in ln, ln
                     noted += int(ln.split()[2])
-        assert datas == [b"\x03", b"\x04", b"\x05", b"\x08"], datas
-        assert noted == 4, f"the notes say what was lost but the gap whose note failed ({noted})"
+        assert st["state"] == "done" and r["write_error"] == "I/O error", st
+        assert r["frames"] == len(datas) and r["frames"] + r["lost"] == sent + 1, (sent, r)
+        assert datas == sorted(set(datas)) and count("written again") == 3
+        assert noted == r["lost"] - 1, \
+            f"the notes say what was lost but the gap whose note failed ({noted}, {r['lost']})"
     finally:
         shutil.rmtree(d, ignore_errors=True)
     print("captures: a write, a flush, a note and the last close failing pause the capture "
-          "(the frames counted as lost and noted in the next file), it goes on by itself  OK")
+          "(the frames counted as lost and noted in the next file), it goes on by itself, "
+          "and says so once a frame was written  OK")
 
 
 def test_capture_low_space():

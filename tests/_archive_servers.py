@@ -1,9 +1,13 @@
 """Small servers of the protocols an archive destination speaks, for
-tests/test_history_archive_protocols.py: in this process, on 127.0.0.1 and a port the
+tests/history/test_history_archive_protocols.py: in this process, on 127.0.0.1 and a port the
 system picks, keeping what they receive in a folder.
 
     FtpServer(root, user, password, tls_context=None)   FTP, and FTPS (AUTH TLS) with a
-                                                         server TLS context
+                                                         server TLS context; a data
+                                                         connection must resume the control
+                                                         connection's TLS session, as
+                                                         vsftpd's require_ssl_reuse asks
+                                                         (session_reuse=False: need not)
     WebDavServer(root, user, password, tls_context)     PUT, MKCOL, MOVE, HEAD, PROPFIND
     S3Server(root, bucket, access_key, secret_key, tls_context=None)
                                                          HEAD / PUT of objects, the SigV4
@@ -42,6 +46,10 @@ class _Threaded:
 
 
 # ---------------------------------------------------------------------------- FTP
+class _NewSession(Exception):
+    """A data connection that did not resume the control connection's TLS session."""
+
+
 class _FtpHandler(socketserver.StreamRequestHandler):
     server: "_FtpTcp"
 
@@ -62,6 +70,9 @@ class _FtpHandler(socketserver.StreamRequestHandler):
         self.pasv = None
         if self.prot_p:
             conn = self.server.owner.tls.wrap_socket(conn, server_side=True)
+            if self.server.owner.session_reuse and not conn.session_reused:
+                self.end_data(conn)
+                raise _NewSession
         return conn
 
     def end_data(self, conn: socket.socket) -> None:
@@ -95,6 +106,8 @@ class _FtpHandler(socketserver.StreamRequestHandler):
                 self.send("550 not allowed")
             except FileNotFoundError:
                 self.send("550 no such file")
+            except _NewSession:
+                self.send("522 TLS session of the data connection not resumed")
 
     def command(self, cmd: str, arg: str) -> bool:
         owner = self.server.owner
@@ -196,8 +209,9 @@ class _FtpTcp(socketserver.ThreadingTCPServer):
 
 class FtpServer(_Threaded):
     def __init__(self, root: str, user: str, password: str,
-                 tls_context: ssl.SSLContext | None = None) -> None:
+                 tls_context: ssl.SSLContext | None = None, session_reuse: bool = True) -> None:
         self.root, self.user, self.password, self.tls = root, user, password, tls_context
+        self.session_reuse = session_reuse
         self.requests: list[tuple[str, str]] = []
         self.server = _FtpTcp(("127.0.0.1", 0), _FtpHandler)
         self.server.owner = self
@@ -219,8 +233,8 @@ class _HttpHandler(http.server.BaseHTTPRequestHandler):
 
     def reply(self, status: int, body: bytes = b"", headers: dict | None = None) -> None:
         self.send_response(status)
-        for k, v in (headers or {}).items():
-            self.send_header(k, v)
+        for k, v in (headers or {}).items():   # (a value may hold what the request sent)
+            self.send_header(k, str(v).replace("\r", "").replace("\n", ""))
         if "Content-Length" not in (headers or {}):
             self.send_header("Content-Length", str(len(body)))
         self.end_headers()

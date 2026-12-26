@@ -20,7 +20,7 @@ Pure stdlib + the engine internals (fake serial port and socket), so it runs ide
 Windows and Linux (no socat / no hardware); the broadcast and end-to-end parts use real UDP
 sockets on 127.0.0.1 with OS-assigned ports.
 
-Run: python3 tests/test_udp_acl.py
+Run: python3 tests/serial/test_udp_acl.py
 """
 import asyncio
 import os

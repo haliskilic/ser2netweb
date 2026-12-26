@@ -29,7 +29,10 @@ line (exit 0: up to date, 2: a newer release, 1: the check failed or the release
 refused), also while the mode is *Off* and while ser2netweb runs. A check asks GitHub's API
 for the latest release with `User-Agent: ser2netweb` and the previous answer's ETag, and
 nothing about this installation; GitHub's limit of 60 API requests an hour per address is
-respected (a check that hit it waits until GitHub's time). [PRIVACY.md](../PRIVACY.md#what-leaves-the-host)
+respected (a check that hit it waits until GitHub's time). A release found stays offered
+while a later check does not reach the source that has it. When the sources or the
+comparison with GitHub are changed, what was found and downloaded by the settings before is
+no longer offered or installed, and the sources are asked again within seconds. [PRIVACY.md](../PRIVACY.md#what-leaves-the-host)
 lists exactly what is sent. *Off* (`"updates": {"mode": "off"}`): nothing is checked, nothing
 sent, no file written. Never offered: a pre-release, a version that is not newer.
 
@@ -51,9 +54,11 @@ asked, the check says so and goes on. The patch / minor / major kind comes from 
   has it, with `ser2netweb --make-update-mirror DIR` (the latest release, or `--version X`):
   it downloads the manifest, `SHA256SUMS` and every installable file, checks the manifest
   against both and GitHub's attestations of each file, each file's size and SHA-256, keeps
-  what is there already, writes the manifest last and removes the files of the release it
-  replaces (nothing else in the folder). Run it again for the next release (a scheduled task
-  or a cron job);
+  what is there already and removes the files of the release it replaces (nothing else in
+  the folder). The new files get their names only once all of them are there (until then
+  they are `<name>.new`), the manifest last: the folder stays the release it was while it is
+  filled, also when that breaks off, and the next run goes on from there. Run it again for
+  the next release (a scheduled task or a cron job);
 - `url <address>` — the same files on a web server (`https://mirror.lan/ser2netweb/`);
 - `peer <node>` — another node of the LAN cluster (its ID or its name) that relays a
   release it verified (*From another cluster node* below).
@@ -66,15 +71,15 @@ configured and nothing is sent to GitHub. The *Maintenance window* (days, start,
 when the mode *Automatic* installs a release ([*Automatic installs*](fleet-updates.md#automatic-installs)).
 
 **From another cluster node.** In a LAN cluster (Settings → *LAN cluster*, the same key on
-every node), a node whose *Mode* is *Download* and that reaches GitHub, a folder or a web
+every node), a node whose *Mode* is *Download* or *Automatic* and that reaches GitHub, a folder or a web
 server relays what it verified to the other nodes, so that machines without internet access,
 or that should not each go to GitHub, update from it. Once its check has found a release, it
 also downloads the files its peers need — each node tells the cluster which file of a
 release its installation takes and whether it installs updates by itself — checks each
 against the release's manifest (from GitHub with its attestation, as its own file) and keeps
 them in `updates/relay/<version>/` in its data folder: only the newest release, at most
-1 GiB, removed when a newer one comes, when the mode is no longer *Download* or the cluster is
-off. On the other nodes, set the source `peer <node>` (the relaying node's ID from Settings →
+1 GiB, removed when a newer one comes, when the mode is neither *Download* nor *Automatic*
+any more or the cluster is off. On the other nodes, set the source `peer <node>` (the relaying node's ID from Settings →
 *LAN cluster*, or its name). Their check asks that node for the release's manifest and
 `SHA256SUMS`, and the file is downloaded from it and kept only with the manifest's size and
 SHA-256. While GitHub can be reached and the comparison is ticked, the manifest must be
@@ -84,7 +89,10 @@ release — it took it from GitHub with its attestations, or compared a folder's
 unticked) leaves it *not verified*, for an admin's approval. Only nodes with the cluster key
 can ask (their requests and the answers are signed with it); a sign-in or an API token gets
 nothing. A node that asks before the relaying one has its file is told so; the relaying node
-fetches it then, and the asking node checks again five minutes later. **The Linux binary
+fetches it then, and the asking node checks again five minutes later (six times at most,
+then as *Check every* says). A relaying node that has nothing to relay because it is up to
+date itself counts as an answer: the asking node is up to date too, unless another of its
+sources has a newer release. **The Linux binary
 under systemd** does not take a release from another node on its word: root's installer
 installs it only when one of the sources it trusts (GitHub, unless
 `/etc/ser2netweb/update-trust.json` names others) has the same release, and checks the file
@@ -109,7 +117,8 @@ installed), the page says why and shows the command instead. What happens after 
 
 1. **The step before.** The page lists what an installation would interrupt: a CAN bus's
    adapter lent out over USB/IP, a running capture, replay, test job or timeline recording,
-   a mapping's timed capture, an uploaded mappings import that waits to be confirmed, the
+   a mapping's timed capture, a console sequence or file transfer (not a command that only
+   repeats), a bootloader job, an uploaded mappings import that waits to be confirmed, the
    live changes not saved as default (the restart drops them). It goes on only with
    *Install anyway* (`"force": true`). It also says how many clients will be disconnected.
 2. **Download and verification.** This installation's file of the release goes to
@@ -156,12 +165,15 @@ itself in the maintenance window; a minor or major release waits for an admin's 
 `installed`, `failed`, `rolled-back`) with its `version`, `detail` and `progress`, what is
 `staged`, and the `last` installation. This answer is for any token, so it names no folder,
 address or other path: `…` stands in their place (Settings → *Updates* and `all.log` have
-them). `POST /api/v1/updates/install` with `{"version": "X.Y.Z"}` (and `"force"`,
-`"approve_unverified"`; an admin token) answers 202 once the installation has started, or
+them; only the commands of `how`, how to update by hand, are whole for an admin token and
+one with a Fleet scope). `POST /api/v1/updates/install` with `{"version": "X.Y.Z"}` (and `"force"`,
+`"approve_unverified"`, and since 3.12.1 `"drop_live"`: live changes not saved as default
+don't hold it up; an admin token) answers 202 once the installation has started, or
 409: `busy` (one is under way, or `busy` lists what it would interrupt), `not_found` (not
 the release that is offered), `not_installable` (`detail` says why), `approval_needed`,
-`updates_off`. The REST API is 1.6.0 with the features `update-install` and `update-auto`
-(`install.auto` and `POST /api/v1/updates/approve`: [*Automatic installs*](fleet-updates.md#automatic-installs)).
+`updates_off`. The REST API has this since 1.6.0 (features `update-install` and
+`update-auto`; `install.auto` and `POST /api/v1/updates/approve`: [*Automatic
+installs*](fleet-updates.md#automatic-installs)).
 
 **Command line.** `ser2netweb --update` checks, downloads, verifies and installs with the
 same rules, also while the mode is *Off* and while ser2netweb runs. It asks before it
@@ -225,6 +237,13 @@ sc start ser2netweb
 own file when its folder can be written: the running exe is renamed to
 `ser2netweb.exe.previous`, the new one takes its name, and ser2netweb runs on as the old
 version until it is restarted; to go back, stop it and give the two files their names back.
+The Linux binary run by hand does the same with `ser2netweb.previous`. Leave that file there
+until the restart (the running program still reads from it); another release is installed
+only after it.
+
+**Going back by hand and the mode Automatic.** A release that was installed here is not
+installed by itself again once an older version runs in its place: the mode *Automatic* says
+so, and waits for an admin's *Install* or the next release.
 
 **pip / pipx: the way back.** Before pip replaces it, the version that runs is kept as a
 wheel in `updates/previous/` in the data folder, made of its own files as pip installed
@@ -283,27 +302,31 @@ installs only what its own update check offers and verified itself.
   (`USER@NODE (rollout ID)`).
 - **The order.** The node chosen as *First* (else the first one) is updated alone; once it
   runs the new version and its check of itself went well, the others follow in the panel's
-  order, *Nodes at a time* (1 to 5) together, this node last. A node where something runs
+  order, *Nodes at a time* (1 to 5) together, this node last. When the first node is skipped,
+  the next one takes its part: no more than one node is asked at a time until one runs the new
+  version. A node where something runs
   that an installation interrupts (a capture, a replay, a lent CAN adapter) is asked again
   every minute for half an hour, then skipped — or updated anyway with *Also when something
   runs*. A node that is offline at its turn, refuses (with its reason) or stays busy is
-  *skipped*, which is no failure. A node whose update fails, is rolled back or says nothing
-  for 20 minutes stops the rollout: no other node is asked, and the optional notification
+  *skipped*, which is no failure. One whose answer to the request does not come is looked at
+  for a few minutes (for half an hour at most while it downloads a release) and asked again:
+  when it took the request, it is waited for like any other. A node whose update fails, is
+  rolled back or says nothing for 20 minutes stops the rollout: no other node is asked, and the optional notification
   *Update failed* (`update_failed`) names it.
 - **Progress.** The panel shows each node's state — waiting, asked, installing, installed,
   failed, rolled back, skipped — and why, while the rollout runs and afterwards. *Stop* asks
   no other node; those asked already finish. `updates/rollout.json` in the data folder keeps
   the rollout: when this node restarts — for its own update, which comes last, or for any
   other reason — it goes on, and the last rollout stays shown until the next one. This
-  node's audit log has `update_rollout_start` (the version, the nodes, how many at a time,
-  forced or not), `update_rollout_stop` and `update_rollout_end` (how it ended).
+  node's audit log has `update_rollout_start` (the version, how many nodes and how many at a
+  time, forced or not, then the nodes, as many as fit), `update_rollout_stop` and `update_rollout_end` (how it ended).
 - **REST** (an admin token): `GET /api/v1/updates/rollout` (the rollout, or `{"state":
   "none"}`); `POST /api/v1/updates/rollout` with `{"version": "X.Y.Z", "nodes": ["<id>",
   …], "canary": "<id>", "batch": 1, "force": false}` — the nodes' IDs (Settings → *LAN
   cluster* on each; this node's own for itself) —, 202, or 409 `cluster_off`, `busy` (one
   runs), `not_found` (no node's check found that version), `not_eligible` (`nodes`: each
-  one's reason); `POST /api/v1/updates/rollout/stop`. The REST API 1.6.0 has the feature
-  `update-rollout`.
+  one's reason); `POST /api/v1/updates/rollout/stop`. In the REST API since 1.6.0
+  (feature `update-rollout`).
 
 ## Linux binary: the updater
 

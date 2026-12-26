@@ -13,16 +13,25 @@ Checked, with a stand-in hub and clock (exact times):
   * rate limits: a rule reports at most once per repeat_s, a flap in between is summed up
     in the next report (and a cleared alert is never left unreported), at most
     max_per_minute reports per bus (the rest wait);
+    a report that waits is counted once (`held`);
   * off by default; a rule that did not change keeps its state over a settings change;
+  * a reported alert ends with a report too: its rule edited while it is raised (one
+    "over" once the new limits say so, no second "raised"), removed, switched off or
+    watching something else (over, with that reason), the bus started afresh
+    (hand_over()), the alerts switched off (end_raised());
+  * a raised "silent" stays raised when the adapter comes back, until a frame comes; the
+    error frame rate is over the rule's whole time from the start (a storm still raises
+    it early);
   * delivery: logged in the bus's log, handed to Notifier.emit as can_alert /
     can_alert_cleared with one key per rule and the bus's name; the events are opt-in
     notification events with a title and a Settings label;
 and on the simulated bus: a bit-rate mismatch drives the adapter bus-off and the running
 engine (an asyncio task) reports it.
 
-No sockets. Run: python3 tests/test_can_alerts.py
+No sockets. Run: python3 tests/can/test_can_alerts.py
 """
 import asyncio
+import copy
 import logging
 import os
 import re
@@ -175,6 +184,26 @@ def test_bus_state_rules():
           "delay and clear times  OK")
 
 
+def test_short_bus_offs():
+    """A bus-off the adapter left by itself between two looks is reported all the same."""
+    hub, clock, eng, sent = _engine([
+        {"id": "busoff000001", "kind": "bus_off", "repeat_s": 0},
+        {"id": "longoff00001", "kind": "bus_off", "delay_s": 1, "repeat_s": 0}])
+
+    def seen(n):
+        hub.snap = dict(hub.snap, totals={"rx": 1, "errors": n, "error_classes": {"bus-off": n}})
+        sent.clear()
+        _run(eng, clock, 1.0)
+        return [(e[0], e[1].rsplit(":", 1)[1]) for e in sent]
+    assert seen(3) == [], "those before the engine started"
+    for n in (4, 6):
+        assert seen(n) == [(EVENT_RAISED, "busoff000001"), (EVENT_CLEARED, "busoff000001")], sent
+        assert "restarted by itself (error-active now" in sent[0][3], sent[0]
+    assert seen(0) == [], "the bus started afresh"
+    assert seen(1) == [(EVENT_RAISED, "busoff000001"), (EVENT_CLEARED, "busoff000001")], sent
+    print("bus-off: one that is over before the next look is reported (not with delay_s)  OK")
+
+
 def _feed(sig, msg, values, ts=None):
     db = load_db()
     data = dbc.encode(db, msg, values, strict=False)
@@ -279,6 +308,142 @@ def test_rate_limits():
     print("rate limits: once per repeat_s with the flaps summed up, max per minute  OK")
 
 
+def _events(sent):
+    return [(e[0], e[1].rsplit(":", 1)[1]) for e in sent]
+
+
+def test_held_counts_reports():
+    rules = [{"id": f"rule{i:08d}", "kind": "bus_off", "repeat_s": 0} for i in range(3)]
+    hub, clock, eng, sent = _engine(rules, max_per_minute=1)
+    hub.set_link("bus-off", 256)
+    _run(eng, clock, 30)
+    assert len(sent) == 1 and eng.snapshot()["held"] == 2, (len(sent), eng.snapshot()["held"])
+    _run(eng, clock, 120)
+    assert len(sent) == 3 and eng.snapshot()["held"] == 2, (len(sent), eng.snapshot()["held"])
+    # (another round of the same: they count again)
+    hub.set_link("error-active")
+    _run(eng, clock, 0.5)
+    assert eng.snapshot()["held"] >= 4, eng.snapshot()["held"]
+    print("held: each report that waits for the minute counted once  OK")
+
+
+def test_silent_after_a_missing_adapter():
+    hub, clock, eng, sent = _engine([{"id": "silent000001", "kind": "silent", "seconds": 5,
+                                      "repeat_s": 0}])
+    hub.snap = dict(hub.snap, totals={"rx": 7, "errors": 0})
+    _run(eng, clock, 7)
+    assert _events(sent) == [(EVENT_RAISED, "silent000001")], sent
+    hub.snap = dict(hub.snap, state="adapter-missing")
+    _run(eng, clock, 5)
+    hub.snap = dict(hub.snap, state="running")
+    _run(eng, clock, 20)
+    assert len(sent) == 1, ("reported over without a frame", sent[1:])
+    hub.snap = dict(hub.snap, totals={"rx": 8, "errors": 0})
+    _run(eng, clock, 1)
+    assert _events(sent)[1:] == [(EVENT_CLEARED, "silent000001")], sent
+    print("silent: a raised one stays when the adapter comes back, until a frame comes  OK")
+
+
+def test_error_rate_at_the_start():
+    rule = {"id": "errrate00001", "kind": "error_rate", "rate": 1, "seconds": 10,
+            "repeat_s": 0}
+    hub, clock, eng, sent = _engine([rule])
+    _run(eng, clock, 0.5)
+    hub.snap = dict(hub.snap, totals={"rx": 1, "errors": 2})     # (two, then none)
+    _run(eng, clock, 20)
+    assert not sent, ("0.2 error frames/s over the rule's 10 s", sent)
+    # a storm is above the rate long before the 10 s are over
+    hub, clock, eng, sent = _engine([rule])
+    _run(eng, clock, 0.5)
+    hub.snap = dict(hub.snap, totals={"rx": 1, "errors": 50})
+    _run(eng, clock, 1.5)
+    assert _events(sent) == [(EVENT_RAISED, "errrate00001")], sent
+    print("error rate: over the rule's whole time from the start, a storm reported early  OK")
+
+
+def test_end_of_a_reported_alert():
+    rules = [{"id": "silent000001", "kind": "silent", "seconds": 5, "repeat_s": 0},
+             {"id": "busoff000001", "kind": "bus_off", "repeat_s": 0},
+             {"id": "speedhigh001", "kind": "signal", "message": "Fast", "signal": "Speed",
+              "op": "above", "value": 100, "repeat_s": 0},
+             {"id": "passive00001", "kind": "error_passive", "repeat_s": 0}]
+
+    def raised():
+        hub, clock, eng, sent = _engine(rules, max_per_minute=600)
+        sig = sg.BusSignals(hub)
+        sig.attach_models([("bus.dbc", load_db())])
+        assert sig.wait_loaded(10)
+        sig.add_listener(eng._on_updates)
+        _feed(sig, "Fast", {"Counter": 0, "Speed": 130, "Mode": 1, "Crc": 0})
+        hub.set_link("bus-off", 256)
+        _run(eng, clock, 6)
+        assert {k for _e, k in _events(sent)} == {r["id"] for r in rules}, sent
+        sent.clear()
+        return hub, clock, eng, sent, sig
+
+    def config(hub, change):
+        d = copy.deepcopy(hub.bus.to_dict())
+        change(d["alerts"])
+        return CanBusConfig.from_dict(d)
+
+    # edited while raised: no second "raised", one "over" when it ends by the new limits
+    hub, clock, eng, sent, sig = raised()
+
+    def edit(alerts):
+        alerts["rules"][0]["seconds"] = 4
+        alerts["rules"][2]["value"] = 90
+        alerts["rules"][3]["name"] = "wiring"
+    eng.configure(config(hub, edit))
+    _run(eng, clock, 5)
+    assert sent == [], ("reported again after the edit", sent)
+    hub.snap = dict(hub.snap, totals={"rx": 5, "errors": 0})
+    hub.set_link("error-active")
+    _feed(sig, "Fast", {"Counter": 0, "Speed": 50, "Mode": 1, "Crc": 0})
+    _run(eng, clock, 1)
+    assert sorted(_events(sent)) == sorted((EVENT_CLEARED, r["id"]) for r in rules), sent
+    sig.stop()
+    # removed, switched off, watching another signal: over, with the reason
+    hub, clock, eng, sent, sig = raised()
+
+    def drop(alerts):
+        alerts["rules"][1]["enabled"] = False
+        alerts["rules"][2]["signal"] = "Counter"
+        del alerts["rules"][0]
+    eng.configure(config(hub, drop))
+    _run(eng, clock, 1)
+    assert sorted((e[1].rsplit(":", 1)[1], e[3]) for e in sent) == [
+        ("busoff000001", "bus-off: over (the rule was removed or switched off)"),
+        ("silent000001", "bus silent for 5 s: over (the rule was removed or switched off)"),
+        ("speedhigh001", "Fast.Speed above 100: over (the rule was changed)")], sent
+    assert all(e[0] == EVENT_CLEARED for e in sent), sent
+    sig.stop()
+    # the bus starts afresh: its next engine goes on
+    hub, clock, eng, sent, sig = raised()
+    eng2 = AlertEngine(hub, emit=lambda *a: sent.append(a), clock=clock,
+                       raised=eng.hand_over())
+    hub.snap = dict(hub.snap, totals={"rx": 0, "errors": 0})
+    _run(eng2, clock, 10)
+    assert sent == [], ("nothing changed on the bus", sent)
+    hub.snap = dict(hub.snap, totals={"rx": 3, "errors": 0})
+    hub.set_link("error-active")
+    _run(eng2, clock, 1)
+    assert sorted(_events(sent)) == [(EVENT_CLEARED, "busoff000001"),
+                                     (EVENT_CLEARED, "passive00001"),
+                                     (EVENT_CLEARED, "silent000001")], sent
+    # the alerts switched off: what is still raised is over
+    sent.clear()
+
+    def off(alerts):
+        alerts["enabled"] = False
+    eng2.end_raised(config(hub, off))
+    assert [e[3] for e in sent] == [
+        "Fast.Speed above 100: over (the alerts were switched off)"], sent
+    assert eng2.step() == [] and not eng2.enabled
+    sig.stop()
+    print("a reported alert ends with a report: its rule edited, removed or off, the bus "
+          "started afresh, the alerts switched off  OK")
+
+
 def test_settings():
     off = CanBusConfig.from_dict({"name": "x", "alerts": {"rules": [{"kind": "bus_off"}]}})
     assert not off.alerts.enabled
@@ -328,8 +493,10 @@ def test_notification_path():
     assert re.search(r"'can_alert': _\(", page) and re.search(r"'can_alert_cleared': _\(", page)
 
     async def run():
-        state = SimpleNamespace(config=SimpleNamespace(notifications=NotificationSettings(
-            enabled=True, events=["can_alert"], webhook_url="https://example.invalid/x")))
+        said = []
+        state = SimpleNamespace(log=said.append, config=SimpleNamespace(
+            notifications=NotificationSettings(enabled=True, events=["can_alert"],
+                                               webhook_url="https://example.invalid/x")))
         n = notify.Notifier(state)
         rules = [{"id": "busoff000001", "kind": "bus_off", "repeat_s": 0}]
         hub, clock, eng, _sent = _engine(rules)
@@ -353,6 +520,7 @@ def test_notification_path():
         while not n._queue.empty():
             queued.append(n._queue.get_nowait())
         assert queued == [("can_alert", "lab-can", "bus-off: bus-off (TEC 256, REC 0)")], queued
+        assert not said, said
         texts = [r.getMessage() for r in records]
         assert texts == ["CAN bus lab-can: alert raised: bus-off: bus-off (TEC 256, REC 0)",
                          "CAN bus lab-can: alert cleared: bus-off: over (error-active "
@@ -497,8 +665,13 @@ def test_on_the_simulated_bus():
 def main():
     logging.basicConfig(level=logging.ERROR)
     test_bus_state_rules()
+    test_short_bus_offs()
     test_signal_rules()
     test_rate_limits()
+    test_held_counts_reports()
+    test_silent_after_a_missing_adapter()
+    test_error_rate_at_the_start()
+    test_end_of_a_reported_alert()
     test_settings()
     test_notification_path()
     test_more_rules_and_failures()

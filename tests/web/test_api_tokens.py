@@ -30,7 +30,7 @@
     backup restore takes it only with the accounts and credentials (its preview names it
     among those).
 
-Run: python3 tests/test_api_tokens.py
+Run: python3 tests/web/test_api_tokens.py
 """
 import functools
 import html

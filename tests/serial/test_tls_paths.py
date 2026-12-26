@@ -13,7 +13,7 @@
 Listens on 127.0.0.1 only, on OS-assigned ports. Needs cryptography for the
 certificates (SKIP without).
 
-Run: python3 tests/test_tls_paths.py
+Run: python3 tests/serial/test_tls_paths.py
 """
 import contextlib
 import json
@@ -143,6 +143,26 @@ def test_moved_tls_file():
         assert cfg.mappings[0].network.tls_cert == "/old/data/tls/cert.pem", "half a pair moved"
         assert cfg.mappings[1].network.tls_ca == here
         assert len(notes) == 3 and all("is not there" in n for n in notes), notes
+        # the MQTT connections of mappings and CAN buses, and an archive destination's CA
+        old, key = "/old/data/tls/cert.pem", os.path.join(data, "tls", "key.pem")
+        cfg = AppConfig.from_dict({
+            "mappings": [
+                {"name": "pair", "mqtt": {"ca_file": old, "client_cert": old,
+                                          "client_key": "/old/data/tls/key.pem"}},
+                {"name": "one file", "mqtt": {"client_cert": old}},
+                {"name": "half", "mqtt": {"client_cert": old,
+                                          "client_key": "/old/data/tls/gone.pem"}}],
+            "can_buses": [{"name": "c", "mqtt": {"ca_file": old}}],
+            "history": {"archive": {"destinations": [
+                {"id": "0123456789abcdef", "name": "d", "protocol": "webdav",
+                 "url": "https://nas/d", "ca_file": old}]}}})
+        notes = cfg.find_moved_tls_files(data)
+        pair, one, half = (m.mqtt for m in cfg.mappings)
+        assert (pair.ca_file, pair.client_cert, pair.client_key) == (here, here, key), pair
+        assert one.client_cert == here and half.client_cert == old, (one, half)
+        assert cfg.can_buses[0].mqtt.ca_file == here
+        assert cfg.history.archive.destinations[0].ca_file == here
+        assert len(notes) == 6 and any("mqtt.client_key" in n for n in notes), notes
     finally:
         shutil.rmtree(data, ignore_errors=True)
     print("moved_tls_file: a missing file of a tls folder (POSIX or Windows path) is taken "
@@ -278,7 +298,7 @@ def main():
     test_start_after_a_move()
     test_relative_paths_at_start()
     test_restore_and_import_after_a_move()
-    print("\nALL PASS")
+    print("\nPASS: TLS file paths")
 
 
 if __name__ == "__main__":

@@ -13,7 +13,9 @@
   function busy(b, on) { if (b) b.disabled = on; }
   function shown(v) {
     if (v === null || v === undefined) return "–";
-    if (typeof v === "number") return Math.abs(v) >= 1e6 || (v !== 0 && Math.abs(v) < 1e-3) ? v.toExponential(4) : String(+v.toFixed(6));
+    // (a whole number in full, as far as a double holds it exactly: a counter, a serial number)
+    if (typeof v === "number" && Number.isSafeInteger(v)) return String(v);
+    if (typeof v === "number") return Math.abs(v) >= 1e12 || (v !== 0 && Math.abs(v) < 1e-3) ? v.toExponential(4) : String(+v.toFixed(6));
     return String(v);
   }
   function size(n) {
@@ -248,7 +250,13 @@
       dbs.forEach(function (db) {
         var tr = el("tr"), name = cell(tr, L.name, db.name, "mono");
         if (db.error) { name.appendChild(el("div", "err-small", db.error)); }
-        if (db.warnings && db.warnings.length) name.appendChild(el("div", "sub", tn("db_warnings", "{0} warning", "{0} warnings", db.warnings.length, db.warnings.length)));
+        if (db.warnings && db.warnings.length) {
+          var more = el("details", "sub"), ul = el("ul", "cell-list");
+          more.appendChild(el("summary", "", tn("db_warnings", "{0} warning", "{0} warnings", db.warnings.length, db.warnings.length)));
+          db.warnings.forEach(function (w) { ul.appendChild(el("li", "", w)); });
+          more.appendChild(ul);
+          name.appendChild(more);
+        }
         cell(tr, L.att, db.attached ? t("db_yes", "yes") : t("db_no", "no"));
         cell(tr, L.msgs, db.loaded ? (db.messages + " / " + db.signals + (db.format ? " · " + db.format.toUpperCase() : "")) : "–", "mono");
         cell(tr, L.size, size(db.size), "mono");
@@ -295,7 +303,9 @@
           return;
         }
         var d = res.data.database || {};
-        CAN.banner(msg, "ok", t("db_stored", "{0}: {1} messages, {2} signals.", d.name, d.messages, d.signals), (res.data.warnings || []), true);
+        CAN.banner(msg, "ok", d.name + ": " +
+          CAN.tn("db_msgs_n", "{0} message", "{0} messages", d.messages, d.messages) + ", " +
+          CAN.tn("sig_total", "{0} signal", "{0} signals", d.signals, d.signals) + ".", (d.warnings || []).concat(res.data.warnings || []), true);
         input.value = "";
         render(res.data);
         onChange();
@@ -310,7 +320,7 @@
     if (!panel) return;
     var body = panel.querySelector("[data-sig-body]"), count = panel.querySelector("[data-sig-count]");
     var filterBox = panel.querySelector("[data-sig-filter]"), plotsBox = panel.querySelector("[data-sig-plots]");
-    var rows = {}, plots = {}, inFlight = false, last = null, defs = null;
+    var rows = {}, plots = {}, inFlight = false, last = null, defs = null, defsText = "", dbsSeen = null;
     var L = {msg: t("sig_message", "Message"), sig: t("sig_signal", "Signal"), value: t("sig_value", "Value"),
              raw: t("sig_raw", "Raw"), range: t("sig_range", "Min / max"), plot: t("sig_plot", "Plot")};
     function key(m, s) { return m + "\u0000" + s; }
@@ -422,6 +432,15 @@
         if (!res.ok) return;
         last = res.data;
         render();
+        // the send form's messages follow the bus and its databases (started, attached or
+        // removed elsewhere while this page is open)
+        var seen = JSON.stringify((last.databases || []).map(function (x) {
+          return [x.name, x.attached, x.loaded, x.messages, x.signals];
+        }));
+        if (last.running !== false && seen !== dbsSeen) {
+          if (dbsSeen !== null || !defs) { defs = null; loadDefs(); }
+          dbsSeen = seen;
+        }
       });
     }
     filterBox.addEventListener("input", render);
@@ -436,61 +455,144 @@
       if (!form || defs) return;
       api("GET", bus(page) + "/signals/messages").then(function (res) {
         if (!res.ok) return;
-        defs = res.data.messages || [];
+        var list = res.data.messages || [], text = JSON.stringify(list);
+        // (a bus that does not run answers with none: asked again, not kept)
+        defs = res.data.running === false || !list.length ? null : list;
+        if (text === defsText) return;   // (what is typed stays)
+        defsText = text;
         var sel = form.querySelector("[data-sig-send-msg]"), keepV = sel.value;
         sel.textContent = "";
-        if (!defs.length) {
+        if (!list.length) {
           var o = el("option", "", t("sig_send_none", "— no database attached —"));
           o.value = "";
           sel.appendChild(o);
         }
-        defs.forEach(function (m) {
+        list.forEach(function (m) {
           var o = el("option", "", m.name + " (" + m.id + ")");
           o.value = m.name;
           sel.appendChild(o);
         });
         if (keepV) sel.value = keepV;
+        if (sel.selectedIndex < 0) sel.selectedIndex = 0;
         fields();
       });
     }
+    // a value name's number: what its raw value stands for
+    function physical(s, raw) { return +raw * s.scale + s.offset; }
+    function same(a, b) { return Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b)); }
+    // does every value the signal can take have a name? (else a number can be given too)
+    function allNamed(s, raws) {
+      if (s.float) return false;
+      var low = s.minimum === undefined ? null : s.minimum, high = s.maximum === undefined ? null : s.maximum;
+      var n = Math.pow(2, s.length);
+      if (low !== null && high !== null && s.scale) n = Math.min(n, Math.floor((high - low) / Math.abs(s.scale) + 1e-9) + 1);
+      return raws.filter(function (raw) {
+        var v = physical(s, raw);
+        return (low === null || v >= low || same(v, low)) && (high === null || v <= high || same(v, high));
+      }).length >= n;
+    }
+    // (a signal of another multiplexer value can't go in the same frame: the one edited
+    // last is sent)
+    function together(a, b) {
+      return !a || !b || a.by !== b.by || !a.when || !b.when || a.when.some(function (x) {
+        return b.when.some(function (y) { return x[0] <= y[1] && y[0] <= x[1]; });
+      });
+    }
+    function edited(input) {
+      return function () {
+        input.setAttribute("data-edited", "1");
+        Array.prototype.forEach.call(form.querySelectorAll("[data-sig][data-edited]"), function (x) {
+          if (x !== input && !together(x._page, input._page)) x.removeAttribute("data-edited");
+        });
+      };
+    }
+    // when a multiplexed signal is in the frame: "Page = 1", "Page = 2 … 4, 7"
+    function pageText(s) {
+      return s.selected_by + " = " + s.selected_when.map(function (r) { return r[0] === r[1] ? r[0] : r[0] + " … " + r[1]; }).join(", ");
+    }
+    function numberField(s) {
+      var input = el("input");
+      input.type = "number";
+      input.step = "any";
+      input.value = s.start === null || s.start === undefined ? "" : String(s.start);
+      // (the range is checked once it is edited: a start value may lie outside it — "not
+      // available" — and is not sent as a value)
+      function limit() {
+        if (s.minimum !== null && s.minimum !== undefined) input.min = String(s.minimum);
+        if (s.maximum !== null && s.maximum !== undefined) input.max = String(s.maximum);
+      }
+      input.addEventListener("input", limit);
+      input.addEventListener("change", limit);
+      return input;
+    }
+    // the signals' fields: a number, or (a signal with value names) a choice of the names,
+    // and of "a number" with its field unless every value has a name. [data-sig] is the
+    // control that says what is sent (its _value: the call's value, undefined for none; its
+    // _text: in words)
     function fields() {
       var sel = form.querySelector("[data-sig-send-msg]"), box = form.querySelector("[data-sig-send-fields]");
       var m = (defs || []).filter(function (x) { return x.name === sel.value; })[0];
       box.textContent = "";
       if (!m) return;
       m.signals.forEach(function (s) {
-        var label = el("label", "sig-field"), input;
+        var label = el("label", "sig-field"), raws = Object.keys(s.choices || {});
+        var start = typeof s.start !== "number" ? "" : raws.filter(function (raw) { return same(physical(s, raw), s.start); })[0] || "";
+        // (no name fits the start value: it is shown as the number it is)
+        var number = !raws.length || !start || !allNamed(s, raws) ? numberField(s) : null, input = number, range = null;
         label.appendChild(document.createTextNode(s.name + (s.unit ? " (" + s.unit + ")" : "")));
-        var keys = Object.keys(s.choices || {});
-        if (keys.length) {
+        if (raws.length) {
           input = el("select");
-          keys.forEach(function (k) {
-            var o = el("option", "", s.choices[k] + " (" + k + ")");
-            o.value = s.choices[k];
+          raws.forEach(function (raw) {
+            var o = el("option", "", s.choices[raw] + " (" + raw + ")");
+            o.value = raw;
             input.appendChild(o);
           });
-          var start = s.choices[String(s.start)];
-          if (start) input.value = start;
+          if (number) {
+            var other = el("option", "", t("sig_number", "a number"));
+            other.value = "";
+            input.insertBefore(other, input.firstChild);
+            number.setAttribute("aria-label", s.name + ": " + t("sig_number", "a number"));
+            number.setAttribute("data-sig-number", s.name);
+            number.addEventListener("input", edited(input));
+            number.addEventListener("change", edited(input));
+          }
+          input.value = start;
+          input._value = function () {
+            if (!input.value) return number.value === "" ? undefined : +number.value;
+            var name = s.choices[input.value];
+            // (a name of several raw values: the number, since the server takes the first
+            // value of that name)
+            return raws.filter(function (raw) { return s.choices[raw] === name; }).length > 1 ? physical(s, input.value) : name;
+          };
+          input._text = function () { return input.value ? s.choices[input.value] + " (" + input.value + ")" : number.value; };
         } else {
-          input = el("input");
-          input.type = "number";
-          input.step = "any";
-          if (s.minimum !== null && s.minimum !== undefined) input.min = String(s.minimum);
-          if (s.maximum !== null && s.maximum !== undefined) input.max = String(s.maximum);
-          input.value = s.start === null || s.start === undefined ? "" : String(s.start);
+          input._value = function () { return input.value === "" ? undefined : +input.value; };
+          input._text = function () { return input.value; };
         }
+        input._page = s.selected_by ? {by: s.selected_by, when: s.selected_when} : null;
         input.setAttribute("data-sig", s.name);
-        input.setAttribute("data-kind", keys.length ? "choice" : "number");
-        input.addEventListener("input", function () { input.setAttribute("data-edited", "1"); });
-        input.addEventListener("change", function () { input.setAttribute("data-edited", "1"); });
+        input.setAttribute("data-kind", raws.length ? "choice" : "number");
+        input.addEventListener("input", edited(input));
+        input.addEventListener("change", edited(input));
+        label.appendChild(input);
+        if (number && number !== input) label.appendChild(number);
         if (s.e2e) {
           input.disabled = true;
-          label.appendChild(input);
+          if (number) number.disabled = true;
           label.appendChild(el("span", "sub", s.e2e === "counter" ? t("sig_counter", "rolling counter: filled in") : t("sig_checksum", "checksum: filled in")));
-        } else {
-          label.appendChild(input);
-          if (s.minimum !== null && s.maximum !== null && s.minimum !== undefined && !keys.length)
-            label.appendChild(el("span", "sub", shown(s.minimum) + " … " + shown(s.maximum)));
+        } else if (number && s.minimum !== null && s.maximum !== null && s.minimum !== undefined) {
+          range = el("span", "sub", shown(s.minimum) + " … " + shown(s.maximum));
+          label.appendChild(range);
+        }
+        if (s.selected_by && s.selected_when) label.appendChild(el("span", "sub", t("sig_only_with", "only with {0}", pageText(s))));
+        if (number && number !== input) {
+          var sync = function () {
+            number.hidden = !!input.value;
+            number.disabled = input.disabled || number.hidden;
+            if (range) range.hidden = number.hidden;
+          };
+          input.addEventListener("change", sync);
+          sync();
         }
         box.appendChild(label);
       });
@@ -504,9 +606,10 @@
         if (!message) return;
         var values = {}, parts = [];
         Array.prototype.forEach.call(form.querySelectorAll("[data-sig]"), function (i) {
-          if (i.disabled || !i.getAttribute("data-edited") || i.value === "") return;
-          values[i.getAttribute("data-sig")] = i.getAttribute("data-kind") === "number" ? +i.value : i.value;
-          parts.push(i.getAttribute("data-sig") + "=" + i.value);
+          var v = i.disabled || !i.getAttribute("data-edited") ? undefined : i._value();
+          if (v === undefined) return;
+          values[i.getAttribute("data-sig")] = v;
+          parts.push(i.getAttribute("data-sig") + "=" + i._text());
         });
         var go = form.querySelector('button[type="submit"]'), results = form.querySelector("[data-sig-send-results]");
         busy(go, true);
@@ -534,7 +637,7 @@
     var panel = page.querySelector('[data-tab-panel="simulation"]');
     if (!panel) return;
     var stateBox = panel.querySelector("[data-rb-state]"), nodesBox = panel.querySelector("[data-rb-nodes]");
-    var msgsBox = panel.querySelector("[data-rb-msgs]"), inFlight = false, lastNodes = "", cards = {};
+    var msgsBox = panel.querySelector("[data-rb-msgs]"), inFlight = false, lastNodes = "", lastState = "", cards = {};
     var start = panel.querySelector("[data-rb-start]"), stop = panel.querySelector("[data-rb-stop]");
     var reset = panel.querySelector("[data-rb-reset]");
     // (drawn again when the databases' nodes change: not under a pressed pointer or a
@@ -558,16 +661,22 @@
           box.id = "rb-node-" + n.name.replace(/[^A-Za-z0-9_-]/g, "_");
           label.appendChild(box);
           label.appendChild(document.createTextNode(" " + n.name + " "));
-          label.appendChild(el("span", "muted", tn("rb_msgs", "({0} message, {1} cyclic)", "({0} messages, {1} cyclic)", n.messages, n.messages, n.cyclic)));
+          label.appendChild(el("span", "muted", tn("rb_msgs", "({0} message, {1} cyclic)", "({0} messages, {1} cyclic)", n.messages, n.cyclic)));
           nodesBox.appendChild(label);
         });
       });
     }
     function setValue(m, s, input) {
-      var v = input.getAttribute("data-kind") === "number" ? +input.value : input.value;
-      api("PUT", bus(page) + "/restbus/values", {message: m, signal: s, value: v}).then(function (res) {
-        if (!res.ok) { if (res.status !== 401) CAN.say("error", CAN.failText(res)); return; }
+      var number = input.getAttribute("data-kind") === "number", v = number ? +input.value : input.value;
+      if (number && input.value === "") {   // (emptied, or no number: nothing is sent, the value is back)
         input.removeAttribute("data-typing");
+        input.value = input._now || "";
+        return;
+      }
+      api("PUT", bus(page) + "/restbus/values", {message: m, signal: s, value: v}).then(function (res) {
+        // (refused too: once the field is left, it shows again what the simulation sends)
+        input.removeAttribute("data-typing");
+        if (!res.ok) { if (res.status !== 401) CAN.say("error", CAN.failText(res)); return; }
         render(res.data);
       });
     }
@@ -607,17 +716,22 @@
       c.appendChild(grid);
       return c;
     }
-    function render(d) {
-      nodes(d);
-      start.disabled = !!d.running || d.bus_running === false;
-      stop.disabled = !d.running;
-      reset.disabled = !d.running;
-      stateBox.textContent = "";
+    function drawState(d) {
       if (d.bus_running === false) CAN.banner(stateBox, "warn", t("rb_bus_stopped", "The bus is not running."));
       else if (d.running)
         CAN.banner(stateBox, "ok", t("rb_running", "Runs since {0}, started by {1}: {2}.", CAN.hhmm(d.since), d.user, (d.nodes || []).join(", ")),
                    (d.skipped || []).map(function (k) { return t("rb_skipped", "{0} ({1}) left out: {2}", k.message, k.id, CAN.resultText(k.why)); }));
       else CAN.banner(stateBox, d.error ? "warn" : "notice", d.error ? t("rb_failed", "Not running: {0}", d.error) : t("rb_stopped", "Not running."));
+    }
+    function render(d) {
+      nodes(d);
+      start.disabled = !!d.running || d.bus_running === false;
+      stop.disabled = !d.running;
+      reset.disabled = !d.running;
+      // (a live region: written when what it says changed, not at every poll)
+      var state = JSON.stringify([d.bus_running === false, !!d.running, d.since, d.user, d.running ? d.nodes : "", d.skipped, d.error]);
+      if (state !== lastState) drawState(d);
+      lastState = state;
       var msgs = d.messages || [], keep = {};
       if (!msgs.length) {
         msgsBox.textContent = "";
@@ -635,8 +749,9 @@
           " · " + String(m.data || "").toUpperCase();
         Object.keys(m.signals || {}).forEach(function (name) {
           var input = c._inputs[name], s = m.signals[name];
-          if (!input || input === document.activeElement || input.getAttribute("data-typing")) return;
-          var v = s.value === null || s.value === undefined ? "" : String(s.value);
+          if (!input) return;
+          var v = input._now = s.value === null || s.value === undefined ? "" : String(s.value);
+          if (input === document.activeElement || input.getAttribute("data-typing")) return;
           if (input.value !== v) input.value = v;
           input.classList.toggle("edited", !!s.edited);
         });
@@ -684,7 +799,7 @@
         var lines = ["", t("tr_signals", "signals of {0}", res.data.message) + (res.data.database ? "  (" + res.data.database + ")" : "")];
         (res.data.signals || []).forEach(function (s) {
           lines.push("  " + s.name + " = " + (s.text !== null && s.text !== undefined ? s.text + " (" + shown(s.value) + ")" : shown(s.value) + (s.unit ? " " + s.unit : "")) +
-                     "   raw " + shown(s.raw));
+                     "   " + t("tr_raw", "raw") + " " + shown(s.raw));
         });
         f.box.textContent += lines.join("\n");
       });

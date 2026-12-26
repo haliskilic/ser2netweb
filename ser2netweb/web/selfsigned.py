@@ -17,13 +17,18 @@ import contextlib
 import datetime
 import ipaddress
 import os
+import secrets
 import socket
 import subprocess
+import threading
+from collections.abc import Iterator
 
+from ..config import remove_when_free, replace_when_free
 from ..i18n import _
 
 DAYS = 825  # the longest lifetime browsers accept for a TLS server certificate
 BACKDATE = datetime.timedelta(days=1)   # valid from this long before it is made
+_SWAP = threading.Lock()   # _swap_in
 OPENSSL_TIMEOUT_S = 30.0   # the openssl command gets this long to make the pair
 
 
@@ -45,15 +50,19 @@ def generate(cert_path: str, key_path: str, common_name: str = "ser2netweb", day
     openssl = find_openssl()
     if openssl is None:
         raise missing
-    try:
-        subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                        "-keyout", key_path, "-out", cert_path, "-days", str(days),
-                        "-subj", f"/CN={common_name}"],
-                       check=True, capture_output=True, timeout=OPENSSL_TIMEOUT_S)
-    except FileNotFoundError:
-        raise missing from None
-    except (subprocess.SubprocessError, OSError) as e:
-        raise CertError(f"openssl failed: {e}") from e
+    with _aside(key_path, 0o600) as key_tmp, _aside(cert_path, 0o644) as cert_tmp:
+        try:
+            subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                            "-keyout", key_tmp, "-out", cert_tmp, "-days", str(days),
+                            "-subj", f"/CN={common_name}"],
+                           check=True, capture_output=True, timeout=OPENSSL_TIMEOUT_S)
+        except FileNotFoundError:
+            raise missing from None
+        except (subprocess.SubprocessError, OSError) as e:
+            said = (getattr(e, "stderr", None) or b"").decode("utf-8", "replace").split("\n")
+            last = next((ln.strip() for ln in reversed(said) if ln.strip()), "")
+            raise CertError(f"openssl failed: {e}{f' ({last[:200]})' if last else ''}") from e
+        _swap_in(cert_tmp, cert_path, key_tmp, key_path)
     return "openssl"
 
 
@@ -112,19 +121,46 @@ def _with_cryptography(cert_path: str, key_path: str, common_name: str, days: in
     )
     key_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                 serialization.NoEncryption())
-    # both files are written aside first, then swapped in: a failure never leaves a
-    # new key next to the old certificate (TLS would refuse to start with that pair)
-    _write_aside(key_path, key_pem, mode=0o600)
-    _write_aside(cert_path, cert.public_bytes(serialization.Encoding.PEM), mode=0o644)
-    os.replace(key_path + ".tmp", key_path)
-    os.replace(cert_path + ".tmp", cert_path)
+    with (_aside(key_path, 0o600, key_pem) as key_tmp,
+          _aside(cert_path, 0o644, cert.public_bytes(serialization.Encoding.PEM)) as cert_tmp):
+        _swap_in(cert_tmp, cert_path, key_tmp, key_path)
     return "cryptography"
 
 
-def _write_aside(path: str, data: bytes, mode: int) -> None:
-    tmp = path + ".tmp"
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(tmp)  # O_CREAT keeps an existing file's mode; start fresh
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), mode)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
+@contextlib.contextmanager
+def _aside(path: str, mode: int, data: bytes = b"") -> Iterator[str]:
+    """A new file of its own next to `path` (another request at the same time has another)
+    with `data`: its path, to be renamed to `path`; removed when it was not."""
+    tmp = f"{path}.{secrets.token_hex(4)}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                     mode)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        yield tmp
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+
+
+def _swap_in(cert_tmp: str, cert_path: str, key_tmp: str, key_path: str) -> None:
+    """Rename both files, made aside, to their names. When the certificate's can't be
+    replaced (Windows: another program has it open), the old key is put back: a new key
+    next to the old certificate is a pair TLS refuses to start with."""
+    # (one at a time: two requests must not end with the key of one, the certificate of the other)
+    with _SWAP:
+        try:
+            with open(key_path, "rb") as fh:
+                old_key = fh.read()
+        except FileNotFoundError:
+            old_key = None
+        with _aside(key_path, 0o600, old_key or b"") as kept:
+            replace_when_free(key_tmp, key_path)
+            try:
+                replace_when_free(cert_tmp, cert_path)
+            except OSError:
+                if old_key is not None:
+                    replace_when_free(kept, key_path)
+                else:
+                    remove_when_free(key_path)
+                raise

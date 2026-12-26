@@ -17,7 +17,7 @@ Checks:
   * an upload over the size limit is refused (413) before it is read; the configuration
     is unchanged and the server keeps working.
 
-Run: python3 tests/test_import_safety.py
+Run: python3 tests/config/test_import_safety.py
 """
 import http.client
 import json

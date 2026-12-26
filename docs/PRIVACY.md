@@ -23,7 +23,7 @@ it is encrypted: use full-disk encryption where the host needs it.
 
 | Where | Personal data in it | Kept | Who can see it |
 |---|---|---|---|
-| `config.json` | the accounts: user names (an LDAP or SSO name is often an e-mail address or a UPN), roles, local password hashes (scrypt), the two-factor sign-in key of an account that uses it; the LDAP bind DN; the SMTP user name, the sender address, the notification e-mail recipients and Telegram chat id; the names of the REST API tokens; the client address lists of mappings; the remote nodes of *Fleet updates* (their names, addresses and the REST API tokens this node uses there, in plain text) | until changed | admins in Settings (no hashes, secrets masked); operators see the mappings and can export them |
+| `config.json` | the accounts: user names (an LDAP or SSO name is often an e-mail address or a UPN), roles, local password hashes (scrypt), the two-factor sign-in key of an account that uses it; the LDAP bind DN; the SMTP user name, the sender address, the notification e-mail recipients and Telegram chat id; the names of the REST API tokens; the client address lists of mappings; the remote nodes of *Fleet updates* (their names, addresses and the REST API tokens this node uses there, in plain text); each account's own saved console commands and sequences (`console_library`), under its name | until changed; an account's own commands go when it is deleted | admins in Settings (no hashes, secrets masked); operators see the mappings and can export them |
 | `backups/` | the `config.json` each change wrote and earlier copies, so also the accounts that were deleted since | the newest 50 (by count: on a busy node hours, on a quiet one for good); with a period under Settings → *Retention*, older ones are deleted, but never the newest 5; besides them up to 10 versions an admin keeps under *Change history*, until they are released | admins: Settings → *Configuration backups* (list with each backup's accounts, download, restore, delete); in *Change history* (passwords, keys and tokens masked): viewers and up the mappings', CAN buses' and port pools' differences (the web page shows viewers which settings differ, not their values; a viewer REST token gets the values, as its `GET` of a mapping does), admins the other settings sections |
 | `backups/authors.json` | who wrote each backup: the account name (a REST API token's name, a cluster node's `cluster-peer:NODE/USER`), how (web UI, REST API, cluster, command line, …), the client IP address, the request (method and path) and the time | as long as its backup: an entry goes when its backup is deleted or pruned by *Retention* | operators and up: account, way and time in *Change history*; admins also the IP address and the request |
 | `backups/kept.json` | the versions an admin keeps: the note (free text), who kept it (the account name, or a REST API token's name) and when | until the version is released (an entry of a backup that is gone goes at the next change of the file) | everyone who sees *Change history*: the note; operators and up also who and when |
@@ -33,6 +33,8 @@ it is encrypted: use full-disk encryption where the host needs it.
 | `logs/can/<bus id>.log` | a CAN bus's events: starts and stops, its services' clients connecting and leaving (IP address and port), lending (the account and address it was lent to), errors | trimmed as a mapping's log; those of a bus that is gone are deleted at the next start | viewers and up (the bus page's Log tab, since 3.8.0) |
 | `traces/<id>-<name>` | with a mapping's trace on (off by default), or during a timed recording an operator starts in its History → Trace files tab (`traces/<id>-capture.log`): the traffic itself, whatever the device and its clients send — also what is typed at a device's prompt | 10 MB × 3 old files by default (`trace_max_mb`, `trace_keep`); with a period under Settings → *Retention* (off by default), deleted that many days after their last write; deleted with the mapping, or by an operator in its History → Trace files tab; those of a mapping an import or a restore removed until the next start | operators and up (list, download and delete, audited) |
 | `history/<line>/` | the traffic history of every mapping and CAN bus (on by default, since 3.6.0): each session's client address and port, account or token name, role, TLS client certificate's subject, when it began and ended; the line's events with who caused them; and the traffic itself, as it was — what the device sent and what its clients sent to it, also passwords typed at a device's prompt (nothing is redacted), CAN frames | up to its size per line (100 MB by default; Settings → *Traffic history*): the oldest records go first; a deleted mapping's or bus's until an admin deletes it | viewers and up: sessions (with addresses and user names) and line events; operators and up: the traffic (view, search and download, every download audited); admins delete |
+| `jobs/` | the console's finished jobs (commands, sequences, file transfers, a board's bootloader jobs; since 3.6.0): who started each (account or token name, role, IP address), when, on which mapping, with which parameter values, its result, and a transcript of what was sent to the device and what it answered, also passwords a command or a sequence sent (not masked; a bootloader job shows the board's stop string and Linux password as `******`) | the last 500 jobs or 200 MB, the oldest go first, however old they are: *Retention* does not apply, and deleting the account or the mapping leaves them | operators and up: the console's *Jobs* (every job, with its transcript) and the REST API |
+| `bootenv/<mapping id>/` | the bootloader environments read from a mapping's board: who had each read (account or token name) and when, the board's serial number and MAC address, its variables as they were | the last 100 per mapping, *Retention* does not apply; a mapping's go at the first start after it was deleted | operators and up: the console's bootloader pane → *Snapshots*; admins delete them there |
 | in memory only | sign-in attempt counters (IP address, name), ended sessions, last sign-in per account (read from `audit.log`), when each REST API token was last used, the last two-factor code accepted and the wrong codes per account | until their time window ends or ser2netweb stops | — |
 
 Failed sign-ins, REST API requests refused for their token, console / hex view opens and
@@ -84,9 +86,10 @@ itself.
   `config.json` (then `ser2netweb --reload`); off, nothing at all is sent.
   `ser2netweb --check-update` checks once when you run it, also while it is off. The
   optional *New ser2netweb release* notification goes out like any other (below).
-- **Installing an update** (only when an admin clicks *Install*, calls
-  `POST /api/v1/updates/install` or runs `ser2netweb --update`; with *Mode*: *Download* the
-  download alone already when a release is found): this installation's file of the release
+- **Installing an update** (when an admin clicks *Install*, calls
+  `POST /api/v1/updates/install` or runs `ser2netweb --update`; with *Mode*: *Download* or
+  *Automatic* the download alone already when a release is found, and *Automatic* installs a
+  patch release, or one an admin approved, by itself in the maintenance window): this installation's file of the release
   is fetched from `github.com`, and GitHub's API is asked for the attestation of that file.
   Both requests name the file, so GitHub then also sees which kind of installation asks (the
   Windows exe, the Linux binary for its CPU, the Python wheel); still no version, no id and
@@ -99,7 +102,7 @@ itself.
   a release that could not be verified, is in the audit log; the approval is also in
   `updates/staged/` in the data folder until the update has ended.
 - **Updates through the LAN cluster** (only with the LAN cluster on): a node whose *Mode*
-  is *Download* relays the release it verified to the other nodes. It downloads, as for
+  is *Download* or *Automatic* relays the release it verified to the other nodes. It downloads, as for
   itself, the files the other nodes' installations take and asks GitHub for their
   attestations, so GitHub then also sees which kinds of installation are behind this
   address; it keeps them in `updates/relay/` in the data folder (only the newest release).
@@ -117,7 +120,8 @@ itself.
   it takes such a request, and since 3.5.0 its update ring (early or main) and the versions
   whose installation failed there (not why); a main-ring node keeps the early-ring nodes'
   names, versions, last installations, failed versions and when it last heard from them in
-  `update-state.json` (a node not heard from for a week is dropped).
+  `update-state.json` (a node not heard from for a week while a release is offered is
+  dropped).
 
 - **Notifications** (Settings → *Notifications*, off by default): to the webhook (Slack,
   Microsoft Teams, Discord, Telegram, any JSON service) and/or by e-mail. Every message
@@ -225,7 +229,13 @@ itself.
 To show someone what is recorded about them: Settings → *Audit log*, filter by their
 account (and search for their IP address), then *CSV*. On the host, search `all.log*` and
 `logs/*.log` for the name and the address, and the journal (`journalctl -u ser2netweb | grep …`)
-or `docker logs`.
+or `docker logs`. The rest is per line and per board:
+- traffic history: *All history* → *Search the sessions* finds a person's sessions by account
+  or address; a session's traffic is on its line's History tab, to view and download;
+- console jobs: `GET /api/v1/console/jobs` (an operator token) names each job's account and
+  address (`by`, `ip`), as the files `jobs/*.json` on the host do; a job's *Transcript* is in
+  the console's *Jobs*;
+- bootloader environments: the files in `bootenv/` name who had them read (`by`).
 
 ## Erasing
 
@@ -233,7 +243,8 @@ or `docker logs`.
 1. Settings → *Users* → *Delete*. An LDAP / SSO account comes back at the next sign-in while
    the directory still gives it a role: remove it there too.
 2. Settings → *Configuration backups* → *Remove it from the backups* (the backups made
-   before the deletion still hold the account and its password hash). This also takes the
+   before the deletion still hold the account, its password hash and the console commands it
+   saved for itself: all of them go). This also takes the
    account's entries out of `backups/authors.json`, which names who wrote each backup: as
    itself, with its access tokens or through another cluster node (`cluster-peer:NODE/NAME`),
    in any letter case; and its name out of the requests the other entries keep. Those
@@ -243,7 +254,8 @@ or `docker logs`.
    that only `kept.json` still holds is offered there too. A name that was
    never an account in a backup (such as a user on another cluster node) is not offered
    there: *Delete all backups* removes authors.json with them (but for the versions kept
-   under *Change history*: release them first).
+   under *Change history*: release them first). The account's own saved console commands stay
+   in the backups from before the deletion, under its name, until those are deleted.
 3. Logs: ser2netweb doesn't edit its logs; the records go as they rotate (above). To remove them
    sooner, stop ser2netweb and delete or edit `audit.log*` and `all.log*` (that also removes the
    records of everyone else in them: decide by your own rules), and the journal
@@ -253,7 +265,13 @@ or `docker logs`.
    used (Settings → *Traffic history*, or the line's History tab → *Delete this history*: a
    line that records goes on with an empty one; audited), which removes everyone else's
    records on those lines too.
-5. Notifications already sent stay in the chat or mailbox they went to.
+5. Console jobs and bootloader environments: they go only by number and size (above). To remove
+   them sooner, stop ser2netweb and delete the person's files in `jobs/`: each job is a
+   `<ended>-<id>.json`, which names the account (`by`;
+   `stopped_by`: who stopped it), and the `<ended>-<id>.transcript.gz`
+   next to it. An admin deletes the bootloader environments the person read in the console's
+   bootloader pane → *Snapshots*, or their files in `bootenv/` while ser2netweb is stopped.
+6. Notifications already sent stay in the chat or mailbox they went to.
 
 The same steps remove the typed user names that versions up to 2.8.0 recorded for failed
 sign-ins (`login_failed` in `audit.log*`, `failed login for …` in `all.log*`, the journal and
@@ -274,7 +292,7 @@ A starting point to fill in; not legal advice, and not a complete record.
 | Identity | account names (maybe e-mail addresses) | access control to the serial gateway | your directory / identity provider, if used | until deleted + `backups/` |
 | Transaction security | IP addresses, sign-ins and failed sign-ins, web UI requests, changes | information security, audit trail | notification service, if used | log rotation (above) |
 | Communication | notification e-mail recipients | sending alerts | your mail server / chat service | until changed |
-| Data of the bridged devices | trace files, MQTT data | (depends on the devices) | MQTT broker, if used | trace limits (above) |
+| Data of the bridged devices | traffic history, trace files, console jobs' transcripts, bootloader environments, MQTT data | (depends on the devices) | MQTT broker and archive destinations, if used | the limits of each (above) |
 
 Fill in the data controller, the people concerned (staff, contractors, …), the legal basis,
 transfers abroad (which services, where) and your retention rules.

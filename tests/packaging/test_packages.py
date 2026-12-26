@@ -366,6 +366,83 @@ def test_scripts():
           f"never enable or start{'' if running else ' (systemd not running here)'}  OK")
 
 
+def test_noexec_tmp():
+    """/tmp mounted noexec: the postinstall has both services unpack elsewhere."""
+    if os.name == "nt" or not all(shutil.which(p) for p in ("sh", "awk", "grep", "head")):
+        print("SKIP the scripts with a noexec /tmp: no sh and tools here")
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        def path(rel):
+            return os.path.join(tmp, rel)
+
+        for folder in ("bin", "run", "etc", "cache/ser2netweb/_MEIabc", "cache/other"):
+            os.makedirs(path(folder))
+        for prog in ("systemctl", "systemd-sysusers", "systemd-tmpfiles"):
+            with open(path(f"bin/{prog}"), "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\n")
+            os.chmod(path(f"bin/{prog}"), 0o755)
+
+        def run(name, options, *args):
+            with open(path("mounts"), "w", encoding="utf-8") as fh:
+                fh.write("/dev/sda1 / ext4 rw,relatime 0 0\n"
+                         f"tmpfs /tmp tmpfs {options} 0 0\n"
+                         "tmpfs /dev/shm tmpfs rw,noexec 0 0\n")
+            text = read(PKG, name)   # the same script on scratch paths
+            for real, here in (("/proc/self/mounts", "mounts"), ("/run/systemd/system", "run"),
+                               ("/etc/systemd/system", "etc"), ("/var/cache", "cache")):
+                shown = text.replace(f"TMPDIR={real}", "TMPDIR=@")   # (what the unit is told)
+                text = shown.replace(real, path(here)).replace("TMPDIR=@", f"TMPDIR={real}")
+            env = dict(os.environ, PATH=path("bin") + os.pathsep + os.environ["PATH"])
+            p = subprocess.run(["/bin/sh", "-c", text, name, *args], env=env,
+                               capture_output=True, text=True, timeout=30)
+            assert p.returncode == 0 and not p.stderr, (name, p.stderr)
+            return p.stdout
+
+        def dropins():
+            return sorted(os.path.relpath(os.path.join(d, n), path("etc"))
+                          for d, _s, names in os.walk(path("etc")) for n in names)
+
+        run("postinstall.sh", "rw,nosuid", "configure", "")
+        assert dropins() == [], "a /tmp that runs programs needs nothing"
+        said = run("postinstall.sh", "rw,nosuid,nodev,noexec,relatime", "configure", "")
+        services = ("ser2netweb", "ser2netweb-helper")
+        assert dropins() == sorted(f"{s}.service.d/tmpdir.conf" for s in services), dropins()
+        for s in services:
+            assert dict(parse(path(f"etc/{s}.service.d/tmpdir.conf"))["Service"]) == {
+                "CacheDirectory": s, "CacheDirectoryMode": "0700",
+                "Environment": f"TMPDIR=/var/cache/{s}"}, s
+            assert f"{s}.service unpacks into" in said, said
+        # an upgrade (the old package's postremove, then the new postinstall) keeps them
+        run("postremove.sh", "rw,noexec", "upgrade", "9.9.9")
+        assert run("postinstall.sh", "rw,noexec", "configure", "3.0.0") == ""
+        assert len(dropins()) == 2, dropins()
+        # a removal takes them and what was unpacked, nothing else
+        run("postremove.sh", "rw,noexec", "remove")
+        assert dropins() == [] and os.listdir(path("etc")) == [], dropins()
+        assert os.listdir(path("cache")) == ["other"], os.listdir(path("cache"))
+        # one ser2netweb-install.sh wrote goes with that script's --uninstall: replaced by the
+        # package's own
+        os.makedirs(path("etc/ser2netweb.service.d"))
+        with open(path("etc/ser2netweb.service.d/tmpdir.conf"), "w", encoding="utf-8") as fh:
+            fh.write("# written by ser2netweb-install.sh: /tmp is mounted noexec here, and the "
+                     "binary\n[Service]\nEnvironment=TMPDIR=/var/cache/ser2netweb\n")
+        run("postinstall.sh", "rw,noexec", "configure", "")
+        with open(path("etc/ser2netweb.service.d/tmpdir.conf"), encoding="utf-8") as fh:
+            assert fh.readline().startswith("# written by the ser2netweb package")
+        run("postremove.sh", "rw,noexec", "remove")
+        # the admin's own TMPDIR stays the one in force, through a removal too
+        os.makedirs(path("etc/ser2netweb.service.d"))
+        with open(path("etc/ser2netweb.service.d/override.conf"), "w", encoding="utf-8") as fh:
+            fh.write("[Service]\nEnvironment=TMPDIR=/srv/unpack\n")
+        run("postinstall.sh", "rw,noexec", "2")
+        assert dropins() == ["ser2netweb-helper.service.d/tmpdir.conf",
+                             "ser2netweb.service.d/override.conf"], dropins()
+        run("postremove.sh", "rw,noexec", "0")
+        assert dropins() == ["ser2netweb.service.d/override.conf"], dropins()
+    print("package scripts, /tmp noexec: both services unpack into their cache directory; an "
+          "admin's TMPDIR stays; a removal takes the drop-ins away  OK")
+
+
 def rpm_files(path):
     """The entries of an .rpm, {path: mode}, from its main header (the lead, the signature
     header padded to 8 bytes, then the main header: an index of (tag, type, offset, count)
@@ -445,5 +522,6 @@ if __name__ == "__main__":
     test_config()
     test_names()
     test_scripts()
+    test_noexec_tmp()
     test_build_with_nfpm()
     print("\nPASS: .deb / .rpm packages")

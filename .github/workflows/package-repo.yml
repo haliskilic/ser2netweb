@@ -359,7 +359,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SINCE: ${{ needs.build.outputs.mirrored_at }}
         run: |
-          for id in $(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=github-pages&per_page=10" --jq '.[].id'); do
+          # (read first: a failing call inside the for line would not stop the step)
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=github-pages&per_page=10" --jq '.[].id')
+          # this job's own deployment is always among them
+          [ -n "$ids" ] || { echo "::error::GitHub lists no github-pages deployment: can't tell whether a later one is there"; exit 1; }
+          for id in $ids; do
             at=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses?per_page=1" \
                    --jq '.[0] | select((.state == "success" or .state == "inactive") and .created_at >= env.SINCE) | .created_at')
             if [ -n "$at" ]; then

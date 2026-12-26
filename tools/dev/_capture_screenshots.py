@@ -1,9 +1,9 @@
 """Developer helper: refresh docs/screenshots/* from the running UI via Playwright.
 
     pip install playwright && python -m playwright install chromium
-    python tools/_capture_screenshots.py [--lang en tr] [--out docs/screenshots]
-                                         [--pages main can history bootenv console changes]
-                                         [--as-version X.Y.Z]
+    python tools/dev/_capture_screenshots.py [--lang en tr] [--out docs/screenshots]
+                                             [--pages main can history bootenv console changes]
+                                             [--as-version X.Y.Z]
 
 Starts TWO ser2netweb nodes that share a cluster key, so the dashboard's LAN cluster panel
 shows a real multi-host view, with demo mappings and accounts only (no real names,

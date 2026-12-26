@@ -10,7 +10,7 @@ Checks:
     LICENSE, NOTICE, the commercial licence, the third-party notices and the browser
     libraries' licences (a standalone executable: its THIRD-PARTY-LICENSES.txt).
 
-Run: python3 tests/test_licenses_page.py
+Run: python3 tests/web/test_licenses_page.py
 """
 import os
 import tempfile

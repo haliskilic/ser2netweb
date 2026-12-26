@@ -23,6 +23,7 @@ each route asks of them, and what it answers for each of their refusals.
     fingerprint when there is one, a rollout (202, its refusal with the nodes);
   * the enrolment (POST /api/v1/fleet/enroll): a node with no password yet (503), a body
     over its limit (413), too many sign-ins at once (429), no room for another token (409);
+  * a JSON body with an unpaired surrogate escape: 400;
   * the texts: a token's scopes, a full admin token, a viewer's.
 
 Run: python3 tests/updates/test_fleet_routes.py
@@ -36,8 +37,10 @@ import types
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App, cookies, header
 
-from ser2netweb.config import API_TOKENS_MAX, ApiToken, FleetNode
+from ser2netweb import i18n
+from ser2netweb.config import API_TOKENS_MAX, FLEET_NODES_MAX, ApiToken, FleetNode
 from ser2netweb.state import LOG_STDOUT_ENV
+from ser2netweb.updates import fleetnet
 from ser2netweb.updates.fleet import FleetRefused
 from ser2netweb.updates.rollout import REMOTE, WHY_NOT, RolloutRefused
 from ser2netweb.web import auth
@@ -133,7 +136,7 @@ def remote_row(**kw):
 def test_texts():
     assert routes.scope_text(None) == "" and routes.scope_text({}) == ""
     assert routes.scope_text({"full": True}).startswith("a full admin token")
-    assert routes.scope_text({"role": "operator"}) == "a operator token: monitor only"
+    assert routes.scope_text({"role": "operator"}) == "an operator token: monitor only"
     assert routes.scope_text({"role": ""}) == "a viewer token: monitor only"
     assert routes.scope_text({"scope": "fleet-update"}) == routes.scope_text(
         {"scopes": ["fleet-update"]}) != ""
@@ -325,6 +328,21 @@ def test_add_steps():
             **base, "url": "http://n.example:8080", "plain_http_trusted": "on"})
         assert st == 400 and "A user name and password are sent only over https://" in body
         assert [c[0] for c in rec.calls[n:]] == ["probe"], rec.calls[n:]
+        # a token pasted: none, or one with a space, is said in the page's language
+        rec.on(fleet, "probe", probe)
+        n = len(rec.calls)
+        for token in ("", "two words"):
+            st, _h, body = page(a, s, "POST", "/api/fleet/add", {
+                **base, "how": "paste", "token": token})
+            assert st == 400 and "Enter the node’s REST API token" in body, body
+        assert [c[0] for c in rec.calls[n:]] == ["probe"] * 2, rec.calls[n:]
+        # config.json can't be written: a failed save like any other's
+        for name in ("remove", "confirm"):
+            rec.on(fleet, name, FleetRefused("save-failed", "disk full"))
+            st, _h, body = page(a, s, "POST", f"/api/fleet/{name}", {"id": NODE_ID})
+            assert st == 500 and "disk full" in body, (name, st, body)
+        st, got = api(a, "DELETE", f"/api/v1/fleet/nodes/{NODE_ID}")
+        assert st == 500 and got["error"] == "save_failed", (st, got)
         # remove and confirm
         rec.on(fleet, "remove", FleetNode(id=NODE_ID))
         st, h, body = page(a, s, "POST", "/api/fleet/remove", {"id": NODE_ID})
@@ -332,7 +350,7 @@ def test_add_steps():
         assert rec.last("remove")[1] == (NODE_ID,) and rec.last("remove")[2]["by"] == "admin"
         rec.on(fleet, "remove", FleetRefused("not-found", "no such remote node"))
         st, _h, body = page(a, s, "POST", "/api/fleet/remove", {"id": NODE_ID})
-        assert st == 404 and "no such remote node" in body, body
+        assert st == 404 and "The node is not on this page any more" in body, body
         rec.on(fleet, "confirm", FleetNode(id=NODE_ID))
         st, h, body = page(a, s, "POST", "/api/fleet/confirm", {"id": NODE_ID,
                                                                 "fingerprint": FP})
@@ -346,6 +364,77 @@ def test_add_steps():
           "enrolment refused (logged, never the password), the node refused after its "
           "token was made (the new fingerprint, revoke it: audited), no credentials over "
           "plain HTTP; remove and confirm and their refusals  OK")
+
+
+def test_add_checks_first():
+    # an address that can't be added is refused before the node makes a token (which nothing
+    # would keep), a wrong one in the page's language
+    url = "https://10.9.9.1:8443"
+    with App(config()) as a:
+        s = sign_in(a)
+        rec = Calls()
+        rec.on(a.state.fleet, "probe", {"url": url, "https": True, "fingerprint": FP,
+                                        "ca_valid": False})
+        rec.on(a.state.fleet, "enroll_scopes", ("s2n_made", ["fleet-update"]))
+        nodes = a.state.config.fleet.nodes
+        nodes.append(FleetNode(id=NODE_ID, name="line-7", url=url, token="t", tls_sha256=FP))
+        create = {"url": url.upper().replace("HTTPS", "https") + "/", "how": "create",
+                  "user": "boss", "password": "pw", "tls_sha256": FP, "confirm": "1",
+                  "may_install": "1"}
+        st, _h, body = page(a, s, "POST", "/api/fleet/add", {**create, "step": "2"})
+        assert st == 400 and "This address is a remote node already." in body, (st, body)
+        assert [c[0] for c in rec.calls] == ["probe"] and "revoke it" not in body, rec.calls
+        nodes[:] = [FleetNode(id=f"{i:016x}", name=f"n{i}", url=f"https://10.8.0.{i}", token="t")
+                    for i in range(FLEET_NODES_MAX)]
+        st, _h, body = page(a, s, "POST", "/api/fleet/add", {**create, "step": "2"})
+        assert st == 400 and "as many remote nodes as there can be" in body, body
+        assert [c[0] for c in rec.calls] == ["probe"] * 2, rec.calls
+        nodes.clear()
+        turkish = {**s, "Cookie": s["Cookie"] + "; ser2net_lang=tr"}
+        st, _h, body = page(a, turkish, "POST", "/api/fleet/add", {"url": "ftp://10.0.0.9"})
+        assert st == 400 and "Yapılmadı: " in body and "is not an http" not in body, body
+    print("adding a node: a known address, no room and a wrong address (in the page's "
+          "language) are refused before the node makes a token  OK")
+
+
+def test_scan_refusals_translated():
+    token = i18n.set_language("tr")
+    try:
+        for cidr, ports in (("nonsense {0}", [80]), ("10.0.0.0/8", [80]), ("::ffff:a00:0/120", [80]),
+                            ("8.8.8.0/24", [80]), ("fe80::/120", [80]), ("10.0.0.0/24", []), ("10.0.0.0/24", [70000])):
+            try:
+                fleetnet.scan_targets(cidr, ports)
+            except fleetnet.ScanRefused as e:
+                english = str(e)
+            else:
+                raise AssertionError(f"not refused: {cidr} {ports}")
+            assert routes.scan_refusal_text(english) != english, ("English", english)
+        assert "'nonsense {0}'" in routes.scan_refusal_text(
+            "'nonsense {0}' is not an address range such as 192.168.1.0/24")
+        assert routes.scan_refusal_text("odd") == "odd"
+    finally:
+        i18n.reset(token)
+    print("a scan's refusals, each in the page's language  OK")
+
+
+def test_surrogates_in_json():
+    # an unpaired surrogate escape: 400 like any other wrong value, never an exception
+    bad = "\ud800"
+    with App(config()) as a:
+        for path, body in (("/fleet/actions", {"action": bad, "nodes": ["x"]}),
+                           ("/fleet/actions", {"action": "check", "nodes": [bad]}),
+                           ("/updates/install", {"version": bad}),
+                           ("/updates/rollout", {"version": bad, "nodes": ["x"]}),
+                           ("/updates/rollout", {"version": NEW, "nodes": ["x"], bad: 1}),
+                           ("/config/restore", {"version": bad})):
+            st, got = api(a, "POST", "/api/v1" + path, body)
+            assert st == 400 and got["error"] in ("invalid_json", "validation") and \
+                "surrogate" in got["detail"], (path, st, got)
+        # nested as deep as it gets: a 400 as well
+        st, got = api(a, "POST", "/api/v1/updates/install",
+                      raw=b'{"version":' + b"[" * 900 + b"]" * 900 + b"}")
+        assert st == 400, (st, got)
+    print("JSON bodies with an unpaired surrogate escape: 400  OK")
 
 
 def test_scan_form():
@@ -549,6 +638,9 @@ def main():
     test_page_access()
     test_actions()
     test_add_steps()
+    test_add_checks_first()
+    test_scan_refusals_translated()
+    test_surrogates_in_json()
     test_scan_form()
     test_rest_nodes()
     test_rest_actions()

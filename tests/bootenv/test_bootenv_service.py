@@ -9,6 +9,7 @@ on the U-Boot simulator wired straight to an engine Session (as test_bootenv_con
   * what an apply writes: a profile that can't run, no default environment; refusals of
     jobs (no mapping, a bulk of nothing or of too many), the bulks kept, a snapshot that
     can't be written (said in the job's transcript);
+  * the refusals a page shows, in its language;
   * a profile's regular expressions checked before it is saved (a custom read regex, the
     parameters' patterns, the regex worker unavailable);
   * a job's work on the simulator: a printenv without -a, the port's settings from the
@@ -33,6 +34,7 @@ from tests._bootenv_boards import board, boards
 from tests._server import free_port
 from tests.bootenv.test_bootenv_console import Board, SimLink
 
+from ser2netweb import i18n
 from ser2netweb.bootenv import envtext, service
 from ser2netweb.bootenv import section as sect
 from ser2netweb.bootenv.board import merged
@@ -163,6 +165,40 @@ def test_bookkeeping():
           "resolve, refused jobs, bulks kept, a snapshot that can't be written  OK")
 
 
+def test_refusals_translated():
+    """What a page shows of a bulk's, one variable's and the default environment's refusals
+    is in the page's language (the REST API and the logs stay English)."""
+    bootenv = {"profiles": {"ok": {"vars": {"x": "1"}}}, "boards": boards([A, B]),
+               "mappings": {A: {"profile": "gone", "values": {}, "mode": "merge"}}}
+    with App(config(bootenv)) as a:
+        env = a.state.bootenv
+
+        def texts():
+            out = []
+            for text in ("a\n1", "mapping;x\nzz;1", "serial#;z\n1;2", "serial#;x\n;1",
+                         "serial#\nA\nA"):
+                out.append(str(raises(lambda t=text: service.parse_rows_csv(
+                    t, {"x"}, lambda _ref: None), SequenceError)))
+            out.append(str(raises(lambda: env.start_var(A, WHO, "a;b"), JobRefused)))
+            out.append(str(raises(lambda: env.start_var(A, WHO, "a", "1\x03", op="set"),
+                                  JobRefused)))
+            e = a.loop.run_until_complete(araises(env.start_bulk(
+                WHO, Source("profile", "ok"), [Target("nope"), Target(B), Target(B)]),
+                JobRefused))
+            out += [str(e), *(row["error"] for row in e.rows)]
+            out += [env.default_problem(A), env.default_diff(B, {})[1]]
+            return out
+        english = texts()
+        token = i18n.set_language("tr")
+        try:
+            turkish = texts()
+        finally:
+            i18n.reset(token)
+        same = [x for x, y in zip(english, turkish, strict=True) if x == y]
+        assert not same and len(english) == 12, (same, english)
+    print("service: the refusals a page shows are translated  OK")
+
+
 def test_profile_regexes():
     async def main():
         # an empty pattern is no pattern; a custom read regex and parameters' patterns
@@ -260,6 +296,39 @@ def test_jobs_on_the_simulator():
 
         a.loop.run_until_complete(side_by_side(no_print_a, not_kept))
 
+        async def no_backup():
+            # the backup can't be kept on disk: nothing is written, whatever the method
+            for linux in (False, True):
+                sim = Board(linux=linux, env={"bootdelay": "1", "k": "old"})
+                async with run_on(a, sim, A, base) as run:
+                    if linux:
+                        sim.state = "shell"
+                    with mock.patch.object(env.snapshots, "save",
+                                           side_effect=OSError(28, "No space left on device")):
+                        out = await run.guard(lambda run=run: run.apply({"k": "v"},
+                                                                        mode="exact"))
+                assert (out["state"], out["reason"]) == ("failed", "precheck"), (linux, out)
+                assert "the backup snapshot can't be kept on disk (No space left on " \
+                    "device): nothing was written" in out["detail"], out
+                assert sim.stored["k"] == "old" and sim.stored["bootdelay"] == "1", sim.stored
+            assert env.dirty_of(A) is None
+
+        async def protected_delete():
+            sim = Board(env={"bootdelay": "1", "ethaddr": "00:11:22:33:44:55"})
+            async with run_on(a, sim, B, base) as run:
+                out = await run.guard(lambda: run.apply({"ethaddr": ""}, mode="merge",
+                                                        single=True, force=True))
+            assert out["reason"] == "precheck" and "it can't be deleted" in out["detail"], out
+
+        a.loop.run_until_complete(protected_delete())
+        a.loop.run_until_complete(no_backup())
+        # (a snapshot's half-written file does not stay)
+        with mock.patch("json.dump", side_effect=OSError(28, "No space left on device")):
+            raises(lambda: env.snapshots.save(A, "a", "pull", {"x": "1"}), OSError)
+        left = [n for n in os.listdir(os.path.join(env.snapshots.folder, A))
+                if n.endswith(".tmp")]
+        assert not left, left
+
         async def save_lost():
             # saveenv says OK and stores nothing: the check after a reset finds it
             sim = Board(overrides={"saveenv": ("Saving Environment to Flash... OK\r\n", 0)},
@@ -289,8 +358,10 @@ def test_jobs_on_the_simulator():
 
 def main():
     test_bookkeeping()
+    test_refusals_translated()
     test_profile_regexes()
     test_jobs_on_the_simulator()
+    print("\nPASS: the bootloader environment's service")
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ encoding saved from the form and shown by the console panel.
 The other parts run the handlers against stand-ins for the WebSocket, the runner and
 the app state.
 
-Run: python3 tests/test_console_feed.py
+Run: python3 tests/serial/test_console_feed.py
 """
 import asyncio
 import html

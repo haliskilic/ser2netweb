@@ -50,7 +50,8 @@ from dataclasses import asdict, dataclass
 from typing import Any, Callable, Optional
 
 from .. import asyncwait
-from .profile import OFF_S_DEFAULT, OFF_S_MAX, WEBHOOK_MODES, webhook_body, webhook_url
+from .profile import (OFF_S_DEFAULT, OFF_S_MAX, WEBHOOK_MODES, header_ok, webhook_body,
+                      webhook_url)
 
 __all__ = ["OFF_S_DEFAULT", "OFF_S_MAX", "WEBHOOK_MODES", "HookRequest", "PowerOnStore",
            "QueueStopping", "QueueTimeout", "ResetQueue", "StoreUnreadable", "build",
@@ -104,7 +105,10 @@ class HookRequest:
 
 def target_of(url: str) -> str:
     """A request's target: scheme://host:port (the port filled in), the queue's key."""
-    parts = urllib.parse.urlsplit(url)
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:   # (a damaged power-on.json: its try fails and says so)
+        return "unknown"
     scheme = (parts.scheme or "http").lower()
     host = (parts.hostname or "").lower()
     try:
@@ -116,24 +120,31 @@ def target_of(url: str) -> str:
 
 def build(reset: dict[str, Any], credentials: dict[str, str],
           values: dict[str, str]) -> list[HookRequest]:
-    """The requests of a profile's webhook reset (module docstring), in order. Raises
-    ValueError (no URL, a parameter in a scheme or host) or LookupError (a parameter
-    without a value)."""
+    """The requests of a profile's webhook reset (module docstring), in order, each one
+    that can be sent (profile.webhook_url, header_ok). Raises ValueError (no URL, a
+    parameter in a scheme or host, a URL or header line no request can be made of; never
+    their text: secrets) or LookupError (a parameter without a value)."""
     header = credentials.get("webhook_header", "")
+    if header and not header_ok(header):
+        raise ValueError("the header line can't be sent (a name, a colon and a value in "
+                         "Latin-1 characters)")
     if (reset.get("webhook_mode") or "single") == "two_step":
         steps = [("off", "webhook_off_url", reset.get("off_method"), reset.get("off_body")),
                  ("on", "webhook_on_url", reset.get("on_method"), reset.get("on_body"))]
     else:
         steps = [("single", "webhook_url", reset.get("webhook_method"),
                   reset.get("webhook_body"))]
+    names = {"single": "reset webhook", "off": "power-off webhook", "on": "power-on webhook"}
     out = []
     for step, key, method, body in steps:
         url = credentials.get(key, "")
         if not url:
-            raise ValueError({"single": "the profile's reset webhook has no URL",
-                              "off": "the profile's power-off webhook has no URL",
-                              "on": "the profile's power-on webhook has no URL"}[step])
-        out.append(HookRequest(step=step, url=webhook_url(url, values),
+            raise ValueError(f"the profile's {names[step]} has no URL")
+        try:
+            url = webhook_url(url, values)
+        except ValueError as e:
+            raise ValueError(f"{names[step]}: {e}") from None
+        out.append(HookRequest(step=step, url=url,
                                method=str(method or "POST"),
                                body=webhook_body(str(body or ""), values), header=header))
     return out
@@ -141,7 +152,8 @@ def build(reset: dict[str, Any], credentials: dict[str, str],
 
 def send(req: HookRequest, timeout: float = REQUEST_TIMEOUT_S) -> int:
     """Send one request (blocking): its HTTP status. A redirect is not followed. Raises
-    OSError or ValueError when it could not be sent or got no answer."""
+    OSError, ValueError or http.client.HTTPException when it could not be sent or got no
+    answer (their texts may hold the URL, a secret: only their type is ever shown)."""
     data = req.body.encode("utf-8")
     # (an admin's http(s) URL: profile.parse_credentials checks the scheme)
     r = urllib.request.Request(req.url, data=data if req.method != "GET" else None,  # noqa: S310
@@ -252,7 +264,7 @@ class ResetQueue:
         up: a later step waits for it). `priority`: a power-on request — ahead of the
         others and never timed out. The settings are read again on every turn (an admin's
         change reaches requests already waiting). Raises QueueTimeout (nothing sent),
-        OSError / ValueError (sent, no answer)."""
+        OSError / ValueError / http.client.HTTPException (sent, no answer)."""
         loop = asyncio.get_running_loop()
         key = req.target
         t = self._targets.setdefault(key, _Target())

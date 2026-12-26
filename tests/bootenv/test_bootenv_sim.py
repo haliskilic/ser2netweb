@@ -28,12 +28,12 @@ port, the simulator plays the board on its other end (POSIX; skipped on Windows)
     characters never reach a board (method C goes base64); the Linux login is closed; a
     board that keeps printing is left alone, and none is reset while a network client is
     connected; two boards with one serial# both stop; a webhook's redirect is not followed;
-  (the second and third reviews' groups: tests/test_bootenv_sim2.py)
+  (the second and third reviews' groups: tests/bootenv/test_bootenv_sim2.py)
 Each mapping is a U-Boot board with short timeouts (3.8.0: a mapping's board settings —
 reset, autoboot stop, prompt, pacing, Linux login, secrets, templates — are set on it,
 Rig.board; the profiles hold what is written and its profile-only options).
 
-Run: python3 tests/test_bootenv_sim.py
+Run: python3 tests/bootenv/test_bootenv_sim.py
 """
 from __future__ import annotations
 
@@ -296,7 +296,7 @@ class Hook(http.server.BaseHTTPRequestHandler):
 
 
 def test_reset_keyed_reboot():
-    sims = {"a": UBootSim(keyed="sTop", bootdelay=2), "b": UBootSim(bootdelay=1)}
+    sims = {"a": UBootSim(keyed="sTop", bootdelay=8), "b": UBootSim(bootdelay=1)}
     server = http.server.HTTPServer(("127.0.0.1", 0), Hook)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -306,7 +306,7 @@ def test_reset_keyed_reboot():
             sims["a"].state = "kernel"   # (booted past its bootloader: no prompt)
             url = f"http://127.0.0.1:{server.server_port}/outlet/{{outlet}}"
             r.add_profile("keyed", {
-                "vars": {"bootdelay": "1", "k": "{outlet}"},
+                "vars": {"bootdelay": "8", "k": "{outlet}"},   # (a slow machine stops it too)
                 "params": [{"name": "outlet", "kind": "integer"}],
                 "options": {"reboot_verify": True}})
             # (the board's settings: the keyed stop and the webhook reset, whose parameter
@@ -477,6 +477,14 @@ def test_linux_custom_single_bulk():
             states
         assert sims["c"].stored["ipaddr"] == "10.0.1.1" and sims["d"].stored["ipaddr"] == "10.0.1.2"
         assert "ipaddr" not in sims["e"].stored
+        # the bulk's status (and apply-bulk's answer) has the boards' results whole; only
+        # the job list, which pages poll, goes without the environments
+        parts = {"plan", "probe", "diff"}
+        row = next(j for j in group.status()["jobs"] if j["mapping"] == "c")
+        assert parts <= set(row["result"]["bootenv"]), sorted(row["result"]["bootenv"])
+        assert "steps" not in row["result"], sorted(row["result"])
+        listed = next(j for j in r.state.sequences.listing("c") if j["id"] == row["id"])
+        assert not parts & set(listed["result"]["bootenv"]), sorted(listed["result"]["bootenv"])
     print("Linux method C, custom profile, single variables, bulk by serial#  OK")
 
 
@@ -628,7 +636,7 @@ def test_review_regressions():
 
 def main():
     if not hasattr(os, "openpty") or sys.platform == "win32":
-        print("skipped: needs POSIX pseudo-terminals")
+        print("SKIP: needs POSIX pseudo-terminals")
         return
     test_pull_and_merge()
     test_exact_protected_factory()
@@ -636,6 +644,7 @@ def main():
     test_prechecks_pacing_abort()
     test_linux_custom_single_bulk()
     test_review_regressions()
+    print("\nPASS: bootloader environment jobs on a simulated U-Boot")
 
 
 if __name__ == "__main__":

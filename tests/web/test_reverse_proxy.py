@@ -28,7 +28,7 @@
     nginx in CI (ci.yml's job "nginx", which ci-ok needs): each takes the test's changes
     (listen, certificate, upstream port) exactly once.
 
-Run: python3 tests/test_reverse_proxy.py
+Run: python3 tests/web/test_reverse_proxy.py
 """
 import html
 import http.cookiejar

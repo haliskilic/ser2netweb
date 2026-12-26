@@ -13,7 +13,7 @@ Checks:
   * runtime.when_ready hooks (the Windows service's RUNNING) are called once the server
     listens.
 
-Run: python3 tests/test_liveness.py
+Run: python3 tests/ops/test_liveness.py
 """
 import os
 import shutil
@@ -120,6 +120,10 @@ def test_settings_and_previous_hang():
     for bad in ("soon", "-5", "nan", "1e9"):
         limit, note = watchdog.limit_from_env({watchdog.ENV: bad})
         assert limit == watchdog.DEFAULT_LIMIT_S and note.startswith("WARNING:"), (bad, note)
+    for short in ("1", "0.5", "9.9"):   # (1: meant as "on"; it ended a healthy process)
+        limit, note = watchdog.limit_from_env({watchdog.ENV: short})
+        assert limit == 10.0 and note.startswith("WARNING:") and "0 = off" in note, (short, note)
+    assert watchdog.limit_from_env({watchdog.ENV: "10"}) == (10.0, "")
     d = tempfile.mkdtemp(prefix="s2n_prevhang_")
     try:
         assert watchdog.previous_hang(d) == ""

@@ -21,8 +21,12 @@ Plain topics, under mqtt.base_topic:
                            again after a reconnect);
   <base>/send              with mqtt.commands: frames to send, answered on
                            <base>/send/result (QoS 1 at least, never retained), see below.
-Frames a slow broker connection can't take are dropped (at most FRAME_QUEUE wait) and
-counted in <base>/bus ("mqtt": {"frames_dropped"}).
+Frames a slow broker connection can't take are dropped (the oldest; at most FRAME_QUEUE wait
+here) and counted in <base>/bus ("mqtt": {"frames_dropped"}). paho gets only a little ahead of
+what the broker takes: at QoS 0 its own queue has no limit and would hold up its keepalive, at
+QoS 1 and 2 a full one also refuses the signals and the commands' answers. While the broker is
+away frames are dropped and counted at QoS 0; at QoS 1 and 2 paho keeps AWAY_MESSAGES of them
+(AWAY_MAX bytes) for the next connect, and the newest FRAME_QUEUE after those wait here.
 
 Sparkplug B (mqtt.payload_format "sparkplug_b"): the bus is the edge node
 spBv1.0/<group>/…/<node> (node: mqtt.sparkplug_node_id, else the bus's name), each message
@@ -41,7 +45,10 @@ false, "rtr": false, "len": n (remote frames)}, or a message {"message": "Engine
 "signals": {"Speed": 50}, "base": "start" | "last"} (with its counter and checksum filled
 in), each with an optional "ref" given back; or {"ref": …, "frames": [up to 64 of these]},
 or a list of them. The answer: {"ref", "ok", "result": "sent" | a refusal code, "seq", "ts",
-"error"} for one, {"ref", "ok", "results": [...]} for several. It is sent by the session
+"error"} for one, {"ref", "ok", "results": [...]} for several. id and data are text and
+fd, brs and rtr true or false, as in the REST API; a whole number there is read as hex
+digits, as 3.12.0 did ({"id": 123} is 0x123), and the log says so once per start of the
+bridge. It is sent by the session
 "mqtt" of the user "mqtt:<broker>" (operator); a retained command (the broker's copy, sent
 again on every subscribe) is never sent.
 
@@ -52,7 +59,8 @@ as before when no database is attached or its reading failed). The commands that
 after it, on <base>/send or as DCMDs, wait behind it: one queue per bus, so they go out
 in the order they came (at most HELD_MAX wait; one more is refused), handed on one at a
 time once the reading ends (the event loop runs between two). A command too large to be
-read is refused as it comes, never held. Those still waiting when the bridge stops are
+read is refused as it comes, never held. Those still waiting when the bridge stops, for the
+databases or for the result of a frame (one the adapter has already may still go out), are
 answered "stopped" with why: the bus stopped, the bridge restarted for new settings, or
 MQTT was switched off."""
 from __future__ import annotations
@@ -83,6 +91,12 @@ if TYPE_CHECKING:
 CMD_MAX_BYTES = 64 * 1024        # a larger command is refused unread
 CMD_MAX_FRAMES = 64
 FRAME_QUEUE = 20_000             # frames waiting for the broker connection
+OUT_MAX = 256 * 1024             # bytes of frames handed to paho at a time, once it has sent
+                                 # what it had (QoS 1, 2: unacknowledged at most)
+OUT_MESSAGES = 2000              # ... and messages
+AWAY_MAX = 32 * 1024 * 1024      # QoS 1, 2: what paho is given to keep while the broker is
+AWAY_MESSAGES = 8000             # away (mqtt_pub.MAX_QUEUED_MESSAGES in all: the rest is for
+                                 # signals, the state and answers)
 BATCH_MAX = 1000
 TICK_S = 0.05
 RESULT_TIMEOUT_S = 10.0          # a command's answer waits at most this long for results
@@ -130,6 +144,17 @@ class CommandError(ValueError):
     """A command that can't be used (str: why, English)."""
 
 
+def _digits(v: Any) -> bool:
+    """Whether a command's id or data is a whole number (taken as the text of its digits)."""
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def has_number(item: Any) -> bool:
+    """Whether a frame by identifier has its id or data as a number instead of text."""
+    return isinstance(item, dict) and "message" not in item and (
+        _digits(item.get("id")) or _digits(item.get("data")))
+
+
 def parse_frame(item: Any, signals: Optional[BusSignals], ref: int) -> TxRequest:
     """One frame of a command (see the module's text). CommandError."""
     if not isinstance(item, dict):
@@ -145,17 +170,30 @@ def parse_frame(item: Any, signals: Optional[BusSignals], ref: int) -> TxRequest
                                   base=str(item.get("base") or "start"), ref=ref)
         except SignalsError as e:
             raise CommandError(e.detail) from None
+    raw_id, raw_data = item.get("id", ""), item.get("data")
+    # (3.12.0 took numbers by their digits, a data of 0 as none: senders rely on it)
+    if _digits(raw_id):
+        raw_id = str(raw_id)
+    if _digits(raw_data):
+        raw_data = str(raw_data or "")
+    if not isinstance(raw_id, str):
+        raise CommandError('id is text: "123" (hex), or "18DAF110x" for a 29-bit one')
+    if raw_data is not None and not isinstance(raw_data, str):
+        raise CommandError('data is hex text: "0102"')
+    for key in ("rtr", "fd", "brs"):
+        if item.get(key) is not None and not isinstance(item[key], bool):
+            raise CommandError(f"{key} is true or false")
     try:
-        can_id = parse_id(str(item.get("id", "")))
+        can_id = parse_id(raw_id)
     except ValueError as e:
         raise CommandError(str(e)) from None
     try:
-        data = hex_bytes(str(item.get("data") or ""))
+        data = hex_bytes(raw_data or "")
     except ConfigError as e:
         raise CommandError(str(e)) from None
-    flags = (F_FD if item.get("fd") is True else 0) | (F_BRS if item.get("brs") is True else 0)
+    flags = (F_FD if item.get("fd") else 0) | (F_BRS if item.get("brs") else 0)
     length = len(data)
-    if item.get("rtr") is True:
+    if item.get("rtr"):
         can_id |= CAN_RTR_FLAG
         n = item.get("len", 0)
         if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= 8 or data:
@@ -225,6 +263,14 @@ def metric_value(datatype: int, value: Any) -> Any:
     return float(value)
 
 
+def _node_spec(bridge: CanMqttBridge) -> Any:
+    """What SparkplugNode reads of a mapping, of the bridge's bus."""
+    mq = bridge.cfg
+    return SimpleNamespace(mqtt=mq, name=bridge.hub.bus.label(),
+                           modbus_poll=SimpleNamespace(points=[]),
+                           network=SimpleNamespace(read_only=not mq.commands))
+
+
 def _node_class() -> Any:
     """CanSparkplugNode, made when first needed (engine.sparkplug_node imports the
     mapping config)."""
@@ -237,13 +283,9 @@ def _node_class() -> Any:
         """SparkplugNode with the messages of the bus's databases as devices and their
         signals as metrics (metric keys "<device>/<signal>")."""
 
-        def __init__(self, bridge: CanMqttBridge) -> None:
-            mq = bridge.cfg
-            spec = SimpleNamespace(mqtt=mq, name=bridge.hub.bus.label(),
-                                   modbus_poll=SimpleNamespace(points=[]),
-                                   network=SimpleNamespace(read_only=not mq.commands))
-            super().__init__(spec, bridge.say, lambda *a, **k: None,
-                             state_dir=bridge.state_dir or None)
+        def __init__(self, bridge: CanMqttBridge, first: Any = None) -> None:
+            super().__init__(_node_spec(bridge), bridge.say, lambda *a, **k: None,
+                             state_dir=bridge.state_dir or None, first=first)
             self.bridge = bridge
             self.points: dict[str, tuple[MessageDef, SignalDef, int]] = {}
             self.devices: dict[str, list[str]] = {}
@@ -438,7 +480,7 @@ class CanMqttBridge:
         self._queued = 0
         self._batch: list[dict[str, Any]] = []
         self._batch_t = 0.0
-        self._pending: dict[str, SignalUpdate] = {}    # message -> its latest update
+        self._pending: dict[str, _Update] = {}         # message -> the latest of each signal
         self._published: dict[str, float] = {}         # message -> when it was published
         self._sent_values: dict[tuple[str, str], Any] = {}
         self._resend = False
@@ -456,6 +498,7 @@ class CanMqttBridge:
         self.counts = {"frames": 0, "frames_dropped": 0, "signals": 0, "commands": 0,
                        "refused": 0}
         self.error = ""
+        self._number_said = False     # a command's number as id or data: said in the log
 
     def say(self, text: str) -> None:
         self.log.info("CAN bus %s: %s", self.hub.bus.label(), text)
@@ -468,11 +511,15 @@ class CanMqttBridge:
         if cfg.enabled is not True:
             return False
         self._loop = asyncio.get_running_loop()
+        self._number_said = False
         extra: dict[str, Callable[[str, bytes], None]] = {}
         if self.base and cfg.commands is True:
             extra[f"{self.base}/send"] = self._on_command
         if self.sparkplug:
-            self.node = _node_class()(self)
+            from ..engine.sparkplug_node import first_bdseq
+            # (it reads and writes a file: not on the event loop)
+            first = await asyncio.to_thread(first_bdseq, _node_spec(self), self.state_dir or None)
+            self.node = _node_class()(self, first)
             if self.signals is not None:
                 self.node.take_index(self.signals.index)
             self.pub = self.node.publisher_with(extra, self._on_connect)
@@ -518,6 +565,7 @@ class CanMqttBridge:
         s, self.session = self.session, None
         if s is not None:
             self.hub.close_session(s)
+        self._stop_commands()
         self._release_held()
         node, pub = self.node, self.pub
         self.node = self.pub = None
@@ -554,12 +602,20 @@ class CanMqttBridge:
             self._wake.set()
 
     def _on_updates(self, updates: list[SignalUpdate]) -> None:
-        """The decoder's thread: the latest decoded frame of each message."""
+        """The decoder's thread: the latest decoded value of each signal (a frame of a
+        multiplexed message carries only the signals of one multiplexer value)."""
         if not (self.cfg.signals or self.sparkplug):
             return
         with self._lock:
             for u in updates:
-                self._pending[u.message.name] = u
+                name, values = u.message.name, {}
+                if len(u.values) < len(u.message.signals):
+                    before = self._pending.get(name)
+                    if before is not None and before.message is u.message:
+                        values = before.values
+                for sig, raw, value in u.values:
+                    values[sig.name] = (sig, raw, value, u.ts)
+                self._pending[name] = _Update(u.message, values)
 
     def _on_index(self, index: SignalIndex) -> None:
         """The databases were read again (the loader's thread)."""
@@ -592,43 +648,126 @@ class CanMqttBridge:
             except Exception:
                 self.log.exception("CAN bus %s: publishing to MQTT failed",
                                    self.hub.bus.label())
+        try:
+            self._publish_frames(time.monotonic(), last=True)
+        except Exception:
+            self.log.exception("CAN bus %s: publishing its last frames to MQTT failed",
+                               self.hub.bus.label())
+
+    def _connected(self) -> bool:
+        pub = self.pub
+        return pub is not None and pub.state.get("state") == "connected"
+
+    def _backlog(self) -> bool:
+        """Whether paho has not sent yet what it was handed (its public want_write())."""
+        waiting = getattr(getattr(self.pub, "_client", None), "want_write", None)
+        return waiting is not None and bool(waiting())
+
+    def _unacknowledged(self) -> Optional[tuple[int, int]]:
+        """QoS 1 and 2: the bytes and the number of the messages paho keeps until the broker
+        has acknowledged them (it sends only some at a time, so want_write() says nothing of
+        the others); None when this paho doesn't tell."""
+        client = getattr(self.pub, "_client", None)
+        messages = getattr(client, "_out_messages", None)
+        lock = getattr(client, "_out_message_mutex", None)
+        if messages is None or lock is None:
+            return None
+        with lock:
+            return sum(len(m.payload) for m in messages.values()), len(messages)
+
+    def _room(self, last: bool) -> tuple[int, int]:
+        """The bytes and the messages of frames paho may be handed now."""
+        kept = self._unacknowledged() if self.cfg.qos else None
+        if kept is None:
+            return (OUT_MAX, OUT_MESSAGES) if last or not self._backlog() else (0, 0)
+        size, n = kept
+        if last:
+            return OUT_MAX, AWAY_MESSAGES - n
+        if self._connected():
+            return OUT_MAX - size, OUT_MESSAGES - n
+        return AWAY_MAX - size, AWAY_MESSAGES - n
 
     def _out(self, topic: str, payload: bytes, *, retain: bool = False,
-             qos: Optional[int] = None) -> None:
+             qos: Optional[int] = None) -> bool:
+        """Publishes a message; False when paho didn't take it."""
         pub = self.pub
-        if pub is not None:
-            pub.publish_raw(topic, payload, qos=qos, retain=retain)
+        if pub is None:
+            return False
+        before = pub.state.get("dropped", 0)
+        pub.publish_raw(topic, payload, qos=qos, retain=retain)
+        return bool(pub.state.get("dropped", 0) == before)
 
-    def _publish_frames(self, now: float) -> None:
+    def _publish_frames(self, now: float, last: bool = False) -> None:
+        """The frames that came, as many as paho has room for (_room(); the rest waits,
+        frames()); while the broker is away at QoS 0 they are dropped and counted. `last`:
+        the bridge stops: also the batch not full yet, and what doesn't go out now is
+        counted as dropped."""
         mode = self.cfg.frames
         if mode not in ("json", "batch") or not self.base:
             return
-        with self._lock:
-            batches = list(self._frames)
-            self._frames.clear()
-            self._queued = 0
-        ranges = self._ranges
-        for batch in batches:
-            for f in batch:
-                err = bool(f.can_id & CAN_ERR_FLAG)
-                if not err and ranges and not id_allowed(ranges, f.can_id & ~CAN_RTR_FLAG):
+        if not (self._frames or self._batch):
+            return
+        # (at the stop paho sends nothing any more that it could only keep)
+        away = not self._connected() and (last or not self.cfg.qos)
+        room, messages = (1, 1) if away else self._room(last)
+        while room > 0 and messages > 0:
+            with self._lock:
+                if not self._frames:
+                    break
+                batch = self._frames.popleft()
+                self._queued -= len(batch)
+            for i, f in enumerate(batch):
+                if room <= 0 or messages <= 0:
+                    with self._lock:
+                        self._frames.appendleft(batch[i:])
+                        self._queued += len(batch) - i
+                    break
+                if not self._selected(f):
+                    continue
+                if away:
+                    self.counts["frames_dropped"] += 1
                     continue
                 d = frame_dict(f)
-                self.counts["frames"] += 1
                 if mode == "json":
-                    self._out(f"{self.base}/frames/{d['id']}",
-                              json.dumps(d, separators=(",", ":")).encode())
+                    payload = json.dumps(d, separators=(",", ":")).encode()
+                    self._count(self._out(f"{self.base}/frames/{d['id']}", payload), 1)
+                    room -= len(payload)
+                    messages -= 1
                 else:
                     self._batch.append(d)
                     if len(self._batch) >= BATCH_MAX:
-                        self._flush_batch(now)
-        if mode == "batch" and self._batch and now - self._batch_t >= self.cfg.batch_ms / 1000:
-            self._flush_batch(now)
+                        room -= self._flush_batch(now, away)
+                        messages -= 1
+        if self._batch and room > 0 and messages > 0 and (
+                last or away or now - self._batch_t >= self.cfg.batch_ms / 1000):
+            self._flush_batch(now, away)
+        if last:
+            with self._lock:
+                left = [f for b in self._frames for f in b]
+                self._frames.clear()
+                self._queued = 0
+            self.counts["frames_dropped"] += len(self._batch) + sum(map(self._selected, left))
+            self._batch = []
 
-    def _flush_batch(self, now: float) -> None:
+    def _count(self, taken: bool, n: int) -> None:
+        """`n` frames handed to paho: published, or dropped when it didn't take them."""
+        self.counts["frames" if taken else "frames_dropped"] += n
+
+    def _selected(self, f: Frame) -> bool:
+        """Whether mqtt.frame_ids asks for this frame (error frames always go out)."""
+        return bool(f.can_id & CAN_ERR_FLAG) or not self._ranges or \
+            id_allowed(self._ranges, f.can_id & ~CAN_RTR_FLAG)
+
+    def _flush_batch(self, now: float, away: bool = False) -> int:
+        """Publishes the batch (`away`: drops it); its size in bytes."""
         batch, self._batch = self._batch, []
         self._batch_t = now
-        self._out(f"{self.base}/frames", json.dumps(batch, separators=(",", ":")).encode())
+        if away:
+            self.counts["frames_dropped"] += len(batch)
+            return 0
+        payload = json.dumps(batch, separators=(",", ":")).encode()
+        self._count(self._out(f"{self.base}/frames", payload), len(batch))
+        return len(payload)
 
     def _publish_signals(self, now: float) -> None:
         plain = bool(self.cfg.signals) and bool(self.base) and not self.sparkplug
@@ -649,10 +788,9 @@ class CanMqttBridge:
         if resend and self.signals is not None and plain:
             # the latest values of everything seen, not only what changes from now on
             for m in self.signals.index.messages():
-                if m.name not in due:
-                    data = self.signals.last_data(m.name)
-                    if data is not None:
-                        due[m.name] = _Update(m, time.time_ns(), unpack(m, data))
+                last = self._last_update(m)
+                if last is not None:
+                    due[m.name] = last
         if not due:
             return
         if self.sparkplug:
@@ -660,15 +798,20 @@ class CanMqttBridge:
             return
         fmt, retain = self.cfg.value_format, self.cfg.retain is True
         for name, u in due.items():
-            for sig, raw, value in u.values:
+            for sig, raw, value, ts in u.values.values():
                 key = (name, sig.name)
                 if self._sent_values.get(key, _UNSET) == value and not (
                         isinstance(value, float) and math.isnan(value)):
                     continue
                 self._sent_values[key] = value
                 self._out(f"{self.base}/signals/{topic_part(name)}/{topic_part(sig.name)}",
-                          value_payload(fmt, sig, raw, value, u.ts), retain=retain)
+                          value_payload(fmt, sig, raw, value, ts), retain=retain)
                 self.counts["signals"] += 1
+
+    def _last_update(self, m: MessageDef) -> Optional[_Update]:
+        """The latest value of each signal of `m` with the time it came, None before one."""
+        rows = self.signals.latest(m.name) if self.signals is not None else []
+        return _Update(m, {row[0].name: row for row in rows}) if rows else None
 
     def _sparkplug_values(self, due: dict[str, Any], force: tuple[str, ...] = ()) -> None:
         node, loop = self.node, self._loop
@@ -680,10 +823,10 @@ class CanMqttBridge:
             dev = node.message_device.get(name)
             if dev is None:
                 continue
-            for sig, _raw, value in u.values:
+            for sig, _raw, value, ts in u.values.values():
                 key = f"{dev}/{sig.name}"
                 values[key] = value
-                stamps[key] = u.ts // 1_000_000
+                stamps[key] = ts // 1_000_000
         if values:
             self.counts["signals"] += len(values)
             with contextlib.suppress(RuntimeError):   # (the loop is closing)
@@ -815,6 +958,11 @@ class CanMqttBridge:
                 cmd.results[i] = {"result": "bad-request", "error": str(e)}
                 cmd.waiting -= 1
                 continue
+            if not self._number_said and has_number(item):
+                self._number_said = True
+                self.say(f"a command on {topic} has its id or data as a number: its digits are "
+                         'read as hex (123 is 0x123). The documented form is text: '
+                         '{"id": "123", "data": "0102"}')
             own = item.get("ref") if isinstance(item, dict) else None
             if own is not None and isinstance(own, (str, int, float, bool)):
                 cmd.results[i] = {"ref": own}
@@ -871,6 +1019,21 @@ class CanMqttBridge:
         qos = max(self.cfg.qos if isinstance(self.cfg.qos, int) else 0, 1)
         self._out(topic, json.dumps(body, separators=(",", ":")).encode(), qos=qos)
 
+    def _stop_commands(self) -> None:
+        """At the stop: the commands whose frames have no result yet are answered (closing
+        the session dropped those frames)."""
+        with self._lock:
+            open_, self._commands = list(self._commands.values()), {}
+            cmds: list[_Command] = []
+            for cmd, i in open_:
+                cmd.results[i] = {**(cmd.results[i] or {}), "result": "stopped",
+                                  "error": self._stopped_why}
+                cmd.waiting -= 1
+                if cmd not in cmds:
+                    cmds.append(cmd)
+        for cmd in cmds:
+            self._maybe_answer(cmd, f"{self.base}/send/result")
+
     def _expire_commands(self, now: float) -> None:
         late: list[_Command] = []
         with self._lock:
@@ -908,26 +1071,23 @@ class CanMqttBridge:
             self._read_back(msg, keys)
             return
         # what was sent goes back as it is (its echo is decoded later, maybe unchanged)
-        self._sparkplug_values({msg.name: _Update(msg, time.time_ns(), unpack(msg, req.data))},
-                               keys)
+        now = time.time_ns()
+        self._sparkplug_values({msg.name: _Update(msg, {
+            sig.name: (sig, raw, value, now) for sig, raw, value in unpack(msg, req.data)})}, keys)
 
     def _read_back(self, msg: MessageDef, keys: tuple[str, ...]) -> None:
-        if self.signals is None:
-            return
-        data = self.signals.last_data(msg.name)
-        if data is None:
-            return
-        self._sparkplug_values({msg.name: _Update(msg, time.time_ns(), unpack(msg, data))},
-                               keys)
+        u = self._last_update(msg)
+        if u is not None:
+            self._sparkplug_values({msg.name: u}, keys)
 
 
 class _Update:
-    """What _publish_signals needs of a SignalUpdate."""
-    __slots__ = ("message", "ts", "values")
+    """What _publish_signals publishes of a message: signal name -> (signal, raw value,
+    physical value, time in ns)."""
+    __slots__ = ("message", "values")
 
-    def __init__(self, message: MessageDef, ts: int, values: list[Any]) -> None:
+    def __init__(self, message: MessageDef, values: dict[str, Any]) -> None:
         self.message = message
-        self.ts = ts
         self.values = values
 
 

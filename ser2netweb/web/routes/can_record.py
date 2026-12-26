@@ -25,12 +25,14 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import os
 import re
 import tempfile
 import time
 from typing import TYPE_CHECKING, Any, AsyncIterator, BinaryIO, Optional
 
+from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import BaseRoute, Route
 
@@ -242,6 +244,24 @@ def _stem(bus: CanBusConfig) -> str:
     return _NAME_CHARS.sub("_", bus.label()).strip("._-") or bus.id
 
 
+async def _small_json_body(request: Request) -> tuple[Any, Optional[JSONResponse]]:
+    """_json_body() of a route whose own limit is a log file's: a body over the limit of
+    the other calls is refused as theirs (413), before it is read into memory."""
+    from ..server import MAX_BODY_BYTES  # (server.py imports this module)
+    length = request.headers.get("content-length", "")
+    if length.isdigit() and int(length) > MAX_BODY_BYTES:
+        raise HTTPException(413, "Content Too Large")
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > MAX_BODY_BYTES:
+            raise HTTPException(413, "Content Too Large")
+    try:
+        return json.loads(raw), None
+    except Exception:
+        return None, _error(400, "invalid_json")
+
+
 class CanRecordCalls(CanCalls):
     """The handlers of the recordings' calls (both route sets). Built without reading
     `state`."""
@@ -361,10 +381,13 @@ class CanRecordCalls(CanCalls):
                 return text
             return {"being written": _("being written: stop its recording first"),
                     "being replayed": _("being replayed: stop the replay first")}.get(text, text)
-        out = {"id": bus.id, "deleted": deleted,
-               "failed": [{"name": n, "detail": why(w)} for n, w in failed]}
+        out: dict[str, Any] = {"id": bus.id, "deleted": deleted,
+                               "failed": [{"name": n, "detail": why(w)} for n, w in failed]}
         # one file that could not be deleted (being written; Windows: open for a download)
-        return JSONResponse(out, status_code=409 if one and failed else 200)
+        if one and failed:
+            out = {"error": "conflict", "detail": why(failed[0][1]), **out}
+            return JSONResponse(out, status_code=409)
+        return JSONResponse(out)
 
     async def file_delete(self, request: Request, c: Caller) -> Response:
         """DELETE .../recordings/{name}: one of the bus's files (409: it is being
@@ -572,7 +595,8 @@ class CanRecordCalls(CanCalls):
         records = self._records()
         ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if ctype == "application/json":
-            body, bad = await _json_body(request)
+            # (the route's limit is the log file's; a JSON body has every other call's)
+            body, bad = await _small_json_body(request)
             if bad is not None or (bad := _object(body)) is not None:
                 return bad
             name = body.pop("file", None)
@@ -624,9 +648,12 @@ class CanRecordCalls(CanCalls):
                 return _error(400, "validation", "the log file is the body (or JSON with "
                               "\"file\")" if c.rest else _("Choose a log file first."))
 
+        starter = self._starter(request, c)
+
         def start() -> dict[str, Any]:
             job = records.replay(bus.id, path, spec, user=c.user, role=c.role, peer=c.ip,
                                  name=shown, discard=discard)
+            job.starter = starter
             return dict(job.status())
 
         try:
@@ -690,8 +717,11 @@ class CanRecordCalls(CanCalls):
             return _stopped(c)
         records = self._records()
 
+        starter = self._starter(request, c)
+
         def start() -> dict[str, Any]:
             job = records.history_replay(bus.id, spec, user=c.user, role=c.role, peer=c.ip)
+            job.starter = starter
             return dict(job.status())
 
         from ...history import budget

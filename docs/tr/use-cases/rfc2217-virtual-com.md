@@ -37,7 +37,7 @@ ulaşır.
    - **Seri cihaz yokken istemcilerin bağlantısını kes**
      (`network.disconnect_without_device`, varsayılan olarak kapalı) sanal COM
      yönlendiricisinin, bağlı kalmak yerine çıkarılmış bir adaptörü görmesini sağlar.
-3. **Uygula ve varsayılan olarak kaydet.**
+3. **Oluştur ve varsayılan olarak kaydet.**
 4. **İstemciyi bağlayın** (`HOST` ser2netweb'in çalıştığı bilgisayardır):
    - pySerial, sürücüsüz:
      ```python

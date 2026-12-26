@@ -474,7 +474,7 @@ def child_env() -> dict:
 def test_downgrade(written: dict) -> None:
     tag = downgrade_code()
     if not tag:
-        print(f"downgrade: skipped (no {TAG} tag here, and it could not be fetched)")
+        print(f"SKIP the downgrade: no {TAG} tag here, and it could not be fetched")
         return
     tmp = tempfile.mkdtemp(prefix="s2n_down37_")
     try:

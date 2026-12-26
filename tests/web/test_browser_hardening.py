@@ -14,7 +14,7 @@
   * the CSRF token is new after a sign-in and a sign-out, and its cookie lasts as long
     as the session (a browser restart doesn't leave a session without one).
 
-Run: python3 tests/test_browser_hardening.py
+Run: python3 tests/web/test_browser_hardening.py
 """
 import os
 import re

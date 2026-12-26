@@ -5,8 +5,9 @@ Databases. A bus has its database files (DBC; ARXML, KCD and SYM with cantools) 
 <data>/can/<bus id>/db/; its config's ``signals.databases`` says which of them are attached,
 in order (a message the first one defines wins). A file is parsed by ``dbc.load`` in a
 separate, limited process, never in the server; the model that comes back is kept next to
-the file (``db/.models/<name>.json``, with the file's SHA-256), so the next start reads it
-without parsing. Storing a file that replaces an attached one decodes with it at once: the
+the file (``db/.models/<name>.json``, with the file's SHA-256 and the reader that made it),
+so the next start reads it without parsing; one made by another version of the reader is made
+anew. Storing a file that replaces an attached one decodes with it at once: the
 latest values are decoded anew from each message's last frame and the plots start afresh.
 
 Decoding. While a database is attached, the bus has a session of its own (kind
@@ -40,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -52,8 +54,10 @@ from collections import deque
 from typing import TYPE_CHECKING, Any, Callable, Mapping, NamedTuple, Optional, Union
 
 from ..asyncwait import wait_for
+from ..config import replace_when_free
 from .config import CanBusConfig, CanSignalsConfig, E2eRule, valid_db_name
 from .decode import dbc
+from .decode._dbcparse import READER_VERSION
 from .decode.dbc import Database, EncodeError, MessageDef, SignalDef
 from .frame import CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_TX, Frame, TxRequest, fd_length, fmt_id
 
@@ -65,6 +69,7 @@ MODEL_FOLDER = ".models"
 DB_FILE_MAX = 16 << 20           # one database file (dbc.Limits' cap too)
 QUEUE_FRAMES = 50_000            # frames waiting to be decoded
 HISTORY_BUDGET = 500_000         # history values per bus (8 MB)
+NODES_MAX = 4096                 # node names an index keeps (a DBC's BU_ list has at most as many)
 CHUNK = 512                      # frames decoded per hold of the lock
 USER = "signals"                 # the user of the decoding session
 # how long a call that needs the databases waits for a reading under way (a file read
@@ -76,7 +81,7 @@ SignalValue = tuple[SignalDef, Union[int, float], Union[int, float]]   # (signal
 
 class SignalsError(Exception):
     """A refused call: `code` for programs (bad-name, too-large, too-many, not-found,
-    unknown-message, unknown-signal, bad-value, bad-database, no-database), the text
+    unknown-message, unknown-signal, bad-value, bad-database, no-database, save-failed), the text
     (English) for people."""
 
     def __init__(self, code: str, detail: str) -> None:
@@ -87,7 +92,8 @@ class SignalsError(Exception):
 
 # ---------------------------------------------------------------------------- checksums
 def crc8_autosar(data: bytes, init: int = 0xFF, xor_out: int = 0xFF) -> int:
-    """CRC-8 AUTOSAR ("CRC8H2F": polynomial 0x2F, as AUTOSAR E2E profile 2 uses it)."""
+    """CRC-8 AUTOSAR ("CRC8H2F": polynomial 0x2F). E2E profile 2 uses this polynomial, but puts
+    its data id after the data, one of 16 by the counter: no frame of that profile."""
     crc = init
     for b in data:
         crc ^= b
@@ -165,18 +171,76 @@ def pack(msg: MessageDef, raws: Mapping[str, int | float], padding: int = 0) -> 
     return data
 
 
+def _is_fd(msg: MessageDef) -> bool:
+    """Whether a message goes out as a CAN FD frame: its database says so, or it is longer
+    than a classic frame (a DBC without VFrameFormat, KCD and SYM files say nothing). J1939
+    sends what is longer in parts (its transport protocol), not as CAN FD."""
+    return msg.fd or (msg.length > 8 and msg.protocol != "j1939")
+
+
+def _common(a: list[tuple[int, int]], b: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The values two sorted lists of ranges have in common."""
+    out = []
+    i = j = 0
+    while i < len(a) and j < len(b):
+        lo, hi = max(a[i][0], b[j][0]), min(a[i][1], b[j][1])
+        if lo <= hi:
+            out.append((lo, hi))
+        if a[i][1] < b[j][1]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+
+def _select(msg: MessageDef, raws: dict[str, int | float], given: Mapping[str, Any]) -> None:
+    """Makes the multiplexers of `raws` select the signals `given` (a frame without them
+    would drop their values unsaid): one that is not given itself is set when a single value
+    of it fits them all. Else SignalsError bad-value, which says what is needed."""
+    by_name = {s.name: s for s in msg.signals}
+    needs: dict[str, tuple[list[tuple[int, int]], str]] = {}   # multiplexer -> (values, for whom)
+    for name in given:
+        sig = by_name[name]
+        for _ in range(17):                   # (as deep as _selected goes)
+            mux = by_name.get(sig.multiplexer_signal or "")
+            if mux is None:
+                break
+            if sig.multiplexer_ids is not None:
+                ids, who = sorted(sig.multiplexer_ids), name
+                if mux.name in needs:
+                    fits, who = needs[mux.name]
+                    ids = _common(fits, ids)
+                    if not ids:
+                        raise SignalsError("bad-value", f"signals {who} and {name} are never in "
+                                           f"the same frame ({mux.name} selects one of them)")
+                needs[mux.name] = (ids, who)
+            sig = mux
+    for mux_name, (ids, who) in needs.items():
+        if any(lo <= raws.get(mux_name, 0) <= hi for lo, hi in ids):
+            continue
+        if mux_name not in given and len(ids) == 1 and ids[0][0] == ids[0][1]:
+            lo, hi = by_name[mux_name].raw_range
+            if lo <= ids[0][0] <= hi:
+                raws[mux_name] = ids[0][0]
+                continue
+        wanted = ", ".join(str(lo) if lo == hi else f"{lo}-{hi}" for lo, hi in ids[:8])
+        raise SignalsError("bad-value", f"signal {who} is only in the frame while {mux_name} has "
+                           f"the raw value {wanted}{', ...' if len(ids) > 8 else ''}")
+
+
 def raw_value(sig: SignalDef, value: Any, *, strict: bool = True) -> int | float:
     """The raw value of a physical value (a number, or a value table's name); `strict`:
-    EncodeError outside the signal's minimum..maximum or raw range, else cut to the raw
-    range."""
+    EncodeError outside the signal's minimum..maximum (but for the number of a named raw
+    value) or raw range, or for a name of several raw values, else cut to the raw range (and
+    the first of them)."""
     if not isinstance(value, str) and (isinstance(value, bool) or not isinstance(
             value, (int, float)) or not _finite(value)):
         raise EncodeError(f"signal {sig.name}: a number or a value name is needed, not "
                           f"{dbc.short_number(value)}")
-    raw = dbc.to_raw(sig, value)
+    raw = dbc.to_raw(sig, value, strict=strict)
     if strict and not isinstance(value, str) and (
             (sig.minimum is not None and value < sig.minimum)
-            or (sig.maximum is not None and value > sig.maximum)):
+            or (sig.maximum is not None and value > sig.maximum)) and not _names(sig, raw, value):
         raise EncodeError(f"signal {sig.name}: {value:g} is outside "
                           f"{sig.minimum:g}..{sig.maximum:g}"
                           if sig.minimum is not None and sig.maximum is not None else
@@ -189,6 +253,13 @@ def raw_value(sig: SignalDef, value: Any, *, strict: bool = True) -> int | float
                                   f"{sig.length} bits")
             raw = clip_raw(sig, raw)
     return raw
+
+
+def _names(sig: SignalDef, raw: int | float, value: int | float) -> bool:
+    """Whether `value` is the number of a raw value with a name ("not available", above the
+    maximum as a rule), not one that only rounds to it."""
+    return raw in sig.choices and math.isclose(raw * sig.scale + sig.offset, value,
+                                               rel_tol=1e-9, abs_tol=abs(sig.scale) * 1e-6)
 
 
 def _finite(v: int | float) -> bool:
@@ -208,14 +279,33 @@ def json_number(v: int | float) -> int | float | None:
 
 
 # ---------------------------------------------------------------------------- the store
+def _reader(name: str) -> str:
+    """What reads a database file of this name now, as its stored model says it: the
+    reader's version, for the formats cantools reads with cantools' own."""
+    if name.lower().endswith(".dbc"):
+        return str(READER_VERSION)
+    return f"{READER_VERSION}/cantools {_cantools_version()}"
+
+
+@functools.lru_cache(maxsize=1)
+def _cantools_version() -> str:
+    from importlib import metadata
+    try:
+        return metadata.version("cantools")
+    except metadata.PackageNotFoundError:    # (not installed; a frozen build without it)
+        return ""
+
+
 class DatabaseStore:
     """The database files of one bus: <folder>/<name>, each parsed model in
     <folder>/.models/<name>.json. `loader(data, filename=..., limits=...)`: dbc.load (a
     parser process) unless a test gives another."""
 
     def __init__(self, folder: str, *, limits: Optional[dbc.Limits] = None,
-                 loader: Optional[Callable[..., Database]] = None) -> None:
+                 loader: Optional[Callable[..., Database]] = None,
+                 log: Optional[logging.Logger] = None) -> None:
         self.folder = folder
+        self.log = log or logging.getLogger("ser2netweb.can")
         self.limits = limits or dbc.Limits(max_bytes=DB_FILE_MAX)
         self._loader = loader or dbc.load
         self._lock = threading.Lock()
@@ -246,8 +336,10 @@ class DatabaseStore:
 
     def put(self, name: str, data: bytes, *, most: int = 0) -> Database:
         """Stores a database file (a new one, or in place of the one of that name) once it
-        has been parsed: a file that is not one is refused (SignalsError bad-database) and
-        nothing is written. `most`: the files a bus may have (0: no limit). Blocking."""
+        has been parsed: a file that is not one (a DBC without any message too) is refused
+        (SignalsError bad-database) and nothing is written. save-failed: it could not be
+        written, what was there stays. `most`: the files a bus may have (0: no limit).
+        Blocking."""
         path = self.path(name)
         if len(data) > self.limits.max_bytes:
             raise SignalsError("too-large", f"a database file is at most "
@@ -255,9 +347,16 @@ class DatabaseStore:
         if most and name not in self.names() and len(self.names()) >= most:
             raise SignalsError("too-many", f"a CAN bus has at most {most} database files")
         db = self._parse(name, data)
+        if db.format == "dbc" and not db.messages:
+            raise SignalsError("bad-database", f"{name}: no message (BO_) found in it"
+                               + (f" ({db.warnings[0]})" if db.warnings else ""))
         with self._lock:
-            os.makedirs(os.path.join(self.folder, MODEL_FOLDER), exist_ok=True)
-            _write_atomic(path, data)
+            try:
+                os.makedirs(self.folder, exist_ok=True)
+                _write_atomic(path, data)
+            except OSError as e:
+                raise SignalsError("save-failed", f"the database file {name} could not be "
+                                   f"stored: {e.strerror or e}") from None
             self._save_model(name, hashlib.sha256(data).hexdigest(), db)
         return db
 
@@ -273,8 +372,9 @@ class DatabaseStore:
         return True
 
     def load(self, name: str) -> Database:
-        """The model of a stored file: its saved model when that was made of these bytes,
-        else parsed (and saved). SignalsError not-found / too-large / bad-database.
+        """The model of a stored file: its saved model when that was made of these bytes by
+        this version of the reader, else parsed (and saved; when this reader refuses a file
+        an earlier one took, that one's model is used on). SignalsError not-found / too-large / bad-database.
         Blocking."""
         path = self.path(name)
         try:
@@ -289,12 +389,18 @@ class DatabaseStore:
             raise SignalsError("too-large", f"the database file {name} is larger than "
                                f"{self.limits.max_bytes >> 20} MB")
         digest = hashlib.sha256(data).hexdigest()
-        cached = self._cached(name, digest)
-        if cached is not None:
+        cached, current = self._cached(name, digest)
+        if cached is not None and current:
             return cached
-        db = self._parse(name, data)
-        with self._lock, contextlib.suppress(OSError):
-            os.makedirs(os.path.join(self.folder, MODEL_FOLDER), exist_ok=True)
+        try:
+            db = self._parse(name, data)
+        except SignalsError as e:
+            if cached is None:
+                raise
+            self.log.warning("CAN database %s: this version could not read it again, the "
+                             "model stored earlier is used: %s", name, e.detail)
+            return cached
+        with self._lock:
             self._save_model(name, digest, db)
         return db
 
@@ -304,28 +410,45 @@ class DatabaseStore:
         except dbc.DbcError as e:
             raise SignalsError("bad-database", f"{name}: {e}") from None
 
-    def _cached(self, name: str, digest: str) -> Optional[Database]:
+    def _cached(self, name: str, digest: str) -> tuple[Optional[Database], bool]:
+        """(the stored model of these bytes or None, whether the reader is still the same)."""
         try:
             with open(self._model_path(name), encoding="utf-8") as f:
                 saved = json.load(f)
             if not isinstance(saved, dict) or saved.get("sha256") != digest:
-                return None
-            return Database.from_dict(saved["model"], self.limits)
+                return None, False
+            return (Database.from_dict(saved["model"], self.limits),
+                    saved.get("reader") == _reader(name))
         except (OSError, ValueError, KeyError, TypeError):   # (DbcError is a ValueError)
-            return None
+            return None, False
 
     def _save_model(self, name: str, digest: str, db: Database) -> None:
-        text = json.dumps({"sha256": digest, "model": db.to_dict()}, separators=(",", ":"))
-        _write_atomic(self._model_path(name), text.encode("utf-8"))
+        """Keeps the model for the next start (without it the file is parsed again then: a
+        failure is logged only)."""
+        text = json.dumps({"sha256": digest, "reader": _reader(name), "model": db.to_dict()},
+                          separators=(",", ":"))
+        try:
+            os.makedirs(os.path.join(self.folder, MODEL_FOLDER), exist_ok=True)
+            _write_atomic(self._model_path(name), text.encode("utf-8"))
+        except OSError as e:
+            self.log.warning("CAN database %s: its model could not be kept (the file is read "
+                             "again at the next start): %s", name, e)
 
 
 def _write_atomic(path: str, data: bytes) -> None:
+    """Writes a file in one step (tried again while the old one is in use: Windows). OSError:
+    the old one stays, nothing is left behind."""
     tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        replace_when_free(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
 
 
 # ---------------------------------------------------------------------------- the index
@@ -339,12 +462,10 @@ class SignalIndex:
         self.by_name: dict[str, MessageDef] = {}
         self.origin: dict[str, str] = {}      # message name -> database file
         self.warnings: list[str] = []
-        self.nodes: list[str] = []
+        nodes: dict[str, None] = {}           # (in order; at most NODES_MAX)
         self._pgn: list[Database] = []
         for name, db in databases:
-            for n in db.nodes:
-                if n not in self.nodes:
-                    self.nodes.append(n)
+            nodes.update(dict.fromkeys(db.nodes))
             for m in db.messages:
                 if m.can_id in self.by_id or m.name in self.by_name:
                     other = self.origin.get(m.name) or self.origin.get(
@@ -355,11 +476,13 @@ class SignalIndex:
                 self.by_id[m.can_id] = m
                 self.by_name[m.name] = m
                 self.origin[m.name] = name
-                for s in m.senders:
-                    if s not in self.nodes and s != "Vector__XXX":
-                        self.nodes.append(s)
+                nodes.update(dict.fromkeys(s for s in m.senders if s != "Vector__XXX"))
             if any(m.protocol == "j1939" for m in db.messages):
                 self._pgn.append(db)
+        self.nodes: list[str] = list(nodes)[:NODES_MAX]
+        if len(nodes) > NODES_MAX:
+            self.warnings.append(f"the databases name {len(nodes)} nodes; the first "
+                                 f"{NODES_MAX} can be simulated")
 
     def __len__(self) -> int:
         return len(self.by_name)
@@ -489,6 +612,17 @@ class _History:
         if self.n < self.cap:
             self.n += 1
 
+    def resized(self, cap: int) -> _History:
+        """A ring of `cap` pairs with the newest of these."""
+        new = _History(cap)
+        ts, vs = self.items()
+        new.n = min(self.n, cap)
+        new.i = new.n % cap
+        if new.n:
+            new.t[:new.n] = array("q", ts[-new.n:])
+            new.v[:new.n] = array("d", vs[-new.n:])
+        return new
+
     def items(self, since_ns: int = 0) -> tuple[list[int], list[float]]:
         start = (self.i - self.n) % self.cap
         order = [(start + k) % self.cap for k in range(self.n)]
@@ -557,7 +691,8 @@ class BusSignals:
         self.log = log or hub.log
         if folder is None and hub.data_dir:
             folder = os.path.join(hub.data_dir, DB_FOLDER)
-        self.store = DatabaseStore(folder, limits=limits, loader=loader) if folder else None
+        self.store = DatabaseStore(folder, limits=limits, loader=loader,
+                                   log=self.log) if folder else None
         self.cfg: CanSignalsConfig = (bus or hub.bus).signals
         self.e2e = E2eFiller()
         self._lock = threading.Lock()          # the live values
@@ -591,6 +726,7 @@ class BusSignals:
         self._extra: list[tuple[str, Database]] = []   # attach_models()
         self._cap = max(10, self.cfg.history)  # history values per signal
         self._warned: set[str] = set()         # start values said to be unusable
+        self._undecoded: set[str] = set()      # messages said not to be decoded (_unpack)
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -614,7 +750,8 @@ class BusSignals:
 
     def configure(self, bus: CanBusConfig) -> None:
         """New settings of the bus (a config change): the databases are read again in the
-        background when their list changed; start values and E2E rules apply at once (the
+        background when their list changed; start values, the length of the plots'
+        histories (each signal's own with its next value) and E2E rules apply at once (the
         rules made of the index in use, under _rules_lock: a reading that swaps a new one
         in meanwhile makes them of that one after). Returns at once (callable from the
         event loop: the lock is held only while rules are made)."""
@@ -624,6 +761,13 @@ class BusSignals:
         else:
             with self._rules_lock:
                 self.e2e.configure(self.cfg.e2e, self._index)
+                if old.history != self.cfg.history:
+                    self._cap = self._history_cap(self._index)
+
+    def _history_cap(self, index: SignalIndex) -> int:
+        """The values kept per signal: signals.history, within the bus's budget."""
+        return max(10, min(self.cfg.history, HISTORY_BUDGET // max(
+            1, sum(len(m.signals) for m in index.by_name.values()))))
 
     def reload(self) -> None:
         """Reads the attached databases again (in the background)."""
@@ -817,6 +961,7 @@ class BusSignals:
                 old = self._msgs
                 self._index = index
                 self._generation += 1
+                self._undecoded.clear()
                 msgs: dict[str, _Msg] = {}
                 for st in old.values():
                     m = index.find(st.can_id)
@@ -825,15 +970,14 @@ class BusSignals:
                     new = _Msg(m)
                     new.can_id, new.count, new.ts, new.data, new.tx = (st.can_id, st.count,
                                                                         st.ts, st.data, st.tx)
-                    new.values = unpack(m, st.data) if st.data or m.length == 0 else []
+                    new.values = self._unpack(m, st.data) if st.data or m.length == 0 else []
                     for sig, raw, value in new.values:
                         s = new.sigs[sig.name]
                         s.raw, s.value, s.ts = raw, value, st.ts
                     msgs[m.name] = new
                 self._msgs = msgs
                 self._unknown_ids.clear()
-                self._cap = max(10, min(self.cfg.history, HISTORY_BUDGET // max(
-                    1, sum(len(m.signals) for m in index.by_name.values()))))
+                self._cap = self._history_cap(index)
             self.e2e.configure(self.cfg.e2e, index)
         if len(index) and self._worker is not None and not self._stop.is_set():
             self._open_session()      # (not for a stopped one: a load that ended late)
@@ -891,14 +1035,14 @@ class BusSignals:
 
     def remove_listener(self, fn: Listener) -> None:
         with self._lock:
-            self._listeners = [f for f in self._listeners if f is not fn]
+            self._listeners = [f for f in self._listeners if f != fn]
 
     def add_index_listener(self, fn: Callable[[SignalIndex], None]) -> None:
         """fn(index) after the databases were (re)read, in the loader's thread."""
         self._index_listeners = self._index_listeners + [fn]
 
     def remove_index_listener(self, fn: Callable[[SignalIndex], None]) -> None:
-        self._index_listeners = [f for f in self._index_listeners if f is not fn]
+        self._index_listeners = [f for f in self._index_listeners if f != fn]
 
     def add_state_listener(self, fn: Callable[[dict[str, Any]], None]) -> None:
         """fn(summary) when the hub's state changes (a hub thread; while a database is
@@ -906,7 +1050,7 @@ class BusSignals:
         self._state_listeners = self._state_listeners + [fn]
 
     def remove_state_listener(self, fn: Callable[[dict[str, Any]], None]) -> None:
-        self._state_listeners = [f for f in self._state_listeners if f is not fn]
+        self._state_listeners = [f for f in self._state_listeners if f != fn]
 
     def _call_index_listeners(self, index: SignalIndex) -> None:
         for fn in list(self._index_listeners):
@@ -926,6 +1070,8 @@ class BusSignals:
                 self._busy, self._queued = self._queued, 0
             frames = [f for b in batches for f in b]
             for i in range(0, len(frames), CHUNK):
+                if self._stop.is_set():     # (a backlog is not decoded for nobody)
+                    break
                 try:
                     self._decode(frames[i:i + CHUNK])
                 except Exception:
@@ -934,12 +1080,24 @@ class BusSignals:
                 self._busy = 0
                 self._cv.notify_all()
 
+    def _unpack(self, m: MessageDef, data: bytes) -> list[SignalValue]:
+        """unpack(); a message that fails has no values (logged once), the others go on."""
+        try:
+            return unpack(m, data)
+        except Exception:
+            if m.name not in self._undecoded:
+                self._undecoded.add(m.name)
+                self.log.exception("CAN bus %s: message %s could not be decoded",
+                                   self.hub.bus.label(), m.name)
+            return []
+
     def _decode(self, frames: list[Frame]) -> None:
         updates: list[SignalUpdate] = []
         listeners = self._listeners
         with self._lock:
             index = self._index
             sample_ns = max(0, int(self.cfg.sample_ms)) * 1_000_000
+            cap = self._cap
             msgs = self._msgs
             for f in frames:
                 if f.can_id & (CAN_ERR_FLAG | CAN_RTR_FLAG):
@@ -955,10 +1113,10 @@ class BusSignals:
                     st = msgs[m.name] = _Msg(m)
                 changed = f.data != st.data or not st.count
                 st.can_id, st.ts, st.tx = f.can_id, f.ts, bool(f.flags & F_TX)
-                st.count += 1
                 if changed:
                     st.data = f.data
-                    st.values = unpack(m, f.data)
+                    st.values = self._unpack(m, f.data)
+                st.count += 1            # (after the data: last_data() takes no lock)
                 self._decoded += 1
                 for sig, raw, value in st.values:
                     s = st.sigs.get(sig.name)
@@ -971,7 +1129,9 @@ class BusSignals:
                     s.hi = value if s.hi is None or value > s.hi else s.hi
                     if f.ts - s.sampled >= sample_ns or f.ts < s.sampled:
                         if s.hist is None:
-                            s.hist = _History(self._cap)
+                            s.hist = _History(cap)
+                        elif s.hist.cap != cap:      # (signals.history changed)
+                            s.hist = s.hist.resized(cap)
                         s.hist.add(f.ts, float(value))
                         s.sampled = f.ts
                 if listeners:
@@ -1019,9 +1179,26 @@ class BusSignals:
             return {sig.name: value for sig, _raw, value in st.values} if st else {}
 
     def last_data(self, message: str) -> Optional[bytes]:
-        with self._lock:
-            st = self._msgs.get(message)
-            return st.data if st is not None and st.count else None
+        """The data of a message's latest frame. Without the lock, which the decoder may hold
+        for a chunk of frames (this is called on the event loop): one reference is read."""
+        st = self._msgs.get(message)
+        return st.data if st is not None and st.count else None
+
+    def latest(self, message: str) -> list[tuple[SignalDef, int | float, int | float, int]]:
+        """(signal, raw, value, ts) of each signal of a message that has come, whatever
+        multiplexer value it came with (without the lock, as last_data())."""
+        st = self._msgs.get(message)
+        if st is None:
+            return []
+        return [(s.sig, s.raw, s.value, s.ts) for s in st.sigs.values() if s.ts]
+
+    def _last_raws(self, msg: MessageDef) -> dict[str, int | float]:
+        """The latest raw value of each signal of a message, whatever multiplexer value it
+        came with (without the lock, as last_data())."""
+        st = self._msgs.get(msg.name)
+        if st is None:
+            return {}
+        return {name: s.raw for name, s in st.sigs.items() if s.ts}
 
     @staticmethod
     def _sig_dict(s: _Sig) -> dict[str, Any]:
@@ -1033,7 +1210,8 @@ class BusSignals:
     def snapshot(self, messages: Optional[list[str]] = None) -> dict[str, Any]:
         """JSON-ready: the databases, counters, and per message (seen ones; `messages`:
         just those, also unseen) its identifier, frame count, last time and data, and
-        each signal's latest value."""
+        each signal's latest value (of a multiplexed message, those of every multiplexer
+        value seen, each with its own time)."""
         out_msgs = []
         with self._lock:
             index = self._index
@@ -1050,9 +1228,9 @@ class BusSignals:
                     "ts": str(st.ts) if st else "0", "data": st.data.hex() if st else "",
                     "tx": st.tx if st else False, "signals": []}
                 if st is not None:
-                    for sig, _raw, _value in st.values:
-                        s = st.sigs[sig.name]
-                        entry["signals"].append({"name": sig.name, **self._sig_dict(s)})
+                    now = {sig.name for sig, _raw, _value in st.values}
+                    entry["signals"] = [{"name": name, **self._sig_dict(s)}
+                                        for name, s in st.sigs.items() if s.ts or name in now]
                 out_msgs.append(entry)
             counts = {"decoded": self._decoded, "unknown": self._unknown,
                       "unknown_ids": sorted(fmt_id(i) for i in self._unknown_ids)[:64]}
@@ -1105,12 +1283,15 @@ class BusSignals:
     def raws(self, msg: MessageDef, values: Optional[Mapping[str, Any]] = None, *,
              base: str = "start", strict: bool = True) -> dict[str, int | float]:
         """Raw values for a frame of `msg`: `base` "start" (start values) or "last" (the
-        latest frame of it, else start values), with `values` (physical, or a value
-        table's name) put in. SignalsError for an unknown signal or a bad value."""
+        latest frame of it, and the latest values of the signals its multiplexer left out,
+        else start values), with `values` (physical, or a value table's name) put in; the
+        multiplexers then select the signals given (_select). SignalsError for an unknown
+        signal or a bad value."""
         raws = self.start_raws(msg)
         if base == "last":
             last = self.last_data(msg.name)
             if last is not None:
+                raws.update(self._last_raws(msg))
                 raws.update({sig.name: raw for sig, raw, _v in unpack(msg, last)})
         elif base != "start":
             raise SignalsError("bad-value", f"base is start or last, not {base!r}")
@@ -1124,12 +1305,14 @@ class BusSignals:
                 raws[name] = raw_value(sig, value, strict=strict)
             except EncodeError as e:
                 raise SignalsError("bad-value", str(e)) from None
+        if values and strict:
+            _select(msg, raws, values)
         return raws
 
     def flags_of(self, msg: MessageDef) -> int:
         """A message's frame flags: CAN FD (with bit rate switch on a bus whose data
         phase is faster) for an FD message."""
-        if not msg.fd:
+        if not _is_fd(msg):
             return 0
         b = self.hub.bus.bus
         return F_FD | (F_BRS if b.data_bitrate > b.bitrate else 0)
@@ -1139,7 +1322,7 @@ class BusSignals:
         """The data of a frame of `msg` (padded to a CAN FD length when it needs one),
         its counter and checksum filled in (with `e2e`)."""
         data = pack(msg, raws)
-        if msg.fd and len(data) != fd_length(len(data)):
+        if _is_fd(msg) and len(data) != fd_length(len(data)):
             data += bytes(fd_length(len(data)) - len(data))
         if e2e:
             self.e2e.apply(msg, data)

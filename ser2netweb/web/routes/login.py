@@ -1,7 +1,6 @@
 """Sign-in pages: login/logout, first-run setup and OIDC single sign-on."""
 from __future__ import annotations
 
-import asyncio
 import re
 import secrets
 import time
@@ -11,7 +10,7 @@ from starlette.responses import RedirectResponse
 
 from ... import changes, notify
 from ...config import (
-    AccountNameError, ConfigError, User, external_name, external_name_problem, fold,
+    ROLE_RANK, AccountNameError, ConfigError, User, external_name, external_name_problem, fold,
     new_pwd_version,
 )
 from ...engine import netguard, netinfo
@@ -81,6 +80,29 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 state.log(f"{name} login denied for {username!r}: {why}")
         return d.role
 
+    def _unknown_groups(request: Request, username: str, role: str | None,
+                        nxt: str) -> Response | None:
+        """A directory sign-in whose groups could not all be read (logged): `role` is what
+        the ones read, or the default role, give. Refused when that is none, or less than
+        the account has: nothing says they lost it, so the account and its sessions stay as
+        they are. None: the sign-in goes on with `role`."""
+        rank = ROLE_RANK.get(role or "", 0)
+        kept = [u.role for u in state.config.external_accounts(username, "ldap")
+                if ROLE_RANK.get(u.role, 0) > rank]
+        if role and not kept:
+            return None
+        ip = client_ip(request)
+        if role:   # (without one, _directory_role has said so)
+            state.log(f"LDAP login denied for {username!r}: their groups could not all be read "
+                      f"(see above), so their account keeps the role {kept[0]} and its "
+                      f"sessions instead of getting {role}; they can try again")
+        _record_failure(ip, username, "LDAP", "their groups could not be read",
+                        "ldap_login_denied", "their groups could not be read")
+        return render(request, "login.html", status_code=503, error=_(
+            "Your password is right, but the directory did not say which groups you are in. "
+            "Try again in a few minutes; an admin can see why in all.log."),
+            oidc_enabled=state.config.oidc.enabled, username=username, next=nxt)
+
     def _warn_partial(source: str, username: str, d: ldap_auth.RoleDecision) -> None:
         if d.partial is None:
             return
@@ -111,23 +133,30 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     async def _end_refused_sessions(source: str, username: str) -> None:
         """The directory or identity provider confirmed who this is, but their groups
         give no role any more: end the sessions their shadow account still has, which
-        would otherwise keep the role saved with it until they expire."""
-        if _person(source, username) in refused:
-            return
-        accounts = []
+        would otherwise keep the role saved with it until they expire, and suspend its access
+        tokens (User.no_role) until a sign-in gives it a role again."""
+        if _person(source, username) in refused and all(
+                u.no_role for u in state.config.external_accounts(username, source)):
+            return   # (said already; not after a reload or a restore brought them back)
+        accounts, tokens = [], 0
         changes.act_as(username)   # (the change history's author of what is saved)
         try:
             async with state.edit_config(keep_on_failure=True):  # ended in memory anyway
                 accounts = state.config.external_accounts(username, source)
                 for user in accounts:
                     user.pwd_version += 1
+                    user.no_role = True
+                tokens = sum(1 for t in state.config.personal_tokens for u in accounts
+                             if t.user == u.username and t.source == u.source)
         except ConfigError as e:  # still ended in memory, until a restart
             state.log(f"could not save the sign-out of {username!r}: {e}")
         if not accounts:
             return
         refused.add(_person(source, username))
         state.log(f"{source.upper()}: {username!r} signed out everywhere: their groups give "
-                  f"no role any more")
+                  f"no role any more"
+                  + (f"; {tokens} access token(s) of theirs suspended until a sign-in gives "
+                     "them a role again" if tokens else ""))
 
     def _record_failure(ip: str, user: str, source: str = "", reason: str = "",
                         action: str = "login_failed", detail: str = "") -> None:
@@ -138,11 +167,24 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         state.notifier.emit("login_failed", ip, "", notify.sign_in_detail(
             state.config.notifications, user, ip, source, reason))
 
-    def _oidc_failed(request: Request, reason: str, user: str = "") -> None:
+    # failed SSO callbacks per address. Not counted with wrong passwords: a callback is a
+    # plain GET, which any web page can make a browser send, and password sign-ins from that
+    # address would have to wait
+    sso_failures = auth.LoginRateLimiter()
+
+    def _oidc_failed(request: Request, reason: str, user: str = "") -> Response | None:
         """An SSO sign-in that came back from the identity provider and failed: recorded
         (oidc_login_failed, with a short reason; all.log has the details) and notified
-        like a failed local or LDAP sign-in."""
-        _record_failure(client_ip(request), user, "OIDC", reason, "oidc_login_failed", reason)
+        like a failed local or LDAP sign-in, and counted under the address. Past the limit
+        it is neither recorded nor notified: the answer (429) is returned then, else None.
+        (Only failures: an SSO sign-in that works isn't held up by the limit.)"""
+        ip = client_ip(request)
+        if sso_failures.blocked(ip):
+            return render(request, "login.html", status_code=429, error=None, oidc_enabled=True,
+                          oidc_error=_("Too many attempts. Wait a few minutes and try again."))
+        sso_failures.record_failure(ip)
+        _record_failure(ip, user, "OIDC", reason, "oidc_login_failed", reason)
+        return None
 
     def _name_refused(request: Request, source: str, username: str) -> str | None:
         """A sign-in through the directory (LDAP) or the identity provider (OIDC) that
@@ -222,16 +264,34 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return user
 
     # ---------------- OIDC single sign-on ----------------
+    # asking the provider (its discovery document, the token endpoint, its keys) takes
+    # seconds when it is slow or down: a few at a time, as for the directory's sign-ins
+    provider_work = auth.SlowWork(limit=4, queue=16)
+
+    def _provider_busy(request: Request) -> Response | None:
+        """The answer (429) while too many SSO sign-ins wait for the provider already, else
+        None."""
+        if not provider_work.busy():
+            return None
+        busy_note(f"SSO sign-in from {client_ip(request)} not tried: "
+                  f"{provider_work.limit + provider_work.queue} are waiting for the identity "
+                  "provider already")
+        return render(request, "login.html", status_code=429, error=None, oidc_enabled=True,
+                      oidc_error=_("Too many sign-ins at the same time. Try again in a "
+                                   "moment."))
+
     async def oidc_login(request: Request) -> Response:
         oidc = state.config.oidc
         if not oidc.enabled:
             return proxy.redirect(request, "/login")
         redirect_uri = oidc_auth.redirect_uri(oidc, request,
                                               proxy.public_url(state.config.admin_ui))
+        if busy := _provider_busy(request):
+            return busy
         st, nonce = secrets.token_urlsafe(16), secrets.token_urlsafe(16)
         verifier = oidc_auth.new_code_verifier()   # PKCE
         try:
-            url = await asyncio.to_thread(oidc_auth.build_authorize_url, oidc, redirect_uri, st,
+            url = await provider_work.run(oidc_auth.build_authorize_url, oidc, redirect_uri, st,
                                           nonce, code_verifier=verifier)
         except oidc_auth.InsecureEndpoint as e:
             state.log(f"OIDC login init failed: {e}")
@@ -273,8 +333,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                   + (f" ({desc[:200]!r})" if desc else "")
                   + ("" if ours else " (not for a sign-in started in this browser)"))
         code = error if re.fullmatch(r"[a-z0-9_]{1,64}", error) else "?"
-        _oidc_failed(request, f"the identity provider refused it ({code})"
-                     + ("" if ours else ", not for a sign-in started in this browser"))
+        if limited := _oidc_failed(
+                request, f"the identity provider refused it ({code})"
+                + ("" if ours else ", not for a sign-in started in this browser")):
+            return limited
         if error == "access_denied":
             status, message = 403, _("The identity provider didn’t let you sign in to ser2netweb. "
                                      "Ask its administrator to give your account access.")
@@ -300,35 +362,45 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         st = request.query_params.get("state", "")
         if (not data or not code or not _same(st, data.get("s"))
                 or not isinstance(data.get("r"), str) or not isinstance(data.get("n"), str)):
-            _oidc_failed(request, "the answer doesn't match a sign-in started in this browser"
-                         + (" (none, or it took over 10 minutes)" if not data else ""))
+            if limited := _oidc_failed(
+                    request, "the answer doesn't match a sign-in started in this browser"
+                    + (" (none, or it took over 10 minutes)" if not data else "")):
+                return limited
             return render(request, "login.html", status_code=400, error=None, oidc_enabled=True,
                           oidc_error=_("SSO state mismatch — please try again."))
         # "v": the PKCE verifier (a state cookie from before it was sent has none)
-        claims = await asyncio.to_thread(oidc_auth.complete, oidc, data["r"], code, data["n"],
+        if busy := _provider_busy(request):
+            return busy
+        claims = await provider_work.run(oidc_auth.complete, oidc, data["r"], code, data["n"],
                                          state.log, code_verifier=str(data.get("v") or ""))
         if claims is None:
-            _oidc_failed(request, "the code or the ID token was refused (all.log says why)")
+            if limited := _oidc_failed(
+                    request, "the code or the ID token was refused (all.log says why)"):
+                return limited
             return render(request, "login.html", status_code=401, error=None, oidc_enabled=True,
                           oidc_error=_("SSO sign-in failed."))
         username = oidc_auth.username_from_claims(claims, oidc)
         if not username:
             state.log(f"OIDC login denied: {oidc_auth.no_username_reason(claims, oidc)}")
-            _oidc_failed(request, "no user name in the ID token (all.log says why)")
+            if limited := _oidc_failed(request, "no user name in the ID token (all.log says why)"):
+                return limited
         elif refusal := _name_refused(request, "oidc", username):
             return _refusal_page(request, "oidc", refusal)
         role = username and _directory_role("oidc", username,
                                             oidc_auth.groups_from_claims(claims, oidc), oidc)
         if not username or not role:
             if username:
-                _oidc_failed(request, "their groups give no role", username)
+                limited = _oidc_failed(request, "their groups give no role", username)
                 await _end_refused_sessions("oidc", username)
+                if limited:
+                    return limited
             return render(request, "login.html", status_code=403, error=None, oidc_enabled=True,
                           oidc_error=_("Your account isn't mapped to a role."))
         user = await _save_external("oidc", username, role)
         if user is None:   # a local account got the name meanwhile
             return _refusal_page(request, "oidc", _name_refused(request, "oidc", username))
         refused.discard(_person("oidc", username))
+        sso_failures.reset(client_ip(request))
         state.log(f"login: {user.username} ({role}, oidc) from {client_ip(request)}")
         ctx.audit(request, "oidc_login", user.username, user=user.username)
         # a state cookie from before 2.9 has no "x": the dashboard
@@ -357,14 +429,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         folded = name.casefold()
         return any(u.username.casefold() == folded for u in state.config.users)
 
-    async def _renew_hash(user: User, password: str) -> None:
+    async def _renew_hash(user: User, password: str, old: str) -> None:
         """A local account's password hash from an older version (a lower scrypt cost) is
-        made again with today's cost once its password has been checked. Best effort:
+        made again with today's cost once its password has been checked (against `old`,
+        still the account's: another password set meanwhile stays). Best effort:
         the sign-in works even when this can't be saved (it is tried again at the next
         one), and the account's sessions stay (pwd_version is unchanged)."""
         if state.password_work.busy():
             return
-        old = user.password_hash
         new = await state.password_work.run(auth.hash_password, password)
         async with state.config_lock:
             if state.config.get_user(user.username) is not user or user.password_hash != old:
@@ -373,7 +445,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             changes.act_as(user.username)   # (the change history's author)
             try:  # only this hash changes: an unrelated setting must not stop it
                 await state.write_config(validate=False)
-            except OSError as e:
+            except Exception as e:   # (whatever the save raised: the old hash stays)
                 user.password_hash = old
                 state.log(f"could not save the renewed password hash of {user.username!r}: {e}")
                 return
@@ -435,8 +507,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         authed = None
         # local account: verify the scrypt hash off the event loop (it's slow on purpose)
         if local and user is not None:
-            if await work.run(auth.verify_password, password, user.password_hash):
-                authed = user
+            checked, version = user.password_hash, user.pwd_version
+            if await work.run(auth.verify_password, password, checked):
+                if auth.needs_rehash(checked):
+                    await _renew_hash(user, password, checked)
+                # (a password set while this one was checked ended the account's sessions:
+                # no new one with the old password; nothing is awaited from here on)
+                authed = auth.unchanged(state.config.get_user(username), user, checked,
+                                        version)
         # LDAP/AD: for unknown users (or LDAP shadow accounts) when LDAP is enabled
         elif directory:
             username = external_name(username)
@@ -448,6 +526,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 if refusal := _name_refused(request, "ldap", username):
                     return _refusal_page(request, "ldap", refusal, typed, nxt)
                 role = _directory_role("ldap", username, groups, state.config.ldap)
+                if getattr(groups, "lookup_failed", False) and (
+                        unknown := _unknown_groups(request, username, role, nxt)):
+                    return unknown
                 if role:
                     authed = await _save_external("ldap", username, role)
                     if authed is None:   # a local account got the name meanwhile
@@ -460,14 +541,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         else:  # no such local account, no directory: the work of a wrong password
             await work.run(auth.verify_password, password, auth.DUMMY_HASH)
         if authed is not None and authed.totp_on:  # the password alone is not enough
-            if local and auth.needs_rehash(authed.password_hash):
-                await _renew_hash(authed, password)
             return totp.challenge(ctx, request, authed, nxt)
         if authed is not None:   # under its account's name (LDAP: in any letter case)
             state.rate_limiter.reset(ip)
             state.name_limiter.reset(authed.username)
-            if local and auth.needs_rehash(authed.password_hash):
-                await _renew_hash(authed, password)
             state.log(f"login: {authed.username} ({authed.role}, {authed.source}) from {ip}")
             ctx.audit(request, "login", f"{authed.role}, {authed.source}", user=authed.username)
             resp = proxy.redirect(request, nxt or "/")

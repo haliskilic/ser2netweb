@@ -14,9 +14,11 @@ Checks:
     match keys count (a typo binds nothing), of several ports with the identity
     (identical adapters) the configured one is opened (also through a by-id style link),
     else one no other mapping has open, with a warning; a configured port that is another
-    USB adapter now is not opened (device missing); serial numbers in any letter case.
+    USB adapter now is not opened (device missing); serial numbers in any letter case;
+  * an adapter whose details can't be read is listed by its name and fails neither the
+    list nor the others (Linux: sysfs, Windows: the enumeration ends early).
 
-Run: python3 tests/test_ports_usb_identity.py
+Run: python3 tests/serial/test_ports_usb_identity.py
 """
 import asyncio
 import errno
@@ -33,6 +35,7 @@ from tests._server import ROOT  # noqa: F401  (sys.path setup)
 from ser2netweb.config import AppConfig, MappingConfig, SerialSettings
 from ser2netweb.engine import portdiag, portlist, serial_io
 from ser2netweb.web.routes.forms import _preserve_unmanaged_fields, mapping_for_rerender
+from ser2netweb.web.routes import forms
 from ser2netweb.web.routes.ops import apply_usb_match
 
 FTDI = {"device": "/dev/ttyUSB3", "by_id": "/dev/serial/by-id/usb-FTDI_FT232R_A12345-if00-port0",
@@ -201,7 +204,7 @@ def test_identity_resolution():
 def test_shared_identity_warning():
     """open_serial says when it had to guess among several ports with the identity."""
     if not hasattr(os, "openpty"):
-        print("shared-identity warning: no PTYs here, skipped")
+        print("SKIP the shared-identity warning: no PTYs here")
         return
     pairs = [os.openpty() for _ in range(2)]
     try:
@@ -290,7 +293,7 @@ def test_identity_flags():
 def test_by_path_names():
     import sys as _sys
     if not _sys.platform.startswith("linux"):
-        print("by-path names: not Linux, skipped")
+        print("SKIP by-path names: Linux only")
         return
     d = tempfile.mkdtemp(prefix="s2n_bypath_")
     try:
@@ -345,6 +348,17 @@ def test_rebinding_keeps_a_socket():
     form = {"serial_usb_match_shown": "1", "serial_usb_match": "on"}
     stored = mapping("/dev/ttyUSB3", {"vid": "0403", "pid": "6001", "location": "1-1.2"})
     m = mapping("/dev/ttyUSB3")
+    # (a binding without a serial number: nothing says it is the same adapter, unless the
+    # box was ticked anew)
+    apply_usb_match(m, form, [dict(FTDI, location="1-1.4")], existing=stored)
+    assert m.serial.match == stored.serial.match, m.serial.match
+    apply_usb_match(m, {**form, "serial_usb_match_anew": "1"}, [dict(FTDI, location="1-1.4")],
+                    existing=stored)
+    assert m.serial.match["location"] == "1-1.4", m.serial.match
+    # (one with it is the bound adapter in another socket: bound there, and said so)
+    stored.serial.match["serial_number"] = "A12345"
+    ports = [dict(FTDI, device="/dev/ttyUSB3", location="1-1.4")]
+    assert forms._usb_moved(stored.serial, ports)["socket"]
     apply_usb_match(m, form, [dict(FTDI, location="1-1.4")], existing=stored)
     assert m.serial.match == {"vid": "0403", "pid": "6001", "serial_number": "A12345",
                               "location": "1-1.4"}, m.serial.match
@@ -359,7 +373,7 @@ def test_serial_drivers_enumerated():
     drivers (/proc/tty/drivers), by the major and minor numbers each one lists."""
     import stat as st_mod
     if not hasattr(os, "makedev"):
-        print("serial drivers: SKIP on Windows (Linux's /proc/tty/drivers; no device "
+        print("SKIP serial drivers: not on Windows (Linux's /proc/tty/drivers; no device "
               "numbers there)")
         return
     d = tempfile.mkdtemp(prefix="s2n_drivers_")
@@ -394,7 +408,7 @@ def test_serial_drivers_enumerated():
         found = portlist.serial_devices(drivers, fake_stat)
         assert found == sorted([mxc1, mxc2, ths0]), found
         assert pts not in found, "a pty driver is not a serial one"
-        assert portlist.serial_devices(os.path.join(d, "missing")) == []
+        assert portlist.serial_devices(os.path.join(d, "missing"), sys_class=d + "/none") == []
         if not sys.platform.startswith("linux"):
             print("serial drivers: nodes found by major/minor (snapshot merge: Linux only)  OK")
             return
@@ -415,7 +429,73 @@ def test_serial_drivers_enumerated():
           "with pyserial's list once each  OK")
 
 
+def test_unreadable_adapter():
+    """One USB adapter whose sysfs files can't be read (a sandbox) is listed by its name; the
+    others keep their details, and a mapping bound to an identity does not open it."""
+    if not sys.platform.startswith("linux"):
+        print("SKIP unreadable adapter (sysfs): not Linux")
+        return
+    from serial.tools import list_ports_common, list_ports_linux
+
+    class SysFS(list_ports_common.ListPortInfo):
+        """pyserial's, for stand-in devices: ttyUSB0's idVendor can't be read"""
+        def __init__(self, device):
+            super().__init__(device)
+            self.subsystem = "platform" if device == "/dev/ttyS4" else "usb-serial"
+            if device in ("/dev/ttyUSB0", "/dev/ttyUSB9"):
+                int(None)   # (as pyserial 3.5: TypeError)
+            self.vid, self.pid, self.serial_number = 0x0403, 0x6001, "A1"
+            self.apply_usb_info()
+
+    def nodes(pattern):
+        return {"/dev/ttyUSB*": ["/dev/ttyUSB0", "/dev/ttyUSB1", "/dev/ttyUSB9"],
+                "/dev/ttyS*": ["/dev/ttyS4"]}.get(pattern, [])
+    real_exists = os.path.exists
+    with mock.patch.object(list_ports_linux, "SysFS", SysFS), \
+            mock.patch("glob.glob", nodes), \
+            mock.patch.object(portlist, "serial_devices", lambda: ["/dev/ttyUSB1", "/dev/ttyUSB0"]), \
+            mock.patch.object(os.path, "exists", lambda p: p == "/dev/ttyUSB0" or (
+                p != "/dev/ttyUSB9" and real_exists(p))):
+        ports = portlist.snapshot()
+        listed = serial_io._enumerate()
+    assert [p["device"] for p in ports] == ["/dev/ttyUSB0", "/dev/ttyUSB1"], ports
+    assert ports[0]["vid"] is None and portlist.unread(ports[0]), ports[0]
+    assert ports[1]["vid"] == "0403" and not portlist.unread(ports[1]), ports[1]
+    s = SerialSettings.from_dict({"port": "/dev/ttyUSB0", "match": {
+        "vid": "0403", "pid": "6001", "serial_number": "B2"}})
+    try:
+        serial_io.resolve(s, listed)
+    except serial_io.ForeignDevice as e:
+        assert "can't be read" in str(e), e
+    else:
+        raise AssertionError("a bound mapping must not open a port it can't tell")
+    s = SerialSettings.from_dict({"port": "/dev/ttyUSB0"})
+    assert serial_io.resolve_device(s, listed) == "/dev/ttyUSB0", "by name it opens"
+    print("an adapter whose details can't be read: listed by its name, the others whole  OK")
+
+
+def test_windows_enumeration_fails():
+    """Windows: the ports before the device that fails, the others from the registry."""
+    from types import SimpleNamespace
+
+    def iterate():
+        yield SimpleNamespace(device="COM3", vid=0x0403, pid=0x6001, hwid="USB VID:PID=0403:6001")
+        raise OSError(13, "The data is invalid")
+    fake = SimpleNamespace(iterate_comports=iterate)
+    import serial.tools
+    with mock.patch.dict(sys.modules, {"serial.tools.list_ports_windows": fake}), \
+            mock.patch.object(serial.tools, "list_ports_windows", fake, create=True), \
+            mock.patch.object(portlist, "_serialcomm",
+                              lambda: (("\\Device\\VCP0", "COM3"), ("\\Device\\VCP1", "COM12"))):
+        got = [portlist._normalize(p) for p in portlist._windows_ports()]
+    assert [(p["device"], p["vid"]) for p in got] == [("COM3", "0403"), ("COM12", None)], got
+    assert portlist.unread(got[1]) and not portlist.unread(got[0])
+    print("Windows: a device that fails the enumeration leaves the other ports listed  OK")
+
+
 def main():
+    test_unreadable_adapter()
+    test_windows_enumeration_fails()
     test_sysfs_and_by_id()
     test_serial_drivers_enumerated()
     test_form_binding()

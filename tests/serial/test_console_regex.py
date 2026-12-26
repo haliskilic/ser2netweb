@@ -24,7 +24,7 @@
   * a frozen build's worker command line and environment (the bootloader's variables kept,
     nothing else of the server's), and cli.main handing --console-regex-worker to it.
 
-Run: python3 tests/test_console_regex.py
+Run: python3 tests/serial/test_console_regex.py
 """
 from __future__ import annotations
 
@@ -459,3 +459,4 @@ if __name__ == "__main__":
     test_no_regex_on_the_loop()
     test_frozen_worker_command()
     test_worker()
+    print("\nPASS: the console's regexes in a worker process with a time limit")

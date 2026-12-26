@@ -771,7 +771,8 @@ def test_workflow():
 def _guard_refuses_a_later_deployment(guard: str) -> None:
     """The deploy job's guard, its script run with a stand-in for `gh api` (canned
     deployments, filtered by the real jq): a github-pages deployment that succeeded, or
-    was superseded, after the mirror refuses the tree; an older one, the run's own (in
+    was superseded, after the mirror refuses the tree, and so does a list that can't be read or
+    is empty (the run's own deployment is always in it); an older one, the run's own (in
     progress) and a failed one don't."""
     bash, jq = shutil.which("bash"), shutil.which("jq")
     if not bash or not jq or os.name == "nt":
@@ -789,6 +790,8 @@ def _guard_refuses_a_later_deployment(guard: str) -> None:
         "superseded": [(3, "in_progress", "2026-12-14T20:30:00Z"),
                        (1, "inactive", "2026-12-14T20:05:00Z")],
         "at the second": [(2, "success", since)],
+        "empty list": [],
+        "list fails": [(1, "success", "2026-12-14T19:00:00Z")],
     }
     for name, deployments in cases.items():
         with tempfile.TemporaryDirectory() as tmp:
@@ -802,6 +805,7 @@ def _guard_refuses_a_later_deployment(guard: str) -> None:
             gh = os.path.join(tmp, "gh")
             with open(gh, "w", encoding="utf-8") as fh:
                 fh.write('#!/bin/sh\n[ "$1" = api ] && [ "$3" = --jq ] || exit 2\n'
+                         'case "$FAIL_LIST$2" in 1*environment=*) echo "HTTP 502" >&2; exit 1 ;; esac\n'
                          'case "$2" in\n'
                          '  "repos/o/r/deployments?environment=github-pages&per_page=10") '
                          'f=deployments.json ;;\n'
@@ -812,12 +816,15 @@ def _guard_refuses_a_later_deployment(guard: str) -> None:
                          f'exec {jq} -r "$4" "$DIR/$f"\n')
             os.chmod(gh, 0o755)
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], DIR=tmp,
-                       GITHUB_REPOSITORY="o/r", GH_TOKEN="x", SINCE=since)
+                       GITHUB_REPOSITORY="o/r", GH_TOKEN="x", SINCE=since,
+                       FAIL_LIST="1" if name == "list fails" else "")
             p = subprocess.run([bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
                                env=env, capture_output=True, text=True, timeout=60)
         if name == "passes":
             assert p.returncode == 0 and not p.stdout.strip(), (name, p.returncode, p.stdout,
                                                                 p.stderr)
+        elif name in ("empty list", "list fails"):
+            assert p.returncode == 1, (name, p.returncode, p.stdout, p.stderr)
         else:
             assert p.returncode == 1 and "::error::GitHub Pages was deployed again" in p.stdout, \
                 (name, p.returncode, p.stdout, p.stderr)

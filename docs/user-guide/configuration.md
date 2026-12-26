@@ -20,8 +20,10 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
 - `backups/` — the `config.json` every change writes, and the one it replaces when that
   isn't kept yet (newest 50, and besides them up to 10 an admin keeps under [Change
   history](change-history.md)): the newest backup is always the current `config.json`.
-  Starting or stopping a mapping adds no backup but updates the newest one, so it doesn't
-  push out the backups of real changes. A new backup's name sorts first also after the
+  Starting or stopping a mapping is a live change: it writes neither `config.json` nor a
+  backup until it is saved as default. The begin and the end of a mapping's timed capture
+  add no backup but update the newest one, so they don't push out the backups of real
+  changes. A new backup's name sorts first also after the
   clock went back (it takes the newest backup's time with the next number; the list then
   also shows when it was really saved). The
   list shows which release wrote each one. Download or restore one under Settings →
@@ -50,8 +52,10 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   ([personal data](../PRIVACY.md)). `backups/kept.json` names the versions kept for good (the
   note, who kept them, when); a release before 3.9.0 leaves it as it is.
 - `all.log` — global activity (size-rotated): also every REST API request but the
-  successful polls of `/status`, `/health`, `/ports`, `/metrics` and `/openapi.json`, with the
-  token's name, and the warnings and errors of the web server and other libraries (an
+  successful polls of `/status`, `/health`, `/ports`, `/metrics` and `/openapi.json` and
+  of the CAN buses (`/can/buses`, and of one bus the live state a script polls: `status`,
+  `ids`, `frames`, `periodic`, `signals`, `jobs`, `captures` and the like), with the token's
+  name, and the warnings and errors of the web server and other libraries (an
   address the admin UI can't use, a request it can't parse, the traceback of a request that
   failed; each message at most once a minute). On Windows, when another program holds it
   open and it can't be rotated, it is written on and rotated later, its older files kept.
@@ -152,8 +156,12 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   an installation is under way also the small files its processes hand to each other
   (`request.json`, `pending.json`, `result.json`, `outcome.json`), and `update.lock`, which
   keeps two updates apart. One staged release is kept; it and the hand-over files go once
-  the update has ended. Deleted while no update runs, a release is downloaded again when it
-  is installed.
+  the update has ended. Also here: `previous/`, the wheel of the version before a pip / pipx
+  update ([the way back](updates.md)), `rollout.json`, the last rollout to the cluster,
+  `relay/<version>/`, the files kept for the cluster's other nodes, and on Windows
+  `update.log`, the service update's steps. Deleted while no update runs, a release is
+  downloaded again when it is installed, but `previous/` is not made again before the next
+  update: without it pip has no kept version to go back to.
 - `jobs/` — the console's finished jobs (commands, sequences, file transfers): per job its
   status and result (`<ended>-<id>.json`) and its transcript (`<ended>-<id>.transcript.gz`),
   the last 500 jobs or 200 MB, the oldest deleted first; `running-<id>.json` while a job
@@ -178,11 +186,14 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
 
 **Secrets:** `config.json` holds, in plain text, the LDAP bind password, the OIDC client
 secret, the SMTP password, the webhook URL (which often carries a token), each mapping's
-MQTT broker password and MQTT client key password, the TLS key passwords (a mapping's and
+MQTT broker password and MQTT client key password, the CAN buses' (`can_buses[].mqtt`),
+the TLS key passwords (a mapping's and
 the admin UI's), the cluster
 key (enough to read and change the mappings of every node) and the session key `secret_key`
 (with the accounts in the same file, enough to make a valid sign-in), and the two-factor
-sign-in key of each account that uses it, and the REST API tokens of the remote nodes of
+sign-in key of each account that uses it, the credentials of the traffic history's archive
+destinations (`history.archive`), the boards' autoboot stop strings, Linux passwords and reset
+webhooks (`bootenv.boards.<id>.credentials`), and the REST API tokens of the remote nodes of
 *Fleet updates* (`fleet.nodes[].token`: this node sends them). Local passwords are kept as
 scrypt hashes and this node's own REST API tokens only as hashes. `backups/` holds earlier copies
 of the same file (a downloaded backup leaves out the session key), and the mappings export
@@ -234,16 +245,20 @@ change keeps running with its clients (one that should run but doesn't is starte
 changed one restarts, a removed one stops, a new one starts; the cluster restarts only when
 its settings changed. The admin UI's certificate files and those of unchanged TLS mappings
 are read again for new connections (a renewed certificate: e.g. certbot's
-`--deploy-hook "systemctl reload ser2netweb"`). The admin UI's address takes effect only at the
+`--deploy-hook "systemctl reload ser2netweb"`; without a reload the old one stays in use,
+which the daily certificate check logs and sends as *TLS certificate about to expire*). The admin UI's address takes effect only at the
 next start (the log, the reply and Settings say so), as do `--data-dir` / `--config` and the
 environment variables. In a terminal, SIGHUP from the terminal closing still ends ser2netweb
 (cleanly). The log line and the audit record (`config_reload`) say what changed; the file
 applied is kept in `backups/`, a version of the [change history](change-history.md). An edit that
 isn't reloaded is noticed within seconds (a WARNING in `all.log`, a banner in Settings). A
-change saved meanwhile — in the UI, a start or stop, an LDAP/OIDC sign-in — is not refused,
+change saved meanwhile — in the UI, a save as default, an LDAP/OIDC sign-in — is not refused,
 but it writes the configuration in use: the edited file is kept in `backups/` first, and
 `all.log`, the audit log (`config_outside_edit_replaced`) and Settings name that backup, with a
-link to restore it. So reload before saving anything else.
+link to restore it. (An edited file the account ser2netweb runs as can't read, such as one put
+there by root, is moved to `backups/outside-edit-<UTC time>.json`; `all.log` names it. It is no
+backup of the list: put it back as `config.json`, readable by that account, and reload.) So
+reload before saving anything else.
 
 **Starting over:** stop ser2netweb, then delete the data directory (or everything in it; keep
 `tls/` to reuse a generated certificate). Deleting only `config.json` resets the accounts,
@@ -298,17 +313,23 @@ When a session ends, the dashboard says so instead of going on showing old state
 doesn't reload, so an open form keeps its changes; with unsaved changes the link signs in
 in a new tab), and signing in again leads back to the page you were on. What an action did,
 or why it failed (with the server's reason), appears at the bottom of the window; a panel
-whose refreshes fail is marked *not up to date*. The mapping form asks before unsaved
+whose refreshes fail, or get no answer for 20 seconds, is marked *not up to date*, and so is
+a line's History tab. The mapping form asks before unsaved
 changes are thrown away. In the console, **Shift+Tab** moves the keyboard focus out (Tab
 goes to the device).
 **Import:** shows a preview first; choose *merge* (update mappings with the same name, add
 the new ones) or *Replace*. Settings an export of an older version doesn't have (2.7's
 Modbus points have no `writable`, no trace rotation, no Sparkplug B, ...) are named in the
-preview; a merge keeps their current values, *Replace* gives them the defaults. The
+preview; a merge keeps their current values, *Replace* gives them the defaults. A mapping's
+content alerts are kept in the same way: an export names them only when there are any, so to
+remove them with a merge write `"content_rules": []` in the file. A password the file has only
+as `********` (an answer of the REST API) keeps the stored one. The
 one-step import of 2.7 scripts (a POST without `step=preview`) still replaces all mappings
 from a JSON file; a classic ser2net file is taken only through the preview.
 **Export** writes the mappings as a UTF-8 JSON file (non-ASCII names and topics as they are,
-like `config.json`); the import reads it (and the escaped files of older versions).
+like `config.json`); the import reads it (and the escaped files of older versions). An
+admin's export also holds the CAN buses, with their MQTT passwords; an operator's leaves
+them out, as an operator's import does.
 **Bootloaders travel with their mappings** (3.9.0): the export also holds each exported
 mapping's bootloader settings (mapping → **More** → **Edit** → **Bootloader**) and default environment,
 and the profiles those name, under a `bootenv` key shaped as `config.json`'s (`boards`,

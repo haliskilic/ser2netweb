@@ -11,14 +11,22 @@
   them (arm/v7 under QEMU), and only then attests it and moves X.Y and latest (never X.Y.Z)
   to it, as ghcr.io/<owner>/ser2netweb only (ghcr.io/<owner>/ser2net, the name up to
   2.9.x, no longer exists), and then copies it
-  with those tags to Docker Hub (tests/packaging/test_release_pipeline.py: docker-hub.yml).
+  with those tags to Docker Hub (tests/packaging/test_release_pipeline.py: docker-hub.yml);
+* a release published while a refresh runs keeps X.Y and latest on both registries, and a
+  :latest that isn't the latest release is rebuilt by the next check (the workflows' own
+  scripts, run against a stand-in registry).
 
 Run: python3 tests/packaging/test_image_refresh.py   (stdlib only)
 """
+import json
 import os
 import re
-
+import shutil
+import subprocess
 import sys
+import tempfile
+import textwrap
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._workflows import ROOT, jobs, needs, permissions, read, steps, transitive_needs
 
@@ -99,7 +107,8 @@ def test_refresh_workflow():
     check = wf["check"]
     assert "write" not in permissions(check).values(), permissions(check)
     assert 'org.opencontainers.image.base.digest' in check
-    assert 'if [ "$built" != "$now" ] || [ "$FORCE" = true ]; then rebuild=true; fi' in check
+    assert ('if [ "$built" != "$now" ] || [ "$is" != "$version" ] || [ "$FORCE" = true ]; '
+            'then rebuild=true; fi') in check
     assert 'echo "image-tags=${version%.*} latest"' in check, "X.Y and latest, never X.Y.Z"
     assert "platforms: ${{ steps.base.outputs.platforms }}" in check
     assert 'docker buildx imagetools inspect "$image:latest" --format \'{{json .Manifest}}\'' \
@@ -142,9 +151,181 @@ def test_refresh_workflow():
           "test on each published platform, then move X.Y / latest  OK")
 
 
+# docker buildx imagetools and gh, as the scripts below call them: the state is a JSON file
+_DOCKER = r"""
+import json, os, sys
+with open(os.environ["STATE"], encoding="utf-8") as fh:
+    d = json.load(fh)
+a = sys.argv[1:]
+if a[:2] != ["buildx", "imagetools"]:
+    sys.exit("unexpected: docker " + " ".join(a))
+a = a[2:]
+if a[0] == "inspect":
+    ref, fmt = a[1], a[a.index("--format") + 1] if "--format" in a else ""
+    if ref.startswith("python:"):
+        print(json.dumps({"digest": d["base"]}))
+        sys.exit()
+    if ref not in d["tags"]:
+        sys.exit("no such tag: " + ref)
+    digest = d["tags"][ref]
+    version, base = d["images"][digest]
+    if fmt == "{{json .Image}}":
+        print(json.dumps({"linux/amd64": {"config": {"Labels": {
+            "org.opencontainers.image.base.digest": base,
+            "org.opencontainers.image.version": version}}}}))
+    elif fmt == "{{json .Manifest}}":
+        print(json.dumps({"digest": digest, "manifests": [
+            {"platform": {"os": "linux", "architecture": "amd64"}}]}))
+    else:
+        print("Name:   " + ref + "\nDigest: " + digest)
+elif a[0] == "create":
+    for i, x in enumerate(a):
+        if x == "--tag":
+            d["tags"][a[i + 1]] = a[-1].split("@", 1)[1]
+    with open(os.environ["STATE"], "w", encoding="utf-8") as fh:
+        json.dump(d, fh)
+"""
+_GH = r"""
+import json, os, sys
+with open(os.environ["STATE"], encoding="utf-8") as fh:
+    d = json.load(fh)
+if sys.argv[1:3] == ["release", "view"]:
+    print(d["release"])
+elif sys.argv[1] == "api":
+    print("ARG BASE_IMAGE=python:3.12-slim-trixie\nFROM ${BASE_IMAGE}")
+else:
+    sys.exit("unexpected: gh " + " ".join(sys.argv[1:]))
+"""
+
+
+def test_release_during_a_refresh():
+    """The scripts of image-refresh.yml, release.yml and docker-hub.yml in the order they run
+    when a release is published between a refresh's check and its tags."""
+    bash = shutil.which("bash")
+    if not bash or not shutil.which("jq") or os.name == "nt":
+        print("SKIP (part): the workflows' scripts need bash and jq")
+        return
+    refresh, release = jobs(read("image-refresh.yml")), jobs(read("release.yml"))
+    hub = jobs(read("docker-hub.yml"))["mirror"]
+    ghcr, docker_hub = "ghcr.io/o/ser2netweb", "docker.io/o/ser2netweb"
+    old, rebuilt, new = ("sha256:" + c * 64 for c in "123")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, body in (("docker", _DOCKER), ("gh", _GH)):
+            path = os.path.join(tmp, name)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(f"#!{sys.executable}\n{body}")
+            os.chmod(path, 0o755)
+        state, output = os.path.join(tmp, "state.json"), os.path.join(tmp, "output")
+
+        def load():
+            with open(state, encoding="utf-8") as fh:
+                return json.load(fh)
+
+        def save(d):
+            with open(state, "w", encoding="utf-8") as fh:
+                json.dump(d, fh)
+
+        def run(block, marker, **env):
+            """A step's script as GitHub runs it -> its outputs."""
+            step = next(s for s in steps(block) if marker in s)
+            script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+            with open(output, "w", encoding="utf-8"):
+                pass
+            p = subprocess.run(
+                [bash, "--noprofile", "--norc", "-e", "-c", script], capture_output=True,
+                text=True, timeout=60,
+                env=dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], STATE=state,
+                         GITHUB_OUTPUT=output, GITHUB_STEP_SUMMARY=os.path.join(tmp, "summary"),
+                         GITHUB_REPOSITORY="o/ser2netweb", GITHUB_REPOSITORY_OWNER="o",
+                         GH_TOKEN="x", **env))
+            assert p.returncode == 0, (marker, p.returncode, p.stdout, p.stderr)
+            with open(output, encoding="utf-8") as fh:
+                return dict(line.split("=", 1) for line in fh.read().splitlines())
+
+        def check():
+            return run(refresh["check"], "id: base", FORCE="false")
+
+        def tag_refresh(tag, tags):
+            """Job tag -> whether it moved the tags (a step with an `if:` runs by it)."""
+            job = refresh["tag"]
+            current = "true"
+            if "id: latest" in job:
+                current = run(job, "id: latest", TAG=tag)["current"]
+            if current == "true":
+                run(job, "- name: Tag it", IMAGE=ghcr, DIGEST=rebuilt, TAGS=tags)
+            return current == "true"
+
+        def copy(digest, tags):
+            what = run(hub, "id: what", DIGEST=digest, TAGS=tags, RELEASE="", HUB_NAMESPACE="")
+            run(hub, "- name: Copy it", SOURCE=what["source"], TARGET=what["target"],
+                DIGEST=what["digest"], TAGS=what["tags"])
+
+        def shown(tag):
+            tags = load()["tags"]
+            return tags[f"{ghcr}:{tag}"], tags[f"{docker_hub}:{tag}"]
+
+        start = {"base": "sha256:b", "release": "v3.12.0",
+                 "images": {old: ["3.12.0", "sha256:a"], rebuilt: ["3.12.0", "sha256:b"],
+                            new: ["3.13.0", "sha256:b"]},
+                 "tags": {f"{r}:{t}": old for r in (ghcr, docker_hub)
+                          for t in ("3.12.0", "3.12", "latest")}}
+        released = dict(IMAGE=ghcr, DIGEST=new, TAGS="3.13.0 3.13 latest")
+
+        # nothing else going on: X.Y and latest move, X.Y.Z stays
+        save(start)
+        out = check()
+        assert (out["rebuild"], out["tag"], out["image-tags"]) == ("true", "v3.12.0",
+                                                                   "3.12 latest"), out
+        assert tag_refresh(out["tag"], out["image-tags"])
+        copy(rebuilt, out["image-tags"])
+        assert [shown(t) for t in ("3.12.0", "3.12", "latest")] == \
+            [(old, old), (rebuilt, rebuilt), (rebuilt, rebuilt)], load()["tags"]
+        assert check()["rebuild"] == "false", "nothing left to do"
+
+        # a release between the check and the tags
+        save(start)
+        out = check()
+        save(dict(load(), release="v3.13.0"))
+        run(release["image"], "- name: Tag it", **released)
+        copy(new, released["TAGS"])
+        moved = tag_refresh(out["tag"], out["image-tags"])
+        assert shown("latest") == (new, new), "latest went back to the release before"
+        assert not moved, "nothing to copy to Docker Hub"
+
+        # a release between the refresh's tags and its copy to Docker Hub
+        save(start)
+        assert tag_refresh(out["tag"], out["image-tags"])
+        save(dict(load(), release="v3.13.0"))
+        run(release["image"], "- name: Tag it", **released)
+        copy(new, released["TAGS"])
+        copy(rebuilt, out["image-tags"])
+        assert shown("latest") == (new, new), "Docker Hub's latest went back"
+        assert shown("3.12") == (rebuilt, rebuilt), "3.12 is still the refresh's"
+
+        # a :latest that is not the latest release, on the current base: rebuilt
+        save(dict(start, release="v3.13.0",
+                  tags=dict(start["tags"], **{f"{ghcr}:latest": rebuilt})))
+        out = check()
+        assert (out["rebuild"], out["tag"]) == ("true", "v3.13.0"), out
+
+    # every step after the question, and the copy, wait for its answer; both jobs that move
+    # GHCR's tags share one group
+    tag = refresh["tag"]
+    assert "current: ${{ steps.latest.outputs.current }}" in tag
+    for step in steps(tag)[1:]:
+        assert "\n        if: steps.latest.outputs.current == 'true'\n" in step, step
+    for job in (tag, release["image"]):
+        assert ("\n    concurrency:\n      group: ghcr-image-tags\n"
+                "      cancel-in-progress: false\n") in job, job
+    print("a release published during a refresh keeps X.Y and latest on GHCR and Docker Hub; "
+          "a :latest of another version is rebuilt  OK")
+
+
 if __name__ == "__main__":
     test_dockerfile_base()
     test_dockerfile_arm_v7()
     test_release_records_the_base()
     test_refresh_workflow()
+    test_release_during_a_refresh()
     print("\nPASS: image refresh")

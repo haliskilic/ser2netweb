@@ -4,10 +4,10 @@ in the haliskilic/scoop-bucket repository) and Chocolatey's package (packaging/c
 They take the release's own ser2netweb-windows-x64.exe with its SHA-256 from the release's
 SHA256SUMS: nothing is rebuilt.
 
-    python tools/windows_channels.py sha256 vX.Y.Z [--sums FILE]
-    python tools/windows_channels.py scoop vX.Y.Z [--sums FILE] [--out FILE]
-    python tools/windows_channels.py chocolatey vX.Y.Z [--sums FILE] [--dir DIR]
-    python tools/windows_channels.py validate [PATH ...]
+    python tools/release/windows_channels.py sha256 vX.Y.Z [--sums FILE]
+    python tools/release/windows_channels.py scoop vX.Y.Z [--sums FILE] [--out FILE]
+    python tools/release/windows_channels.py chocolatey vX.Y.Z [--sums FILE] [--dir DIR]
+    python tools/release/windows_channels.py validate [PATH ...]
 
 `--sums` reads a downloaded SHA256SUMS instead of the release's. `scoop` writes the manifest
 (default: packaging/scoop/ser2netweb.json); `chocolatey` sets the version and the download of

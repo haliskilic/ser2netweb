@@ -25,7 +25,7 @@ import struct
 from typing import Any, Iterable, Optional
 
 from ...config import canonical_ip, host_port, udp_target
-from ...engine.netguard import BindError, client_label, start_server, udp_socket
+from ...engine.netguard import client_label, start_server, udp_socket
 from ..frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD,
                      FD_LENGTHS, Frame, TxRequest)
 from .base import WRITE_LIMIT, Endpoint, TcpClient, TcpService
@@ -250,11 +250,12 @@ class CannelloniService(TcpService):
             try:
                 self.peer_address = udp_target(cfg.peer)
             except ValueError as e:
-                self.problem = f"UDP: no peer: {e}"
-                self.warning(f"{self.problem}; only TCP runs" if cfg.tcp else self.problem)
+                problem, self.problem = self.problem, f"UDP: no peer: {e}"
+                if cfg.tcp and self.problem != problem:   # (said once, not at each retry)
+                    self.warning(f"{self.problem}; only TCP runs")
         if cfg.udp and self.transport is None and self.peer_address is not None:
             net: Any = _UdpNet(cfg.bind_ip, int(cfg.port))
-            sock = await udp_socket(net)  # (BindError)
+            sock = await udp_socket(net)  # (netguard.BindError)
             transport, _proto = await loop.create_datagram_endpoint(
                 lambda: _UdpProtocol(self), sock=sock)
             self.transport = transport
@@ -271,8 +272,8 @@ class CannelloniService(TcpService):
         if self.listener is not None:
             parts.append(f"TCP {host_port(cfg.bind_ip, self.port)}")
         self.where = ", ".join(parts)
-        if not parts:
-            raise BindError(self.problem or "nothing to listen on")
+        if not parts:   # (the settings' fault: no retry helps, a change starts it afresh)
+            raise ValueError(self.problem or "nothing to listen on")
 
     async def close(self) -> None:
         self._udp_stop()

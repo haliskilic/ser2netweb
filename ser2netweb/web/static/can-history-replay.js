@@ -49,7 +49,7 @@
     function spec() {
       var out = {}, ids = field("ids").value.trim(), dir = field("direction").value;
       if (source() === "session") {
-        var n = parseInt(field("session").value, 10);
+        var n = CAN.whole(field("session").value);
         if (!(n >= 1)) { say("error", t("hr_bad_session", "Give a session number of the history.")); return null; }
         out.session = n;
       } else {
@@ -99,8 +99,9 @@
         var p = res.data;
         if (!p.frames) { say("", t("hr_preview_none", "No frame of this range would be sent.")); return; }
         var ids = (p.ids || []).slice(0, 8).map(function (i) { return i.id; }).join(", ") + (p.distinct_ids > 8 ? " …" : "");
-        say("ok", p.complete ? t("hr_preview", "{0} frames ({1} received, {2} sent by sessions), {3} s, identifiers {4}.",
-                                 p.frames, p.rx, p.tx, (+p.duration_s).toFixed(3), ids)
+        say("ok", p.complete ? CAN.tn("hr_preview", "{0} frame ({1} received, {2} sent by sessions), {3} s, identifiers {4}.",
+                                      "{0} frames ({1} received, {2} sent by sessions), {3} s, identifiers {4}.",
+                                      p.frames, p.rx, p.tx, (+p.duration_s).toFixed(3), ids)
                              : t("hr_preview_more", "Counted so far (the range is large): {0} frames.", p.frames));
       });
     });
@@ -108,8 +109,12 @@
       var s = spec(), b = this;
       if (!s) return;
       s.speed = +field("speed").value || 1;
-      var loops = parseInt(field("loops").value, 10);
-      s.loops = loops >= 0 ? loops : 1;
+      var typed = field("loops"), loops = CAN.whole(typed.value);
+      if ((typed.value || (typed.validity && typed.validity.badInput)) && !(loops !== null && loops >= 0)) {
+        say("error", t("tool_bad_int", "{0}: enter a whole number.", typed.closest("label").firstChild.textContent.trim()));
+        return;
+      }
+      s.loops = loops === null ? 1 : loops;
       if (field("asap").checked) s.asap = true;
       b.disabled = true;
       api("POST", path, s).then(function (res) {

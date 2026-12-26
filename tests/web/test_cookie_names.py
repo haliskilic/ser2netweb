@@ -16,7 +16,7 @@ name could not set its own. Checks:
   * two real servers on two ports of 127.0.0.1 with one cookie jar (as a browser keeps
     them): both stay signed in, a sign-out of one leaves the other.
 
-Run: python3 tests/test_cookie_names.py
+Run: python3 tests/web/test_cookie_names.py
 """
 from __future__ import annotations
 

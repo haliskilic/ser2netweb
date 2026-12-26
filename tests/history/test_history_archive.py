@@ -25,7 +25,7 @@ Checked:
   * the configuration backup: only with the passphrase, encrypted, sent again only when
     config.json changed, decrypted to config.json's bytes.
 
-Run: python3 tests/test_history_archive.py
+Run: python3 tests/history/test_history_archive.py
 """
 import asyncio
 import datetime
@@ -1358,9 +1358,9 @@ def test_export_error_keeps_watermark():
             yield next(it)
             raise hx.ExportError(f"the history of {MKEY} can't be read on (segment 1: gone)")
 
-        def counting(d):
+        def counting(d, **kw):
             opened.append(d.id)
-            return real_open(d)
+            return real_open(d, **kw)
 
         hx.iter_export, arch._open = broken, counting
         try:
@@ -1439,10 +1439,10 @@ def test_own_threads():
         for what, pool in (("make", "make"), ("put", "upload"), ("measure", "check")):
             assert seen[what] and all(n.startswith(f"history-archive-{pool}")
                                       for n in seen[what]), seen
-        # T8: a Test connection and the passphrase in the admin's own thread
+        # T8: a Test connection in threads of its own, the passphrase in the admin's
         got = a.loop.run_until_complete(arch.test(dest))
         assert got["ok"], got
-        assert set(arch._pools) == {"upload", "make", "check", "admin"}
+        assert set(arch._pools) == {"upload", "make", "check", "test"}
         assert arch._pools["make"]._max_workers == am.THREADS["make"] == 1, \
             "one file made at a time (T3)"
         assert arch._pools["upload"]._max_workers == am.THREADS["upload"]
@@ -1450,8 +1450,8 @@ def test_own_threads():
         assert arch._pools == {}, "close() lets its threads go"
         _stop(a)
     print("the archive's own threads: files made one at a time (history-archive-make), sent "
-          "in history-archive-upload, the watcher in history-archive-check, an admin's calls "
-          "in history-archive-admin, let go at close()  OK")
+          "in history-archive-upload, the watcher in history-archive-check, a Test "
+          "connection in history-archive-test, let go at close()  OK")
 
 
 def test_blf_records_cap():

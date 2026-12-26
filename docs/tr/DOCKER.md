@@ -22,7 +22,9 @@ kilitli kaynak sürümlerinden derler (PyPI'da o işlemci için wheel'leri yok);
 değişip değişmediğine bakar. Değiştiyse en son sürümü etiketinden yeni taban üzerinde yeniden
 derler — aynı ser2netweb kodu ve aynı hash kilitli Python paketleriyle —, `:latest`'in
 bulunduğu her platformda smoke test eder (amd64 ve arm64 doğrudan, arm/v7 QEMU altında) ve `:X.Y` ile `:latest`'i ona taşır. `:X.Y.Z` her zaman
-sürümünün yayımladığı imaj olarak kalır. Böylece `:latest` / `:X.Y` Debian, OpenSSL ve
+sürümünün yayımladığı imaj olarak kalır. Bir yenileme sürerken yayımlanan sürümün etiketleri
+yerinde kalır (yenileme o zaman hiçbirini taşımaz); en son sürüm olmayan bir `:latest` de aynı
+şekilde yeniden derlenir. Böylece `:latest` / `:X.Y` Debian, OpenSSL ve
 CPython 3.12.x düzeltmelerini bir hafta içinde alır; bir otomatik güncelleyici (Watchtower ve
 benzerleri) bu olduğunda container'ı yeniden başlatır. Yalnızca siz karar verdiğinizde
 değişsin istiyorsanız `:X.Y.Z`'yi (ya da bir digest'i) kullanın. Taban bir Debian kod adı
@@ -197,7 +199,7 @@ komutla yeniden oluşturmak verisini bulur.)
   `-e SER2NETWEB_LOW_PORTS=1`'i (compose: `environment:` altında) kullanın. Bu seçenek
   `CAP_NET_BIND_SERVICE` yetkisini sunucu için, yalnızca bu yetkiyi, korur; böylece eşleme
   düzenleyebilen herkes host'un 1024 altındaki boş her portunu açabilir. Container'da bu
-  yetkinin bulunması gerekir (Docker'ın varsayılan kümesinde vardır); `--cap-drop ALL` ya da
+  yetkinin bulunması gerekir (Docker'ın varsayılan kümesinde vardır);
   `--cap-drop NET_BIND_SERVICE` ile açılış yetkiyi tutamadığını söyler. Bunlar olmadan böyle
   bir porttaki eşleme panoda bir ipucuyla başarısız olur, 1024 altındaki bir yönetim arayüzü
   portu da açılıştaki bir uyarıda belirtilir.
@@ -315,7 +317,7 @@ container'dan yapılamaz. CAN hatlarıyla ilgili diğer her şey:
   Takılan bir event loop çalışan ama hiçbir şey iletmeyen bir container bırakmasın diye
   ser2netweb, loop'u 90 sn boyunca çalışmadığında kendiliğinden çıkar (thread'lerinin
   yığınları `/data/hang.log`'da), yeniden başlatma politikası da onu yeniden başlatır;
-  `SER2NETWEB_LOOP_WATCHDOG` sınırı saniye cinsinden ayarlar (`0` = kapalı). Meşgul bir
+  `SER2NETWEB_LOOP_WATCHDOG` sınırı saniye cinsinden ayarlar (en az 10; `0` = kapalı). Meşgul bir
   container etkilenmez: yaklaşık bir saniye içinde loop'una döner, `docker pause` da sayılmaz.
 - **Log'lar.** Her log satırı `/data/all.log`'a (10 MB'ta döndürülür, 5 eski dosya tutulur) ve
   container'ın çıktısına gider; Docker bu çıktıyı varsayılan olarak sınırsız tutar:
@@ -354,8 +356,16 @@ container'dan yapılamaz. CAN hatlarıyla ilgili diğer her şey:
   dosyalar (v2.8 öncesi imajlarda olduğu gibi root'a ya da uid 10001'e ait) önce klasörün
   sahibine verilir (log'a yazılır). `/data`'nın içine bağlanan bir volume ya da host klasörü
   (`-v /etc/letsencrypt:/data/certs`) hiçbir zaman devralınmaz. `--group-add` ile verilen
-  gruplar korunur, root'un grubu korunmaz. `docker run --user …` ile entrypoint doğrudan o
-  kullanıcı olarak çalışır.
+  gruplar korunur, root'un grubu korunmaz: bir kullanıcıya ama root'un grubuna ait bir klasör
+  (`chown 1000 klasör`) o kullanıcı ve 10001 grubuyla kullanılır. `docker run --user …` ile
+  entrypoint doğrudan o kullanıcı olarak çalışır.
+- **Kaldırılmış yetkiler (capabilities).** Root'tan bu hesaba geçmek `SETUID` ve `SETGID`
+  yetkilerini gerektirir; Docker'ın varsayılan kümesinde ikisi de vardır. `--cap-drop ALL`
+  (compose: `cap_drop: [ALL]`) ile açılış bunu söyleyen bir satırla durur. Container'ı
+  doğrudan o hesapla başlatın: `--user 10001:10001` (compose: `user:`); `/data` bu hesaba ait
+  olmalıdır (yeni bir adlandırılmış volume öyledir), seri cihazların grubu için de
+  `--group-add` verin. Ya da iki yetkiyi `--cap-add SETUID --cap-add SETGID` ile geri verin;
+  dosyaların devralınması o zaman `CHOWN`, `DAC_OVERRIDE` ve `FOWNER`'ı da gerektirir.
 - **Dosyalar devralınamadığında** (salt okunur bir bağlama, `root_squash`'lı NFS) açılış
   sürer ve ser2netweb neyi kullanamadığını söyler: okuyamadığı bir `config.json` açılışı tek
   satırla durdurur; bu satır dosyanın sahibini ve modunu, ser2netweb'in çalıştığı hesabı ve
@@ -371,7 +381,8 @@ container'dan yapılamaz. CAN hatlarıyla ilgili diğer her şey:
   parolasını korumak için onu yedekleyin. `config.json` ve `backups/` gizli bilgileri düz
   metin olarak tutar (LDAP, OIDC, SMTP ve MQTT parolaları, MQTT istemci ve TLS anahtar
   parolaları, webhook URL'si,
-  cluster anahtarı, oturum anahtarı ve iki adımlı giriş anahtarları; bkz. rehberin
+  cluster anahtarı, oturum anahtarı ve iki adımlı giriş anahtarları, arşiv hedeflerinin ve
+  kartların kimlik bilgileri, uzak düğümlerin token'ları; bkz. rehberin
   [*Yapılandırma & durum dosyaları*](kilavuz/configuration.md) sayfası); bu yüzden `/data`'nın
   kopyasını bir parola kasası gibi koruyun. `/data` yazılabilir olmalıdır: `config.json`'u
   tek başına değil, dizinin tamamını bağlayın (dosya atomik olarak değiştirilir, tek dosyalık

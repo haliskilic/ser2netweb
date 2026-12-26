@@ -26,7 +26,7 @@ L2 PUT bodies, L5 the boot caught after power came back, L7 URLs needed).
 The reset is a mapping's board's since 3.8.0 (bootenv/board.py): the boards here get it
 (assign), the profiles hold the variables.
 
-Run: python3 tests/test_bootenv_resetq.py
+Run: python3 tests/bootenv/test_bootenv_resetq.py
 """
 from __future__ import annotations
 
@@ -468,11 +468,11 @@ class Pdu:
                 status = 401 if pdu.key is not None and got != pdu.key else pdu.status
                 if status == 200:
                     pdu.act(self.path)
-                self.send_response(status)
-                self.end_headers()
-                with pdu.lock:
+                with pdu.lock:   # (before the answer: who gets it may look at once)
                     pdu.hits.append({"path": self.path, "body": body, "start": t0,
                                      "end": time.monotonic(), "status": status, "key": got})
+                self.send_response(status)
+                self.end_headers()
             do_PUT = do_GET = do_POST
 
             def log_message(self, *a):
@@ -783,7 +783,9 @@ def test_with_boards():
             job = r.apply("crash", "plain")   # (at once: it waits for the on request)
             out = r.ok(job, 60)
             got = [h for h in pdu2.hits if h["path"] == "/on/crash"]
-            assert len(got) == 1 and heard["t"] >= got[0]["end"], (got, heard)
+            # (nothing is typed before the PDU switched, 1 s after the request came; then the
+            # autoboot is stopped at once, also before the PDU's answer)
+            assert len(got) == 1 and heard["t"] >= got[0]["start"] + 0.95, (got, heard)
             assert got[0]["key"] == "k9"
             assert sims["crash"].stored["s2n"] == "after" and not bootenv.power.store.items()
             assert any("power came back just now" in w for w in out["warnings"]), out
@@ -893,9 +895,10 @@ def main():
     test_requests_and_settings()
     test_queue()
     if not hasattr(os, "openpty") or sys.platform == "win32":
-        print("skipped: the simulator part needs POSIX pseudo-terminals")
+        print("SKIP the simulator part: needs POSIX pseudo-terminals")
         return
     test_with_boards()
+    print("\nPASS: bootloader resets by webhook")
 
 
 if __name__ == "__main__":

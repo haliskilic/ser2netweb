@@ -11,10 +11,11 @@ Checks:
     it doesn't know as it is; a backup or an import that can't be read says where the
     JSON is wrong instead of the parser's English words.
 
-Run: python3 tests/test_explain.py
+Run: python3 tests/ops/test_explain.py
 """
 import json
 import os
+import ssl
 
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -31,6 +32,9 @@ MISSING = "The serial device is not there: unplugged, or it has another name now
 DIALOUT = ("No permission to open the serial device: on Linux, add the user ser2netweb runs as "
            "to the dialout group; on Windows, another program may have the port open.")
 IN_USE = "The port is already in use by another program (or another mapping)."
+NO_TLS = "The answer was not TLS: does the server use TLS on this port?"
+IO_ERROR = ("The serial device reports an input/output error: unplugged, or a fault of the "
+            "adapter or its cable.")
 CASES = [
     ("[Errno 2] could not open port /dev/ttyUSB9: [Errno 2] No such file or directory: "
      "'/dev/ttyUSB9'", MISSING),
@@ -67,6 +71,25 @@ CASES = [
     ("timed out", "No answer in time."),
     ("<urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get "
      "local issuer certificate (_ssl.c:1000)>", "The server's certificate was not accepted."),
+    # (exceptions: an ssl.SSLError's errno is OpenSSL's own number, 1 for these)
+    (ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify "
+                                  "failed: self-signed certificate (_ssl.c:1000)"),
+     "The server's certificate was not accepted."),
+    (ssl.SSLError(1, "[SSL: WRONG_VERSION_NUMBER] wrong version number (_ssl.c:1000)"), NO_TLS),
+    ("<urlopen error [SSL: WRONG_VERSION_NUMBER] wrong version number (_ssl.c:1000)>", NO_TLS),
+    (ssl.SSLError(1, "[SSL: TLSV1_ALERT_UNKNOWN_CA] tlsv1 alert unknown ca (_ssl.c:1000)"), None),
+    (ssl.SSLEOFError(8, "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred (_ssl.c:1000)"), None),
+    # errno 5 is EIO, Windows' own 5 a refused access (3: ESRCH, and a missing path)
+    ("[Errno 5] could not open port /dev/ttyUSB0: [Errno 5] Input/output error: "
+     "'/dev/ttyUSB0'", IO_ERROR),
+    ("write failed: [Errno 5] Input/output error", IO_ERROR),
+    (OSError(5, "Input/output error"), None),
+    ("[WinError 5] Access is denied: 'C:\\data'", "Permission denied."),
+    ("[WinError 3] The system cannot find the path specified", "The file or folder does not "
+     "exist."),
+    ("[Errno 3] No such process", None),
+    ("the server closed the connection during the TLS handshake",
+     "The server closed the connection during the TLS handshake: check that this port uses TLS."),
     (TimeoutError(), "No answer in time."),
     (FileNotFoundError(2, "No such file or directory"), "The file or folder does not exist."),
     (PermissionError(13, "Permission denied"), "Permission denied."),

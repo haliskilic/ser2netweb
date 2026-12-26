@@ -11,7 +11,7 @@ everyone was admitted, Modbus writes included, without a word. Now, on a real se
   * the mapping can still be stopped and started (start-up accepted the config as it is);
   * its edit form shows which entries are left out.
 
-Run: python3 tests/test_allow_list_unusable.py
+Run: python3 tests/config/test_allow_list_unusable.py
 """
 import json
 import socket
@@ -22,17 +22,11 @@ import urllib.request
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from tests._server import Browser, Server, free_port
+from tests._server import Browser, Server, free_port, free_udp_port
 
 from ser2netweb.web.auth import hash_password, hash_token
 
 TOKEN = "s2n_allow-list-test"
-
-
-def free_udp_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def api(srv, method, path):

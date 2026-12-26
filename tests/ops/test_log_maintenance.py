@@ -11,7 +11,7 @@ Only a line feed ends a line (CRLF kept as it is): a CR, NEL or U+2028 inside a 
 doesn't, and a line without a time (the rest of a message an older version wrote with
 a line break in it) goes or stays with the line before it - it can't stop the age trim.
 
-Run: python3 tests/test_log_maintenance.py
+Run: python3 tests/ops/test_log_maintenance.py
 """
 import asyncio
 import logging

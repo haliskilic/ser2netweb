@@ -66,7 +66,7 @@ def _start_failure(error: str, retrying: bool) -> tuple[str, str]:
 
 
 # what _mappings_body.html shows of a mapping's status (st.*), apart from the counters and
-# the clients (tests/test_live_table.py checks the template uses no other field)
+# the clients (tests/web/test_live_table.py checks the template uses no other field)
 _SHOWN = ("state", "device", "last_error", "client_count", "dropped_clients", "bytes_dropped",
           # a connect-out link's state, a serial port's hint and warnings, the bind retry
           "link", "link_error", "hint", "warnings", "retrying", "next_retry_s",
@@ -328,7 +328,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     async def mapping_form_new(request: Request) -> Response:
         if deny := require_role(request, "operator"):
             return deny
-        return render(request, "_mapping_form.html", **form_context(
+        return await ctx.arender(request, "_mapping_form.html", **form_context(
             MappingConfig(name=""), await state.ports.current(), netinfo.list_ip_candidates(),
             is_new=True, live_settings=True), bootloader=bootloader_form(request, ""))
 
@@ -339,7 +339,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not m:
             return PlainTextResponse(_("Mapping not found"), status_code=404)
         ports = await state.ports.current()
-        return render(request, "_mapping_form.html", **form_context(
+        return await ctx.arender(request, "_mapping_form.html", **form_context(
             m, ports, netinfo.list_ip_candidates(), is_new=False,
             rev=mapping_revision(state.config.secret_key, m),
             links=portlist.links(portlist.visible(ports), (m.serial.port, m.serial_b.port)),
@@ -598,7 +598,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         form = await read_form(request)
         ok, msg, saved = await ops.save_mapping_from_form(state, form, acting_user(request))
         if not ok or saved is None:
-            return _form_error(render, request, state, form, msg)
+            return await _form_error(ctx.arender, request, state, form, msg)
         state.log(f"mapping saved: {msg}")
         ctx.audit(request, "mapping_save", f"{msg} (live)")
         not_default = ""
@@ -607,8 +607,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # the focus then: the mapping's Edit button (a new one's, once the table shows it)
         focus = f"m-{saved.id}-edit"
         stored = state.config.get_mapping(saved.id)
+        # what the save itself changed (the poll points of a mapping that is no gateway any
+        # more ...: forms._reset_unfitting), then warnings about the settings
+        replaced = [n for n in stored.input_notes if n.kind == "replaced"] \
+            if stored is not None else []
+        if replaced:
+            state.log(f"mapping '{msg}': " + "; ".join(n.text() for n in replaced))
         warnings = " ".join(filter(None, [
-            not_default, *(ops.pool_warnings(state, stored) if stored is not None else []),
+            not_default, *(n.warning for n in replaced),
+            *(ops.pool_warnings(state, stored) if stored is not None else []),
             *(content_rule_warnings(stored.options.content_rules) if stored is not None
               else [])]))
         as_default = form.get("save_default") == "1" and not not_default

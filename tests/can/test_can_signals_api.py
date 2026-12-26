@@ -25,7 +25,7 @@ and "peer" take part on one simulated bus; peer may send 100-1FF, 7DF and 18DAxx
 
 It binds 127.0.0.1: run it inside a network namespace locally.
 
-Run: python3 tests/test_can_signals_api.py
+Run: python3 tests/can/test_can_signals_api.py
 """
 from __future__ import annotations
 
@@ -89,6 +89,12 @@ def _signals(srv: Server) -> None:
     assert admin.get(f"/buses/{LAB}")[1]["signals"]["databases"] == ["bus.dbc"]  # (live)
     st, out = put_db(admin, LAB, "bus.dbc", DBC.encode())
     assert st == 200, "replaced"
+    # the web page of a database saved in its place: refused, the attached file stays
+    st, out = put_db(admin, LAB, "bus.dbc", b"<!DOCTYPE html>\n<html>bus.dbc</html>\n")
+    assert st == 400 and out["reason"] == "bad-database", (st, out)
+    st, out = admin.get(f"/buses/{LAB}/databases")
+    assert [(d["name"], d["loaded"], d["messages"]) for d in out["databases"]] == [
+        ("bus.dbc", True, 6)], out
     st, out = put_db(admin, LAB, "spare.dbc", DBC.encode(), "?attach=false")
     assert st == 201 and out["database"]["attached"] is False, out
     names = {d["name"]: d["attached"] for d in viewer.get(f"/buses/{LAB}/databases")[1][

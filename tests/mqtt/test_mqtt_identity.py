@@ -19,7 +19,7 @@ copied mapping gets an identity of its own.
     next to its original.
 Cross-platform (the server part binds 127.0.0.1 only).
 
-Run: python3 tests/test_mqtt_identity.py
+Run: python3 tests/mqtt/test_mqtt_identity.py
 """
 import asyncio
 import json

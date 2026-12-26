@@ -23,7 +23,7 @@
     publication are logged with their reason codes; a Sparkplug B node always connects
     with clean start and no session expiry, takes a DCMD and publishes its births.
 
-Run: python3 tests/test_mqtt5.py
+Run: python3 tests/mqtt/test_mqtt5.py
 """
 import asyncio
 import os

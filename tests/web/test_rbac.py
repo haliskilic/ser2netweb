@@ -4,7 +4,7 @@ Spawns the real server, creates an operator and a viewer as admin, then logs in
 as each role and checks the permission boundaries (viewer read-only, operator can
 manage mappings but not users/TLS, admin can do everything). Cross-platform.
 
-Run: python3 tests/test_rbac.py
+Run: python3 tests/web/test_rbac.py
 """
 import http.cookiejar
 import json

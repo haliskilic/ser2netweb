@@ -16,7 +16,7 @@ holds a release).
   * the cluster: caps "updates", "updates" in /api/cluster/local, the fleet view's nodes
     table with each node's version and update state (an older node's: a dash).
 
-Run: python3 tests/test_update_ui.py
+Run: python3 tests/updates/test_update_ui.py
 """
 import json
 import os
@@ -107,6 +107,12 @@ async def _raw(a: App, method: str, headers: dict, raw: bytes):
     return out["status"], json.loads(out["body"])
 
 
+def _holds(doc, path):
+    """Whether a text of `doc` has `path` (as JSON writes both: a Windows path's backslashes
+    are doubled there)."""
+    return json.dumps(path)[1:-1] in json.dumps(doc)
+
+
 def test_api_and_pages():
     with tempfile.TemporaryDirectory() as tmp:
         folder = _mirror(tmp, MINOR)
@@ -129,7 +135,20 @@ def test_api_and_pages():
             assert st == 200 and again["checked"] is False, "at most once a minute"
             st, out = _api(a, "GET", "viewer")
             assert out["state"] == "available" and out["how"]["label"], out
-            assert folder not in json.dumps(out), "no folder path for any token"
+            assert not _holds(out, folder), "no folder path for any token"
+            # nor where this installation is (the commands are whole for an admin token)
+            root = os.path.dirname(layout.PACKAGE_DIR)
+            for kind in (layout.PIP, layout.SOURCE, layout.STANDALONE):
+                real = howto.howto
+                howto.howto = lambda version, kind=kind, **kw: real(version, kind, **kw)
+                try:
+                    how = {role: _api(a, "GET", role)[1]["how"] for role in ("viewer", "admin")}
+                finally:
+                    howto.howto = real
+                for place in (root, sys.executable):
+                    assert not _holds(how["viewer"], place), how
+                assert how["viewer"]["kind"] == kind and any(
+                    _holds(how["admin"], p) for p in (root, sys.executable)), how
             assert any(r["action"] == "update_check" and r["user"] == "api-token:admin"
                        for r in a.state.read_audit())
             st, _h, info = a.call("GET", "/api/v1/info",

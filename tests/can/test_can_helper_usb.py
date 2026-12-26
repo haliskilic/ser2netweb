@@ -25,7 +25,7 @@ drivers/base/bus.c), through a helper serving on a Unix socket and the real clie
     another kind is left alone; rebind is never written for a device usbip-host did not
     take since it was plugged in (the stand-in kernel fails the test then).
 
-Run: python3 tests/test_can_helper_usb.py   (Linux; binds a TCP port on 127.0.0.1: use
+Run: python3 tests/can/test_can_helper_usb.py   (Linux; binds a TCP port on 127.0.0.1: use
 tools' netns runner)
 """
 from __future__ import annotations

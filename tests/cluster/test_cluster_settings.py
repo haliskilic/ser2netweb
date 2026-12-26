@@ -6,6 +6,9 @@ and a copy of this installation is reported and can be given a new identity.
   * a changed key keeps the old one accepted for 7 days (a planned change: requests
     with it still pass) unless that is unticked (a leaked key); "Stop accepting the
     previous key" ends it early; "Generate a new key and save" shows a random key once;
+  * a key changed again before any other node had it (generated twice, a double click)
+    keeps the one the nodes still have; once a node uses the current key, that one is
+    kept and the page says the older one is not;
   * legacy authentication and auto-discovery are switches; a form without them (a
     tab opened before the upgrade, a script) leaves them as they are;
   * a beacon signed with another key is noted in the fleet view (never contacted);
@@ -14,12 +17,13 @@ and a copy of this installation is reported and can be given a new identity.
     node a new identity" changes the cluster id and the session key: the admin doing
     it stays signed in, every other session ends.
 
-Run: python3 tests/test_cluster_settings.py
+Run: python3 tests/cluster/test_cluster_settings.py
 """
 import json
 import os
 import re
 import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -128,6 +132,40 @@ def main():
                                                        "discovery_port": str(disc)})
         assert st == 400 and "no shared key is set" in page and cluster()["key"] == gen
         print("generate: a random key shown once; removing the key with the cluster on refused  OK")
+
+        # ---- generated again (not copied, a double click): the fleet's key stays accepted ----
+        assert re.search(r'value="generate" data-confirm="[^"]+"', admin.get("/settings")[2])
+        until = cluster()["previous_until"]
+        form = {"cluster_form": "2", "enabled": "on", "legacy_auth": "on", "discovery": "on",
+                "keep_old_key": "on", "discovery_port": str(disc), "then": "generate"}
+        clicks = [threading.Thread(target=admin.post, args=("/settings/cluster", form))
+                  for _ in range(2)]
+        for t in clicks:
+            t.start()
+        for t in clicks:
+            t.join()
+        page = save(then="generate")
+        c = cluster()
+        assert c["key"] != gen and (c["previous_key"], c["previous_until"]) == ("abc123", until), c
+        assert "no other node was seen with the one replaced now" in page
+        assert local_status(srv, "abc123") == 200 and local_status(srv, gen) == 403
+        # a node uses the current key: that one is kept, and the older one's end is said
+        gen = c["key"]
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            def heard():
+                udp.sendto(beacon(gen, id="node-b", name="node-b"), ("127.0.0.1", disc))
+                return "node-b" in admin.get("/api/cluster/status")[2]
+            assert wait_for(heard, timeout=30), srv.output()[-2000:]
+        finally:
+            udp.close()
+        page = save(then="generate")
+        assert cluster()["previous_key"] == gen, cluster()
+        assert "The key before that one is not accepted any more" in page
+        assert local_status(srv, gen) == 200 and local_status(srv, "abc123") == 403
+        gen = cluster()["key"]
+        print("generated again: the key the other nodes have stays accepted; once one uses the "
+              "current key, that one does  OK")
 
         # ---- the switches; a form without them leaves them alone ----
         save(legacy_auth=None, discovery=None)

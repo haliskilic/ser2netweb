@@ -15,13 +15,12 @@ descriptor above 1024, through serial_io.open_serial and through a raw bridge ma
 (binds 127.0.0.1); the pyserial / pyserial-asyncio-fast internals this builds on.
 Skipped on Windows (its serial ports are not file descriptors).
 
-Run: python3 tests/test_serial_fd_ceiling.py
+Run: python3 tests/serial/test_serial_fd_ceiling.py
 """
 import asyncio
 import contextlib
 import inspect
 import os
-import socket
 import sys
 import time
 
@@ -32,6 +31,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._fds import Skip, high_fds, open_fds
+from tests._server import free_port
 
 from ser2netweb.config import MappingConfig, SerialSettings
 from ser2netweb.engine import serial_io
@@ -209,10 +209,7 @@ def test_stream_above_fd_setsize():
 async def _bridge_above_fd_setsize():
     from ser2netweb.engine.bridge import MappingRunner
 
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
+    port = free_port()
     pty = Pty()
     lines = []
     m = MappingConfig.from_dict({

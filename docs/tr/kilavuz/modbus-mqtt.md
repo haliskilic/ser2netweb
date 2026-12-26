@@ -20,7 +20,15 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   adede uyan bayt sayısı, yazmanın yankısı); zamanında yanıt alamayan bir istekten sonra
   gateway, sıradaki isteği göndermeden önce hattın 250 ms'ye kadar (en çok yanıt süresi
   kadar) sessiz kalmasını bekler; geç gelen bir yanıt böylece sıradaki master'a ya da poll
-  noktasına verilmez, atılır ve geç kalan slave loglanır. Yanıt olmayan baytlar atılır;
+  noktasına verilmez, atılır ve geç kalan slave loglanır. Daha da geç gelen bir yanıt, aynı
+  fonksiyon ve uzunluktaki sonraki okumanın yanıtından ayırt edilemez; bu yüzden gateway,
+  yanıtsız kalan bir istekten sonra böyle bir okumayı iki kez yapar ve yalnızca ikinci
+  yanıtı alır (yazma hiçbir zaman iki kez gönderilmez: ikinci bir yanıt beklenir).
+  Tekrar tekrar geç kalan bir slave yine de bir yanıtı kaydırabilir: yanıt süresini uzatın.
+  Gönderileni yankılayan bir RS-485 adaptörü ilk okumada fark edilir ve yankısı, slave'in
+  bir yazmaya verdiği yanıt sayılmaz. Port açıldıktan sonraki ilk istek tek bir coil ya da
+  register yazmasıysa (FC5, FC6, FC22), gateway bunu anlamak için o adresi yazmadan önce bir
+  kez okur (FC1 ya da FC3); slave bu okumayı reddedebilir. Yanıt olmayan baytlar atılır;
   trace'te `ser>drop` olarak, konsolda ve hex görünümünde görünür. Broadcast (unit 0) bir
   yazma (FC5/6/15/16/22) hatta gönderilir ve 200 ms'lik dönüş beklemesinden (en çok yanıt
   süresi kadar) sonra bir slave'in vereceği yankıyla yanıtlanır; unit 0'a okuma hatta hiç
@@ -28,10 +36,13 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   master'lar bu sürede hemen `0x0A` (gateway yolu yok) alır (o anda yanıt bekleyen istek
   de) ve port, her eşlemede olduğu gibi yeniden açılır (durum `reconnecting`, cihaz
   kayboldu/geri geldi bildirimleri).
-  Master'lar diğer istemciler gibi kabul edilir (izinli IP'ler, max bağlantı, öncelikli
+  Master'lar diğer istemciler gibi kabul edilir (izinli IP'ler, max bağlantı: varsayılan 1,
+  öncelikli
   IP'ler, eski-kullanıcıyı-at); **salt okunur** bir gateway okuma olmayan her isteği
   (FC5/6/15/16/22/23 gibi yazmalar, slave'i yeniden başlatan ya da susturan tanılama
-  komutları, bilinmeyen fonksiyon kodları) hatta göndermeden `0x01` exception ile yanıtlar.
+  komutları, bilinmeyen fonksiyon kodları) hatta göndermeden `0x01` exception ile,
+  uzunluğu fonksiyonunun söylediğinden farklı bir okuma isteğini de `0x03` ile yanıtlar.
+  İsteği sıradayken bağlantısını kapatan bir master, max bağlantı sayısına katılmaz.
   Banner, open/close string ve `closeon` burada kullanılmaz (Modbus çerçevelerini bozar).
   **Edge modu:** coil ve register'ları periyodik okuyup MQTT'ye yayınlar (bool,
   uint/int 16/32/64, float 32/64, metin, register'ın tek biti, ölçek, kelime sırası:
@@ -80,7 +91,8 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   tek tek yapılır ve hatta poll ile Modbus/TCP master'larıyla sırayla erişir;
   `.../set/result` cevapları da bu sırayı korur. Hat için en çok 32 yazma bekler: fazlası
   `error: busy` alır, sırası gelene kadar 10 sn'den uzun bekleyen bir yazma yapılmaz
-  (`error: expired: …`). 64 KiB'tan büyük bir `/set` `error: too large: …` alır; 256 KiB'tan
+  (`error: expired: …`). Sparkplug B'de böyle cevaplar yoktur: bir DCMD'nin bu iki nedenle
+  yazılmayan noktaları son okunan değerleriyle DDATA olarak gönderilir ve loglanır. 64 KiB'tan büyük bir `/set` `error: too large: …` alır; 256 KiB'tan
   büyük bir Sparkplug NCMD/DCMD, cihazının nokta sayısından çok metrik taşıyan bir DCMD ve
   64'ten çok metrikli bir NCMD yok sayılır; bir komutun dışarıda bıraktıkları (cihazın
   yazılabilir noktası olmayan metrikler, null'lar) tek satırda, en çok dakikada bir
@@ -103,7 +115,7 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   3000 is outside the range 0..1500 of 'setpoint'`). Bu sınırlar Modbus/TCP master'larını
   kapsamaz; v2.8 bir düğüm (onun yaptığı bir küme düzenlemesi) ya da sürüm düşürme onları
   atar. `"poll": false` yazılabilir bir noktayı, okunamayan bir komut register'ı için
-  yalnızca yazılan bir nokta yapar: hiç okunmaz, yazıldıktan sonra geri okunmaz. Tamsayı
+  yalnızca yazılan bir nokta yapar: poll edilmez, yazıldıktan sonra geri okunmaz. Tamsayı
   tipleri ondalıklı bir değeri yuvarlar (eşitlikte çifte: `12.5` → 12) ve cevap yine `ok`
   olur; yazmanın log satırı yazılan ham değeri gösterir (`raw value 12`). **Darbeler
   (pulse):** `"pulse_ms": 500` (50–600000) verilen yazılabilir bir coil, MQTT onu açtıktan o
@@ -116,7 +128,8 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   (kesinti ilk kopuştan sayılır ve bağlantı 10 sn boyunca, ya da daha kısaysa noktalarının
   en uzun `safe_after_s` süresi boyunca, ayakta kalınca biter; istemciyi kabul edip yeniden düşüren bir
   broker baştan sona yok sayılır).
-  Kesinti başına bir kez, yazma kuyruğu üzerinden ve noktanın sınırları içinde yazılır;
+  Kesinti başına bir kez (aradaki kısa bir bağlantıda bir komut noktayı değiştirdiyse bir kez
+  daha), yazma kuyruğu üzerinden ve noktanın sınırları içinde yazılır;
   unit yanıt vermezse 10 sn'de bir yeniden denenir. Loga yazılır, panoda ve durumda
   (`safe`) görünür, işaretlenmişse *Güvenli değerler yazıldı* bildirimi gönderilir; salt
   okunur bir eşleme hiçbir zaman yazmaz. Bu ayarlar yoksa ser2netweb kendiliğinden güvenli
@@ -179,7 +192,7 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   yüzden `online` her bağlantıdan 50 s sonra bir kez daha gönderilir. Bağlantı her
   değiştiğinde loglanır (bağlanıyor, bağlandı, broker'ın verdiği nedenle reddedildi,
   hatasıyla bağlanamıyor — DNS, yanıt yok, TLS sertifikası — ve koptu; her sorun, değişene
-  kadar bir kez); broker'ın reddettiği abonelikler ve bir topic'e ilk başarısız yayın da
+  kadar bir kez; broker istemciyi alıp alıp düşürüyorsa üçüncüsünden sonra 15 dakikada bir); broker'ın reddettiği abonelikler ve bir topic'e ilk başarısız yayın da
   loglanır. Eşlemenin durumu (REST API'de `mqtt`: durum, broker, ne zamandan beri, hata,
   teslim edilemeyen mesajlar) ve `/metrics` bunu taşır; pano nedeniyle birlikte
   **⚠ MQTT: … ile bağlantı yok** gösterir. `+` ya da `#` içeren bir base topic (hiçbir mesaj
@@ -239,8 +252,8 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   düz metindir; **Değer biçimi: JSON** `{"value": 21.5, "ts": 1731400000123, "quality":
   "good"}` yayınlar (`ts`: okunduğu an, epoch'tan beri ms; bit `true` / `false`, NaN okuma
   `null`) ve okuması başarısız olan ya da unit'i yanıt vermeyi kesen bir nokta için, yeniden
-  okunana kadar bir kez `{"value": null, …, "quality": "bad"}` gönderir. İstemci MQTT 3.1.1
-  konuşur. `paho-mqtt` gerektirir (opsiyonel; yoksa köprü normal çalışır). Bir satır
+  okunana kadar bir kez `{"value": null, …, "quality": "bad"}` gönderir.
+  `paho-mqtt` gerektirir (opsiyonel; yoksa köprü normal çalışır). Bir satır
   **LF**'de (varsayılan; önündeki CR satıra dahil edilmez), **CR**'de (kayıtlarını CR ile
   bitiren terazi, analizör
   gibi cihazlar; yanındaki LF dahil edilmez) ya da **CR ya da LF**'de biter

@@ -649,7 +649,8 @@ def test_burst_errors_and_max_age():
     assert _wait(lambda: len(host.results()) >= 100 - adapter.held(), 5), host.results()
     with s._cv:   # (beyond the first 4, the window: those go as they always did)
         late = [(p.ahead_ns, p.deadline_ns - p.sent_ns) for p in list(s._in_flight)[4:]
-                if p.ahead_ns > p.deadline_ns - p.sent_ns]
+                if p.ahead_ns > p.deadline_ns - p.sent_ns + frame_ns // 2]
+        # (its sent_ns is read a little after the decision: less than a frame's time)
         inside = len(s._in_flight)
     # (none at all: the scheduler woke after they were over, on a very busy computer)
     assert not late and inside <= 20_000_000 // frame_ns + 1, (late, inside)

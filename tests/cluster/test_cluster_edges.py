@@ -27,7 +27,7 @@ transports - nothing here binds a wildcard address or broadcasts.
     be parsed is skipped;
   * discovery start: a UDP port that can't be bound or a listener that can't be made -
     discovery off with the reason, the socket closed; the beacon loop survives a send
-    that fails; no transport, no beacons; without psutil only the global broadcast.
+    that fails; two restarts at once leave one socket; no transport, no beacons; without psutil only the global broadcast.
 
 Run: python3 tests/cluster/test_cluster_edges.py
 """
@@ -50,6 +50,7 @@ import urllib.parse
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from tests._server import free_port
 from ser2netweb.config import AppConfig, ClusterSettings
 from ser2netweb.engine import cluster as cluster_mod
 from ser2netweb.engine.cluster import (AUTH_HEADER, FRAME_DATA, FRAME_END, FRAME_HEAD, KEY_HEADER,
@@ -251,7 +252,7 @@ def test_open_stream():
 
     peer = Peer(signed(ok))
     plain = Peer(lambda p, req: (200, {AUTH_HEADER: "v2"}, b'{"rows": 1}'))
-    down_port = _closed_port()
+    down_port = free_port()
     d = node(peers=[f"127.0.0.1:{peer.port}", f"127.0.0.1:{plain.port}", "bad host:80",
                     f"127.0.0.1:{down_port}"])
     t, t_plain, t_bad, t_down = d.all_targets()
@@ -321,12 +322,6 @@ def test_open_stream():
           "nothing; a shut-down pool and a cluster turned off send nothing  OK")
 
 
-def _closed_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def test_download_peer():
     data = os.urandom(200_000)
     mode = {"now": "ok"}
@@ -346,7 +341,7 @@ def test_download_peer():
         raise AssertionError(m)
 
     peer = Peer(answer)
-    down_port = _closed_port()
+    down_port = free_port()
     d = node(peers=[f"127.0.0.1:{peer.port}", "bad host:80", f"127.0.0.1:{down_port}"])
     t, t_bad, t_down = d.all_targets()
     d.handle_datagram(beacon(id="old0001", ip="10.0.0.5", port=8080), ("10.0.0.5", 41750))
@@ -648,6 +643,48 @@ def test_discovery_start_failures():
           "discovery off with the reason, the socket closed  OK")
 
 
+def test_restarts_at_once():
+    """Two settings saves at once each stop and start discovery: one socket and one beacon
+    loop are left, and none after a stop."""
+    opened = []
+
+    class Transport(FakeTransport):
+        def __init__(self):
+            super().__init__()
+            opened.append(self)
+
+        def close(self):
+            if self in opened:
+                opened.remove(self)
+
+    async def run():
+        d, loop = node(), asyncio.get_running_loop()
+
+        async def endpoint(*a, **k):
+            await asyncio.sleep(0.01)
+            return Transport(), None
+
+        async def save():
+            await d.stop()
+            await d.start()
+
+        def loops():
+            return sum(t.get_name() == "cluster-beacon" for t in asyncio.all_tasks())
+        fake = types.SimpleNamespace(**{k: getattr(socket, k) for k in dir(socket)
+                                        if k.isupper()}, socket=lambda *_a: FakeSock())
+        with patched(cluster_mod, socket=fake), patched(loop, create_datagram_endpoint=endpoint), \
+                patched(d, _broadcast_addrs=lambda: []):
+            await d.start()
+            for _ in range(3):
+                await asyncio.gather(save(), save())
+                assert (len(opened), loops()) == (1, 1), (len(opened), loops())
+            await d.stop()
+            assert (len(opened), loops()) == (0, 0), (len(opened), loops())
+    asyncio.run(run())
+    print("two saves of the cluster settings at once: one socket and beacon loop, none "
+          "after a stop  OK")
+
+
 class FakeTransport:
     def __init__(self):
         self.sent = []
@@ -709,6 +746,7 @@ def main():
     test_bounds()
     test_beacon_details()
     test_discovery_start_failures()
+    test_restarts_at_once()
     test_beacon_loop()
     print("\nPASS: cluster edges (streams, downloads, lessons, bounds, discovery start)")
 

@@ -94,7 +94,7 @@ düzenle** ile bir satır):
 | `scale` | yayımlanan değer = ham × scale (0 ya da 1: ölçeklenmez) | 1 |
 | `writable` | MQTT yazabilir (coil'ler ve holding register'lar; string değil, bit değil) | false |
 | `min`, `max`, `allowed` | MQTT'nin yazabileceği değerler (noktanın kendi biriminde, yayımlandığı gibi); bunların dışındaki bir yazma reddedilir | sınır yok |
-| `poll` | `false`: yalnızca yazılan bir nokta (bir komut register'ı); hiç okunmaz, yazma geri okunmaz | true |
+| `poll` | `false`: yalnızca yazılan bir nokta (bir komut register'ı); poll edilmez, yazma geri okunmaz (adresi yalnızca [yankılayan bir adaptörü anlamak için](kilavuz/modbus-mqtt.md) okunur) | true |
 | `pulse_ms` | yazılabilir bir coil: true yazıldıktan bu kadar milisaniye sonra false yazılır, 50–600000 (bkz. *Darbeler*) | — |
 | `safe_value`, `safe_after_s` | yazılabilir bir nokta: broker (ya da Sparkplug primary host'u) o kadar saniye, 1–86400, yokken yazılan değer (bkz. *Güvenli değerler*) | — |
 
@@ -123,8 +123,8 @@ olabilir).
 | `json` | `{"value": 21.5, "ts": 1767225600000, "quality": "good"}`: `ts` epoch'tan beri ms cinsinden okuma zamanıdır, bit `true` / `false`, NaN ya da sonsuz `null`'dur |
 
 Başarısız bir okuma `text` ile hiçbir şey yayımlamaz; `json` ile nokta (ve offline olan bir
-unit'in her noktası) bir kez `"value": null, "quality": "bad"` ile yayımlanır, okununca
-yeniden.
+unit'in her noktası) bir kez `"value": null, "quality": "bad"` ile yayımlanır (QoS 0'da,
+okuma hâlâ başarısızken broker'a yeniden bağlanılınca bir kez daha), okununca yeniden.
 
 ## Yazmalar
 
@@ -206,7 +206,8 @@ veremediğinde bu değer yazılır:
 - Süre eşlemenin başlangıcından da işler: başlayan (ya da kaydedilen; kayıt onu yeniden
   başlatır) ve `safe_after_s` içinde broker'ına ulaşamayan ya da primary host'unu online
   göremeyen bir ağ geçidi güvenli değerleri yazar.
-- Her nokta kesinti başına bir kez, yazma kuyruğundaki sırasıyla yazılır (her yazma gibi geri
+- Her nokta kesinti başına bir kez (kesintiyi bitirmeye yetmeyecek kadar kısa bir bağlantıda
+  bir komut onu değiştirdiyse, bir sonraki kopmadan `safe_after_s` sonra bir kez daha), yazma kuyruğundaki sırasıyla yazılır (her yazma gibi geri
   okunur). Değer noktanın alabileceği bir değer olmalıdır: tipine ve aralığına uygun (ölçekten
   sonra) ve `min` / `max` / `allowed` içinde (bir düzenleme başkasını reddeder; kayıtlı böyle
   bir değer kullanılmaz, açılışta log'a bir uyarı yazılır). Başarısız olan bir yazma (unit yanıt
@@ -284,8 +285,10 @@ unit'in durumunu, MQTT bağlantısının durumunu ve güvenli değerlerinkini (`
 ## Sınırlar
 
 - Eşleme başına tek broker, dolaşılacak bir broker listesi yok; broker ya da Sparkplug primary
-  host'u yokken hiçbir şey saklanmaz (store and forward yok) ve ser2netweb bağlı değilken
-  yayımlanan bir komut sonradan iletilmez.
+  host'u yokken hiçbir şey saklanmaz (store and forward yok). ser2netweb bağlı değilken
+  yayımlanan bir komut sonradan iletilmez; kendinizin açtığı iki istisna vardır: saklanan bir
+  MQTT 5 oturumu (**Temiz başlangıç** kapalı, bkz. *MQTT sürümü*) ve **Retained /set komutunu
+  her bağlantıdan sonra yeniden uygula** ile retained bir `/set`.
 - Düz değerler değişsin değişmesin her okumada yayımlanır; yalnızca Sparkplug B değişiklikte
   raporlar (report by exception).
 - Metin olarak bir ondalıklı sayı, ölçeklenmiş değerin Python'daki en kısa gösterimidir,

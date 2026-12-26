@@ -35,7 +35,7 @@ Running ser2netweb at start-up: Docker, systemd, the Windows service, and the de
     ```bash
     sudo useradd --system --user-group --home-dir /opt/ser2netweb -M -s /usr/sbin/nologin ser2netweb
     sudo git clone https://github.com/haliskilic/ser2netweb.git /opt/ser2netweb
-    sudo cp /opt/ser2netweb/systemd/ser2netweb.service /etc/systemd/system/
+    sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb.service /etc/systemd/system/
     sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb
     ```
     The first start makes `data/` and `lib/` for the `ser2netweb` user and installs the
@@ -58,8 +58,9 @@ Running ser2netweb at start-up: Docker, systemd, the Windows service, and the de
     enables and starts the service and waits until it answers. With it come the units of the
     updater, which installs a new release an admin chooses in Settings → *Updates*
     (*Updates*, *Linux binary: the updater*; `--no-self-update` leaves them out). Run it again
-    with a newer release to upgrade (the data stays); `--uninstall` removes the service, the
-    updater and the binary (the data and the user stay). It won't hide another
+    with a newer release to upgrade (the data stays; a running root helper for the CAN buses,
+    `ser2netweb-helper.service`, is restarted too); `--uninstall` removes the service, the
+    updater, that helper and the binary (the data and the user stay). It won't hide another
     `ser2netweb.service` (a package's, a
     source install in `/opt/ser2netweb`) unless you stop that one and pass
     `--replace-unit`; where `/tmp` is mounted `noexec` it has the binary unpack itself in
@@ -111,7 +112,8 @@ Running ser2netweb at start-up: Docker, systemd, the Windows service, and the de
   service, `ser2netweb`, starts at boot, needs no signed-in user
   (LocalSystem) and restarts 5 s after it crashes or exits with an error; the console asks
   once for the UI address. Remove it with `--uninstall-service` (the data folder is kept,
-  with the configuration, backups, logs, audit log and traces: delete it to remove those);
+  with the configuration, backups, logs, audit log and traces: the last line names it, and
+  what else is in it, before you delete it);
   run several instances via `--service-name`. Stop/start: `sc stop ser2netweb` /
   `sc start ser2netweb` or *Services* (services.msc). Re-running `--install-service` from a
   newer exe upgrades it in place and keeps the data directory the service uses. Over 2.x's
@@ -141,8 +143,8 @@ Running ser2netweb at start-up: Docker, systemd, the Windows service, and the de
   When a call blocks it, ser2netweb writes every thread's stack to `hang.log` in the data
   directory and exits (code 70) after 90 s, so the restart policy (Docker, systemd, the
   Windows service) starts it again; the next start keeps the file as `hang.log.1` and says
-  so in `all.log`. `SER2NETWEB_LOOP_WATCHDOG=<seconds>` changes the limit, `0` switches it
-  off. 90 s is far above what a busy instance needs to get back to its loop (about a
+  so in `all.log`. `SER2NETWEB_LOOP_WATCHDOG=<seconds>` changes the limit (at least 10), `0`
+  switches it off. 90 s is far above what a busy instance needs to get back to its loop (about a
   second), and a machine that slept or a container that was paused is not counted.
   `/metrics` has the loop's lag (`ser2net_event_loop_lag_seconds`). `/healthz` answers
   `ok` while the loop runs and is only a liveness check: Docker marks a container that
@@ -199,19 +201,32 @@ project put in `/etc/systemd/system`.
   sudo mv /opt/ser2net /opt/ser2netweb && sudo git -C /opt/ser2netweb pull
   sudo chown -R ser2netweb:ser2netweb /opt/ser2netweb/data /opt/ser2netweb/lib
   sudo rm /etc/systemd/system/ser2net.service      # this checkout's unit only
-  sudo cp /opt/ser2netweb/systemd/ser2netweb.service /etc/systemd/system/
+  sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb.service /etc/systemd/system/
   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb
   ```
   Drop-ins made with `systemctl edit ser2net` (a listen address, `uucp`, ports below
   1024) are in `/etc/systemd/system/ser2net.service.d/`: move them first
   (`sudo mv /etc/systemd/system/ser2net.service.d /etc/systemd/system/ser2netweb.service.d`).
-- *Instances of `ser2net@.service`*, for each instance (here `line1`):
+- *Instances of `ser2net@.service`* share one checkout, which the new unit expects in
+  `/opt/ser2netweb`, with the `ser2netweb` user. So stop every instance first, then move the
+  checkout and install the bundled dependencies once (the new unit starts with
+  `--no-bootstrap`). When `ser2net.service` runs from this checkout too, stop the instances
+  (the first line), do the bullet above, which moves it, and leave out the `useradd` and `mv`
+  lines here:
   ```bash
-  sudo systemctl disable --now ser2net@line1
+  sudo systemctl disable --now ser2net@line1 ser2net@line2    # every instance
+  sudo useradd --system --user-group --home-dir /opt/ser2netweb -M -s /usr/sbin/nologin ser2netweb
+  sudo mv /opt/ser2net /opt/ser2netweb && sudo git -C /opt/ser2netweb pull
+  sudo install -d /opt/ser2netweb/lib
+  sudo chown -R ser2netweb:ser2netweb /opt/ser2netweb/lib
+  sudo -u ser2netweb python3 /opt/ser2netweb/bootstrap.py
+  sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb@.service /etc/systemd/system/
+  ```
+  Then for each instance (here `line1`):
+  ```bash
   sudo mkdir -p /var/lib/ser2netweb /etc/ser2netweb
   sudo mv /var/lib/ser2net/line1 /var/lib/ser2netweb/line1
   sudo mv /etc/ser2net/line1.env /etc/ser2netweb/line1.env    # if it has one
-  sudo cp /opt/ser2netweb/systemd/ser2netweb@.service /etc/systemd/system/
   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb@line1
   ```
   systemd hands the moved folder to the `ser2netweb` user at the first start
@@ -249,6 +264,12 @@ Each instance needs its own:
   copy a data directory to make another instance — the copy has the same cluster identity
   (the fleet view then shows a "copy of this installation" warning) and session key:
   start the new one empty and import the mappings (**Settings → Mappings export / import**).
+  An instance whose folder is inside another one's (a named Windows service in
+  `C:\ProgramData\ser2netweb\`, `ser2netweb@<name>` next to a package's `/var/lib/ser2netweb`)
+  can't have the name of a folder that one keeps for itself (`backups`, `bootenv`, `can`,
+  `history`, `jobs`, `logs`, `tls`, `traces`, `transfers`, `updates`, `admin-requests`): it
+  would remove the instance's files as its own left-overs. `--install-service` refuses such
+  a name; for systemd pick another one yourself.
 - **web UI port:** the console picker (first start, `--reconfigure`, `--install-service`)
   tries the port it offers and, when another program (another instance) has it, says so
   and offers the next free one; a choice you type is kept. A first start without a terminal
@@ -281,7 +302,7 @@ profiles.
   dependencies once, and the dependencies again after each upgrade (the instances start
   with `--no-bootstrap`, and their start-up log warns while `lib/` is out of date):
   ```bash
-  sudo cp /opt/ser2netweb/systemd/ser2netweb@.service /etc/systemd/system/ && sudo systemctl daemon-reload
+  sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb@.service /etc/systemd/system/ && sudo systemctl daemon-reload
   sudo install -d -o ser2netweb -g ser2netweb /opt/ser2netweb/lib
   sudo -u ser2netweb python3 /opt/ser2netweb/bootstrap.py        # again after each upgrade
   sudo systemctl enable --now ser2netweb@line1 ser2netweb@line2
@@ -293,8 +314,8 @@ profiles.
 
 ## Time synchronisation
 
-ser2netweb takes every date from the system clock and never sets it (the systemd unit
-forbids it: `ProtectClock=true`). A wrong clock puts wrong times in `all.log`, `audit.log`,
+ser2netweb takes every date from the system clock and never sets it (the systemd unit's
+system call filter refuses that). A wrong clock puts wrong times in `all.log`, `audit.log`,
 traces and backup names, can make the 15-day log trim and, with a retention period, the
 deletion of old logs and backups keep or drop the wrong ones (the newest 50 backups are
 chosen by name, which a clock that went back doesn't change), and makes date checks fail: sign-in sessions, two-factor

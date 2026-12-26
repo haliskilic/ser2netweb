@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.12.0**. CI is green across Linux + Windows × Python 3.10–3.15.
+> Current release: **v3.12.1**. CI is green across Linux + Windows × Python 3.10–3.15.
 
 ## Shipped
 
@@ -450,6 +450,14 @@
 - **Fixes:** clicks on a row a refresh just brought in (#292); the .rpm owns its
   documentation folders (#293); SFTP servers that sign only with SHA-1 RSA get a clear reason
   and a way to confirm a newer host key (#294).
+
+### v3.12.1 — a review of the whole code base
+- **Fixes in every area**, each with a test: serial lines and clients, the Modbus gateway and
+  MQTT, CAN, traffic history and archives, the console and the bootloader environment,
+  sign-in, settings, updates and the fleet, Windows and the packages, the REST API and the
+  pages.
+- **Documentation** checked against the code, in English and Turkish.
+- **Notices:** e-mail through Microsoft 365 with a password; `ser2netweb-can` 0.1.1.
 
 ## Planned
 

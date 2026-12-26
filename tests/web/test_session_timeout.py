@@ -5,7 +5,7 @@ Checks: the cookie's Max-Age and the signed token's expiry follow the setting, t
 admin can change it under Settings -> Web UI access (new sign-ins use it), bad input
 is refused, and odd values in an old config.json are clamped instead of failing.
 
-Run: python3 tests/test_session_timeout.py
+Run: python3 tests/web/test_session_timeout.py
 """
 import base64
 import json

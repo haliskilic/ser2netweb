@@ -31,13 +31,18 @@ record with a steady stamp (Event.mono_ns; the CAN feed hands each frame over wi
 difference between the wall clock and the steady clock when the hub got it) is timed by that
 stamp, so a step forward is no pause, a step back no burst, also two steps or the first
 clock sync of a computer without a clock (days, years); a record without one is timed by
-its recorded time (where the two meet, the second goes on from the first). A remote request
-is sent with the DLC the history kept for it (length 0 in a history written before it kept
-one).
+its recorded time (where the two meet, the second goes on from the first). The steady clock
+begins again when the computer starts: frames after a restart of it go on from the last one
+before it by the difference of the recorded times (_Boots). A remote request is sent with
+the DLC the history kept for it (length 0 in a history written before it kept one).
 
 The checks of the start that read the history (the store written first, the range and the
 session there, a first frame that would be sent) run before the job is registered
 (RecordManager.history_replay), not under the job registry's lock that the bus pages read.
+
+What the history drops while a replay of it runs (its size limit, somebody clears or deletes
+it) ends the replay with an error (history-trimmed, history-cleared) rather than being left
+out; the records of a damaged block are left out and counted as skipped.
 
 The job's start and end are LINE_EVENTs replay-start / replay-end in the bus's history
 (source "history", from, to, session) and audit records (can_job_start, can_job_end; the web
@@ -54,9 +59,10 @@ from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generator, Iterator, 
 
 from ..history import budget
 from ..history import records as R
+from ..history.reader import _Scan
 from .frame import CAN_ERR_FLAG, CAN_RTR_FLAG, Frame, TxRequest, fmt_id
-from .jobs import JobError
-from .record import FrameFilter
+from .jobs import EndedHub, JobError
+from .record import TIME_LIMIT_NS, FrameFilter, digits
 from .replay import ReplayJob, ReplaySpec
 
 if TYPE_CHECKING:
@@ -69,6 +75,9 @@ FLUSH_S = 5.0          # how long the start waits for the store to write what it
 LOOP_CACHE_BYTES = 8 << 20   # a loop's frames kept for the next loops, at most (compact,
                              # 26 bytes per classic frame: ~320 000; more: read again)
 STOP_EVERY = 256       # records read between two looks at a stop
+STEP_NS = 1_000_000_000      # the wall clock ran this much apart from the steady one: a step
+                             # of it, or another start of the computer
+CLOCK_NEAR = 200_000   # records after a step among which the store's CLOCK record of it is
 _DIRECTIONS = ("all", "rx", "tx")
 _FILE_KEYS = ("bus", "format")   # ReplaySpec's keys a history has no use for
 
@@ -85,11 +94,15 @@ def parse_time(value: Any, what: str) -> Optional[int]:
     if isinstance(value, int):
         if value < 0:
             raise JobError("bad-request", f"replay.{what} must not be before 1970.")
+        if value >= TIME_LIMIT_NS:
+            raise JobError("bad-request", f"replay.{what} is too large for a time (ns since "
+                           "1970).")
         return value
     if isinstance(value, str):
         text = value.strip()
-        if text.isdigit():
-            return int(text)
+        number = digits(text)
+        if number is not None:
+            return parse_time(number, what)
         if text[-1:] in ("Z", "z"):
             text = text[:-1] + "+00:00"
         try:
@@ -100,9 +113,7 @@ def parse_time(value: Any, what: str) -> Optional[int]:
         except (ValueError, OverflowError, OSError):
             raise JobError("bad-request", f"replay.{what}: {value!r} is not a time (ns "
                            "since 1970, or RFC 3339 like 2026-12-13T10:00:00Z).") from None
-        if ns < 0:
-            raise JobError("bad-request", f"replay.{what} must not be before 1970.")
-        return ns
+        return parse_time(ns, what)
     raise JobError("bad-request", f"replay.{what} must be a time.")
 
 
@@ -175,10 +186,60 @@ def record_length(ev: Any, data: bytes) -> int:
     return len(data)
 
 
+class _Boots:
+    """Tells a restart of the computer from a step of the wall clock: both change how far the
+    wall clock is ahead of the steady one, but the store writes a CLOCK record for a step it
+    notices (also one while ser2netweb was stopped, within the same start of the computer)."""
+
+    def __init__(self, reader: Any) -> None:
+        self.reader = reader
+        self.known: list[int] = []        # wall - steady, as seen since the last restart
+        self.no = 0                       # the record before
+        self.mono = 0
+
+    def restarted(self, no: int, ts: int, mono: int) -> bool:
+        """Whether the computer was started again between the record before and this one."""
+        ahead, before, last = ts - mono, self.no, self.mono
+        self.no, self.mono = no, mono
+        for i in range(len(self.known) - 1, -1, -1):
+            if abs(ahead - self.known[i]) < STEP_NS:
+                self.known[i] = ahead     # (slewing moves it slowly)
+                return False
+        first, self.known = not self.known, self.known + [ahead]
+        if first or self._stepped(before, no, ahead, mono < last - STEP_NS):
+            return False
+        self.known = [ahead]
+        return True
+
+    def _stepped(self, before: int, no: int, ahead: int, back: bool) -> bool:
+        """The CLOCK records around these records lead from the offsets known (wall - steady)
+        to this one. Without an index to look them up (`back`: the steady clock went back): a
+        restart only then."""
+        if not hasattr(self.reader, "clock_steps"):
+            return not back
+        near = (max(0, before - CLOCK_NEAR // 10), no + CLOCK_NEAR)
+        steps = [(ev.attrs.get("offset_before_ns"), ev.attrs.get("offset_after_ns"))
+                 for ev in self.reader.iter_events(types=("clock",), blocks=near,
+                                                   deadline=time.monotonic() + 1.0)]
+        todo = [s for s in steps if isinstance(s[0], int) and isinstance(s[1], int)]
+        reached = [k for k in self.known if k != ahead]
+        while todo:
+            linked = [s for s in todo if any(abs(k - end) < STEP_NS for k in reached
+                                             for end in s)]
+            if not linked:
+                return False
+            if any(abs(end - ahead) < STEP_NS for s in linked for end in s):
+                return True
+            reached = [end for s in linked for end in s]
+            todo = [s for s in todo if s not in linked]
+        return False
+
+
 def history_frames(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
                    to_ns: Optional[int], deadline: Optional[float] = None,
                    stopped: Optional[list[bool]] = None,
-                   stop: Optional[Callable[[], bool]] = None
+                   stop: Optional[Callable[[], bool]] = None,
+                   missing: Optional[Callable[[dict[str, Any]], None]] = None
                    ) -> Iterator[tuple[str, Frame]]:
     """("rx" | "tx" | "skip", frame) of the CAN records of the history the spec picks (its
     range, session and direction; record numbers up to `until_no`), oldest first. "skip":
@@ -187,17 +248,29 @@ def history_frames(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
     the record's steady stamp where the history has one (Event.mono_ns, on the scale of
     the first frame's time), else its recorded time (see the module docstring). `deadline`
     (time.monotonic()): it stops then and sets stopped[0]; `stop()` true: it stops (a
-    replay that was stopped)."""
+    replay that was stopped). `missing`: called with the attributes of each block of the
+    range that can't be read (why: dropped, damaged; records: how many)."""
     want_rx = spec.direction in ("all", "rx")
     want_tx = spec.direction in ("all", "tx")
     k: Optional[int] = None      # a time = steady stamp + k (records with one) ...
     d: Optional[int] = None      # ... = recorded time + d (records without)
     last: Optional[int] = None   # the time of the frame before
+    at: Optional[int] = None     # ... and when it was recorded
+    boots = _Boots(reader)
     n = 0
+    scan = _Scan()
     for ev in reader.iter_events(spec.from_ns, to_ns, session=spec.session or None,
-                                 types=("can_rx", "can_tx")):
+                                 types=("can_rx", "can_tx", "gap"), deadline=deadline,
+                                 cancel=_StopFlag(stop) if stop is not None else None,
+                                 scan=scan):
         if ev.no > until_no:
             return
+        if ev.type == R.GAP:
+            # (the reader's own, for a block; those the store wrote say what never came)
+            if missing is not None and ev.attrs.get("why") in ("dropped", "damaged") and \
+                    "records" in ev.attrs:
+                missing(ev.attrs)
+            continue
         n += 1
         if not n % STOP_EVERY:
             if stop is not None and stop():
@@ -211,14 +284,17 @@ def history_frames(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
             continue
         mono = ev.mono_ns
         if mono is not None:
+            restarted = boots.restarted(ev.no, ev.ts, mono)
             if k is None:
                 k, d = (ev.ts if last is None else last) - mono, None
+            elif restarted and last is not None and at is not None:
+                k = last + max(0, ev.ts - at) - mono
             t = mono + k
         else:
             if d is None:
                 d, k = (0 if last is None else last - ev.ts), None
             t = ev.ts + d
-        last = t
+        last, at = t, ev.ts
         data = ev.data
         f = Frame(ev.no, t, 0, can_id, ev.can_flags, record_length(ev, data), data, 0)
         if ev.type == R.CAN_TX:
@@ -228,6 +304,8 @@ def history_frames(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
             yield "tx", f
         else:
             yield ("rx" if want_rx else "skip"), f
+    if scan.stopped and stopped is not None and not (stop is not None and stop()):
+        stopped[0] = True
 
 
 def estimate_records(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
@@ -239,7 +317,7 @@ def estimate_records(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
     hi_ts = to_ns if to_ns is not None else (1 << 63)
     lo_no, hi_no = 0, until_no
     if spec.session:
-        s = reader.session_table().get(spec.session) or {}
+        s = reader.session(spec.session) or {}
         lo_no = s.get("open_no") or 0
         if s.get("close_no") is not None:
             hi_no = min(hi_no, s["close_no"])
@@ -334,6 +412,7 @@ class HistoryReplayJob(ReplayJob):
         self._cache: Optional[_LoopCache] = None
         self._uncached = False         # a loop did not fit LOOP_CACHE_BYTES: read every loop
         self._loop_frames = 0
+        self._first_no = 0             # the range's first CAN record when the replay started
 
     # ------------------------------------------------------------------ the source
     def check_source(self) -> None:
@@ -355,13 +434,17 @@ class HistoryReplayJob(ReplayJob):
         now = time.time_ns()
         if self._to_ns is None or self._to_ns > now:
             self._to_ns = now
-        if self.spec.session and self.spec.session not in self.reader.session_table():
+        if self.spec.session and self.reader.session(self.spec.session) is None:
             raise JobError("not-found", f"The traffic history has no session "
                            f"{self.spec.session} (any more).")
         stopped = [False]
         with budget.slot("replay", _StopFlag(self._ended)):
-            found = any(kind != "skip" and not f.can_id & CAN_ERR_FLAG and self._filter.match(f)
-                        for kind, f in self._history_frames(time.monotonic() + FIRST_S, stopped))
+            found = False
+            for kind, f in self._history_frames(time.monotonic() + FIRST_S, stopped):
+                self._first_no = self._first_no or f.seq
+                if kind != "skip" and not f.can_id & CAN_ERR_FLAG and self._filter.match(f):
+                    found = True
+                    break
         if not found and not stopped[0]:
             raise JobError("bad-request", self.nothing_text())
         self.name = history_name(self.spec, self._to_ns)
@@ -375,9 +458,44 @@ class HistoryReplayJob(ReplayJob):
                         stopped: Optional[list[bool]] = None) -> Iterator[tuple[str, Frame]]:
         return history_frames(self.reader, self.spec, until_no=self._until_no,
                               to_ns=self._to_ns, deadline=deadline, stopped=stopped,
-                              stop=self._ended)
+                              stop=self._ended, missing=self._missing)
+
+    def _missing(self, gap: dict[str, Any]) -> None:
+        """A block of the range that can't be read: dropped meanwhile, or damaged."""
+        if gap.get("why") == "dropped":
+            raise self._trimmed()
+        records = gap.get("records")
+        self.skipped += records if isinstance(records, int) else 0
+
+    @staticmethod
+    def _trimmed() -> JobError:
+        return JobError("history-trimmed", "The traffic history no longer has all of the range "
+                        "(its size limit was reached, or it was cleared): the replay ended.")
+
+    def history_gone(self, why: str) -> None:
+        """The bus's history is about to be cleared or deleted (`why`): what was recorded is
+        not played any more, nor kept. Any thread."""
+        if self.finished or self._end_error is not None:
+            return
+        self._end_error = JobError(f"history-{why}", f"The traffic history was {why}: the "
+                                   "replay ended.")
+        self._poke()
+
+    def _release(self, hub: EndedHub) -> None:
+        super()._release(hub)
+        self._cache = None
 
     def _records(self) -> Generator[tuple[Frame, bool], None, None]:
+        first = True
+        for item in self._read_records():
+            if first and self._first_no and item[0].seq > self._first_no:
+                raise self._trimmed()
+            first = False
+            yield item
+        if first and self._first_no and not self._ended():
+            raise self._trimmed()
+
+    def _read_records(self) -> Generator[tuple[Frame, bool], None, None]:
         it = self._history_frames()
         flag = _StopFlag(self._ended)
         while True:
@@ -417,6 +535,8 @@ class HistoryReplayJob(ReplayJob):
         with budget.slot("replay", _StopFlag(self._ended)):
             count, first, last = estimate_records(self.reader, self.spec, until_no=self._until_no,
                                                   to_ns=self._to_ns)
+        if not count and self._first_no:
+            raise self._trimmed()       # (it had something when it was checked)
         self.total = count
         self.estimated = True
         if first is not None and last is not None:
@@ -470,7 +590,7 @@ def preview(reader: Any, spec: HistoryReplaySpec, *, budget_s: float = PREVIEW_S
     until_no = int(usage.get("records") or 0)
     now = time.time_ns()
     to_ns = spec.to_ns if spec.to_ns is not None and spec.to_ns <= now else now
-    if spec.session and spec.session not in reader.session_table():
+    if spec.session and reader.session(spec.session) is None:
         raise JobError("not-found", f"The traffic history has no session {spec.session} "
                        "(any more).")
     filt = spec.filter()

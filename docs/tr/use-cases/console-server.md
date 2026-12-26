@@ -29,11 +29,12 @@ kimin kullandığı kayıt altında kalır.
    Kopyala** bir sonraki boş portta devre dışı bir kopya oluşturur: seri portunu ve adını
    değiştirip başlatın.
 2. **Erişim** (formun **İstemciler ve erişim** bölümü): **İzin verilen istemci IP’leri**;
-   **En fazla bağlantı**; **Eski istemciyi at** yeni bir istemcinin en eski istemcinin
+   **En fazla bağlantı** (varsayılan 1); **Eski istemciyi at** yeni bir istemcinin en eski
+   istemcinin
    (birinin açık bıraktığı bir oturumun) yerini almasını sağlar — izin verilen istemci IP'si
    girilmemişse porta ulaşabilen herkes bağlantıyı devralabilir, bu yüzden girin;
    **Yazabilen istemci IP'leri / CIDR'lar** dışındaki herkes yalnızca izler.
-3. **Uygula ve varsayılan olarak kaydet.**
+3. **Oluştur ve varsayılan olarak kaydet.**
 4. **Bir telnet istemcisiyle bağlanın:** bilgisayarın adresine ve konsolun portuna. BREAK
    için PuTTY'nin *Special Command → Break*'i ya da telnet'te `send brk` (0,25 sn sürer).
 5. **Ya da tarayıcıyı kullanın:** satırdaki **Konsol** bir terminal açar (xterm.js).

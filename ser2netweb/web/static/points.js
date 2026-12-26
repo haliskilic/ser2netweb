@@ -159,6 +159,12 @@
     if (box) box.value = ed._points.length ? JSON.stringify(ed._points, null, 2) : "";
   }
 
+  // a point added or removed is an unsaved change of the form, as a field typed in is (app.js 3)
+  function changed(ed) {
+    var form = ed.closest("form.mform");
+    if (form) form.setAttribute("data-dirty", "1");
+  }
+
   function setMode(ed, table) {
     var T = texts(ed), box = boxOf(ed), msg = ed.querySelector("[data-points-msg]");
     var list = ed.querySelector("[data-points-rows]"), btn = ed.querySelector("[data-points-mode]");
@@ -176,6 +182,7 @@
       }
       render(ed, ed._points);
     }
+    if (!table) list.textContent = "";  // (a wrong number left in a hidden row would block the save)
     ed._table = table;
     list.hidden = !table;
     box.hidden = table;  // (still posted: hidden, not disabled)
@@ -227,6 +234,7 @@
     } else if (target.closest("[data-points-add]")) {
       ed._points.push({name: "", unit: 1, fn: 3, address: 0, dtype: "uint16"});
       write(ed);
+      changed(ed);
       render(ed, ed._points);
       var rows = ed.querySelectorAll(".point-row");
       if (rows.length) rows[rows.length - 1].querySelector('[data-k="name"]').focus();
@@ -234,6 +242,7 @@
       var row = target.closest("[data-row]");
       ed._points.splice(Number(row.getAttribute("data-row")), 1);
       write(ed);
+      changed(ed);
       render(ed, ed._points);
     }
   });

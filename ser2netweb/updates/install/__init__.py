@@ -22,6 +22,7 @@ says (ser2netweb/updates/install/linux.py decides from sources root trusts).
   windows.py   the Windows service's exe (and one run by hand)
   linux.py     the Linux binary under systemd (and one run by hand)
   pip.py       a pip / pipx environment
+  onefile.py   what the two run by hand share: where the running program reads its modules
 
 installer_for() names the one this installation has. The running ser2netweb (or
 `ser2netweb --update`) prepares an update while it holds update.lock (locked(): one process
@@ -43,9 +44,10 @@ import re
 import secrets
 import stat
 import sys
+import threading
 import time
-from collections.abc import Iterator
-from typing import Any, Optional
+from collections.abc import Callable, Iterator
+from typing import Any, Optional, TypeVar
 
 FORMAT = 1
 UPDATES_DIR = "updates"            # in the data folder
@@ -87,6 +89,16 @@ _ID = re.compile(r"[0-9a-f]{16}")
 
 class InstallError(Exception):
     """Why an update could not be installed (English, one line; shown to admins)."""
+
+
+def neutral_dir() -> Optional[str]:
+    """A working directory for the programs an update starts, neither replaced nor another
+    account's: System32 (None when it is not there), "/" elsewhere."""
+    if sys.platform != "win32":
+        return "/"
+    root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+    folder = os.path.join(root, "System32")
+    return folder if os.path.isdir(folder) else None
 
 
 def updates_dir(data_dir: str) -> str:
@@ -218,13 +230,16 @@ def new_result(request_id: str, version: str, problems: list[str]) -> dict[str, 
             "problems": [str(p)[:500] for p in problems[:20]], "checked_at": time.time()}
 
 
-def new_outcome(request: dict[str, Any], state: str, detail: str = "") -> dict[str, Any]:
-    """outcome.json: how the installer's work on `request` ended (one of OUTCOMES)."""
+def new_outcome(request: dict[str, Any], state: str, detail: str = "",
+                retry: bool = False) -> dict[str, Any]:
+    """outcome.json: how the installer's work on `request` ended (one of OUTCOMES).
+    `retry` (FAILED only; left out when false): nothing changed, for a reason that passes
+    (a source could not be asked), so the version is no failed one."""
     if state not in OUTCOMES:
         raise ValueError(state)
     return {"format": FORMAT, "id": request.get("id", ""), "from": request.get("from", ""),
             "to": request.get("version", ""), "state": state, "detail": str(detail)[:1000],
-            "finished_at": time.time()}
+            "finished_at": time.time(), **({"retry": True} if retry else {})}
 
 
 def valid_request(data: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
@@ -270,6 +285,28 @@ class Unavailable(Installer):
 
     def available(self) -> tuple[bool, str]:
         return False, self.why
+
+
+_T = TypeVar("_T")
+_finishing: set[threading.Thread] = set()   # the threads in to_its_end()
+
+
+def to_its_end(job: Callable[..., _T], *args: Any) -> _T:
+    """job(*args), in a worker thread (asyncio.to_thread): an installation, or the way back,
+    which a stop of ser2netweb waits for (runtime.leave_workers leaves the other threads'
+    jobs behind): the program is being replaced, and what is left to do after pip (is the
+    version in place, removing the private copy) belongs to it."""
+    me = threading.current_thread()
+    _finishing.add(me)
+    try:
+        return job(*args)
+    finally:
+        _finishing.discard(me)
+
+
+def finishing() -> list[threading.Thread]:
+    """The threads with a job that a stop waits for (to_its_end)."""
+    return [t for t in list(_finishing) if t.is_alive()]
 
 
 def installer_for(state: Any, *, kind: Optional[str] = None,

@@ -42,7 +42,7 @@ updates.ring_wait_days have passed.
     node waits for the early one, is held by its rollback (remembered when the early node
     moves to the main ring), and installs the next release once the early node runs it.
 
-Run: python3 tests/test_update_rings.py
+Run: python3 tests/updates/test_update_rings.py
 """
 import asyncio
 import contextlib
@@ -178,7 +178,7 @@ def test_report_and_record():
     # the record: whatever update-state.json holds
     for junk in (None, "x", [], {"early": "x", "versions": 5},
                  {"early": {"n": {"heard_at": "x"}}, "versions": {"not-a-version": {}}}):
-        assert policy.ring_record(junk) == {"early": {}, "versions": {}}, junk
+        assert policy.ring_record(junk) == {"early": {}, "versions": {}, "asked_at": None}, junk
     rec = policy.ring_record({"early": {"n": {"name": "N", "heard_at": 10, "last": "x"}},
                               "versions": {PATCH: {"failed": {"n": {"state": "boom"},
                                                               "m": {"state": "failed"}},
@@ -200,7 +200,7 @@ def test_defaults_and_early_ring():
     # a main-ring node of another ring is not waited for, a node of no ring neither
     rec, changed = policy.observe(None, [report("m1", "M1", ring="main"),
                                          report("o1", "O1", caps=CAPS[:-1])], NOW)
-    assert not changed and rec == {"early": {}, "versions": {}}
+    assert not changed and rec == {"early": {}, "versions": {}, "asked_at": None}
     assert gate(rec).state == "open"
     # this node's own answer (a copy of its id) is not taken
     rec, _c = policy.observe(None, [report(NODE, "me")], NOW, own_id=NODE)
@@ -487,6 +487,102 @@ def test_all_silent_and_forgotten():
     print("an early ring that is only silent opens nothing (unless one was seen running the "
           "release well); a week of silence forgets a node; silence holds only an install "
           "or a check of itself under way  OK")
+
+
+def test_time_not_asked():
+    """The time nobody asked the early ring (no release was offered) is no silence: a node
+    not heard from since is waited for, not forgotten."""
+    rec, _c = policy.observe(None, [report("e1", "E1")], NOW)
+    for days, offered in ((10, True), (1, False)):
+        at = NOW + days * DAY
+        r = policy.listen(rec, at, offered)
+        assert r["asked_at"] == at and r["early"]["e1"]["heard_at"] == NOW, r
+        assert policy.note_found(r, PATCH, at)[0]["early"], "not forgotten"
+        g = gate(r, now=at)
+        assert g.state == "waiting" and g.waiting_for == ("E1",), g
+    # asked from then on without an answer: silent after a day, forgotten after a week
+    r = policy.listen(rec, NOW + 10 * DAY)
+    r = policy.listen(json.loads(json.dumps(r)), NOW + 11.5 * DAY)
+    g = gate(r, now=NOW + 11.5 * DAY)
+    assert states(g) == {"E1": "silent"} and g.state == "waiting", g
+    for d in range(13, 18):
+        r = policy.listen(r, NOW + d * DAY)
+    gone = NOW + 17.5 * DAY
+    assert gate(r, now=gone).early == () and policy.note_found(r, PATCH, gone)[0]["early"] == {}
+    # an answer: heard from again
+    back, _c = policy.observe(r, [report("e1", "E1")], NOW + 12 * DAY)
+    assert back["early"]["e1"]["unasked_s"] == 0.0, back
+    # a record of an earlier version (no asked_at): since it was heard from last
+    old = {"early": {"e1": {"name": "E1", "version": OLD, "heard_at": NOW}}, "versions": {}}
+    assert gate(policy.listen(old, NOW + 9 * DAY), now=NOW + 9 * DAY).waiting_for == ("E1",)
+    print("the time nobody asked the early ring is no silence  OK")
+
+
+def test_checker_quiet_weeks():
+    """No release for a fortnight, then one is found while the early-ring node is away: the
+    main ring waits for it. Also for a node that was marked early meanwhile."""
+    with FakeGitHub() as gh:
+        async def scenario(known, tmp):
+            gh.publish(PATCH if known else OLD)
+            peers = Peers()
+            peers.add("e1", "test-bench", ring="early" if known else "main")
+            st = make_state(tmp, peers)
+            fake = Fake()
+            with installer(fake):
+                c = checker(st, gh)
+                await found(c)
+                await c._auto()
+                assert auto_ring(c) == (["test-bench"] if known else []), auto_ring(c)
+                # ... that release is gone (withdrawn); weeks without another one: the
+                # loop's passes and its daily checks
+                gh.publish(OLD)
+                peers.set("e1")
+                for day in range(1, 15):
+                    c.clock.t = NOW + day * DAY
+                    await c.check()
+                    await c._ring_look(check=True)   # (as the loop does after it)
+                    await c._auto()
+                    if day == 2:
+                        peers.set("e1", online=False)   # (switched off since)
+                gh.publish(PATCH)
+                c.clock.t += 3600
+                await found(c)
+                await c._auto()
+                await c.wait_installing()
+                a = c.auto_status()
+                assert a["state"] == "waiting-ring" and not fake.calls, \
+                    (a["state"], a["ring"]["why"])
+                assert a["ring"]["waiting_for"] == ["test-bench"], a["ring"]
+                await c.stop()
+
+        def auto_ring(c):
+            return c.auto_status()["ring"]["waiting_for"]
+        for known in (True, False):   # (the folder goes after asyncio.run(): it waits for the
+            with tempfile.TemporaryDirectory() as tmp:   # relay's thread, stop() does not)
+                asyncio.run(scenario(known, tmp))
+
+        async def loop(tmp):   # (the loop's own check, nothing offered)
+            peers = Peers()
+            peers.add("e1", "test-bench")
+            c = checker(make_state(tmp, peers), gh)
+            kept = service.FIRST_DELAY_S
+            service.FIRST_DELAY_S = (0.0, 0.0)
+            try:
+                with installer(Fake()):
+                    await c.start()
+                    end = time.monotonic() + 20
+                    while "e1" not in (c._data.get("rings") or {}).get("early", {}):
+                        assert time.monotonic() < end, "the early ring was not asked"
+                        await asyncio.sleep(0.05)
+                    assert c.offered() is None
+                    await c.stop()
+            finally:
+                service.FIRST_DELAY_S = kept
+        gh.publish(OLD)
+        with tempfile.TemporaryDirectory() as tmp:
+            asyncio.run(loop(tmp))
+    print("a quiet fortnight, the early-ring node away when a release is found: the main "
+          "ring waits for it, also for one marked early meanwhile  OK")
 
 
 def test_future_times():
@@ -1374,6 +1470,8 @@ def main():
     test_lift_after_ring_change()
     test_shared_ids()
     test_all_silent_and_forgotten()
+    test_time_not_asked()
+    test_checker_quiet_weeks()
     test_future_times()
     test_record_kept_small()
     test_decide()

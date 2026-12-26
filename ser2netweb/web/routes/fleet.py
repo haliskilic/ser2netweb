@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 import secrets
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional
@@ -48,9 +49,9 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
-from ... import notify
-from ...config import (API_TOKEN_NAME, API_TOKEN_SCOPES, API_TOKENS_MAX, FLEET_SCOPES,
-                       ConfigError, ScopedToken, new_api_token_id)
+from ... import changes, notify
+from ...config import (API_TOKEN_NAME, API_TOKEN_SCOPES, API_TOKENS_MAX, FLEET_NODES_MAX,
+                       FLEET_SCOPES, ConfigError, ScopedToken, fleet_url_problem, new_api_token_id)
 from ...i18n import _
 from ...updates import fleet as _fleet
 from ...updates import fleetnet
@@ -126,7 +127,32 @@ def refusal_text(e: FleetRefused) -> str:
             "old-scopes": _("This node runs a version before 3.6.0, which makes tokens with "
                             "a fleet scope only: reading its traffic history needs 3.6.0 "
                             "there."),
+            "not-found": _("The node is not on this page any more: refresh the table."),
             }.get(e.code, "") or _("Not done: {0}").format(str(e))
+
+
+def scan_refusal_text(english: str) -> str:
+    """Why a scan was not started (fleetnet.ScanRefused's English text), in the page's
+    language; the text itself when it is not one of these."""
+    for pattern, text in (
+            (r"(.*) is not an address range such as 192\.168\.1\.0/24",
+             _("{0} is not an address range such as 192.168.1.0/24")),
+            (r"(\S+) has (\d+) addresses: a scan covers at most (\d+) \(a /24\)",
+             _("{0} has {1} addresses: a scan covers at most {2} (a /24)")),
+            (r"(\S+) stands for IPv4 addresses .*",
+             _("{0} stands for IPv4 addresses (IPv4-mapped, 6to4, Teredo, NAT64): scan the "
+               "IPv4 range itself")),
+            (r"(\S+) is an IPv6 link-local range: .*",
+             _("{0} is an IPv6 link-local range, which a scan can’t reach (its addresses "
+               "need a network interface): scan a range of the nodes’ other addresses "
+               "(IPv4, or IPv6 of fd00::/8)")),
+            (r"(\S+) is not a private, link-local(?: \(IPv4\))? or loopback range: .*",
+             _("{0} is not a private, link-local or loopback range: a scan covers this "
+               "site’s own network only")),
+            (r"1 to (\d+) ports of 1\.\.65535", _("1 to {0} ports of 1..65535"))):
+        if m := re.fullmatch(pattern, english, re.S):
+            return text.format(*m.groups())
+    return english
 
 
 def scope_text(token: Optional[dict[str, Any]]) -> str:
@@ -139,6 +165,8 @@ def scope_text(token: Optional[dict[str, Any]]) -> str:
         return names(scopes)
     if token.get("full"):
         return _("a full admin token: it grants more than this page needs")
+    if token.get("role") == "operator":
+        return _("an operator token: monitor only")
     return _("a {0} token: monitor only").format(token.get("role") or "viewer")
 
 
@@ -276,12 +304,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 return results_panel(request, status_code=400, error=_(
                     "Choose the release to roll out, and 1 to {0} nodes at a time.").format(
                         _rollout.BATCH_MAX))
+            from .cluster import rollout_refusal_text, too_many_nodes_text, why_not_text
+
+            if too_many := too_many_nodes_text(keys):
+                return results_panel(request, status_code=400, error=too_many)
             try:
                 await state.rollout.start(version, keys, canary=form.get("canary") or None,
                                           batch=batch, force=force, by=by, ip=ip)
             except RolloutRefused as e:
-                from .cluster import rollout_refusal_text, why_not_text
-
                 why = "; ".join(f"{_name(rows, k)}: {why_not_text(_code(w))}"
                                 for k, w in list(e.nodes.items())[:10])
                 return results_panel(request, status_code=400, error=(
@@ -319,6 +349,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             "history": form.get("history") in ("1", "on"),
             "how": "create" if form.get("how") == "create" else "paste",
             "user": form.get("user", "").strip()[:256]}
+        if problem := fleet_url_problem(values["url"]):
+            return add_form(request, 400, **values, error=_("Not done: {0}").format(problem))
         try:
             probe = await state.fleet.probe(values["url"],
                                             plain_http_trusted=values["plain_http_trusted"])
@@ -342,6 +374,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return add_form(request, 400, **values, step=2, error=refusal_text(
                 FleetRefused("https-only", "https:// only")))
         if values["how"] == "create":
+            # (Fleet.add checks these too, but only once the node has made a token)
+            for code, known in (("exists", probe["url"] in state.fleet.known_urls()),
+                                ("full", len(state.fleet.nodes) >= FLEET_NODES_MAX)):
+                if known:
+                    return add_form(request, 400, **values, step=2, error=refusal_text(
+                        FleetRefused(code, code)))
             # the scopes ticked: the fleet one by "may install updates", History: read
             scopes = ["fleet-update" if values["may_install"] else "fleet-monitor"]
             if values["history"]:
@@ -360,6 +398,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             made = label
             if "history-read" in scopes and "history-read" not in got:
                 note = refusal_text(FleetRefused("old-scopes", ""))
+        elif problem := _fleet.token_problem(token):
+            state.log(f"fleet: the node at {probe['url']} was not added: {problem}")
+            return add_form(request, 400, **values, step=2, error=_(
+                "Enter the node’s REST API token (printable characters, no spaces)."))
         try:
             node = await state.fleet.add(
                 name=values["label"], url=probe["url"], token=token,
@@ -391,7 +433,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             await state.fleet.remove(form.get("id", ""), by=ctx.actor(request),
                                      ip=client_ip(request))
         except FleetRefused as e:
-            return PlainTextResponse(refusal_text(e), status_code=404)
+            return PlainTextResponse(refusal_text(e), status_code=(
+                500 if e.code == "save-failed" else 404))
         return Response("", headers={"HX-Trigger": "refreshFleet"})
 
     async def fleet_confirm(request: Request) -> Response:
@@ -402,7 +445,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             await state.fleet.confirm(form.get("id", ""), form.get("fingerprint", ""),
                                       by=ctx.actor(request), ip=client_ip(request))
         except FleetRefused as e:
-            return PlainTextResponse(refusal_text(e), status_code=409)
+            return PlainTextResponse(refusal_text(e), status_code=(
+                500 if e.code == "save-failed" else 409))
         return Response("", headers={"HX-Trigger": "refreshFleet"})
 
     # ---- a token's scopes, changed in place (3.6.0): an admin's session, as the Settings
@@ -444,7 +488,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                          ip=client_ip(request))
         except FleetRefused as e:
             text = _("A scan is under way already.") if e.code == "busy" else _(
-                "The scan was not started: {0}").format(str(e))
+                "The scan was not started: {0}").format(scan_refusal_text(str(e)))
             return scan_panel(request, 400, text, cidr, raw)
         return scan_panel(request)
 
@@ -474,7 +518,10 @@ def _name(rows: list[dict[str, Any]], key: str) -> str:
 
 
 def _code(english: str) -> str:
-    """A rollout refusal's English text back to its code (rollout.WHY_NOT)."""
+    """A rollout refusal's English text back to its code (rollout.WHY_NOT; "gone": a node
+    that is not there any more)."""
+    if english == "not a node of this cluster":
+        return "gone"
     return next((c for c, t in _rollout.WHY_NOT.items() if t == english), english)
 
 
@@ -510,6 +557,8 @@ def api_routes(state: AppState) -> list[Route]:
 
     def refused(e: FleetRefused, status: int = 409) -> JSONResponse:
         error = e.code.replace("-", "_")
+        if e.code == "save-failed":   # (as every other route's failed save)
+            status = 500
         if e.code in ("unreachable",):
             status = 502
         if e.code in ("invalid", "scan"):
@@ -725,9 +774,11 @@ async def _enroll(state: AppState, request: Request) -> Response:
     state.name_limiter.record_failure(user)
     account = cfg.get_user(user)
     local = account is not None and account.source == "local" and bool(account.password_hash)
-    ok = await work.run(auth.verify_password, password,
-                        account.password_hash if local and account is not None
-                        else auth.DUMMY_HASH)
+    checked, version = (account.password_hash, account.pwd_version) \
+        if local and account is not None else (auth.DUMMY_HASH, 0)
+    ok = await work.run(auth.verify_password, password, checked)
+    if ok and local and account is not None:   # (another password set meanwhile: a wrong one)
+        account = auth.unchanged(cfg.get_user(user), account, checked, version)
     if not (ok and local) or account is None:
         _enroll_failed(state, ip, user, "wrong user name or password, or not a local account")
         return JSONResponse({"error": "unauthorized", "detail": (
@@ -762,8 +813,13 @@ async def _enroll(state: AppState, request: Request) -> Response:
                             status_code=403)
     raw = auth.new_api_token()
     now = time.time()
+    changes.act_as(account.username)   # (the change history's author of what is saved)
     try:
         async with state.edit_config():
+            now_is = auth.unchanged(state.config.get_user(account.username), account,
+                                    account.password_hash, version)
+            if now_is is None or now_is.role != "admin":
+                raise ConfigError("the account changed meanwhile: try again")
             taken = [*state.config.api_tokens, *state.config.scoped_api_tokens]
             if any(t.name.casefold() == label.casefold() for t in taken):
                 raise ConfigError(f"there is a token named {label!r} already")

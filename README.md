@@ -51,7 +51,8 @@ standalone binaries: [every way to install](https://haliskilic.github.io/ser2net
 ## First run in 3 steps
 
 1. **Start it:** `ser2netweb` asks on the console for the web UI's address and port; the packages
-   and the services start on `127.0.0.1:8080` without asking ([serial ports on Linux](docs/LINUX-SERIAL.md)).
+   and the Linux and macOS services start on `127.0.0.1:8080` without asking, the Windows service asks once
+   while it is installed ([serial ports on Linux](docs/LINUX-SERIAL.md)).
 2. **Open the web UI** and set the admin password on the first screen.
 3. **Add a mapping:** a serial port (`COM3`, `/dev/ttyUSB0`), its baud rate and a TCP port such as
    `4001`. The device is now at `HOST:4001` for any program that opens a TCP connection.

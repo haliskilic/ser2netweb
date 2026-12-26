@@ -315,7 +315,7 @@ class Endpoint:
         self.frames_out = 0
         self.errors = 0
         self._pending: set[int] = set()       # refs of transmissions queued in the hub
-        self._ref = 0
+        self.last_ref = 0                     # the ref of the last frame handed over
 
     def open_session(self, hub: Any, want_errors: bool,
                      filters: tuple[tuple[int, int], ...] = ()) -> None:
@@ -346,18 +346,19 @@ class Endpoint:
     def details(self) -> dict[str, Any]:
         return {}
 
-    def submit(self, requests: list[Any]) -> list[str]:
+    def submit(self, requests: list[Any], again: str = "") -> list[str]:
         """Hands frames to the hub's transmit path: per frame "queued" or the refusal
         code (counted here: frames_in, errors; a refusal also in the log, at most once a
-        minute)."""
+        minute). `again`: the code of a refusal after which the caller hands the frame
+        over again (no error)."""
         hub = self.service.hub
         if hub is None or self.session is None:
             self.error_seen(len(requests))
             return ["stopped"] * len(requests)
         reqs = []
         for r in requests:
-            self._ref += 1
-            reqs.append(r._replace(ref=self._ref))
+            self.last_ref += 1
+            reqs.append(r._replace(ref=self.last_ref))
         codes = hub.submit(self.session, reqs)
         for r, code in zip(reqs, codes, strict=True):
             if code == "queued":
@@ -365,9 +366,9 @@ class Endpoint:
                 self.service.frames_in += 1
                 if len(self._pending) < PENDING_MAX:
                     self._pending.add(r.ref)
-            else:
+            elif code != again:
                 self.error_seen()
-        refused = [c for c in codes if c != "queued"]
+        refused = [c for c in codes if c not in ("queued", again)]
         if refused:
             self.service.log_often(f"client {self.peer}: {len(refused)} frame(s) refused "
                                    f"({refused[0]})")
@@ -551,6 +552,9 @@ class TcpClient(Endpoint):
                     self.close("closed by the client")
                     return
                 self.received(data)
+                # (read() doesn't wait while more has come already: the rest of the
+                # server has its turn between two parts of one client's input)
+                await asyncio.sleep(0)
         except (ConnectionError, OSError) as e:
             self.close(f"connection lost: {e}")
         except asyncio.CancelledError:

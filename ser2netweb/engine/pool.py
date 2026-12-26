@@ -78,7 +78,7 @@ class PoolListener:
         try:
             self._server = await netguard.start_server(
                 self._on_client, [self.pool.bind_ip], self.pool.port, log=self._log)
-        except netguard.BindError as e:
+        except Exception as e:   # (a BindError; anything else is this pool's alone, too)
             if self.last_error != str(e):
                 self._log(f"can't listen on {self.where}: {e} — trying again until the "
                           f"address can be used (every {BIND_RETRY_MAX_S:g} s at most)")
@@ -132,7 +132,9 @@ class PoolListener:
                 return
         self.refused += 1
         self.last_refused = time.time()
-        if not members:
+        # (a stopped member, or one whose own listener is not up, says nothing about who may
+        # connect)
+        if not any(r.listener is not None for r in members):
             why = "the pool has no running mapping"
         elif not any(r.lets_in(ip) for r in members):
             why = "not in the allowed list of any mapping of the pool"

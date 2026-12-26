@@ -43,7 +43,9 @@ that mapping closed. A command writes like any client: it doesn't hold the port.
 - **wait for** a text or a regular expression, within a timeout (*Wait timeout* by
   default); a wait looks at what the device sent after the last send or the last match;
 - **verify**: a text or a regular expression must be in what the device sent since the last
-  send, within the timeout (it may be what a wait matched already);
+  send, within the timeout (it may be what a wait matched already). At least the last
+  128 KB of the output are looked through (a regular expression: the last 64 KB): for a text
+  that comes before more than that, use a wait;
 - **delay** N seconds;
 - **Stop when the device sends**: texts or regular expressions (`re:` in front) that fail
   the run at the step running when one comes (`Unknown command`, `## Error`);
@@ -56,7 +58,12 @@ that mapping closed. A command writes like any client: it doesn't hold the port.
   runs (text, a whole number, an IPv4 or MAC address, hex digits or one of a list; an
   optional pattern the value must match; a default). A value can't hold control
   characters (so it can't add a second command), and in a regular expression it is matched
-  literally. *Preview* shows every step with the values filled in, as it will be sent.
+  literally. *Preview* shows every step with the values filled in, as it will be sent. For
+  the text `{ipaddr}` itself write `{{ipaddr}}`; every other brace, in a command too, is
+  sent as it is typed (`{"cmd":{"led":1}}`), and `{{{ipaddr}}}` is the value in braces.
+  Up to 3.12.0 every `{{` and `}}` was sent as one brace: a command or sequence saved then
+  with doubled braces (`{{"led":1}}`, `\d{{2}}`) sends them doubled since 3.12.1. It is not
+  changed; the log names such items at each start: write one brace where one is meant.
 
 The editor has a row per step and per parameter, and the item's **JSON** (to copy it
 elsewhere or to the REST API). A U-Boot example:
@@ -79,7 +86,9 @@ elsewhere or to the REST API). A U-Boot example:
 
 An item is at most 1 MB (its JSON) and the three lists together at most 5 MB; more is
 refused (413) with a message. A change that makes the library smaller is always saved (a
-library over 5 MB, from a hand edit or a restored backup, can be cleaned up).
+library over 5 MB, from a hand edit or a restored backup, can be cleaned up). With the
+values of a run filled in, a step has at most 65536 characters, and the values add at most
+1 MB to a sequence.
 
 **Regular expressions** (waits, verifies, error patterns, parameter patterns) are compiled
 and run in a separate worker process, never in ser2netweb's own: compiling one may take
@@ -150,7 +159,7 @@ line plus 0.25 s — and dropped, so no answer is taken for the next block's (th
 receiver that answers a block it already has at once, as U-Boot's `loadx` / `loady`, `rx` /
 `rb` and common bootloaders do); the transfer is *done* only once the receiver acknowledged
 every block and the end; **Stop** cancels it
-(CAN CAN to the receiver), and so does a receiver that cancels. A line that loses bytes of
+(a run of CAN characters to the receiver), and so does a receiver that cancels. A line that loses bytes of
 a binary file — XON/XOFF flow control, fewer than 8 data bits — is refused before the file
 is uploaded. The progress shows in the job; the upload is deleted once sent (`transfers/`
 in the data folder holds it meanwhile; one file goes straight there, the files of a YMODEM

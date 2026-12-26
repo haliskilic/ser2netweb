@@ -1,5 +1,5 @@
 """ser2netweb/distro.json as each recipe in packaging/ writes it before its build
-(ser2netweb/layout.py, DISTRO; tests/test_distro_recipes.py and test_distro_recipes_2.py
+(ser2netweb/layout.py, DISTRO; tests/packaging/test_distro_recipes.py and test_distro_recipes_2.py
 check them): the JSON text found in the recipe, with the recipe's variables and macros
 filled in as its build has them.
 """

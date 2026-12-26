@@ -1,9 +1,12 @@
 """The web UI's Turkish translation is complete and consistent.
 
+  * the codes a console or bootloader job ends with have words in the pages' texts;
   * every string wrapped for translation — _("...") in the templates and in the Python
     sources, and both forms of an ngettext("...", "...", n) — has an entry in
     ser2netweb/locale/tr.json, and every entry is still used; the two forms of a text with a
     count have the same placeholders, and no text writes a count as "(s)";
+  * the Turkish texts address the reader informally, use one name for a thing, name buttons,
+    fields and documents as they are, and the diagnosis' sentences begin with a capital;
   * the languages are listed once (i18n.LANGUAGES; config.UI_LANGUAGES is derived from
     it), and every one but English has its catalog file;
   * a translation keeps the placeholders of its English source ({0} {1} in Python,
@@ -16,7 +19,7 @@
   * pages really render in Turkish (and English), the language switch works, and the
     REST API, logs and audit log stay English.
 
-Run: python3 tests/test_i18n.py
+Run: python3 tests/web/test_i18n.py
 """
 import ast
 import glob
@@ -123,6 +126,68 @@ def test_catalog_complete():
     assert not bad, "\n  ".join(bad[:40])
     print(f"catalog: {len(used)} strings ({len(plurals)} with a count, both forms), all "
           "translated, placeholders and tags kept  OK")
+
+
+# Turkish forms the catalog doesn't use: the formal address (the UI says "seç", not "seçin")...
+_FORMAL = re.compile(r"""\b(?:\w+(?:ınız|iniz|unuz|ünüz|sunuz|sünüz)(?:[ae]|[ıiuü]|[dt][ae]n?|l[ae]|[ıiuü]n)?|istersiniz
+    |isterseniz|musunuz|müsünüz|mısınız|misiniz|sizin|size|sizi|(?:aç|ara|aktar|ayarla|bağla|bağlan|bak|bırak|daralt|dene|durdur
+    |ekle|gir|göster|indir|işaretle|kaldır|kapat|kaydet|kısıtla|kullan|küçült|paylaş|sadeleştir
+    |sakla|sayfala|seç|ver|verme|yap|yaz|yükselt|gönder|iste)y?[ıiuü]n|edin|kaydedin)\b""", re.X | re.I)
+# ... and other names of things that have one (skill: yönetici, küme düğümü, günlük ...)
+_OTHER_TERMS = re.compile(r"""\b[Aa]dmin['’]?(?:ler|den|in|e|i)\w*|\b[Bb]ir\ (?:operator|admin(?!\ (?:parola|hesa|token)))\b
+    |\bcluster\ (?:düğüm|panel)(?<!LAN\ cluster\ düğüm)|\bters\ vekil|\b[Kk]onteyner|\bhata\ aktif|\bModbus\ geçidi
+    |\b[Gg]ateway['’]|\byayımla|bit/sn|(?<![.\w-])[Ll]og(?:['’]?(?:[aeu]|[dl]a\w*|u?nda|una|un))?\b(?!\.)""", re.X)
+
+
+def test_turkish_wording():
+    cat = json.load(open(CATALOG, encoding="utf-8"))
+    bad = []
+    for en, tr in cat.items():
+        text = re.sub(r"<[^>]*>|%\(\w+\)s|\{[^{}]*\}", " ", tr)
+        for what, rx in (("formal", _FORMAL), ("term", _OTHER_TERMS)):
+            m = rx.search(text)
+            if m:
+                bad.append(f"{what} {m.group(0)!r}: {tr[:90]!r}")
+    assert not bad, f"{len(bad)} texts:\n  " + "\n  ".join(bad[:40])
+
+    # a text that names a button, a field or a document names the one that is there
+    for en, name in (
+            ("This redirect URI starts with http://", cat["Admin TLS (HTTPS)"].split(" (")[0]),
+            ("With the max-age set under Admin TLS", cat["Admin TLS (HTTPS)"].split(" (")[0]),
+            ("Restart the bus by hand", cat["Restart after bus-off"]),
+            ("Once the cause is fixed, flush", cat["Flush"]),
+            ("Flush the transmit queue", cat["Flush"]),
+            ("Moving from the classic ser2net", "docs/tr/MIGRATING-FROM-SER2NET.md")):
+        texts = [tr for k, tr in cat.items() if k.startswith(en)]
+        assert len(texts) == 1 and name in texts[0], (name, texts)
+
+    # the diagnosis puts a time phrase that begins in lower case into its sentences
+    for en, tr in cat.items():
+        if re.search(r"\{\d\}( \(the diagnosis looks back no further\))?\.?$", en):
+            assert not re.match(r"\{[12]\} \{0\}|\{0\} başka", tr), tr
+    print(f"Turkish: {len(cat)} texts informal, one name for a thing, buttons named as they are  OK")
+
+
+def test_reason_codes():
+    """Every code a job of the console or of the bootloader ends with, and every CAN send
+    result, has its words in the pages (the scripts show a code without them as it is)."""
+    def read(*path):
+        with open(os.path.join(ROOT, "ser2netweb", *path), encoding="utf-8") as f:
+            return f.read()
+    codes = {"failed", "invalid", "busy", "interrupted", "stopped"}   # (set without an exception)
+    for folder in ("sequences", "bootenv"):
+        for path in glob.glob(os.path.join(ROOT, "ser2netweb", folder, "*.py")):
+            codes |= set(re.findall(r"\b(?:StepFailed|LinkError)\(\s*\"([a-z_]+)\"",
+                                    read(folder, os.path.basename(path))))
+    assert {"precheck", "identity", "prompt", "timeout", "port"} <= codes, codes
+    for name in ("_console_commands.html", "_bootenv_texts.html"):
+        missing = sorted(c for c in codes if f"'r_{c}'" not in read("web", "templates", name))
+        assert not missing, f"{name}: no words for {missing}"
+    results = set(re.findall(r'return "(bad-[a-z]+)"', read("can", "scheduler.py")))
+    assert "bad-frame" in results, results
+    can = read("web", "templates", "_can_texts.html")
+    assert not (missing := sorted(r for r in results if f"'res_{r}'" not in can)), missing
+    print(f"words for the {len(codes)} codes a job ends with and for refused CAN frames  OK")
 
 
 def test_language_registry():
@@ -267,6 +332,8 @@ def test_pages():
 
 def main():
     test_catalog_complete()
+    test_turkish_wording()
+    test_reason_codes()
     test_language_registry()
     test_negotiation()
     test_missing_catalog_reported()

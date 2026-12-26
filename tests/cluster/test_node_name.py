@@ -18,7 +18,7 @@ fleet view and the browser tab had to tell them apart by. Checks:
   * a real start logs "ser2netweb starting as '<name>'".
 
 Calls the web app in this process; the last part starts one server.
-Run: python3 tests/test_node_name.py
+Run: python3 tests/cluster/test_node_name.py
 """
 from __future__ import annotations
 

@@ -21,13 +21,15 @@ from typing import TYPE_CHECKING, Awaitable, Callable, cast
 from markupsafe import Markup, escape
 from starlette.applications import Starlette
 from starlette.datastructures import MutableHeaders
+from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.routing import Match, Route as StarletteRoute
 from starlette.templating import Jinja2Templates
 
 from .. import __version__, changes, clock, i18n, licences
-from ..config import node_name
+from ..config import ROLE_RANK, node_name
 from ..engine import netguard
 from ..explain import explain
 from ..textfold import search_key
@@ -106,8 +108,13 @@ QUIET_PATTERN = re.compile(r"/api/mappings/[^/]+/log|/api/can/table"
                            r"|replays(?:/[^/]+)?))?"
                            r"|/api/can/timelines(?:/[^/]+(?:/items)?)?")
 # ... and, while they are answered (a refused or unknown one is logged), a CAN send's batch
-# that a page or a script polls (GET .../send/{batch})
-QUIET_ANSWERED_PATTERN = re.compile(r"/api/can/buses/[^/]+/send/[^/]+")
+# that a page or a script polls (GET .../send/{batch}); a History tab's line and, with
+# Follow ticked, its events (also another node's), and its replays; the console's command
+# panel and the bootloader pages: their jobs, one of them, and a run on several mappings
+QUIET_ANSWERED_PATTERN = re.compile(
+    r"/api/can/buses/[^/]+/send/[^/]+"
+    r"|/api/history/(?:nodes/[^/]+/)?[cm]-[^/]+(?:/events)?|/api/history/[cm]-[^/]+/replays"
+    r"|/api/(?:console|bootenv)/(?:jobs(?:/[^/]+)?|bulks/[^/]+)")
 # The REST API's counterpart: what monitoring polls. Every other /api/v1 request (any
 # change, a read of the mappings — they hold the MQTT passwords — and any refusal) is.
 API_QUIET_PATHS = {"/api/v1/health", "/api/v1/status", "/api/v1/ports", "/api/v1/metrics",
@@ -296,6 +303,12 @@ async def until_gone(run: Callable[[Receive, Send], Awaitable[None]], scope: Sco
         watcher.cancel()
 
 
+class _NoLonger(BaseException):
+    """A state-changing request whose session or token ended while its body was on the way
+    (GuardMiddleware._checked). No Exception: a handler that takes any failed read of the
+    body for a bad body must not go on with the change."""
+
+
 class GuardMiddleware:
     """Single gate: cross-site refusal + CSRF + setup-redirect + session auth + security
     headers + csrf cookie. A pure ASGI middleware: the handler's answer goes to the client
@@ -356,18 +369,70 @@ class GuardMiddleware:
                 state.log_refused((ip, early.status_code),
                                   f"HTTP {ip} {request.method} {path} -> {early.status_code}")
             self._security_headers(early, state, path, request)  # also on a refusal
+            self._page_token(request, early)
             await early(scope, receive, send)
             return
+        user = getattr(request.state, "user", None)
+
+        def still() -> bool:
+            """The session (or open access) the gate saw is still good for what it was."""
+            now = auth.request_user(state.config, auth.cookie(request, auth.SESSION_COOKIE),
+                                    request.headers, state.revoked_sessions)
+            return user is not None and now is not None and now.source == user.source \
+                and ROLE_RANK.get(now.role, 0) >= ROLE_RANK.get(user.role, 0)
 
         def on_head(response: Response) -> None:
             self._ui_head(request, response, state, cfg, path, ip)
             self._security_headers(response, state, path, request)
 
-        user = getattr(request.state, "user", None)
-        await _answer(
-            self.app, request, scope, receive, send, state, on_head,
-            user=(user.username if user.source != "anonymous" else "(no login)") if user else "",
-            via=changes.VIA_CLUSTER if _cluster_peer(path) else changes.VIA_WEB)
+        try:
+            await _answer(
+                self.app, request, scope,
+                receive if user is None else self._checked(request, receive, still),
+                send, state, on_head,
+                user=(user.username if user.source != "anonymous" else "(no login)")
+                if user else "",
+                via=changes.VIA_CLUSTER if _cluster_peer(path) else changes.VIA_WEB)
+        except _NoLonger:
+            gone: Response = (JSONResponse({"error": "unauthorized"}, status_code=401)
+                              if _wants_json(request) else proxy.redirect(request, "/login"))
+            state.log(f"HTTP {ip} {request.method} {path} -> {gone.status_code} (its session "
+                      "ended before all of the request had arrived: nothing was done)")
+            self._security_headers(gone, state, path, request)
+            await gone(scope, receive, send)
+
+    @staticmethod
+    def _checked(request: Request, receive: Receive, still: Callable[[], bool]) -> Receive:
+        """`receive` of a request that changes something, whose session, role or token was
+        checked when its head arrived: checked once more (`still`) when its body has, which
+        may be much later, so an account deleted, demoted or signed out meanwhile doesn't
+        finish the change. Raises _NoLonger into the handler, which waits for the body."""
+        if request.method in auth.SAFE_METHODS:
+            return receive
+
+        async def checked() -> Message:
+            message = await receive()
+            if message["type"] == "http.request" and not message.get("more_body") \
+                    and not still():
+                raise _NoLonger
+            return message
+        return checked
+
+    @staticmethod
+    def _page_token(request: Request, response: Response) -> None:
+        """A page whose CSRF token is no longer the browser's (a sign-in in another tab gave
+        the browser a new one: Ctx.new_csrf_token) gets the current one with the answer to
+        its next htmx request or script call, also a refusal's, which app.js takes: a form
+        left open while the session ended can still be saved after signing in again. Only the
+        page's own requests can read an answer's headers, as they can read its <meta
+        name="csrf-token">."""
+        current = getattr(request.state, "csrf_token", None)
+        sent = request.headers.get("x-csrf-token")
+        if current is None or sent == current or (
+                sent is None and request.headers.get("hx-request") != "true"):
+            return
+        if response.status_code != 403 or current == request.state.csrf_cookie:
+            response.headers["X-CSRF-Token"] = current
 
     @staticmethod
     def _ui_head(request: Request, response: Response, state: AppState, cfg: AppConfig,
@@ -386,14 +451,7 @@ class GuardMiddleware:
                 or getattr(request.state, "csrf_renew", False)):
             auth.set_cookie(response, request, cfg, auth.CSRF_COOKIE, request.state.csrf_token,
                             max_age=cfg.session_timeout_s)
-        # A page whose token is no longer the browser's (a sign-in in another tab gave the
-        # browser a new one: Ctx.new_csrf_token) gets the current one with the answer to its
-        # next htmx request, which app.js takes, so a form left open while the session ended
-        # can still be saved after signing in again. Only the page's own requests can read
-        # an answer's headers, as they can read its <meta name="csrf-token">.
-        if (request.headers.get("hx-request") == "true"
-                and request.headers.get("x-csrf-token") != request.state.csrf_token):
-            response.headers["X-CSRF-Token"] = request.state.csrf_token
+        GuardMiddleware._page_token(request, response)
         if request.state.legacy_session is not None:
             auth.move_session(response, request, cfg, request.state.legacy_session)
 
@@ -491,9 +549,26 @@ class GuardMiddleware:
                 state.log(f"HTTP {ip} {request.method} {path} -> {response.status_code}{by}")
             self._security_headers(response, state, path, request)
 
-        await _answer(self.app, request, scope, receive, send, state, on_head,
-                      user=token.audit_label if token is not None else "",
-                      via=changes.VIA_REST)
+        refused: list[JSONResponse] = []
+
+        def still() -> bool:
+            now, _token = self._gate_api(request, state.config, state, path)
+            if now is not None:
+                refused.append(now)
+            return now is None
+
+        try:
+            await _answer(self.app, request, scope,
+                          receive if token is None else self._checked(request, receive, still),
+                          send, state, on_head,
+                          user=token.audit_label if token is not None else "",
+                          via=changes.VIA_REST)
+        except _NoLonger:
+            gone = refused[0]
+            state.log(f"HTTP {ip} {request.method} {path} -> {gone.status_code}{by} (the token "
+                      "stopped working before all of the request had arrived: nothing was done)")
+            self._security_headers(gone, state, path, request)
+            await gone(scope, receive, send)
 
     @staticmethod
     def _gate_api(request: Request, cfg: AppConfig, state: AppState,
@@ -619,8 +694,9 @@ def make_templates() -> Jinja2Templates:
     templates.env.filters["searchkey"] = search_key
     templates.env.filters["in_text_box"] = in_text_box   # a value as a text box sends it
     templates.env.filters["escaped_text"] = escaped_text  # a text of escapes, control chars too
-    from ..notify import no_data_for
+    from ..notify import microsoft_note, no_data_for
     templates.env.globals["no_data_for"] = no_data_for  # a mapping's no-data alarm, now
+    templates.env.globals["microsoft_note"] = microsoft_note   # a password at its mail server
     # _("...") in every template, translated for the request's language (ser2netweb/i18n.py);
     # newstyle: _("Hello %(name)s", name=x) formats and escapes x
     templates.env.add_extension("jinja2.ext.i18n")
@@ -635,10 +711,30 @@ async def server_error(request: Request, exc: Exception) -> PlainTextResponse | 
     """The answer to a request that failed with an unexpected exception (the server logs
     its traceback): JSON under the REST API, whose clients expect nothing else, else the
     usual plain text."""
-    if request.url.path.startswith("/api/v1"):
+    if proxy.route_path(request).startswith("/api/v1"):
         return JSONResponse({"error": "internal", "detail": "internal server error"},
                             status_code=500)
     return PlainTextResponse("Internal Server Error", status_code=500)
+
+
+async def http_error(request: Request, exc: Exception) -> Response:
+    """The answer to an HTTPException. Under the REST API an unknown path (404) and a method
+    the path doesn't have (405, with every method it has in Allow: several routes may share a
+    path) are JSON like its other answers; the rest as Starlette answers it (text)."""
+    exc = cast(HTTPException, exc)
+    headers = dict(exc.headers or {})
+    if exc.status_code == 405:
+        allowed = {m for route in request.app.routes if isinstance(route, StarletteRoute)
+                   and route.matches(request.scope)[0] is not Match.NONE
+                   for m in route.methods or ()}
+        if allowed:
+            headers["Allow"] = ", ".join(sorted(allowed))
+    if exc.status_code in (404, 405) and proxy.route_path(request).startswith("/api/v1"):
+        error = "not_found" if exc.status_code == 404 else "method_not_allowed"
+        return JSONResponse({"error": error}, status_code=exc.status_code, headers=headers)
+    if exc.status_code in (204, 304):
+        return Response(status_code=exc.status_code, headers=headers)
+    return PlainTextResponse(exc.detail, status_code=exc.status_code, headers=headers)
 
 
 def build_app(state: AppState) -> Starlette:
@@ -652,7 +748,8 @@ def build_app(state: AppState) -> Starlette:
                   Middleware(GuardMiddleware),
                   Middleware(RequestBodyLimitMiddleware, max_body_size=MAX_BODY_BYTES)]
     app = Starlette(routes=routes, middleware=middleware,
-                    exception_handlers={Exception: server_error})
+                    exception_handlers={HTTPException: http_error,
+                                        Exception: server_error})
     app.state.appstate = state
     app.state.templates = templates
     return app

@@ -128,7 +128,10 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json
 hattı oluşturmak, değiştirmek ve silmek admin token'ı ister), `GET/PUT/PATCH/DELETE
 /can/buses/{id}`, `POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/default`,
 `POST /can/buses/{id}/{save-default|revert}`, `GET /can/buses/{id}/status`,
-`.../ids`, `.../frames?after=SEQ&limit=N` (halka tampon), `POST .../send` (bir çerçeve ya da
+`.../ids`, `.../frames?after=SEQ&limit=N` (halka tampon; sonraki
+istek yanıttaki `next` ile yapılır: baştan başlayan bir hat çerçevelerini yeniden 1'den
+numaralar, son çerçeveyi aşan bir `SEQ` o zaman tamponu başından verir ve `last_seq` bu
+`SEQ`'dan küçük olur; öncekinden farklı bir `since`, hattın baştan başladığını söyler), `POST .../send` (bir çerçeve ya da
 bir liste, `{"id": "123", "data": "0102"}`; her çerçevenin sonucu, yankısı geldiğinde, en çok
 bir saniye ya da `?wait=` ile 0–30 saniye içinde; yanıttaki `batch` gönderimin adıdır, `done`
 her çerçevenin sonucunun belli olup olmadığını söyler; API 1.13.0, `can-send-batch` özelliği), `GET .../send/{batch}` (her çerçeveye
@@ -190,7 +193,9 @@ dosya olarak), `POST .../captures {"start": {"kind": "frame", "can_id": "1A5"}, 
 `/can/timelines` (operatör token'ları); canlı pcapng akışı: `GET .../pcap`; `POST
 .../identify` adaptörün LED'ini yakıp söndürür. Bir hattın `alerts` ve `mqtt` bölümleri ayardır (`PATCH
 /can/buses/{id}`); MQTT parolaları hiçbir yanıtta yer almaz (`********`), boş ya da maskeli
-geri gönderilen parola kayıtlı olanı korur (`null` siler). Web arayüzünün kendi uç
+geri gönderilen parola kayıtlı olanı korur (`null` siler);
+adaptörün python-can `args` değerleri arasındaki bir token ya da parola da maskelenir ve maskeli
+geri gönderilince korunur. Web arayüzünün kendi uç
 noktaları (`/api/status`: panonun tablosu; `X-Content-Hash`'ini geri gönderen sayfaya `204`
 ya da yalnızca değişen sayaçlarla yanıt verir) tarayıcı içindir: script'ler `/api/v1`
 kullanır.
@@ -237,7 +242,9 @@ dönüşür). Bu yüzden ya eşlemeyi `GET` ile alın, değiştirin ve tamamın�
 gönderin, ya da **`PATCH`** kullanın: yalnızca gövdenin adını verdiği alanları değiştiren bir
 RFC 7396 JSON merge patch. Bir nesne kayıtlı olanla birleşir (`{"network":{"port":4002}}` bind
 adresini ve izin listesini korur), bir liste ya da değer eskisinin yerine geçer, `null` ise
-alanı varsayılanına döndürür (`{"network":{"allowed_client_ips":null}}`). Sonuç her düzenleme
+alanı varsayılanına döndürür (`{"network":{"allowed_client_ips":null}}`). Bir `POST` ya da
+`PUT`'ta `null` ayarı boş bırakır; bir sayı, koruyan bir anahtar (`mqtt.tls_check_hostname`),
+`serial.exclusive` ve `network.tcp_keepalive` o zaman varsayılanını alır. Sonuç her düzenleme
 gibi denetlenir; reddedilen bir patch hiçbir şeyi değiştirmez (HTTP 400). Bir değişiklik
 varsayılan olarak kaydedilene kadar canlıdır (yukarıda); varsayılan olarak kaydetme önceki
 yapılandırmayı `backups/` içinde tutar.
@@ -276,27 +283,36 @@ ayarlar (`dual_stack`, `udp_broadcast`, `disconnect_without_device`, `open_on_co
 MQTT'nin `tx_enabled`'ı, `proxy_hsts`, `email_separately`) de metni
 reddeder; elle düzenlenmiş bir `config.json`'da metin onları kapalı bırakır ve açılışta not
 düşülür. Ayar olmayan anahtarlar yok sayılır ve yanıttaki `warnings` listesinde
-adlandırılır. Beklenmeyen bir sunucu hatası da JSON bir `500`
-döner.
+adlandırılır. 64 düzeyden derin iç içe geçmiş bir JSON gövdesini (`invalid_json`) ve herhangi
+bir yerinde, bir anahtarda bile, eşi olmayan bir surrogate kaçışı bulunan gövdeyi (`validation`:
+bir emojinin ortasından kesilmiş metin, ikinci yarısı olmayan `"\ud83d"`; saklanamaz) her çağrı
+hiçbir şeyi değiştirmeden `400` ile reddeder (`POST /import` böyle bir anahtarı `warnings`
+içinde adlandırıp yok sayar). Beklenmeyen bir sunucu hatası da JSON bir `500`
+döner. Bilinmeyen bir yol
+`404` (`not_found`), yolun desteklemediği bir metot `405` (`method_not_allowed`;
+desteklenenler `Allow`'da) JSON yanıtını alır.
 Bir eşlemenin içerik kuralları `options.content_rules`'tır (`{"name", "match", "pattern",
 "direction", "min_interval_s", "enabled", "disabled_reason"}` listesi; API özelliği
 `content-alerts`; hiç yoksa
 yanıtta yer almaz): kullanılamayan bir kural `400` ve nedeniyle reddedilir (`Content rule 1:
-its search took longer than 100 ms on a test text, ...`), düzenli ifadesi uzun sürebilecek
+one search of a test text took longer than 1 s on this machine ...`),
+düzenli ifadesi uzun sürebilecek
 bir kural bir `warnings` girdisiyle kabul edilir; bkz.
 [Trafik içeriği uyarıları](content-alerts.md).
 Kaydedilemeyen bir değişiklik hiçbir şeyi değiştirmez: yapılandırma doğrulanmıyorsa — örneğin
 etkin başka bir eşlemeyle aynı seri portu, MQTT client ID'sini, Sparkplug B edge node'unu ya
 da komut topic'ini kullanacak bir başlatmada — `400` (`validation`),
 `config.json` yazılamıyorsa (dolu ya da salt okunur disk) `500` (`save_failed`) döner.
-(Değişiklik artık canlı olduğundan bunu yalnızca varsayılan olarak kaydetme yazar.)
+(Değişiklik artık canlı olduğundan onu yalnızca varsayılan olarak kaydetme ve port havuzları
+ya da önyükleyiciler getiren bir içe aktarma yazar.)
 Durdurma her zaman durdurur.
 
 **Tek değişiklikte çok sayıda eşleme:** `POST /import`, **Ayarlar → Eşlemeleri dışa / içe aktar**'ın
 yazdığını ya da `GET /mappings`'in döndürdüğünü (`{"mappings": [...]}`), bütün bir
 `config.json`'u (yalnızca eşlemeleri kullanılır) ya da klasik bir `ser2net.yaml` /
 `ser2net.conf`'u alır. `?mode=merge` (varsayılan) aynı id'li, yoksa aynı adlı eşlemeyi
-günceller (güncellenen bir eşleme gövdede olmayan ayarlarını korur), diğerlerini ekler;
+günceller (güncellenen bir eşleme gövdede olmayan ayarlarını, gövdede `********` maskesi olan
+yerde de kayıtlı parolasını korur; eklenen eşlemede o parola boş kalır), diğerlerini ekler;
 `?mode=replace` mevcut eşlemelerin hepsini gövdedekilerle
 değiştirir. Tek bir kayıttır — tek yedek, ya hep ya hiç: geçerli olmayan bir sonuç (aynı portta
 iki eşleme gibi) bütünüyle reddedilir (HTTP 400) ve hiçbir şey değişmez. Bir dışa aktarmanın ya
@@ -358,7 +374,7 @@ yalnızca trafik geçmişinin okuma çağrılarına (aşağıda) ve `GET /api/v1
 modda bir yöneticinin yaptığı gibi uygular. 3.6.0 öncesi bir sürüm yalnızca bunlara sahip
 bir token'ı yok sayar (orada çalışmaz olur; aşağıya bakın).
 
-**Tek token'da birden çok kapsam** (3.6.0): **Kapsamlar (aşağıda işaretleyin)** rolü,
+**Tek token'da birden çok kapsam** (3.6.0): **Kapsamlar (aşağıda işaretle)** rolü,
 işaretlenen kapsamlarla tek bir token üretir — örneğin bu düğümün güncellemelerini ve
 geçmişini gösteren başka bir düğüm için *Filo: izleme* ve *Geçmiş: okuma* —; token,
 kapsamlarından herhangi birinin ulaştığı yere ulaşır, başka hiçbir yere ulaşmaz. Bir token'ın
@@ -396,7 +412,8 @@ saniyelik süre ya da aynı token'ın hattaki daha yeni bir sayfası yüzünden 
 devam edin), `full` (sayfa sınırında ya da boyutunda bitti), `cancelled` (daha yeni bir sayfa
 onu bitirdi), `last` (bir canlı izlemenin `order=asc` ile devam ettiği yer) ve sayfanın
 `sessions`'ı vardır. En yeni sayfa yazılmış olanı, en çok bir saniye eskisini gösterir. `GET /history/{key}/export?format=` text, csv, jsonl, pcapng, candump,
-asc, trc, blf, raw, sessions-csv ya da sessions-json; aynı süzgeçler, `gzip=1`, `utc=1`,
+asc, trc, blf, raw, sessions-csv ya da sessions-json; aynı süzgeçler (oturum
+listesinde `from`, `to` ve `session`; diğerleri dikkate alınmaz), `gzip=1`, `utc=1`,
 `content=hex|text|both` (text) ve `modbus=1` ile dosyayı akış olarak verir (`api_history_export`
 olarak denetim kaydına yazılır; `HEAD` yalnızca başlıkları verir ve denetim kaydına yazılmaz;
 500 000 kayıttan fazla bir BLF için `400`, python-can yoksa BLF için `501`, ona yer yoksa
@@ -420,10 +437,14 @@ bir admin web arayüzünde yapar, onun sayfası aynı çağrıları `/api/histor
 altında yapar (bir adminin oturumu, `X-CSRF-Token` başlığı) ve denetim kaydına yazılır.
 `GET`'ler bir admin token'ı alır (admin rollü REST API token'ı, bir adminin kendi erişim
 token'ı; operatör, viewer ve kapsamlı token'lar `403` alır): `GET /history/archive` hedefleri `status`'larıyla (`state`: idle, uploading, ok,
+waiting (hâlâ yazılan segmentler dışında her şeyi almış bir ham arşiv: bir sorun yok),
+partial (bazı hatlar başarısız: `line_errors` her birini nedeniyle verir),
 failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`, `next_due`,
 `files`, `bytes`, `missed` ve `missed_acknowledged` (gönderilmeden silinen kayıtlar ve
-onlardan bir adminin onayladıkları), `last_file`, hat başına `unsent`, `behind`, `lines`: her hatta
-kaldığı yer `no` (son aldığı kayıt) ve dosya numarası `seq`), hangi türlerin olduğunu (ve
+onlardan bir adminin onayladıkları), `last_file`, hat başına `unsent`, `waiting` (kalanı
+yazılmakta olan segmentte bulunan hatlar), `behind`, `lines`: her hatta
+kaldığı yer `no` (son aldığı kayıt) ve dosya numarası `seq`, `backup_at`: son yapılandırma
+yedeğinin gittiği zaman (Unix zamanı; yoksa `null`)), hangi türlerin olduğunu (ve
 hangilerinin paketi eksik olduğunu), biçimleri, zamanlamaları ve şablon alanlarını listeler;
 `GET /history/archive/{id}` bir hedefi; `GET /history/archive/preview?template=&line=&format=&gzip=`
 bir dosyanın şu an alacağı adı verir. Bir hedefin yanıtında sırları, belirlenmişse `********`
@@ -449,7 +470,8 @@ durumunda `line_next_try` olarak, okunamayan bir bloğun kayıtları `damaged` o
 **Diğer düğümlerin geçmişi** (özellik `history-fleet`; [Diğer düğümler ve Tüm
 geçmiş](traffic-history.md#diğer-düğümler-ve-tüm-geçmiş)): `GET /history/overview` her düğümü listeler
 (`node`: bu düğümün ve bir cluster düğümünün düğüm kimliği, *Filo güncellemeleri*'ndeki uzak bir
-düğüm için `fleet:<id>`; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` /
+düğüm için `fleet:<id>`, elle eklenmiş ve henüz hiç yanıt vermemiş bir cluster düğümü için
+`""`; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` /
 `unreachable` / `forbidden` / `busy` / `error`, `detail`; diğer düğümlerin `addr`, `url`, `version` ve
 `detail`'i yalnızca bir adminin token'ı için, diğerlerine boş) ve onun `lines`'ını (`GET
 /history` gibi, artı `archived`: bir arşiv hedefine son yükleme, epoch saniye, ya da `null`);
@@ -457,15 +479,22 @@ düğüm için `fleet:<id>`; `name`, `kind` `self` / `peer` / `remote`, `status`
 her düğümün hatlarının oturumlarında arar (yalnızca üst veri, en yeniden başlayarak; `nodes`:
 `all`, `local` ya da düğüm kimlikleri; `truncated`: `limit`'ten (en çok 1000) fazlası
 eşleşti; `complete: false` (en üstte ve o düğümün `nodes` girdisinde): bir düğümün araması 3
-saniyelik süresinde durdu ya da orada çalışmadı — `status` `busy` (orada şimdi ona yer yok) ya da
-`error` (yanıt yok); kullanıcı başına aynı anda bir arama). `GET /history/nodes/{node}`,
+saniyelik süresinde durdu ya da orada çalışmadı — `status` `busy` (şimdi ona yer yok),
+`error` (yanıt yok) ya da `unreachable` (düğüm kapalı ya da `nodes`'taki bir kimlik şu anda
+hiçbir düğümün değil); kullanıcı başına aynı anda bir arama). `GET /history/nodes/{node}`,
 `/history/nodes/{node}/{key}` ve onun `/sessions`, `/events`, `/export`, `/verify` çağrıları,
 başka bir düğümün hattı için bu düğüm üzerinden yukarıdaki çağrılardır: token'ın rolü burada
 da geçerlidir (viewer token trafik almaz), o düğümün kuralları da orada. 3.6.0 öncesi bir
 düğüm `501` `old_node` ("history needs 3.6 on <node>"), yanıt vermeyen bir düğüm `502`,
 token'ında orada Geçmiş: okuma olmayan uzak bir düğüm `403`, bu düğümün alabileceğinden büyük
-başka bir düğüm yanıtı `413` (daha az kayıt isteyin), bu düğüm üzerinden aynı anda 8'den
-fazla ya da bir kullanıcının veya token'ın 3'ten fazla indirmesi `429` yanıtını verir.
+başka bir düğüm yanıtı `413` (daha az kayıt isteyin), veri diskinde
+bir indirme için yer olmayan bir düğüm `507` yanıtını verir. Bu düğüm üzerinden aynı
+anda toplam 8'den ya da bir kullanıcı veya token için 3'ten fazla indirme ve zincir denetimi
+(`/verify`) `429` alır; cluster düğümlerinin hatlarından birkaç saniye içinde yer bulamayan
+okumalar da (`/sessions`, `/events`): aynı anda kullanıcı ya da token başına 2, cluster
+düğümlerine geçmişleri için giden tüm istekler için 6. Bir zincir denetimi orada ne kadar
+sürerse o kadar sürer, birkaç GB'lık bir hatta dakikalarca; eski sürümlü bir düğüm zamanında
+yanıt vermeyebilir (`502` `timeout`): denetimi orada sürer, sonucu hattın `chain`'inde bulunur.
 `/export`'un bir `HEAD`'i orada bir `HEAD`'dir: başlıklar, hiçbir şey üretilmez, denetim kaydına
 yazılmaz. Başka bir düğümün hatasının `detail`'i bir adminin token'ı için o düğümün kendi
 metni, diğerleri için sade bir metindir ("<node> does not answer").
@@ -491,8 +520,8 @@ kimliği>/stop` onu durdurur, `GET /console/bulks/<kimlik>` ve `POST /console/bu
 toplu çalıştırma için aynısını yapar. `GET /console/mappings/<kimlik>/writers` orada iş
 çalışıp çalışamayacağını, şu an başka kimin yazdığını ve portu hangi işin tuttuğunu söyler.
 Ret: 409 `unsupported` (`reason`: `kind`, `modbus`, `read_only`, `stopped`) ya da `busy`
-(`job`: portu tutan işin kimliği), 400 `validation` (`path`: yanlış olan kısım; toplu
-çalıştırmada `rows`), 429 `limit`.
+(`job`: portu tutan işin kimliği), 400 `validation` (`path`: yanlış olan kısım) ya da
+toplu çalıştırmada `invalid` (`rows`), 429 `limit`.
 ```bash
 # kayıtlı bir diziyi değerleriyle çalıştır, sonucu 60 sn'ye kadar bekle
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -518,7 +547,9 @@ fazla 64 MB; `POST /console/transfers/<iş kimliği>/cancel` onu iptal eder.
 `GET/PUT/DELETE /bootenv/profiles/<ad>` (gizli alanlar REDACTED; REDACTED gönderen bir `PUT`
 onları korur; `POST`'ta `"text"` ya da `"from_snapshot"`; yöneticiler). Bir kart: `GET
 /mappings/<id>/bootenv` (ya da `POST .../bootenv/pull`) onu bir anlık görüntüye okur,
-`GET/PUT/DELETE /mappings/<id>/bootenv/<ad>` (ya da `.../bootenv/vars/<ad>`; katı bir ad
+`GET/PUT/DELETE /mappings/<id>/bootenv/<ad>` (ya da `.../bootenv/vars/<ad>`; `apply`, `factory`, `pull`,
+`default`, `vars`, `dirty` ve `power-on` adlarına ve içinde `/` olan adlara yalnızca böyle
+erişilir; katı bir ad
 olmayan ad 400 alır; sayfalar `POST .../vars/<ad>/read` ile okur) tek bir değişken,
 `POST /mappings/<id>/bootenv/apply` bir profil (`{"profile", "values", "mode":
 merge | exact | factory, "method": auto | A | B | C, "verify": "reboot", "save": false,
@@ -528,8 +559,9 @@ eşlemenin kart ayarlarında ayarlanmış birini ister ve bilinmeyen bir `saveen
 `ack_unsaved` olmadan yapılmaz), bir metin —
 `file` ve aynı alanlarla multipart bir form, alanları sorguda olan bir `text/plain` gövde
 ya da JSON'da `"text"` — parametresiz, tam olarak olduğu gibi yazılır (`"profile"` bu durumda yalnızca profile ait
-seçenekleri — yöntem, korunan değişkenler, … — kullanılan profili adlandırır, `"save_as_profile"` onu saklar) — ya da ikisi de yoksa
-eşlemenin varsayılan ortamı; `POST .../bootenv/factory` bir fabrika sıfırlaması.
+seçenekleri — yöntem, korunan değişkenler, … — kullanılan profili adlandırır, `"save_as_profile"` onu saklar; dosya UTF-8'dir) — ya da ikisi de yoksa
+eşlemenin varsayılan ortamı (bu durumda başka bir şey taşıyan istek — yanlış yazılmış bir alan,
+`values`, varsayılan ortamınkinden başka bir `mode` — 400 ile reddedilir, hiçbir şey yazılmaz); `POST .../bootenv/factory` bir fabrika sıfırlaması.
 `GET/PUT/DELETE /mappings/<id>/bootenv/default` varsayılan ortam (`GET`'te son anlık
 görüntüyle farkı, `dirty` ve `power_on_pending` — iki adımlı bir sıfırlamanın henüz
 yanıtlanmamış güç açma isteği; kart ayarları kalır); `GET/PUT /mappings/<id>/bootloader`
@@ -567,7 +599,11 @@ okumanın farklarıyla `verify`, `persistent`, uyarılar) verir; `.../transcript
 ```bash
 # hazırlık: bootenv-apply kapsamlı bir token ile bir metni tam modda uygula
 curl -X POST -H "Authorization: Bearer $TOKEN" -F file=@env.txt -F mode=exact \
-  -F 'values={"serial":"A1234"}' "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
+  "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
+# kayıtlı bir profili bu kartın parametre değerleriyle uygula
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"profile": "factory", "values": {"serial": "A1234"}}' \
+  "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
 # bir kartı varsayılan ortamına döndür (operatör token'ı)
 curl -X POST -H "Authorization: Bearer $TOKEN" \
   "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"

@@ -38,7 +38,7 @@ GitHub on 127.0.0.1: the real GitHub is never asked, nothing is installed on thi
     root's installer trusts; in Turkish too;
   * the command line: --update [--version X] [--from DIR] [--yes].
 
-Run: python3 tests/test_update_install.py
+Run: python3 tests/updates/test_update_install.py
 """
 import asyncio
 import contextlib
@@ -59,6 +59,10 @@ import types
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+import ser2netweb
+
+# an update goes to X.Y.Z only: a pre-release (X.Y.Z-rc.N) runs these tests as the release it leads to
+ser2netweb.__version__ = ser2netweb.__version__.split("-")[0]
 from tests._asgi import App, cookies, header
 from tests._fake_github import FakeGitHub, release_files
 
@@ -66,6 +70,7 @@ from ser2netweb import __version__, cli, i18n, layout
 from ser2netweb.config import AppConfig, UpdateSettings, UpdateSource
 from ser2netweb.state import AppState
 from ser2netweb.updates import MANIFEST, SUMS, guards, howto, install, selfcheck, service, stage
+from ser2netweb.updates.howto import _word
 from ser2netweb.updates.install import pip as pipmod
 from ser2netweb.updates.version import parse as parse_v
 from ser2netweb.web import auth
@@ -309,7 +314,7 @@ def test_pip():
             # pip is given a private copy of the staged wheel, checked (the data folder's
             # file can't change under it), which goes afterwards
             copy = runs[0][0][-1]
-            assert runs[0] == ([python, "-m", "pip", "install", "--upgrade", "--no-input",
+            assert runs[0] == ([python, "-c", pipmod._PIP, "install", "--upgrade", "--no-input",
                                 "--disable-pip-version-check", copy], pipmod.PIP_TIMEOUT_S), runs
             assert os.path.basename(copy) == name and copy != path and installed == [content]
             assert not os.path.exists(os.path.dirname(copy)), "the copy goes"
@@ -554,7 +559,7 @@ def test_pip_way_back():
             back = inst.roll_back(data_dir, pending)
             assert back == os.path.join(folder, keep["name"])
             copy = runs[0][-1]
-            assert runs[0] == [python, "-m", "pip", "install", "--force-reinstall", "--no-deps",
+            assert runs[0] == [python, "-c", pipmod._PIP, "install", "--force-reinstall", "--no-deps",
                                "--no-index", "--no-input", "--disable-pip-version-check",
                                copy], runs
             assert copy != back and os.path.basename(copy) == keep["name"]
@@ -562,9 +567,9 @@ def test_pip_way_back():
                 assert given == [fh.read()]
             assert not os.path.exists(copy), "the copy goes"
             assert pipmod.back_command(data_dir, "9.9.8", python) == \
-                f'{python} -m pip install --force-reinstall --no-deps "{back}"'
+                f"{_word(python)} -m pip install --force-reinstall --no-deps {_word(back)}"
             assert pipmod.back_command(data_dir, "9.9.7", python) == \
-                f"{python} -m pip install ser2netweb==9.9.7", "no copy of that one"
+                f"{_word(python)} -m pip install ser2netweb==9.9.7", "no copy of that one"
 
             def refused(*words, req=pending, pops=0):
                 before = len(runs)
@@ -803,6 +808,14 @@ def test_selfcheck():
     e.mappings["m2"].enabled = True
     del e.status["m2"]
     assert selfcheck.unmet(e, snap) == ["the mapping 'Line 2' does not run (not started)"]
+    # it runs from when it listens: not before its port was opened (or a client has to open it)
+    e.status["m2"] = {"state": "running", "device": "", "waiting": False}
+    assert selfcheck.unmet(e, snap) == ["the mapping 'Line 2' has not opened its serial port "
+                                        "yet"], selfcheck.unmet(e, snap)
+    e.status["m2"]["waiting"] = True
+    assert selfcheck.unmet(e, snap) == []
+    e.status["m2"] = {"state": "running", "device": "/dev/ttyUSB7", "waiting": False}
+    assert selfcheck.unmet(e, snap) == []
     e.status["m2"] = {"state": "running"}
     # the admin UI must listen, where there is one
     e.admin_guard = types.SimpleNamespace(server=None)
@@ -1861,6 +1874,7 @@ def test_rest_api():
                 assert _raw(a, "admin", b"[1]")[0] == 400 and _raw(a, "admin", b"")[0] == 400
                 for body in ({}, {"version": 5}, {"version": " "}, {"version": MINOR, "force": 1},
                              {"version": MINOR, "approve_unverified": "yes"},
+                             {"version": MINOR, "drop_live": 1},
                              {"version": MINOR, "really": True}):
                     st, out = _api(a, "POST", "admin", body, path)
                     assert st == 400 and out["error"] == "invalid_request", (body, st, out)
@@ -1878,6 +1892,9 @@ def test_rest_api():
                 st, out = _api(a, "POST", "admin", {"version": MINOR}, path)
                 assert st == 409 and out["error"] == "busy" and out["busy"] == [
                     "A mappings import was uploaded and waits to be confirmed (op)."], out
+                # (drop_live, what a rollout sends, is for live changes only)
+                st, out = _api(a, "POST", "admin", {"version": MINOR, "drop_live": True}, path)
+                assert st == 409 and len(out["busy"]) == 1, out
                 assert not fake.calls
                 st, out = _api(a, "POST", "admin", {"version": MINOR, "force": True}, path)
                 assert st == 202 and out["install"]["state"] == "downloading" and \
@@ -2287,6 +2304,9 @@ def test_command_line():
             data, config = fresh("asks", {"admin_ui": {"port": 8080}})
             code, out, err = _update(config, stdin=io.StringIO(""), **where)
             assert code == 1 and "asks before it installs" in err and "--yes" in err, err
+            # (nor where nobody answers: Windows calls NUL a terminal)
+            code, out, err = _update(config, stdin=_Terminal(""), **where)
+            assert code == 1 and "asks before it installs" in err and "--yes" in err, err
             code, out, err = _update(config, stdin=_Terminal("n\n"), **where)
             assert code == 1 and f"Install ser2netweb {MINOR} over {__version__} now?" in out
             assert "nothing was installed" in err and not fake.calls
@@ -2345,6 +2365,8 @@ def test_command_line():
             assert files_of(data) == [] and len(fake.calls) == 3
             code, out, err = _update(config, source_dir=mirror, stdin=_Terminal("yes\n"), **where)
             assert code == 1 and "not approved" in err and len(fake.calls) == 3
+            code, out, err = _update(config, source_dir=mirror, stdin=_Terminal(""), **where)
+            assert code == 1 and f"--version {MAJOR}" in err and len(fake.calls) == 3, err
             code, out, err = _update(config, source_dir=mirror, stdin=_Terminal(f"{MAJOR}\n"),
                                      **where)
             assert code == 0 and len(fake.calls) == 4, (out, err)
@@ -2458,6 +2480,245 @@ def test_command_line():
           "the system's binary goes to the Linux installer  OK")
 
 
+_watched: dict = {"data": "", "owner": False, "outside": []}   # (an audit hook stays for good)
+
+
+def _watch_writes(event, args):
+    data = _watched["data"]
+    if not data or _watched["owner"]:
+        return
+    if event == "open":
+        if not isinstance(args[2], int) or not args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+            return
+    elif event not in ("os.mkdir", "os.remove", "os.rename", "os.rmdir", "os.chmod",
+                       "shutil.rmtree"):
+        return
+    paths = args[:2] if event == "os.rename" else args[:1]
+    for path in paths:
+        if isinstance(path, str) and os.path.abspath(path).startswith(data + os.sep):
+            _watched["outside"].append((event, os.path.relpath(path, data)))
+
+
+def test_written_as_the_owner():
+    """--update as root in another account's data folder (stood in for: this isn't root):
+    everything in it is written and removed as that account; what only root can read in
+    --from DIR is read by root; a release staged before is used again, a refused one goes;
+    what is root's in updates/ is said."""
+    sys.addaudithook(_watch_writes)
+
+    def owner_of(hidden=""):
+        @contextlib.contextmanager
+        def as_owner(folder):
+            was, _watched["owner"] = _watched["owner"], True
+            if hidden:
+                os.rename(hidden, hidden + ".hidden")   # (a folder that account can't read)
+            try:
+                yield
+            finally:
+                if hidden:
+                    os.rename(hidden + ".hidden", hidden)
+                _watched["owner"] = was
+        return as_owner
+
+    kept = cli._as_owner_of, cli._other_owner, cli._roots_updates_folder
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = os.path.realpath(tmp)
+        mirror = _mirror(tmp, MAJOR)
+        cli._other_owner = os.stat
+        cli._roots_updates_folder = lambda folder: ""   # (tried below; root may run this)
+        try:
+            cases = [("verified", False, ""), ("named", True, "")]
+            if os.name == "posix":   # (elsewhere nobody acts as another account)
+                cases.append(("unreadable", False, mirror))
+            for name, github, hidden in cases:
+                data = os.path.join(tmp, name)
+                os.makedirs(os.path.join(data, "updates", "staged", "1.0.0"))
+                config = os.path.join(data, "config.json")
+                with open(config, "w", encoding="utf-8") as fh:
+                    json.dump({"updates": {"require_github_match": github}}, fh)
+                _watched.update(data=data, outside=[])
+                cli._as_owner_of = owner_of(hidden)
+                fake = Fake(kind=install.PIP, restarts=False)
+                begin = fake.begin
+
+                def unwatched(folder, request, begin=begin, data=data):
+                    _watched["data"] = ""   # (the stand-in takes the lock itself)
+                    begin(folder, request)
+                    _watched["data"] = data
+                fake.begin = unwatched
+                where = {"source_dir": mirror, "api": "http://127.0.0.1:9",
+                         "site": "http://127.0.0.1:9"}
+                with installer(fake):
+                    code, out, err = _update(config, **where)
+                    assert code == 1 and "fetching" in out and "asks before" in err or github, err
+                    code, out, err = _update(config, yes=True, version=MAJOR, **where)
+                assert "is there already, verified again" in out, (name, out)
+                assert code == 0 and len(fake.calls) == 1, (name, err, out)
+                assert not _watched["outside"], (name, _watched["outside"][:6])
+                assert os.listdir(os.path.join(data, "updates", "staged")) == [MAJOR]
+            # the source's files don't agree any more: what was staged of it goes
+            install.clean_up(data)
+            stage.remove_staged(data)
+            _watched.update(data="", outside=[])
+            cli._as_owner_of = owner_of()
+            with installer(Fake(kind=install.PIP, restarts=False)):
+                assert _update(config, **where)[0] == 1
+                assert stage.read_staged(data) is not None
+                with open(os.path.join(mirror, SUMS), "w") as fh:
+                    fh.write("0" * 64 + "  " + wheel(MAJOR) + "\n")
+                _watched["data"] = data
+                code, out, err = _update(config, **where)
+            _watched["data"] = ""
+            assert code == 1 and "is refused" in err, err
+            assert stage.read_staged(data) is None and not _watched["outside"], _watched
+        finally:
+            _watched["data"] = ""
+            cli._as_owner_of, cli._other_owner, cli._roots_updates_folder = kept
+        if os.name == "posix":
+            real = os.geteuid, os.stat, os.lstat
+            data = os.path.join(tmp, "verified")
+            updates = os.path.join(data, "updates")
+            staged = os.path.join(updates, "staged")
+            root = types.SimpleNamespace(st_uid=0, st_gid=0, st_mode=stat.S_IFDIR)
+            account = types.SimpleNamespace(st_uid=991, st_gid=990, st_mode=stat.S_IFDIR)
+
+            def said(roots: str) -> str:
+                """What is said when `roots` is root's and all else in the folder isn't."""
+                os.geteuid = lambda: 0
+                os.stat = lambda p, **k: account if p == data else real[1](p, **k)
+                os.lstat = lambda p, **k: root if p == roots else (
+                    real[2](p, **k) and account)
+                try:
+                    return cli._roots_updates_folder(data)
+                finally:
+                    os.geteuid, os.stat, os.lstat = real
+            for path in (updates, staged, os.path.join(staged, MAJOR),
+                         os.path.join(updates, "update.lock"),
+                         os.path.join(updates, "pending.json")):
+                assert os.path.lexists(path) and said(path).startswith(f"{path} belongs to root")
+                assert f"chown -R 991:990 '{updates}'" in said(path), said(path)
+            assert said("") == ""
+    print("--update as root: what it writes and removes in the data folder is the folder's "
+          "owner's; a --from folder only root can read; what is root's in updates/ is said  OK")
+
+
+# --update in an interpreter of its own, as the command line has it: what is imported, and
+# what is asked of the network, while root acts as the data folder's owner
+_AS_OWNER = """
+import contextlib, os, sys
+from ser2netweb import cli
+from ser2netweb.updates import howto, install
+if sys.platform == "win32":   # (there --update never acts as another account, and what
+    from ser2netweb import winservice   # sets a file's access rights loads this)
+found, inside = [], [False]
+def network(event, args):
+    if inside[0] and event.startswith(("socket.", "urllib.")):
+        found.append(event)
+sys.addaudithook(network)
+@contextlib.contextmanager
+def as_owner(folder):
+    before, was = set(sys.modules), inside[0]
+    inside[0] = True
+    try:
+        yield
+    finally:
+        inside[0] = was
+        found.extend(sorted(set(sys.modules) - before))
+class Fake(install.Installer):
+    def available(self):
+        return True, ""
+    def begin(self, data_dir, request):
+        pass
+cli._as_owner_of, cli._other_owner = as_owner, os.stat
+cli._roots_updates_folder = lambda folder: ""
+install.installer_for = lambda state: Fake(kind=install.PIP, restarts=False)
+howto.asset_key = lambda kind=None: "wheel"
+code = cli.update(sys.argv[1], version=sys.argv[2], yes=True)
+sys.stdout.flush()
+print("while acting as the owner:", found)
+sys.exit(code)
+"""
+
+
+def test_nothing_loaded_as_the_owner():
+    """--update as root in another account's data folder, from a web server: the sources are
+    asked as root, and no module is loaded first while root acts as that account, which may
+    be unable to read them (the files the standalone binary unpacked are root's only)."""
+    import functools
+    import http.server
+    import subprocess
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        mirror = _mirror(tmp, MAJOR)
+        srv = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), functools.partial(Quiet, directory=mirror))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            config = os.path.join(tmp, "data", "config.json")
+            os.makedirs(os.path.dirname(config))
+            with open(config, "w", encoding="utf-8") as fh:
+                json.dump({"updates": {"require_github_match": False, "sources": [
+                    {"kind": "url", "url": f"http://localhost:{srv.server_port}/"}]}}, fh)
+            root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            done = subprocess.run(
+                [sys.executable, "-c", _AS_OWNER, config, MAJOR], cwd=root, timeout=120,
+                capture_output=True, text=True, encoding="utf-8",
+                env={**os.environ, "PYTHONIOENCODING": "utf-8", "NO_PROXY": "*"})
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        assert done.returncode == 0, (done.stdout[-600:], done.stderr[-600:])
+        assert "while acting as the owner: []" in done.stdout, done.stdout[-600:]
+        assert stage.read_staged(os.path.dirname(config))["version"] == MAJOR
+    print("--update as root from a web server: nothing is asked or loaded for the first time "
+          "while root acts as the data folder's owner  OK")
+
+
+def test_outcome_already_removed():
+    """The new version read the installer's outcome.json and removed it before --update
+    looked: update-state.json says how it ended. An exit code 0 for the version that runs."""
+    from ser2netweb.updates import service
+
+    with tempfile.TemporaryDirectory() as tmp:
+        mirror = _mirror(tmp, MAJOR)
+        kept = cli.UPDATE_OUTCOME_EXTRA_S, install.HEALTH_TIMEOUT_S
+        cli.UPDATE_OUTCOME_EXTRA_S, install.HEALTH_TIMEOUT_S = 2.0, 1.0
+        try:
+            for state, files_gone, expected in (
+                    (install.INSTALLED, True, 0), (install.ROLLED_BACK, True, 1),
+                    (install.INSTALLED, False, 1)):   # (the installer still decides)
+                def then(data_dir, request, state=state, files_gone=files_gone):
+                    service.save_state(os.path.join(data_dir, service.STATE_FILE), {
+                        "format": service.STATE_FORMAT,
+                        "last": {"id": request["id"], "state": state, "detail": "said so"}})
+                    if files_gone:
+                        install.clean_up(data_dir)
+                data = os.path.join(tmp, f"{state}-{files_gone}")
+                os.makedirs(data)
+                config = os.path.join(data, "config.json")
+                with open(config, "w", encoding="utf-8") as fh:
+                    json.dump({"updates": {"require_github_match": False}}, fh)
+                with installer(Fake(kind=install.WINDOWS_SERVICE, then=then)):
+                    code, out, err = _update(config, yes=True, source_dir=mirror)
+                assert code == expected, (state, files_gone, code, err)
+                if state == install.ROLLED_BACK:
+                    assert "(rolled-back): said so" in err, err
+                elif not files_gone:
+                    assert "has not said how it ended" in err, err
+        finally:
+            cli.UPDATE_OUTCOME_EXTRA_S, install.HEALTH_TIMEOUT_S = kept
+        # the version that runs, asked for by name: up to date, as without --version
+        with installer(Fake(kind=install.PIP, restarts=False)):
+            code, out, err = _update(config, yes=True, version=__version__, source_dir=mirror)
+        assert code == 0 and f"up to date: ser2netweb {__version__}" in out, (code, err)
+    print("--update: an outcome the new version removed first is read from update-state.json; "
+          "--version X of the version that runs is up to date  OK")
+
+
 def main():
     test_installer_for()
     test_pip()
@@ -2473,6 +2734,9 @@ def main():
     test_rest_api()
     test_pages()
     test_command_line()
+    test_written_as_the_owner()
+    test_nothing_loaded_as_the_owner()
+    test_outcome_already_removed()
     print("\nPASS: installing a release (the flow, the check of itself, REST, pages, "
           "--update)")
 

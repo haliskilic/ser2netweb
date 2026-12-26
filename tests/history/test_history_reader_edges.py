@@ -4,13 +4,19 @@ segments made byte by byte, then damaged on purpose. Fast: no server, no socket.
 
 Checked:
   * the reader's bounds: the shared block cache (a key kept once, large blocks not kept,
-    the oldest dropped first), a folder entry that is no file (a directory named like a
-    segment, a dangling link) never stops a read, a raw archive's members (other files
+    the oldest dropped first), a closed segment's block index read only when a block of it
+    is needed and kept within a budget, usage() without it (and kept while the files stay
+    the same), a folder entry that is no file (a directory named like a segment: a GAP in
+    its place; a dangling link) never stops a read, a raw archive's members (other files
     left out, too many or too large refused) and one without manifest.json;
   * damage is told, never a crash: a block whose header names the wrong number of records
     (a GAP "damaged" in its place; an export stops with ExportError), a segment too large
     to be one, a source that fails to open its files (sessions, a search, verify), a
     segment's first block unreadable (no SNAPSHOT: its sessions unknown);
+  * what can't be read is said: a segment that can't be opened once, one that lost its end,
+    a damaged block in a segment without footer (the blocks after it are read), a block
+    index that can't be read, a folder that can't be listed; a damaged segment header hides
+    no record; the archive neither takes the line for a new one nor passes over records;
   * sessions from SNAPSHOT records: a session id that is no number left out, a session
     another segment's SNAPSHOT no longer lists ended "not-recorded", a close without its
     open; the index of the segment being written taken from its store (live_index) or,
@@ -34,7 +40,9 @@ Run: python3 tests/history/test_history_reader_edges.py
 """
 from __future__ import annotations
 
+import builtins
 import datetime
+import errno
 import hashlib
 import io
 import json
@@ -55,9 +63,11 @@ from tests._history_data import START, Clock
 from ser2netweb import storage
 from ser2netweb.can.frame import Frame
 from ser2netweb.history import export as X
+from ser2netweb.history.archive import manager as AM
 from ser2netweb.history import reader as RD
 from ser2netweb.history import records as R
 from ser2netweb.history import segment as S
+from ser2netweb.history import store as ST
 from ser2netweb.history.reader import HistoryReader, write_archive
 from ser2netweb.history.store import HistoryStore
 
@@ -167,7 +177,378 @@ def text_lines(reader: HistoryReader, **opts) -> list[str]:
     return body.decode("utf-8").splitlines()
 
 
+def unread(events: list) -> list[tuple]:
+    """(why, kind, segment) of the events that stand for records the reader could not read."""
+    return [(e.attrs["why"], e.attrs.get("kind"), e.attrs["seq"]) for e in events
+            if X.damage_of(e) is not None]
+
+
+class Failing(RD._FolderSource):
+    """A folder whose files named in `fail` can't be opened (that many times)."""
+
+    def __init__(self, folder: str, **fail: int) -> None:
+        super().__init__(folder)
+        self.fail = {S.segment_name(int(k[1:])): n for k, n in fail.items()}
+        self.opened = 0
+
+    def open(self, name):
+        if self.fail.get(name, 0) > 0:
+            self.fail[name] -= 1
+            raise OSError(errno.EIO, "Input/output error (test)")
+        self.opened += 1
+        return super().open(name)
+
+
+def refused_export(reader: HistoryReader, fmt: str = "text", **opts) -> str:
+    try:
+        b"".join(X.iter_export(reader, fmt, **opts))
+    except X.ExportError as e:
+        return str(e)
+    raise AssertionError(f"a {fmt} export of a history that can't be read was made whole")
+
+
 # ---------------------------------------------------------------------------- the reader
+def test_segment_not_opened_once():
+    """A segment that can't be opened for a moment is a GAP in its place, and read the next
+    time; the newest one's records are numbered as its store says."""
+    with Tmp() as tmp:
+        folder = four_segments(tmp)
+        with HistoryReader(folder) as r:
+            whole = [e.no for e in r.iter_events()]
+            spans = [(i.blocks[0].first_no, i.blocks[-1].last_no) for i in r.segments()]
+        for seq in (1, 2, 4):
+            with HistoryReader(Failing(folder, **{f"s{seq}": 1})) as r:
+                got = list(r.iter_events())
+                assert unread(got) == [("damaged", "io", seq)], (seq, unread(got))
+                gap = next(e for e in got if X.damage_of(e))
+                assert gap.no == spans[seq - 1][0], (seq, gap.no, spans)
+                if seq < 4:   # (up to the segment after it)
+                    assert gap.attrs["records"] == spans[seq - 1][1] - gap.no + 1, gap.attrs
+                assert [e.no for e in r.iter_events()] == whole, "read again"
+            for fmt in ("text", "sessions-json"):
+                with HistoryReader(Failing(folder, **{f"s{seq}": 1})) as r:
+                    assert "Input/output error" in refused_export(r, fmt), (seq, fmt)
+        # a range that begins within the segment's time, a page after a cursor within it
+        with HistoryReader(folder) as r:
+            info, info4 = r.segments()[1], r.segments()[3]
+            info4.blocks = list(info4.blocks)
+        with HistoryReader(Failing(folder, s2=99)) as r:
+            evs = list(r.iter_events(info.max_ts, None))
+            assert unread(evs)[0] == ("damaged", "io", 2), unread(evs)
+            page = r.events(cursor=str(spans[1][0] + 1), limit=1)
+            assert unread(page["events"]) == [("damaged", "io", 2)], page
+            page = r.events(cursor=page["next"], limit=1)   # (said once, then on)
+            assert unread(page["events"]) == [] and page["events"][0].no > spans[1][1], page
+        # one read before and then written on, that fails: _read says so each time (the
+        # archive's index asks it), a listing keeps what was read of it
+        with open(os.path.join(folder, S.segment_name(4)), "rb") as fh:
+            data = fh.read()
+        ends = [b.offset for b in info4.blocks]
+        cut = os.path.join(tmp, "cut")
+        shutil.copytree(folder, cut)
+        newest = os.path.join(cut, S.segment_name(4))
+        with open(newest, "wb") as fh:
+            fh.write(data[:ends[-1]])
+        with HistoryReader(Failing(cut)) as r:
+            before = [tuple(b) for b in r.segments()[3].blocks]
+            assert len(before) == len(ends) - 1 > 0, (len(before), len(ends))
+            with open(newest, "wb") as fh:
+                fh.write(data)
+            r._src.fail[S.segment_name(4)] = 3
+            seg = r.segments()[3]
+            assert [tuple(b) for b in seg.blocks] == before and not seg.problem, seg.problem
+            for _ in range(2):
+                seg.problem = ""
+                r._read(seg)
+                assert seg.problem and seg.io and len(seg.blocks) == len(before), seg.problem
+            assert [len(i.blocks) for i in r.segments()][3] == len(ends), "read again"
+        # the archive: the watermark is not above the newest record, nothing is passed over
+        mark = {"no": spans[3][1], "gen": 1}
+        with HistoryReader(Failing(folder, s4=1)) as r:
+            r.live_index = lambda seq: (seq, spans[3][1], None)
+            assert not AM.restarted(mark, 1, r.segments()), "taken for a new history"
+        with HistoryReader(Failing(folder, s2=3)) as r:
+            p = AM.plan(r.segments(), None, False)
+            assert (p.after, p.upto, p.missed) == (0, spans[3][1], None), p
+            try:
+                list(AM._Range(r, p.after, p.upto).iter_events())
+            except X.ExportError as e:
+                assert "tried again later" in str(e), e
+            else:
+                raise AssertionError("an archive file went on over a segment not read")
+
+
+def test_dropped_while_it_is_listed():
+    """A segment the limit drops between the listing and its reading is left out (not
+    damage); a folder that can't be listed is an error, not an empty history."""
+    with Tmp() as tmp:
+        folder = four_segments(tmp)
+
+        class Dropping(RD._FolderSource):
+            def open(self, name):
+                if name == S.segment_name(1):
+                    with builtins.open(os.path.join(folder, S.segment_name(2)), "rb") as fh:
+                        anchor = S.parse_header(fh.read(4096)).prev_chain
+                    S.write_manifest(folder, {**S.read_manifest(folder), "anchor_seq": 2,
+                                              "anchor": anchor.hex()})
+                    raise FileNotFoundError(errno.ENOENT, "gone", name)
+                return super().open(name)
+
+        with HistoryReader(Dropping(folder)) as r:
+            assert [i.seq for i in r.segments()] == [2, 3, 4]
+            assert unread(list(r.iter_events())) == []
+        with HistoryReader(folder) as r, mock.patch.object(
+                RD.os, "listdir", side_effect=OSError(errno.EMFILE, "Too many open files")):
+            try:
+                r.events()
+            except OSError as e:
+                assert e.errno == errno.EMFILE, e
+            else:
+                raise AssertionError("a folder that can't be listed read as empty")
+        with HistoryReader(os.path.join(tmp, "none"), folder=True) as r:
+            assert r.events()["events"] == []
+
+
+def test_damaged_header_hides_nothing():
+    with Tmp() as tmp:
+        folder = four_segments(tmp)
+        with HistoryReader(folder) as r:
+            whole = [(e.no, e.payload) for e in r.iter_events()]
+        for seq in (2, 4):
+            with builtins.open(os.path.join(folder, S.segment_name(seq)), "rb") as fh:
+                kept = fh.read()
+            for footer in (True, False):
+                if not footer:
+                    cut_footer(folder, seq)
+                replace_bytes(os.path.join(folder, S.segment_name(seq)), 10, b"\xff\xff")
+                with HistoryReader(folder) as r:
+                    got = [(e.no, e.payload) for e in r.iter_events()]
+                    assert got == whole, (seq, footer, len(got), len(whole))
+                    v = r.verify()
+                assert v["broken_at"] == seq and "checksum" in v["problem"], v
+            with builtins.open(os.path.join(folder, S.segment_name(seq)), "wb") as fh:
+                fh.write(kept)
+        # a whole header of a format to come: not read, said
+        path = os.path.join(folder, S.segment_name(2))
+        with builtins.open(path, "rb") as fh:
+            head = S.parse_header(fh.read(4096))
+        replace_bytes(path, 0, S.build_header(KEY, 2, head.created_ns, head.prev_chain, fmt=9))
+        with HistoryReader(folder) as r:
+            assert unread(list(r.iter_events())) == [("damaged", "format", 2)]
+            first = r.segments()[1].blocks[0].first_no
+            assert AM.still_damaged(r, first), "an archive would try it for ever"
+
+
+def test_segment_that_lost_its_end():
+    """An older segment cut in the middle: a GAP for the records missing, an export stops."""
+    with Tmp() as tmp:
+        folder = four_segments(tmp)
+        with HistoryReader(folder) as r:
+            info = r.segments()[1]
+            last = info.blocks[-1]
+            total = len(list(r.iter_events()))
+        with open(os.path.join(folder, info.name), "r+b") as fh:
+            fh.truncate(last.offset + 50)
+        with HistoryReader(folder) as r:
+            for _again in range(2):
+                evs = list(r.iter_events())
+                assert unread(evs) == [("damaged", "format", 2)], unread(evs)
+            gap = next(e for e in evs if X.damage_of(e))
+            assert (gap.no, gap.attrs["records"]) == (last.first_no, last.nrec), gap.attrs
+            assert len(evs) == total - last.nrec + 1
+            assert "segment 2" in refused_export(r)
+
+
+def test_numbers_skipped_after_a_lost_end():
+    """An unclean stop with no footer in the segment before the one begun then: the record
+    numbers the store skipped (its MARK) are no missing records, exports go on; records
+    really missing there are still said, and only those."""
+    real = open
+    for how in ("begun", "in use"):   # (the newest segment: nothing written, not opened)
+        with Tmp() as tmp:
+            folder = many_blocks(tmp)
+            cut_footer(folder)
+            path = os.path.join(folder, S.segment_name(1))
+            if how == "begun":
+                real(os.path.join(folder, S.segment_name(2)), "wb").close()
+
+            def fails(name, *args, _path=path, _how=how, **kw):
+                if _how == "in use" and str(name) == _path:
+                    raise PermissionError(13, "in use", _path)
+                return real(name, *args, **kw)
+
+            with mock.patch.object(ST, "open", fails, create=True), \
+                    mock.patch.object(HistoryStore, "OPEN_WAIT_S", 0):
+                st = new_store(tmp, Clock())
+                st.from_device(b"after")
+                st.close()
+            with HistoryReader(folder) as r:
+                infos = r.segments()
+                assert [i.closed for i in infos] == [False, True], how
+                last, after = infos[0].blocks[-1], infos[1].blocks[0]
+                assert after.first_no - last.last_no > 900_000, (how, last, after)
+                for _again in range(2):
+                    assert unread(list(r.iter_events())) == [], how
+                assert any(e.payload == b"after" for e in r.iter_events()), how
+                assert text_lines(r), how   # (an export is made to its end)
+            if how == "in use":   # (the MARK's numbers begin at 1 there: nothing to tell)
+                continue
+            with real(path, "r+b") as fh:
+                fh.truncate(last.offset + 5)
+            with HistoryReader(folder) as r:
+                for _again in range(2):
+                    evs = list(r.iter_events())
+                    assert unread(evs) == [("damaged", "format", last.nrec)], unread(evs)
+                gap = next(e for e in evs if X.damage_of(e))
+                assert gap.no == last.first_no, (gap.no, last)
+                assert "segment 1" in refused_export(r)
+
+
+def test_damage_in_a_segment_without_footer():
+    """The blocks after a damaged one are read, the damaged place is a GAP, and a raw
+    archive holds all of it (its check finds the damage)."""
+    with Tmp() as tmp:
+        folder = many_blocks(tmp, blocks=8)
+        with HistoryReader(folder) as r:
+            blocks = list(r.segments()[0].blocks)
+        cut_footer(folder)
+        path = os.path.join(folder, S.segment_name(1))
+        for at, bad in ((4, blocks[4]), (0, blocks[0])):
+            with builtins.open(path, "rb") as fh:
+                kept = fh.read()
+            replace_bytes(path, bad.offset + S.BLOCK_HEAD_LEN + 2, b"\x55\x55\x55")
+            with HistoryReader(folder) as r:
+                evs = r.events(limit=1000)["events"]
+                assert unread(evs) == [("damaged", "format", 1)], (at, unread(evs))
+                gap = next(e for e in evs if X.damage_of(e))
+                assert (gap.no, gap.attrs["records"]) == (bad.first_no, bad.nrec), gap.attrs
+                assert len(r.segments()[0].blocks) == len(blocks)
+                assert evs[-1].no == blocks[-1].last_no, evs[-1]
+                refused_export(r)
+            out = os.path.join(tmp, f"line{at}.zip")
+            write_archive(folder, out, strict=True)
+            with HistoryReader(out) as r:
+                v = r.verify()
+                assert v["status"] == "broken", v
+                assert len(r.segments()[0].blocks) == len(blocks)
+            with builtins.open(path, "wb") as fh:
+                fh.write(kept)
+
+
+def test_block_index_on_demand():
+    """A closed segment's block index is read when a block of it is needed, not to list the
+    segments, for their sessions, for a page after the end or for usage(); those kept stay
+    within a budget; one that can't be read is a GAP for the segment."""
+    with Tmp() as tmp:
+        folder = many_blocks(tmp, blocks=40)
+        for _again in range(2):   # (each start of so small a line writes its segment on)
+            with mock.patch.object(HistoryStore, "REOPEN_MAX", 0):
+                st = new_store(tmp, Clock(start=START + (_again + 1) * 10**12))
+                for i in range(40):
+                    st.from_device(b"more %d" % i)
+                    st.flush().result()
+                st.close()
+        real, reads = RD.read_index, []
+
+        def counted(*a):
+            reads.append(1)
+            return real(*a)
+
+        with mock.patch.object(RD, "read_index", counted), HistoryReader(folder) as r, \
+                mock.patch.object(RD, "tick", side_effect=RD.tick) as ticks:
+            infos = r.segments()
+            assert len(infos) == 3 and all(i.closed for i in infos), len(infos)
+            assert ticks.call_count >= 3, "the event loop waits for no segment list"
+            last = infos[-1].blocks[-1].last_no
+            assert sum(len(i.blocks) for i in infos) > 120
+            assert r.events(cursor=str(last))["events"] == [] and r.usage()["records"] == last
+            assert len(r.sessions()["sessions"]) == 1 or reads   # (its records: one index)
+            reads.clear()
+            page = r.events(cursor=str(infos[2].blocks[0].first_no), limit=5)["events"]
+            assert len(page) == 5 and len(reads) <= 1, len(reads)
+            want = [e.no for e in r.iter_events()]
+            assert [e.no for e in r.iter_events(order="desc")] == want[::-1]
+            for i, info in enumerate(infos):
+                with builtins.open(os.path.join(folder, info.name), "rb") as fh:
+                    foot = S.read_footer(S.file_reader(fh), info.size, 0)
+                refs = S.footer_blocks(foot.meta)
+                assert info.blocks[0] == refs[0] and info.blocks[-1] == refs[-1], i
+                assert list(info.blocks) == refs and len(info.blocks) == len(refs), i
+                assert list(reversed(info.blocks)) == refs[::-1], i
+                assert (info.min_ts, info.max_ts) == (min(b.min_ts for b in refs),
+                                                      max(b.max_ts for b in refs)), i
+            one = 45 * S.BlockIndex.COST
+            with mock.patch.object(RD, "_INDEXES", RD._BlockCache(one, part=1)):
+                assert [e.no for e in r.iter_events()] == want
+                assert 0 < RD._INDEXES.used <= one, RD._INDEXES.used
+        src = Failing(folder)
+        with HistoryReader(src) as r:
+            infos = r.segments()
+            src.fail[infos[1].name] = 10**6
+            evs = list(r.iter_events())
+            assert unread(evs) == [("damaged", "io", 2)], unread(evs)
+            gap = next(e for e in evs if X.damage_of(e))
+            assert gap.no + gap.attrs["records"] == infos[2].blocks[0].first_no, gap.attrs
+            src.fail.clear()
+            assert [e.no for e in r.iter_events()] == want
+
+
+def test_usage_is_kept():
+    """usage() of a folder whose files stay the same opens none of them again."""
+    with Tmp() as tmp:
+        folder = four_segments(tmp)
+        with HistoryReader(folder) as r:
+            refs = [b for i in r.segments() for b in i.blocks]
+            oldest = r.segments()[0].min_ts
+        want = {"segments": 4, "oldest": oldest, "newest": refs[-1].max_ts,
+                "first_seq": 1, "last_seq": 4, "records": refs[-1].last_no}
+        for n in range(3):
+            src = Failing(folder)
+            with HistoryReader(src) as r:
+                got = r.usage()
+            assert {k: got[k] for k in want} == want, got
+            assert got["used"] == storage.folder_bytes(folder)
+            assert (src.opened == 0) == (n > 0), (n, src.opened)
+        os.remove(os.path.join(folder, S.segment_name(1)))
+        with HistoryReader(folder) as r:
+            assert (r.usage()["segments"], r.usage()["first_seq"]) == (3, 2), r.usage()
+
+
+def test_session_index_of_a_growing_segment():
+    """The open segment grows while its store is asked for its sessions: those in the newer
+    blocks are not missed; a block not read once is read again."""
+    with Tmp() as tmp:
+        st = new_store(tmp, Clock())
+        folder = os.path.join(tmp, KEY)
+        a = st.open_session("raw", "10.0.0.1:1", "ali", "operator")
+        for i in range(6):
+            st.to_device(a, b"x%d" % i)
+            st.flush().result()
+        with HistoryReader(folder) as r:
+            b = []
+
+            def live(seq):
+                got = st.open_index().result(60)
+                st.close_session(a, "done")   # (meanwhile, and another request lists it)
+                b.append(st.open_session("raw", "10.0.0.2:2", "veli", "operator"))
+                st.flush().result(60)
+                r.segments()
+                return got
+
+            r.live_index = live
+            r.sessions()
+            got = {s["sid"]: (s.get("user"), s["open"]) for s in r.sessions()["sessions"]}
+            assert got == {a: ("ali", False), b[0]: ("veli", True)}, got
+        st.close()
+        cut_footer(folder)
+        with HistoryReader(folder) as r, mock.patch.object(RD, "INDEX_RETRY_S", 0.0):
+            real = r._raw
+            r._raw = lambda info, ref: (_ for _ in ()).throw(OSError(errno.EIO, "once"))
+            assert r._index(r.segments()[0]).find(a) is None
+            r._raw = real
+            assert r._index(r.segments()[0]).find(a) is not None, "read again"
+
+
 def test_block_cache_bounds():
     c = RD._BlockCache(4000)
     c.put("a", [1], 100)
@@ -184,7 +565,7 @@ def test_block_cache_bounds():
 
 def test_entries_that_are_no_segment():
     """A directory named like a segment (and a dangling link) next to real segments: the
-    reader goes on, verify names it, a raw archive leaves it out (strict: OSError)."""
+    reader goes on (a GAP in its place), verify names it, a raw archive leaves it out (strict: OSError)."""
     with Tmp() as tmp:
         folder = four_segments(tmp)
         before = HistoryReader(folder).events(limit=1000)["events"]
@@ -192,9 +573,10 @@ def test_entries_that_are_no_segment():
         with HistoryReader(folder) as r:
             infos = r.segments()
             assert [i.seq for i in infos] == [1, 2, 3, 4, 5]
-            assert infos[-1].problem and not infos[-1].blocks, infos[-1].problem
+            assert infos[-1].problem and infos[-1].io, infos[-1].problem
             got = r.events(limit=1000)["events"]
-            assert [e.no for e in got] == [e.no for e in before]
+            assert [e.no for e in got[:-1]] == [e.no for e in before]
+            assert unread(got) == [("damaged", "io", 5)] and got[-1].no == before[-1].no + 1
             v = r.verify()
         assert v["status"] == "broken" and v["broken_at"] == 5, v
         assert "segment 5 can't be read" in v["problem"], v["problem"]
@@ -273,7 +655,7 @@ def test_segment_too_large():
             with HistoryReader(folder) as r:
                 info = r.segments()[0]
                 assert info.problem == "the segment is too large to be one", info.problem
-                assert r.events()["events"] == []
+                assert unread(r.events()["events"]) == [("damaged", "format", 1)]
                 v = r.verify()
             assert v["status"] == "broken" and v["broken_at"] == 1, v
             assert f"too large to be a segment ({size} bytes)" in v["problem"], v["problem"]

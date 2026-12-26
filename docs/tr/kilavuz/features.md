@@ -39,12 +39,13 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   Command → Break*, telnet'te `send brk`) ve RFC 2217 istemcisininki (SET-CONTROL BREAK
   on/off ya da IAC BRK), kendilerinden önce gönderilen veriden sonra seri hatta ulaşır
   (telnet BREAK'i 0,25 sn sürer); salt okunur eşleme BREAK göndermez, bir RFC 2217
-  istemcisinin açık bırakıp ayrıldığı BREAK de kapatılır. Raw TCP'de bant içi BREAK yoktur.
-  Komutlar veriyle sıralarını korur: istemcinin bir RFC 2217 ayar değişikliğinden önce
-  gönderdiği veri eski ayarla çıkar. RFC 2217 istemcisi ayrıca SIGNATURE'a (`ser2net` ya da
-  eşlemenin **RFC 2217 imzası**), BREAK / DTR / RTS ve gelen yön akış kontrolü sorgularına
-  ve hat/modem durumu maskelerine yanıt alır; akış kontrolü aynı anda tek moddadır.
-  Desteklenmeyen bir telnet seçeneği her istendiğinde reddedilir.
+  istemcisinin açık bırakıp ayrıldığı BREAK de kapatılır. Aralarında veri olmadan bir
+  kerede gönderilen BREAK'ler tek sayılır ve bir seferde en çok birkaçı uygulanır. Raw
+  TCP'de bant içi BREAK yoktur. Komutlar veriyle sıralarını korur: istemcinin bir RFC 2217 ayar
+  değişikliğinden önce gönderdiği veri eski ayarla çıkar. RFC 2217 istemcisi ayrıca
+  SIGNATURE'a (`ser2net` ya da eşlemenin **RFC 2217 imzası**), BREAK / DTR / RTS ve gelen
+  yön akış kontrolü sorgularına ve hat/modem durumu maskelerine yanıt alır; akış kontrolü
+  aynı anda tek moddadır. Desteklenmeyen bir telnet seçeneği her istendiğinde reddedilir.
 - **Client-side sanal COM:** uzaktaki portu yerel `COMx`/`tty` olarak göstermek için
   reçeteler (pyserial `rfc2217://`; Linux'ta rfc2217 eşlemesi için ttynvt, raw eşleme için
   `socat`; Windows'ta com0com + hub4com'un `com2tcp-rfc2217.bat`'ı, HW VSP3) — bkz.
@@ -144,7 +145,8 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   bunu bitirir). Seri portu ve MQTT bağlantısı ancak dinleyicisi açıldıktan sonra açılır;
   denemeler cihaza dokunmaz.
 - **Erişim kontrolü (eşleme başına):** izinli IP/CIDR listesi, **yüksek-öncelikli**
-  istemci IP'leri (doluyken eski istemciyi atar), max bağlantı, eski-kullanıcıyı-at (yeni
+  istemci IP'leri (doluyken eski istemciyi atar), max bağlantı (varsayılan 1),
+  eski-kullanıcıyı-at (yeni
   istemci öncelikli olmayan en eskiyi atar, öncelikli bir istemciyi asla: yalnızca
   öncelikli istemciler bağlıyken reddedilir), salt-okunur, banner, open/close string,
   `closeon` (Modbus gateway banner, open/close string ve `closeon` kullanmaz).
@@ -197,9 +199,10 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
     beklerken nedeniyle birlikte *cihaz yok* olarak kalır, bildirimler bir kez *cihaz
     koptu*, *cihaz geri geldi*yi de ancak işe yarayan bir açılıştan sonra der) ve son
     istemci ayrıldıktan **Son istemciden sonra portu açık tut (sn)** (`port_linger_s`,
-    varsayılan 2) kadar sonra kapatır; arada başka bir program cihazı kullanabilir. Açılış
-    dizgesi o zaman her açılışta gönderilir, RTS / DTR de her seferinde ayarlanır. Web
-    konsolu istemci sayılır; hex görünümü, MQTT ve sorgu dizesi portu açmaz.
+    varsayılan 2) kadar sonra ve cihaz onun gönderdiklerini alınca kapatır; arada başka bir
+    program cihazı kullanabilir. Açılış dizgesi o zaman her açılışta gönderilir, RTS / DTR
+    de her seferinde ayarlanır. Web konsolu istemci sayılır; hex görünümü, MQTT ve sorgu
+    dizesi portu açmaz.
   - **Port havuzları** (klasik ser2net'in rotator'ları; **Ayarlar → Port havuzları**,
     `config.json`'da `pools`): birkaç eşleme için dinlenen tek bir TCP portu. Bir eşleme
     havuza havuzun adıyla katılır (**Port havuzu**, `network.pool`: TCP sunucu, raw /
@@ -298,7 +301,7 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
 - **Türkçe / İngilizce arayüz:** üst menüdeki **TR / EN** ile seçilir (tarayıcıda hatırlanır);
   seçilmemişse tarayıcının dili ya da admin'in **Ayarlar → Web arayüzü erişimi**'nde seçtiği
   varsayılan dil.
-  Bildirimler varsayılan dille gider; log'lar, audit log ve REST API İngilizce kalır.
+  Bildirimler varsayılan dille gider; log'lar, denetim kaydı ve REST API İngilizce kalır.
 
 ## Gözlemlenebilirlik ve trace
 
@@ -315,7 +318,8 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   `ser2net_mapping_bytes_in_total` / `ser2net_mapping_bytes_out_total`) seri cihazdan
   okunan ve cihaza yazılan baytlardır; cihazı kaç istemci paylaşırsa paylaşsın bir kez
   sayılır (serial↔serial: A → B / B → A). Ağdan gelip cihaza yazılamayan veri (port açık
-  değilken ya da bir UDP datagram'ı kuyruğu dolu bulduğunda) atılmış sayılır
+  değilken, port cihaz onu almadan kapandığında, istemcinin oturumu daha önce bittiğinde ya
+  da bir UDP datagram'ı kuyruğu dolu bulduğunda) atılmış sayılır
   (`bytes_dropped`, `ser2net_mapping_bytes_dropped_total`), panoda işaretlenir ve loglanır.
 - **Trafik geçmişi** (3.6.0): her eşleme ve CAN hattı kimin ne zaman ve nereden bağlandığını,
   cihaza neyin gidip geri geldiğini ve hatta ne olduğunu, hat başına bir boyuta kadar,
@@ -335,7 +339,9 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
 - **Bildirimler:** webhook (JSON, Slack, Microsoft Teams, Discord, Telegram) ve/veya e-posta
   (SMTP). Varsayılan olarak açık olanlar: cihaz koptuğunda/geri geldiğinde, eşleme
   başlamadığında, dışa bağlanan bir eşleme uzak sunucusunu kaybettiğinde/yeniden
-  bulduğunda. Ayarlar'da istenirse işaretlenenler: istemci bağlanıp düştüğünde, hatalı
+  bulduğunda ve **kartın gücü kapalı olabilir** (bir sıfırlamanın gücü açma
+  isteği başarısız oldu: [Önyükleyici ortamı](bootloader.md)). Ayarlar'da istenirse
+  işaretlenenler: istemci bağlanıp düştüğünde, hatalı
   girişte, veri diski neredeyse dolduğunda (trace'lerin beklediği boş alanın altına inince;
   all.log her durumda uyarır), **cihazdan veri gelmemesi** (eşlemenin formundaki *Alarmlar*
   bölümünde *Veri yok alarmı*: port açık ama cihaz o kadar saniyedir hiçbir şey göndermedi ya da
@@ -360,14 +366,21 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   (daha yeni bir sürümün ilk açılışı), **güncelleme başarısız** (bkz. [*Güncellemeler*](updates.md)),
   **trafik içeriği eşleşti** (bir eşlemenin içerik kuralları: cihazın gönderdiklerinde ya da
   ona gönderilenlerde bir metin, düzenli ifade ya da hex baytlar, kısa bir alıntıyla; bkz.
-  [Trafik içeriği uyarıları](content-alerts.md)) ve **içerik kuralı kapatıldı**
-  (düzenli ifadesi çok uzun sürdü).
+  [Trafik içeriği uyarıları](content-alerts.md)), **içerik kuralı kapatıldı**
+  (düzenli ifadesi çok uzun sürdü), bir **CAN hattı alarmı** ve geçmesi
+  ([CAN hatları](can.md)), bir hattın **trafik geçmişinin** kaydedilmemesi, boşluğu ya da
+  bozuk zinciri ([Trafik geçmişi](traffic-history.md)) ve bir **arşiv hedefinin** başarısız
+  olması ya da geride kalması ([Arşiv hedefleri](archives.md)).
   Ayarlar → *Bildirimler* olayları sekiz alanda listeler: *Seri hatlar*, *Ağ ve
   istemciler*, *LAN cluster*, *Güncellemeler*, *Trafik geçmişi ve arşiv*, *CAN hatları*,
   *Önyükleyici ve güç* ve *Sistem*. Her alanın, olaylarını işaretleyen ya da temizleyen
   bir **Tümü** kutusu vardır; bir olayın altındaki kısa satır onu açıklar, kişisel veri
   gönderiyorsa hangisini gönderdiğini de söyler.
-  Tekrarlar bastırılır, test mesajı gönderilebilir. Bu olaylar gönderilsin ya da gönderilmesin all.log'a yazılır.
+  Tekrarlar bastırılır (tekrar aralığı içinde yeniden kaybolan ya da geri gelen bir cihaz veya
+  uzak sunucu, durum hâlâ öyleyse aralık bitince gönderilir), dakikada en çok 20 mesaj gider,
+  bunların 15'i istemciler ve hatalı girişler için (gönderilmeyenleri all.log yazar), test
+  mesajı da gönderilebilir. Webhook ve e-posta aynı anda gönderilir: yanıt vermeyen biri
+  diğerini bekletmez. Bu olaylar gönderilsin ya da gönderilmesin all.log'a yazılır.
   Genel URL ayarlıysa (Ayarlar → Reverse proxy) her mesaj onunla biter, JSON biçiminde de
   bir `url` alanı olur. İstemci olayları istemcinin IP adresini, hatalı giriş hesap adını
   (ya da `(unknown user)`) ve IP adresini gönderir; *Kişisel verileri gönderme* seçeneği
@@ -375,7 +388,17 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   alıntılarını hiç göndermez; e-posta her alıcıya ayrı da gönderilebilir. Mesajlar *Web arayüzü erişimi*
   altında seçilen varsayılan dilde yazılır (o ayar tarayıcının dili iken İngilizce). SMTP kullanıcı adı ve parolasında ya da webhook
   adresinde Türkçe (ASCII dışı) harfler olabilir: kimlik bilgileri UTF-8 olarak (SMTP AUTH
-  PLAIN / LOGIN / CRAM-MD5), adres IDNA ve yüzde kodlamasıyla gönderilir.
+  PLAIN / LOGIN / CRAM-MD5), adres IDNA ve yüzde kodlamasıyla gönderilir. Webhook adresindeki
+  kullanıcı adı ve parola (`https://kullanıcı:parola@sunucu/yol`) HTTP Basic kimlik
+  doğrulamasıyla gönderilir.
+  **Microsoft 365** (`smtp.office365.com`, `smtp-mail.outlook.com`): ser2netweb bir posta
+  sunucusuna kullanıcı adı ve parolayla giriş yapar; Microsoft ise bu girişi (Basic kimlik
+  doğrulamalı SMTP AUTH) mevcut kuruluşlarda Ocak 2027 sonundan itibaren adım adım varsayılan
+  olarak kapatıyor. Böyle bir sunucu ayarlıysa Ayarlar → *Bildirimler* ve başlangıç logu bunu
+  söyler. Kuruluşun bir yöneticisi
+  [en çok 50 posta kutusunu](https://techcommunity.microsoft.com/blog/exchange/reminder-smtp-auth-basic-authentication-will-be-disabled-by-default-soon/4583078)
+  31 Mart 2027'ye kadar muaf tutabilir; kalıcı çözüm için kendi posta relay'inizi ya da başka
+  bir posta sunucusunu veya bir webhook'u (örneğin Teams) kullanın.
 
 ## Güvenlik ve hesaplar
 

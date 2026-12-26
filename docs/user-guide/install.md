@@ -115,7 +115,7 @@ reports, and mask IP addresses, user names and the host name in log lines you pa
 `ser2netweb --licenses` prints the license text of every component inside the
 executable (releases also attach it as `*.THIRD-PARTY-LICENSES.txt`).
 
-Build it yourself — Windows: `pwsh tools\build_standalone_windows.ps1` (what the release
+Build it yourself — Windows: `pwsh tools\build\build_standalone_windows.ps1` (what the release
 runs: the pinned python-build-standalone interpreter, the hash-locked packages, license
 texts and SBOM), or with a Python 3.12 of your own
 `pip install --require-hashes --only-binary=:all: -r requirements/lock.txt -r requirements/build.txt && pyinstaller packaging/pyinstaller/ser2netweb.spec`
@@ -125,8 +125,9 @@ Linux (in an old-glibc container, so the result runs on older distributions too)
 
 On first run:
 1. The **console** asks which local IP the admin UI binds to (machine IPs, every
-   interface for IPv4, IPv6 or both, or custom) and a port (default 8080).
-   Headless/service default is the safe **127.0.0.1**.
+   interface for IPv4, IPv6 or both, or custom) and a port (default 8080). Enter keeps
+   the address it has: the safe **127.0.0.1** on a first run, which is also the
+   headless/service default.
 2. Open the printed URL; **set the admin password** on the first screen. Open it by the
    machine's IP address or `localhost`: reached through another host name (a reverse
    proxy, the Docker host's name) the setup page also asks for the one-time code in
@@ -196,6 +197,11 @@ package (`apt install` / `dnf install` of its file) restarts a running service; 
 (`sudo apt remove ser2netweb`, `sudo dnf remove ser2netweb`) stops and disables the service
 and keeps `/var/lib/ser2netweb` and the account (delete them by hand). It is unrelated to the
 classic ser2net daemon's `ser2net` package: both can be installed.
+Where `/tmp` is mounted `noexec`, the package has both services unpack the binary in
+`/var/cache/ser2netweb` and `/var/cache/ser2netweb-helper` instead (a drop-in, `tmpdir.conf`,
+which a removal takes away). `/tmp` made `noexec` later: install the same package again
+(`apt install --reinstall`, `dnf reinstall`). A command run by hand needs such a folder too, once the service has made it:
+`sudo -u ser2netweb env TMPDIR=/var/cache/ser2netweb ser2netweb --set-password admin`.
 `gh attestation verify ser2netweb_X.Y.Z_amd64.deb -R haliskilic/ser2netweb` checks where it
 was built. The package doesn't move a 2.9.x install (`ser2net.service`, `/var/lib/ser2net`): `ser2netweb-install.sh`
 does ([*Upgrading from 2.9.x*](service.md#upgrading-from-29x) under *Run as a service*). A binary installed by
@@ -250,8 +256,10 @@ pip installs the dependencies from PyPI (ranges around the pins of `requirements
 needs the network or an index mirror; the wheels in `vendor/wheels` are for the source
 checkout. The extras `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls`
 (cryptography: self-signed certificates in-process), `can` (python-can: CAN adapters without
-a Linux driver), `dbc` (cantools: ARXML, KCD and SYM databases; DBC files need nothing)
-and `all` add the optional packages (later: `pipx inject ser2netweb paho-mqtt`). A pip /
+a Linux driver), `dbc` (cantools: ARXML, KCD and SYM databases; DBC files need nothing),
+`sftp` (asyncssh) and `smb` (smbprotocol), for the traffic history's [archive
+destinations](archives.md) over SFTP and on a Windows or Samba share, and `all` add the
+optional packages (later: `pipx inject ser2netweb paho-mqtt`). A pip /
 pipx install keeps its data in the user's data folder, never next to the package:
 
 | OS | Data folder |
@@ -358,9 +366,11 @@ sha256 is in `vendor/wheels/SHA256SUMS`, and the first launch refuses to install
 where a listed wheel differs (CI compares every wheel with the file PyPI publishes); wheels
 you add yourself aren't listed and install as they are.
 To enable the optional features (MQTT/LDAP/OIDC) on an offline source install, download
-their wheels too: `pip download -r requirements/optional.txt -d vendor/wheels`, then
-`pip install --no-index --find-links vendor/wheels -r requirements/optional.txt`. (The
-standalone binary already bundles them.)
+their wheels too: `python3 -m pip download -r requirements/optional.txt -d vendor/wheels`,
+then, in ser2netweb's folder and as the account it runs as, `python3 -m pip install
+--target lib --no-index --find-links vendor/wheels -r requirements/optional.txt` (online:
+without `--no-index --find-links vendor/wheels`; into `lib/`, as a Python the distribution
+manages takes no packages). (The standalone binary already bundles them.)
 
 ## Upgrading a source install
 
@@ -395,7 +405,7 @@ Without compose, use the `docker run` command in
 limits).
 Published image (every release; amd64, arm64, and arm/v7 for 32-bit ARM such as 32-bit
 Raspberry Pi OS): `docker pull ghcr.io/haliskilic/ser2netweb:latest`
-(or `:3.2`, `:3.2.0`); `docker-compose.yml` uses it. Up to 2.9.x the image was
+(or `:X.Y`, `:X.Y.Z`); `docker-compose.yml` uses it. Up to 2.9.x the image was
 `ghcr.io/haliskilic/ser2net`: that image no longer exists (since 2026-11-13 a pull of it
 fails, and the 2.x images are no longer on GHCR), so change the image to
 `ghcr.io/haliskilic/ser2netweb`;

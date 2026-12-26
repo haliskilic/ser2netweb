@@ -64,7 +64,8 @@ class KvaserApi:
     """The calls into CANlib (through python-can)."""
 
     def channel_info(self, channel: int) -> Dict[str, Any]:
-        """{"name": ..., "virtual": True/False/None (unknown)} of a CANlib channel."""
+        """{"name": ..., "virtual": True/False/None (unknown), "on_card": its number on its
+        device, from 0} of a CANlib channel."""
         info: Dict[str, Any] = {"name": f"CANlib channel {channel}", "virtual": None}
         try:
             from can.interfaces.kvaser import canlib
@@ -78,6 +79,7 @@ class KvaserApi:
             number = ctypes.c_uint(0)
             canlib.canGetChannelData(channel, canCHANNELDATA_CHAN_NO_ON_CARD,
                                      ctypes.byref(number), ctypes.sizeof(number))
+            info["on_card"] = int(number.value)
             info["name"] = (f"{name.value.decode('ascii', 'replace')}, channel "
                             f"{number.value + 1}")
         except Exception as e:  # CANlib missing, or no such channel
@@ -102,15 +104,23 @@ class KvaserVirtualPort:
     not to be closed from another thread), and the bridge would stop. Writes wait for the
     swap (the lock)."""
 
+    kernel_stamps = False
+
     def __init__(self, channel: int, api: Optional[KvaserApi] = None) -> None:
         self.channel = int(channel)
         self.api = api or KvaserApi()
         self.name = f"Kvaser virtual channel {self.channel}"
+        self.lost = 0        # (CANlib does not tell)
         self._bus: Any = None
         self._settings: Dict[str, Any] = {}     # what the open channel was opened with
         self._pending: Optional[Dict[str, Any]] = None   # open it again with these
         self._lock = threading.Lock()           # the channel object: writes, the swap
         self._can: Any = None
+
+    def device(self) -> str:
+        """The virtual device by its first channel: its channels are one bus."""
+        number = self.api.channel_info(self.channel).get("on_card")
+        return f"kvaser{self.channel - (number if isinstance(number, int) else 0)}"
 
     def open(self, settings: Dict[str, Any]) -> None:
         self._can = _python_can()
@@ -130,9 +140,11 @@ class KvaserVirtualPort:
             return []
         out: List[LocalFrame] = []
         msg = bus.recv(timeout)
-        while msg is not None and len(out) < 256:
+        while msg is not None:
             if msg.is_rx and not msg.is_error_frame:
                 out.append(self._local(msg))
+            if len(out) >= 256:    # (before the next one is taken from the channel)
+                break
             msg = bus.recv(0)
         return out
 

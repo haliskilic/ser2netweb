@@ -37,7 +37,8 @@ kurar:
   *Güncellemeler*'in ve şeridin gösterdiği saat bu düğümün kendi başlangıcıdır); pencerenin
   son beş dakikasında hiçbir şey başlamaz;
 - **yarıda keseceği hiçbir şey çalışmıyordur** (*Kur*'un listeledikleri: ödünç verilmiş bir
-  CAN adaptörü, bir yakalama, bir tekrar oynatma, bir iş, bir zaman çizelgesi kaydı, bir
+  CAN adaptörü, bir yakalama, bir tekrar oynatma, bir iş (konsol dizisi ya da dosya aktarımı
+  da), bir zaman çizelgesi kaydı, bir
   eşlemenin zamanlı yakalaması, onay bekleyen bir içe aktarma; varsayılan olarak
   kaydedilmemiş canlı değişiklikler onu bekletmez: log satırı yeniden başlatmanın kaç
   tanesini düşürdüğünü söyler); öyleyse pencere bitene kadar
@@ -45,28 +46,35 @@ kurar:
 
 Sonra bir adminin *Kur*'u gibi kurar (yedek, devir, yeni sürümün kendi kontrolü, geri alma);
 denetim kaydında (`update_install`) isteyen olarak `auto` yazar. Her sürüm için her pencerede
-bir kez dener: devredilemeyen bir kurulum (örneğin doğrulandıktan sonra değişmiş bir
-indirilmiş dosya) bir sonraki pencerede yeniden denenir; geri alınan ya da başarısız olan
-kendiliğinden yeniden denenmez (bir admin kurabilir). Ayarlar → *Güncellemeler* ve panodaki
+bir kez dener: devredilemeyen bir kurulum (örneğin indirilmiş dosya doğrulandıktan sonra
+değişmiştir: yeniden indirilir) bir sonraki pencerede yeniden denenir; geri alınan ya da başarısız olan
+kendiliğinden yeniden denenmez (bir admin kurabilir), bir adminin elle geri döndüğü sürüm de
+öyle. Root'un güncelleyicisi kaynaklarına yalnızca o anda soramadıysa (bağlantı yok, GitHub'ın
+istek sınırı) hiçbir şey başarısız olmamıştır: bir sonraki pencere yeniden dener, bir dağıtım
+onu isteyebilir ve ana halka onu tutmaz. Ayarlar → *Güncellemeler* ve panodaki
 şerit neyi ve ne zamandan itibaren beklediğini söyler.
 
 **Onaylar.** Ara ya da büyük bir sürüm ve bu düğümün kendisinin doğrulamadığı bir sürüm bir
 adminin onayını bekler: şerit ve Ayarlar → *Güncellemeler* nedenini söyler (*ara sürüm*,
-*yalnızca cluster düğümü N tarafından doğrulandı*, *doğrulanmadı*, *GitHub'la
+*yalnızca küme düğümü N tarafından doğrulandı*, *doğrulanmadı*, *GitHub'la
 karşılaştırılmadı*); *Kur*'un (şimdi) yanında **Bakım penceresi için onayla** vardır.
 Onaylanan bir sürüm bir sonraki pencerede yukarıdaki kurallarla kurulur (`auto (approved by
 <admin>)` olarak; doğrulanamamış olan o zaman indirilir ve onay `staged.json`'unda tutulur);
-**Onayı geri çek** onu geri alır. Bir onay bu düğümde tek bir sürüm içindir: `update-state.json`'da
+**Onayı geri çek** onu geri alır. Bir onay bu düğümde tek bir sürüm ve verildiği nedenler
+içindir: bunlara bir yenisi eklenirse (örneğin doğrulanmışken onaylanan bir ara sürüm sonraki
+bir kontrolde *doğrulanmadı* olursa) sürüm yeni bir onay bekler. Onay `update-state.json`'da
 ve denetim kaydında (`update_approve`, `update_unapprove`) tutulur; o sürüm kurulunca ya da
 kontrol başka bir sürüm önerince düşer. *Yeni ser2netweb sürümü* bildirimi ve log böyle bir
 sürüm için "approval needed" der.
 
 **Geceleri kapatılan bir düğüm.** *Bu düğüm penceresi sırasında kapalıysa*
 (`window.missed`): *bir sonraki pencereyi bekle* (`wait`, varsayılan) ya da *başladıktan kısa
-süre sonra kur* (`at-start`): son penceresi sırasında çalışmayan bir düğüm, açılışından on
-dakika sonra, aynı kurallarla, bir sonraki pencere başlayana kadar kurar.
+süre sonra kur* (`at-start`): son penceresi sırasında çalışmayan (ya da yalnızca son beş
+dakikasında çalışan) veya onu uykuda geçiren bir düğüm, açılışından on dakika sonra, aynı
+kurallarla, bir sonraki pencere başlayana kadar kurar. O sırada çalışan bir düğüm, modu ya da
+penceresi o zaman başka olsa da, hiçbir şey kaçırmamıştır.
 
-**Başka düğümler.** *LAN cluster'ın başka bir düğümünün bir admini burada bir sürüm
+**Başka düğümler.** *LAN cluster'ın başka bir düğümünün bir yöneticisi burada bir sürüm
 kurdurabilsin* (`allow_peer_install`, varsayılan kapalı) küme panelinden bir dağıtım
 içindir. Böyle bir istek sürümü söyler, başka hiçbir şeyi değil; yalnızca küme anahtarıyla
 imzalıysa (2.8.0 ya da daha eski bir düğümden asla), yalnızca bu düğümün kendi kontrolünün
@@ -131,7 +139,8 @@ sunucusu, başka bir düğüm); yalnızca *Otomatik* modun onu *ne zaman* kurdu�
     bulduğu andan.
 - 24 saatten uzun süredir ses gelmeyen bir erken halka düğümü beklenmez (*ses yok* olarak
   listelenir); ancak son ses geldiğinde o sürümü kuruyorduysa ya da onu çalıştırıp kendi
-  kontrolü hâlâ sürüyorduysa sürümü bekletir. Bir haftadır ses gelmeyen düğüm unutulur
+  kontrolü hâlâ sürüyorduysa sürümü bekletir. Bir sürüm önerilirken bir hafta boyunca ses
+  gelmeyen düğüm unutulur; önerilen sürüm olmadan geçen süre sayılmaz
   (başarısız olduğu sürümler hatırlanmaya devam eder, kurarken sesi kesildiği sürüm de:
   o sürüm, o düğümün daha sonra onu tutan bir kurulumuna kadar bekletilir); bütün erken halka
   düğümleri
@@ -161,8 +170,9 @@ beklediğini ve kapısının açıldığını ya da onu beklettiğini söyler; d
 **Düğümler nereden bilir.** Her düğüm halkasını, küme panelinin zaten okuduğu yanıtında kümeye
 söyler (`/api/cluster/local`: `update-rings` yeteneği, `updates.ring` — güncellemeleri
 *Kapalı* iken de — ve `updates.failed`, kurulumu kendisinde başarısız olan sürümler). Ana
-halkadaki bir düğüm bu yanıtları yalnızca bir sürüm önerilirken ve yalnızca bağlantısı küme
-anahtarıyla imzalı düğümlerden okur; başka hiçbir şey sorulmaz, hiçbir şey LAN'ın dışına
+halkadaki bir düğüm bu yanıtları yalnızca bir sürüm önerilirken (*Otomatik* modda, erken
+halkayı bir sonraki sürüm gelmeden tanımak için, her zamanlanmış kontrolden sonra da bir kez)
+ve yalnızca bağlantısı küme anahtarıyla imzalı düğümlerden okur; başka hiçbir şey sorulmaz, hiçbir şey LAN'ın dışına
 çıkmaz. *Otomatik* modda en çok 15 dakikada bir sorar — halka hiçbir şeyi değiştirmezken
 (bekleme yok, bilinen erken halka düğümü yok, not edilmiş başarısızlık yok) saatte bir — ve bir
 sürümü kendiliğinden kurmadan hemen önce bir kez daha. *Bildir* ve *İndir* modlarında yalnızca
@@ -232,8 +242,9 @@ hiçbir şey kurmaz: tablo o düğümde çalıştırılacak **komutu** gösterir
 *Kur* da onları bu komutla atlar.
 
 **Cluster düğümlerine**, küme panelinin sorduğu gibi imzalı cluster çağrılarıyla sorulur:
-*Kur* ve *Dağıt* yalnızca o düğümün admini izin verdiyse (*Kümenin başka bir düğümünün
-admini … buraya kurdurabilsin*, `allow_peer_install`); *Şimdi kontrol et* ve *Onayla* da aynı
+*Kur* ve *Dağıt* yalnızca o düğümün admini izin verdiyse (*LAN cluster'ın başka bir
+düğümünün bir yöneticisi burada bir sürüm kurdurabilsin*, `allow_peer_install`); *Şimdi kontrol et*
+ve *Onayla* da aynı
 ayar açıkken 3.5.0 ve sonrası düğümlerde (daha eski bir düğümde aynı kuralla yalnızca Kur ve
 Dağıt).
 
@@ -285,14 +296,14 @@ düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
   token'ı yalnızca izler. 3.5.0 öncesi bir düğümde kapsam yoktur: ona bir viewer token'ı
   (yalnızca izleme) ya da bir admin token'ı (izleme ve güncelleme) verin. **Geçmiş: okuma**
   (3.6.0) trafik geçmişinin okuma çağrılarını ekler; bir token'ın birden çok kapsamı olabilir
-  (*Kapsamlar (aşağıda işaretleyin)* rolü) ve kapsamları o düğümde yerinde değiştirilir
+  (*Kapsamlar (aşağıda işaretle)* rolü) ve kapsamları o düğümde yerinde değiştirilir
   (adminince, satırındaki *Kapsamlar…* ile; hiçbir API token'ı değiştiremez): yeni token yok,
   burada yeniden eklemek yok. Tablonun *token:* satırı onları adlandırır.
 - **Sertifikalar.** İlk temastan itibaren bu düğüm uzak düğümle yalnızca o zaman onaylanan
   sertifikayı sunduğu sürece konuşur (parmak izi `tls_sha256` olarak tutulur) — self-signed
   bir sertifika olabilir — ya da bu sistemin güvendiği bir CA'nın adresteki sunucu adı için
   verdiği bir sertifikayı. Başka bir sertifika (*Üret*'ten sonra yeni bir self-signed ya da
-  aradaki bir saldırgan) daha hiçbir şey, token da gönderilmeden reddedilir: tablo
+  araya giren başka bir sunucu) daha hiçbir şey, token da gönderilmeden reddedilir: tablo
   *sertifika değişti* der, yeni parmak izini gösterir ve **Bu sertifikayı onayla**'yı sunar
   (önce o düğümün Ayarlar → *Yönetim arayüzü için TLS* bölümüyle karşılaştırın; denetim
   kaydında `fleet_node_certificate`).
@@ -312,8 +323,9 @@ düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
 **Ağı tara…** bu yerin kendi ağındaki düğümleri arar: özel, link-local ya da loopback bir
 ağın en çok 256 adreslik bir aralığı (bir `/24` ya da IPv6'nın bir `/120`'si; 10.x,
 172.16–31.x, 192.168.x, fd00::/8, …; genel bir aralık reddedilir: böyle bir düğümü adresiyle
-ekleyin), en çok dört portta (varsayılan 8080, 8443, 443). Her adrese `GET /api/v1/health`
-sorulur — token yok, parola yok — önce HTTPS, sonra HTTP ile, kısa zaman aşımlarıyla ve aynı
+ekleyin; IPv6'nın link-local bir aralığı, fe80::, da reddedilir: adreslerine bir ağ arayüzü
+belirtilmeden ulaşılamaz), en çok dört portta (varsayılan 8080, 8443, 443). Her adrese
+`GET /api/v1/health` sorulur — token yok, parola yok — önce HTTPS, sonra HTTP ile, kısa zaman aşımlarıyla ve aynı
 anda en çok 32 bağlantıyla; ser2netweb olarak yanıt veren her biri protokolü ve sertifikasıyla,
 yanında **Ekle** ile listelenir. Yalnızca bir admin başlatınca çalışır, asla kendiliğinden
 çalışmaz; log'a ve denetim kaydına yazılır (`fleet_scan`: kim, aralık, portlar). Bir düğüm bir

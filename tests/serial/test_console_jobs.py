@@ -16,8 +16,10 @@ ports are tests/_device.py devices, without the web layer:
   * the jobs kept when their files can't be written (MEMORY_KEEP), a transcript that was
     cut (its note on disk), a mapping gone when its job ends (logged to the server log),
     a traffic history that fails at the job's end, uploads left from a stop deleted;
-  * a bulk run's targets from CSV (header, delimiters, size, unknown columns) and the
-    rules for who may still write.
+  * what a device says as its port opens for a job; a transcript rendered off the event
+    loop; the refusals of a run in the page's language;
+  * a bulk run's targets from CSV (header, delimiters, quotation marks, size, unknown
+    columns) and the rules for who may still write.
 
 Run: python3 tests/serial/test_console_jobs.py
 """
@@ -25,10 +27,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import csv
+import io
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import types
 from unittest import mock
@@ -38,12 +43,13 @@ from tests import _server  # noqa: F401  (puts the repo root on sys.path)
 from tests._device import FakeDevice, _fast_pause
 from tests.serial.test_console_sequences import _Line
 
+from ser2netweb import i18n
 from ser2netweb.config import AppConfig
 from ser2netweb.engine import serial_io, serial_link
 from ser2netweb.engine.bridge import MappingRunner
 from ser2netweb.sequences import jobs as jobs_mod
 from ser2netweb.sequences import model
-from ser2netweb.sequences.engine import StepFailed
+from ser2netweb.sequences.engine import StepFailed, Transcript
 from ser2netweb.sequences.jobs import JobRefused, Jobs, Who, parse_targets_csv
 from ser2netweb.sequences.model import SequenceError
 from ser2netweb.sequences.regexwork import POOL
@@ -141,12 +147,31 @@ def test_targets_csv():
              "steps": [{"type": "send", "text": "{ip} {tag}"}]})
     ids = {"a": "m_a", "m_b": "m_b"}
     look = ids.get
-    # a header alone in one column (the sniffer can't tell a delimiter: excel's)
+    # a header alone in one column
     assert parse_targets_csv("mapping\na\n", s, look) == [("m_a", {})]
     # a BOM, tabs, a quoted value with a NUL taken out, an empty value left to its default
     got = parse_targets_csv("﻿mapping\tip\ttag\na\t\"10.0.0.1\x00\"\t\nm_b\t10.0.0.2\tz\n",
                             s, look)
     assert got == [("m_a", {"ip": "10.0.0.1"}), ("m_b", {"ip": "10.0.0.2", "tag": "z"})], got
+    # quotation marks and separators in the values, as a spreadsheet writes them
+    values = ['setenv bootargs "console=ttyS0,115200 quiet"', 'echo "hi"', "a;b\tc", 'x "']
+    for sep in ",;\t":
+        out = io.StringIO()
+        csv.writer(out, delimiter=sep).writerows(
+            [["mapping", "ip", "tag"]] + [["a", v, "t1"] for v in values])
+        got = parse_targets_csv(out.getvalue(), s, look)
+        assert got == [("m_a", {"ip": v, "tag": "t1"}) for v in values], (sep, got)
+    assert parse_targets_csv('mapping, ip\na, "1, 2"\n', s, look) == [("m_a", {"ip": "1, 2"})]
+    # a first line with many separators and quotation marks: refused at once (a one-line JSON
+    # file picked by mistake), in time proportional to its length
+    begun = time.process_time()
+    for text in ("mapping" + ',"' * 100_000, '{"a": 1, "b": "c", ' * 20_000):
+        try:
+            parse_targets_csv(text, s, look)
+            raise AssertionError("accepted")
+        except SequenceError as e:
+            assert e.path == "csv", e
+    assert time.process_time() - begun < 5, time.process_time() - begun
     for text, why in (("", "is empty"), (",,\n , \n", "is empty"),
                       ("ip,tag\n1,2\n", "the header needs a column named “mapping”"),
                       ("mapping,ip,colour\na,1,red\n", "not a parameter of “s”: colour"),
@@ -270,6 +295,9 @@ async def _repeats():
         assert await js.wait(lost, 10), lost.result
         assert lost.progress["sent"] == 0 and lost.progress["missed"] == 3 and \
             lost.result["state"] == "done", (lost.progress, lost.result)
+        assert lost.result["detail"] == (
+            "sent 0 of 3 times (3 missed: the serial port was not open or another job held "
+            "it)"), lost.result
         # a send that finds the mapping stopped (its runner says so before its viewers are
         # let go) ends the repeat: failed, not a missed send
         env.devices["m0"].present = True
@@ -501,6 +529,96 @@ async def _transfers():
           "transfer stopped  OK")
 
 
+async def _speaks_as_it_opens():
+    """A device that says something as its port opens for the job: the first wait sees it, an
+    error pattern in it fails the job, and the transcript has it."""
+    async with Env() as env:
+        js = env.jobs
+        real = js.store.started
+
+        def started(status):           # (the port is the job's: before its session is made)
+            loop.call_soon_threadsafe(env.devices["m0"].say, b"READY v1\r\n")
+            end = time.monotonic() + 10
+            while not any("READY v1" in e[2] for e in js.get(status["id"]).transcript.entries):
+                if time.monotonic() > end:
+                    break
+                time.sleep(0.005)
+            real(status)
+
+        loop = asyncio.get_running_loop()
+        with mock.patch.object(js.store, "started", started):
+            job = await js.start_sequence("m0", seq({"steps": [
+                {"type": "wait", "text": "READY", "timeout_s": 0.5}]}), {}, OP)
+            assert await js.wait(job, 20) and job.result["state"] == "done", job.result
+            assert "READY v1" in await js.transcript_text(job.id)
+            bad = await js.start_sequence("m0", seq({
+                "errors": [{"text": "READY"}],
+                "steps": [{"type": "delay", "seconds": 0.5}]}), {}, OP)
+            assert await js.wait(bad, 20) and bad.result["reason"] == "error_pattern", \
+                bad.result
+    print("what a device says as its port opens for a job: seen by the first wait and the "
+          "error patterns, in the transcript  OK")
+
+
+async def _transcript_off_the_loop():
+    """A transcript's text file is made in a worker thread (running and kept jobs)."""
+    async with Env() as env:
+        js = env.jobs
+        here, threads = threading.get_ident(), []
+        real = Transcript.render
+
+        def render(self, header=""):
+            threads.append(threading.get_ident())
+            return real(self, header)
+
+        async def body(session, job):
+            await session.wait("never", 20)
+
+        with mock.patch.object(Transcript, "render", render):
+            job = js.start_custom("m0", "t", body, OP)
+            await until(lambda: job.session is not None)
+            assert "“t”" in await js.transcript_text(job.id)
+            js.stop(job.id, OP)
+            await until(lambda: job.persisted)
+            assert "“t”" in await js.transcript_text(job.id)
+        assert len(threads) == 2 and here not in threads, "rendered on the event loop"
+    print("a transcript's text file is made off the event loop  OK")
+
+
+async def _refusals_in_the_page_language():
+    """A Turkish page gets the refusals of a run in Turkish; REST requests run in English."""
+    async with Env() as env:
+        js = env.jobs
+        s = seq({"steps": [{"type": "delay", "seconds": 0}]})
+        texts = {}
+        for lang in ("en", "tr"):
+            token = i18n.set_language(lang)
+            try:
+                got = []
+                for targets in ([("gone", {}), ("m0", {}), ("m0", {})], [],
+                                [("m0", {})] * (jobs_mod.BULK_TARGETS_MAX + 1)):
+                    try:
+                        await js.start_bulk(s, targets, OP)
+                        raise AssertionError("accepted")
+                    except JobRefused as e:
+                        got += [str(e)] + [r["error"] for r in e.rows]
+                for kw in ({"repeat_for_s": 0}, {"repeat_count": 0}):
+                    try:
+                        js.start_command("m0", cmd({"text": "x", "repeat_s": 1}), OP, **kw)
+                        raise AssertionError("accepted")
+                    except JobRefused as e:
+                        got.append(str(e))
+                texts[lang] = got
+            finally:
+                i18n.reset(token)
+        assert texts["en"][:3] == ["some mappings or values are not right",
+                                   "no mapping has the id 'gone'",
+                                   "this mapping is listed twice"], texts["en"]
+        same = [a for a, b in zip(texts["en"], texts["tr"], strict=True) if a == b]
+        assert not same, f"not translated: {same}"
+    print("a refused run's texts in the page's language  OK")
+
+
 # ------------------------------------------------------------------ memory and disk
 async def _kept_in_memory():
     async with Env(store=False) as env:
@@ -574,6 +692,44 @@ async def _history_that_fails():
     print("a traffic history that fails at a job's end doesn't keep the job from ending  OK")
 
 
+async def _nothing_typed_for_viewers():
+    """What viewers read of a job (the job-end event of the line's history, the mapping's
+    log) quotes nothing that was typed or answered; the job's own result does."""
+    async with Env() as env:
+        js, line = env.jobs, _Line()
+        env.runners["m0"].history = line
+
+        async def login(session, job):
+            raise StepFailed("echo", "the device echoed '' instead of 'hunter2'")
+
+        async def reads(session, job):
+            return {"detail": "bootcmd=hunter2", "bootenv": {
+                "op": "pull", "vars": {"a": "hunter2"}, "snapshot": "s1"}}
+
+        j = js.start_custom("m0", "login", login, OP)
+        assert await js.wait(j, 10)
+        k = js.start_custom("m0", "read", reads, OP)
+        assert await js.wait(k, 10)
+        ends = [r for r in line.records if r[0] == "event" and r[1] == "job-end"]
+        assert len(ends) == 2 and "hunter2" not in repr(ends), ends
+        assert "echo: see the job's result" in repr(ends[0]), ends
+        assert not any("hunter2" in x for x in env.logs), env.logs
+        assert "hunter2" in (await js.status_of(j.id))["result"]["detail"]
+        # the list the pages poll has no environment, the job's own status does
+        listed = {s["id"]: s for s in js.listing()}[k.id]["result"]["bootenv"]
+        assert listed == {"op": "pull", "snapshot": "s1"}, listed
+        assert (await js.status_of(k.id))["result"]["bootenv"]["vars"] == {"a": "hunter2"}
+        # a stop right after the job's files were written, before its marker went: no
+        # interrupted copy of it at the next start
+        js.store.started({"id": k.id, "kind": "program", "state": "running"})
+        again = Jobs(env.state)
+        await again.load()
+        assert [s["state"] for s in again.listing() if s["id"] == k.id] == ["done"]
+        assert len(os.listdir(js.store.folder)) == 4, os.listdir(js.store.folder)
+    print("viewers read why a job ended, never what it typed or read; job lists without "
+          "the environments; a finished job is not interrupted  OK")
+
+
 async def _console_still_open():
     async with Env() as env:
         js = env.jobs
@@ -600,8 +756,12 @@ def test_jobs():
         await _busy_and_gone()
         await _bulk_turns()
         await _transfers()
+        await _speaks_as_it_opens()
+        await _transcript_off_the_loop()
+        await _refusals_in_the_page_language()
         await _kept_in_memory()
         await _history_that_fails()
+        await _nothing_typed_for_viewers()
         await _console_still_open()
     asyncio.run(asyncio.wait_for(run(), 150))
 

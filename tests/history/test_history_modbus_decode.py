@@ -14,7 +14,7 @@ Checked:
     bits asked for; bytes that are no frame are left out; non-data events are ignored;
   * the summaries (the text export's words).
 
-Run: python3 tests/test_history_modbus_decode.py
+Run: python3 tests/history/test_history_modbus_decode.py
 """
 import os
 import sys
@@ -142,6 +142,13 @@ def test_pieces_and_pairing():
                          ev(3, R.FROM_DEVICE, a2, 6, 4), ev(4, R.FROM_DEVICE, a1, 9, 4)])
     assert out[3][0]["request_no"] == 2 and out[3][0]["values"] == [42], out
     assert out[4][0]["request_no"] == 1 and out[4][0]["rtt_ms"] == 9.0, out
+    # several RTU frames back to back in one record: all of them, the rest waits
+    a, b, c = (rtu_wrap(u, bytes([6, 0, u, 0, 5])) for u in (1, 2, 3))
+    units = [[f["unit"] for f in fs] for fs in decode_events(
+        [ev(1, R.TO_DEVICE, a + b), ev(2, R.TO_DEVICE, c, 1000),
+         ev(3, R.TO_DEVICE, a + b + c, 2000), ev(4, R.TO_DEVICE, a + b[:3], 3000),
+         ev(5, R.TO_DEVICE, b[3:] + c, 3005)]).values()]
+    assert units == [[1, 2], [3], [1, 2, 3], [1], [2, 3]], units
     # a whole frame with a wrong CRC is shown as such
     bad = req[:-1] + bytes([req[-1] ^ 1])
     out = decode_events([ev(1, R.TO_DEVICE, bad)])

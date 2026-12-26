@@ -33,7 +33,7 @@ listens on it, "off" is switched off) and a serial mapping on a pseudo-terminal:
 The serial part needs POSIX pseudo-terminals (skipped on Windows with a SKIP line). It
 binds 127.0.0.1: run it inside a network namespace locally.
 
-Run: python3 tests/test_can_record_api.py
+Run: python3 tests/can/test_can_record_api.py
 """
 from __future__ import annotations
 

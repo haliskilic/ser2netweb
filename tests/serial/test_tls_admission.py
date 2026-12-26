@@ -16,7 +16,7 @@ after accept:
 No serial device is needed (the port is missing; the listener runs anyway). Binds
 127.0.0.1 (and 127.0.0.2 where the OS allows it).
 
-Run: python3 tests/test_tls_admission.py
+Run: python3 tests/serial/test_tls_admission.py
 """
 import asyncio
 import os
@@ -30,19 +30,12 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from tests._server import free_port
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine import modbus, netguard
 from ser2netweb.engine.supervisor import make_runner
 
 MISSING_PORT = "COM250" if sys.platform == "win32" else "/dev/ser2net-test-missing"
-
-
-def free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 def make_cert(d: str):
@@ -213,7 +206,7 @@ async def test_handshake_timeout_and_caps(cert, key):
         try:
             r4, w4 = await raw_connect(port, "127.0.0.2")
         except OSError:
-            print("  (no 127.0.0.2 here: the other-address check is skipped)")
+            print("SKIP the other-address check: no 127.0.0.2 here")
         else:
             writers.append(w4)
             await asyncio.sleep(0.2)

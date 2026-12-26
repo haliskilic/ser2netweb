@@ -132,7 +132,8 @@ def test_service_and_hook():
             assert rc == 0 and "restart ser2netweb.daemon" in calls, (ok, rc, calls)
         rc, calls = hook("0.0.0.0", "8080", state="inactive")
         assert rc == 0 and "restart" not in calls, "a stopped service stays stopped"
-        for bad in (("0.0.0.0;id", "8080"), ("host name", ""), ("", "0"), ("", "65536"),
+        for bad in (("0.0.0.0;id", "8080"), ("host name", ""), ("192.168.1", ""),
+                    ("dead", "8080"), ("0.0.0.0*", ""), ("", "0"), ("", "65536"),
                     ("", "80a"), ("", "-1")):
             rc, calls = hook(*bad)
             assert rc == 1 and "restart" not in calls, (bad, rc, calls)

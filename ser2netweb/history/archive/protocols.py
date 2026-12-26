@@ -9,9 +9,9 @@
 Paths are relative to the destination's folder (its remote folder, S3 prefix, share
 folder) and use "/"; a file's name must end in one of the archive's extensions (EXTENSIONS,
 then ".gz", then ".sha256"). put() makes the folders a file needs, writes it under a
-temporary name next to it (".<name>.<token>.part": the token is the same for every try of
-the same file from this node and destination, so a try after a failure writes over its
-own temporary file, and two nodes never share one) and renames it into place without
+temporary name next to it (".<name>.<token>.part", WebDAV ".<name>.<token>.tmp": the token
+is the same for every try of the same file from this node and destination, so a try after
+a failure writes over its own temporary file, and two nodes never share one) and renames it into place without
 replacing anything where the protocol can rename (every kind but S3, where a conditional
 PUT, If-None-Match: *, keeps an object from being replaced); a name that is taken raises
 NameTaken. Nothing is ever deleted or written over.
@@ -62,6 +62,8 @@ import socket
 import ssl
 import sys
 import threading
+import time
+import typing
 import urllib.parse
 from concurrent.futures import Executor
 from dataclasses import dataclass
@@ -71,10 +73,19 @@ from . import sigv4
 
 TIMEOUT_S = 30.0
 COPY_CHUNK = 1024 * 1024
+CLOSE_S = 3.0        # the longest wait for a server's goodbye (FTP QUIT, TLS's closure)
+IDLE_S = 5.0         # an FTP control connection idle for so long is asked (NOOP) before use
+ANSWER_MAX = 1024 * 1024   # an HTTP answer is read up to here, then its connection closed
 Source = Union[str, bytes]   # a local file's path, or the bytes themselves
 # the archive's file extensions (history/export.FORMATS' and the encrypted backups')
 EXTENSIONS = (".log", ".csv", ".jsonl", ".pcapng", ".asc", ".trc", ".blf", ".zip",
               ".json.enc")
+
+
+class Flag(typing.Protocol):
+    """A cancel flag: a threading.Event, or anything with is_set()."""
+
+    def is_set(self) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -179,7 +190,7 @@ def allowed_name(path: str) -> bool:
 class _Reader(io.RawIOBase):
     """A file (or bytes) read by a copy loop that stops when `cancel` is set."""
 
-    def __init__(self, fh: IO[bytes], cancel: threading.Event) -> None:
+    def __init__(self, fh: IO[bytes], cancel: Flag) -> None:
         super().__init__()
         self.fh, self.cancel = fh, cancel
 
@@ -210,7 +221,7 @@ class _Reader(io.RawIOBase):
         super().close()
 
 
-def _source(src: Source, cancel: Optional[threading.Event] = None) -> tuple[IO[bytes], int]:
+def _source(src: Source, cancel: Optional[Flag] = None) -> tuple[IO[bytes], int]:
     if isinstance(src, (bytes, bytearray)):
         fh: IO[bytes] = io.BytesIO(bytes(src))
         size = len(src)
@@ -220,10 +231,17 @@ def _source(src: Source, cancel: Optional[threading.Event] = None) -> tuple[IO[b
     return (_Reader(fh, cancel) if cancel is not None else fh), size  # type: ignore[return-value]
 
 
-def temp_name(path: str, token: str = "") -> str:
+def temp_name(path: str, token: str = "", ending: str = ".part") -> str:
     folder, _sep, name = path.rpartition("/")
     return (folder + "/" if folder else "") + f".{name}" + (f".{token}" if token else "") \
-        + ".part"
+        + ending
+
+
+# (the archive's pages show these in their language: web/routes/archive.py, shown_reason)
+FOLDER_GONE = ("the folder {0} that holds the archive is gone: is its disk or share mounted? "
+               "(to begin a new one there, make the folder again)")
+FOLDER_READ_ONLY = ("{0} is read-only for ser2netweb: its disk or share is mounted read-only, or "
+                    "the systemd service may not write there (ReadWritePaths=)")
 
 
 def _creds(dest: Any) -> dict[str, str]:
@@ -233,8 +251,12 @@ def _creds(dest: Any) -> dict[str, str]:
 
 def tls_context(ca_file: str = "") -> ssl.SSLContext:
     """A client context that verifies the server's certificate and name (the system's CAs,
-    or `ca_file` for a private CA)."""
+    or `ca_file` for a private CA: any certificate in it is trusted as it is, an issuing CA
+    or the server's own too, on every Python alike, as engine/tls.py does)."""
     ctx = ssl.create_default_context(cafile=ca_file or None)
+    if ca_file:   # (3.13 sets both by default, versions before it neither)
+        ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     return ctx
 
@@ -312,6 +334,14 @@ def reason(e: BaseException) -> str:
         if (offered := _host_key_algs(e)) is not None:
             return NO_HOST_KEY_TYPE if _sha1_rsa_only(offered) else NO_COMMON_HOST_KEY
         return f"the SSH connection failed ({name}" + (f" {ssh_code}" if ssh_code else "") + ")"
+    if isinstance(e, UnicodeError) and ("idna" in str(e) or str(e).startswith("label ")):
+        return "the host name is not one"
+    if isinstance(e, UnicodeDecodeError):
+        return "not the answer of the protocol expected"
+    if isinstance(e, ValueError):
+        if isinstance(e.__cause__, OSError):   # (smbprotocol: "Failed to connect to ...")
+            return reason(e.__cause__)
+        return "a setting of the destination can't be used"
     if isinstance(e, OSError):
         if mod.startswith("smbprotocol") or mod.startswith("smbclient"):
             status = getattr(e, "ntstatus", None)
@@ -326,16 +356,18 @@ class Destination:
     """See the module docstring."""
 
     renames = True
+    temp_ending = ".part"   # of the temporary names
 
     def __init__(self, dest: Any, timeout: float = TIMEOUT_S, salt: str = "") -> None:
         self.dest = dest
         self.timeout = timeout
         self.salt = salt or str(getattr(dest, "id", ""))
-        self.cancel = threading.Event()
+        self.cancel: Flag = threading.Event()   # (ArchiveManager: its round's)
         self.executor: Optional[Executor] = None   # where the blocking calls run
         # (#228) the folders a folder destination may write into, and where that list is
         # set (config.archive_allowed_folders; None: any)
         self.allowed: tuple[Optional[list[str]], str] = (None, "")
+        self.holds_files = False   # the folder has files of before (ArchiveManager)
 
     async def blocking(self, fn: Any, *args: Any) -> Any:
         """fn(*args) in a thread of `executor`, keeping the caller's context (language)."""
@@ -350,6 +382,10 @@ class Destination:
         """The temporary name's token of a file (see the module docstring)."""
         return hashlib.sha256(f"{self.salt}|{getattr(self.dest, 'id', '')}|{path}"
                               .encode("utf-8")).hexdigest()[:8]
+
+    def temp(self, path: str) -> str:
+        """The temporary name of a file."""
+        return temp_name(path, self.token(path), self.temp_ending)
 
     async def connect(self) -> None:
         raise NotImplementedError
@@ -407,13 +443,16 @@ class _Blocking(Destination):
         await self._call(self._put, src, path)
 
     async def close(self) -> None:
+        if self.cancel.is_set():   # (stopped: no goodbye, a call under way ends now)
+            with contextlib.suppress(Exception):
+                self._abort()
         with contextlib.suppress(Exception):
             await self.blocking(self._close)
 
     async def discard(self, path: str) -> None:
         if self.renames:
             with contextlib.suppress(Exception):
-                await self._call(self._remove, temp_name(path, self.token(path)))
+                await self._call(self._remove, self.temp(path))
 
     async def _check(self) -> str:
         return await self._call(self._check_sync)
@@ -432,7 +471,7 @@ class _Blocking(Destination):
         if not self.renames:
             self._write(src, path)
             return
-        tmp = temp_name(path, self.token(path))
+        tmp = self.temp(path)
         self._write(src, tmp)
         try:
             if self._size(path) is not None:
@@ -452,6 +491,10 @@ class _Blocking(Destination):
     def _close(self) -> None:
         pass
 
+    def _abort(self) -> None:
+        """End the connection at once, without asking the server (in the event loop: never
+        waits)."""
+
     def _size(self, path: str) -> Optional[int]:
         raise NotImplementedError
 
@@ -469,6 +512,19 @@ class _Blocking(Destination):
 
 
 # ---------------------------------------------------------------------------- folder
+def _sync_folder(path: str) -> None:
+    """A folder's entries on the disk (a name just made there survives a power cut); not on
+    Windows, and best effort: a share may not take it."""
+    if os.name != "posix":
+        return
+    with contextlib.suppress(OSError):
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 class FolderDestination(_Blocking):
     def _base(self) -> str:
         return str(self.dest.folder or "")
@@ -504,13 +560,46 @@ class FolderDestination(_Blocking):
                               "computer's service account: tick “authenticate as the "
                               "service account” to allow it")
         self._allowed(base)   # (before any folder is made)
+        self._there()
+
+    def _there(self) -> None:
+        """Refuse a folder that had files of the archive and is gone: made again, it would
+        be on the disk under a share that is not mounted, and hidden once it is."""
+        base = self._base()
+        if self.holds_files and not os.path.isdir(base):
+            raise UploadError(FOLDER_GONE.format(base))
+
+    def _read_only(self, path: str) -> bool:
+        """Is the file system of `path` (or of the folder above it that is there) read-only
+        for this process? (also what a systemd unit's ProtectSystem= makes so)"""
+        if sys.platform == "win32":
+            return False
+        while not os.path.isdir(path) and os.path.dirname(path) != path:
+            path = os.path.dirname(path)
+        try:
+            return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+        except OSError:
+            return False
+
+    async def _call(self, fn: Any, *args: Any) -> Any:
+        try:
+            return await super()._call(fn, *args)
+        except UploadError as e:
+            if isinstance(e.__cause__, OSError) and e.__cause__.errno == errno.EROFS:
+                raise UploadError(FOLDER_READ_ONLY.format(self._base())) from e.__cause__
+            raise
 
     def _check_sync(self) -> str:
         base = self._base()
         self._allowed(base)
         os.makedirs(base, exist_ok=True)
         if not os.access(base, os.W_OK):
+            if self._read_only(base):
+                raise UploadError(FOLDER_READ_ONLY.format(base))
             raise UploadError(f"{base}: this computer's account of ser2netweb can't write there")
+        if sys.platform == "win32":   # (os.access says yes to every folder there)
+            return (f"the folder {base} is there; whether this computer's account of "
+                    "ser2netweb can write there shows at the first upload")
         return f"the folder {base} is there and can be written"
 
     def _size(self, path: str) -> Optional[int]:
@@ -526,13 +615,21 @@ class FolderDestination(_Blocking):
 
         cur = self._base()
         self._allowed(cur)
-        os.makedirs(cur, exist_ok=True)   # (the folder itself: the admin's choice)
+        self._there()
+        if not os.path.isdir(cur):   # (the folder itself: the admin's choice)
+            above = [cur]
+            while not os.path.isdir(above[-1]) and os.path.dirname(above[-1]) != above[-1]:
+                above.append(os.path.dirname(above[-1]))
+            os.makedirs(cur, exist_ok=True)
+            for made in above[1:]:
+                _sync_folder(made)
         self._allowed(cur)
         for part in [p for p in folder.split("/") if p]:
             self._inside(os.path.join(cur, "x"))
             cur = os.path.join(cur, part)
             try:
                 os.mkdir(cur)
+                _sync_folder(os.path.dirname(cur))
             except FileExistsError:
                 pass
             st = os.lstat(cur)
@@ -582,8 +679,9 @@ class FolderDestination(_Blocking):
             if os.path.lexists(dst):
                 raise NameTaken(f"{new} is there already") from None
             os.rename(src, dst)
-            return
-        os.unlink(src)
+        else:
+            os.unlink(src)
+        _sync_folder(os.path.dirname(dst))
 
     def _remove(self, tmp: str) -> None:
         import stat
@@ -598,23 +696,51 @@ class FolderDestination(_Blocking):
 
 
 # ---------------------------------------------------------------------------- FTP / FTPS
+class _DataSocket(ssl.SSLSocket):
+    """A TLS connection whose end needs no answer: RFC 5246 7.2.1 lets the side that ends it
+    go on without the other's close_notify, and there are servers that close the connection
+    without one or leave it open. ftplib fails there although the whole file went; whether
+    the server took it is said by its reply on the control connection."""
+
+    def unwrap(self) -> socket.socket:
+        with contextlib.suppress(OSError):   # (ssl.SSLError is one)
+            self.settimeout(CLOSE_S)
+            return super().unwrap()
+        return self
+
+
+class _FTP(ftplib.FTP):
+    """FTP that keeps its data connection at hand (_abort)."""
+    data: Optional[socket.socket] = None
+
+    def ntransfercmd(self, cmd: str, rest: Any = None) -> tuple[socket.socket, Optional[int]]:
+        conn, size = super().ntransfercmd(cmd, rest)
+        self.data = conn
+        return conn, size
+
+
 class _ReusingFTP_TLS(ftplib.FTP_TLS):
     """FTP_TLS whose data connections resume the control connection's TLS session (vsftpd's
     require_ssl_reuse and other servers refuse a data connection that doesn't)."""
+    data: Optional[socket.socket] = None
 
     def ntransfercmd(self, cmd: str, rest: Any = None) -> tuple[socket.socket, Optional[int]]:
         conn, size = ftplib.FTP.ntransfercmd(self, cmd, rest)  # noqa: S321 - the TLS one
+        self.data = conn   # (its handshake may wait too)
         if getattr(self, "_prot_p", False):
             sock: Any = self.sock
             conn = self.context.wrap_socket(conn, server_hostname=self.host,
                                             session=sock.session)
+            self.data = conn
         return conn, size
 
 
 class FtpDestination(_Blocking):
     def __init__(self, dest: Any, timeout: float = TIMEOUT_S, salt: str = "") -> None:
         super().__init__(dest, timeout, salt)
-        self.ftp: Optional[ftplib.FTP] = None
+        self.ftp: Union[_FTP, _ReusingFTP_TLS, None] = None
+        self._used = 0.0       # when the control connection was last used (monotonic)
+        self._ascii = False    # (an NLST leaves the connection in ASCII mode)
         self._made: set[str] = set()
 
     @property
@@ -633,11 +759,13 @@ class FtpDestination(_Blocking):
             raise UploadError("plain FTP needs “I trust this network”")
         creds = _creds(self.dest)
         port = self.dest.port or 21
-        ftp: ftplib.FTP
+        ftp: Union[_FTP, _ReusingFTP_TLS]
         if self.tls:
-            ftp = _ReusingFTP_TLS(context=tls_context(self.dest.ca_file), timeout=self.timeout)
+            context = tls_context(self.dest.ca_file)
+            context.sslsocket_class = _DataSocket
+            ftp = _ReusingFTP_TLS(context=context, timeout=self.timeout)
         else:
-            ftp = ftplib.FTP(timeout=self.timeout)  # noqa: S321 - only with plain_trusted
+            ftp = _FTP(timeout=self.timeout)   # (only with plain_trusted)
         try:
             ftp.connect(self.dest.host, port, timeout=self.timeout)
             ftp.login(self.dest.username or "anonymous", creds.get("password", ""))
@@ -648,21 +776,45 @@ class FtpDestination(_Blocking):
             with contextlib.suppress(Exception):
                 ftp.close()
             raise
-        self.ftp = ftp
+        self.ftp, self._ascii, self._used = ftp, False, time.monotonic()
 
     def _close(self) -> None:
         ftp, self.ftp = self.ftp, None
         if ftp is not None:
+            if self.cancel.is_set():
+                ftp.close()
+                return
             try:
+                if ftp.sock is not None:   # (a server gone silent: not the whole time-out)
+                    ftp.sock.settimeout(min(CLOSE_S, self.timeout))
                 ftp.quit()
             except Exception:
                 ftp.close()
 
+    def _abort(self) -> None:
+        ftp, self.ftp = self.ftp, None
+        for sock in (ftp.data, ftp.sock) if ftp is not None else ():
+            if sock is not None:
+                with contextlib.suppress(OSError):   # (the thread that uses it closes it)
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
     def _f(self) -> ftplib.FTP:
+        """The control connection: made again when it was idle and is gone (a server ends
+        an idle one after some minutes, and making a big file takes longer)."""
+        if self.cancel.is_set():
+            raise UploadError("stopped")
+        if self.ftp is not None and time.monotonic() - self._used > IDLE_S:
+            try:
+                self.ftp.voidcmd("NOOP")
+            except (OSError, EOFError, ftplib.Error) as e:
+                if not isinstance(e, ftplib.Error) or str(e)[:3] == "421":
+                    self.ftp.close()   # (any other reply: it is there)
+                    self.ftp = None
         if self.ftp is None:
             self._connect()
         if self.ftp is None:
             raise UploadError("not connected")
+        self._used = time.monotonic()
         return self.ftp
 
     def _check_sync(self) -> str:
@@ -678,15 +830,23 @@ class FtpDestination(_Blocking):
 
     def _size(self, path: str) -> Optional[int]:
         ftp, full = self._f(), self._base(path)
+        if self._ascii:   # (servers refuse SIZE in ASCII mode: 550, as if it weren't there)
+            ftp.voidcmd("TYPE I")
+            self._ascii = False
         try:
             return ftp.size(full)
         except ftplib.error_perm as e:
             if str(e)[:3] == "550":
                 folder, _sep, name = full.rpartition("/")
+                self._ascii = True
                 try:   # (a server that answers SIZE 550 for a folder, too)
                     names = [n.rsplit("/", 1)[-1] for n in ftp.nlst(folder or ".")]
                 except ftplib.error_perm:
                     return None
+                except ftplib.error_temp as t:   # (no such folder, by RFC 959 5.4)
+                    if str(t)[:3] == "450":
+                        return None
+                    raise
                 return -1 if name in names else None
             raise
 
@@ -726,7 +886,7 @@ class SmbDestination(_Blocking):
 
     def __init__(self, dest: Any, timeout: float = TIMEOUT_S, salt: str = "") -> None:
         super().__init__(dest, timeout, salt)
-        self.cache: dict[str, Any] = {}
+        self.cache: dict[str, Any] = {}   # (smbclient's connections, by name)
 
     def _smb(self) -> Any:
         if SmbDestination.client is not None:
@@ -768,6 +928,11 @@ class SmbDestination(_Blocking):
 
     def _close(self) -> None:
         with contextlib.suppress(Exception):
+            if self.cancel.is_set():
+                # (without a log-off: smbprotocol waits for its answer without a limit)
+                while self.cache:
+                    self.cache.popitem()[1].disconnect(close=False)
+                return
             self._smb().reset_connection_cache(connection_cache=self.cache)
 
     def _check_sync(self) -> str:
@@ -794,7 +959,9 @@ class SmbDestination(_Blocking):
     def _rename(self, old: str, new: str) -> None:
         try:
             self._smb().rename(self._unc(old), self._unc(new), **self._kw())
-        except FileExistsError:
+        except OSError as e:   # (smbprotocol's SMBOSError is no FileExistsError)
+            if e.errno != errno.EEXIST:
+                raise
             raise NameTaken(f"{new} is there already") from None
 
     def _remove(self, tmp: str) -> None:
@@ -842,12 +1009,21 @@ class _Http(_Blocking):
     def _url(self) -> urllib.parse.SplitResult:
         return urllib.parse.urlsplit(str(self.dest.url or ""))
 
+    def _url_path(self) -> str:
+        """The address's path, percent-encoded (as typed, or encoded already), without a "/"
+        at its end."""
+        path = re.sub(r"%(?![0-9A-Fa-f]{2})", "%25", self._url().path.rstrip("/"))
+        return urllib.parse.quote(path, safe="/%-._~!$&'()*+,;=:@")
+
     def _host(self) -> tuple[str, int, bool]:
         u = self._url()
         https = u.scheme == "https"
         if not https and not (u.scheme == "http" and self.dest.plain_trusted):
             raise UploadError("an http:// address needs “I trust this network”")
-        return (u.hostname or "", u.port or self.dest.port or (443 if https else 80), https)
+        host = u.hostname or ""
+        if not host.isascii():   # (as the Host header has it)
+            host = host.encode("idna").decode("ascii")
+        return (host, u.port or self.dest.port or (443 if https else 80), https)
 
     def _connect(self) -> None:
         host, port, https = self._host()
@@ -861,6 +1037,12 @@ class _Http(_Blocking):
         conn, self.conn = self.conn, None
         if conn is not None:
             conn.close()
+
+    def _abort(self) -> None:
+        sock = getattr(self.conn, "sock", None)
+        if sock is not None:
+            with contextlib.suppress(OSError):   # (the thread that uses it closes it)
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
 
     def _host_header(self) -> str:
         host, port, https = self._host()
@@ -880,11 +1062,9 @@ class _Http(_Blocking):
                     body.seek(0)
                 self.conn.request(method, path, body=body, headers=headers)
                 resp = self.conn.getresponse()
-                data = resp.read(64 * 1024)
-                while resp.read(64 * 1024):
-                    pass
+                data, whole = self._answer(resp)
                 hdrs = {k.lower(): v for k, v in resp.getheaders()}
-                if hdrs.get("connection", "").lower() == "close":
+                if not whole or hdrs.get("connection", "").lower() == "close":
                     self._close()
                 self.retried = attempt == 2
                 return resp.status, hdrs, data
@@ -893,6 +1073,20 @@ class _Http(_Blocking):
                 if attempt == 2:
                     raise
         raise AssertionError("unreachable")
+
+    def _answer(self, resp: http.client.HTTPResponse) -> tuple[bytes, bool]:
+        """(An answer's first 64 KB, was it read to its end?): the rest is read too, so the
+        connection stays usable, up to ANSWER_MAX and for at most the time-out."""
+        data, total, end = b"", 0, time.monotonic() + self.timeout
+        while chunk := resp.read1(64 * 1024):
+            total += len(chunk)
+            data += chunk[:max(0, 64 * 1024 - len(data))]
+            if total > 64 * 1024 and self.cancel.is_set():
+                raise UploadError("stopped")
+            if total > ANSWER_MAX or time.monotonic() > end:
+                return data, False
+        resp.close()   # (the connection is free for the next request)
+        return data, True
 
     @staticmethod
     def _length(hdrs: dict[str, str]) -> int:
@@ -903,12 +1097,14 @@ class _Http(_Blocking):
 
 
 class WebDavDestination(_Http):
+    temp_ending = ".tmp"   # (Nextcloud from 30 on refuses names that end in .part)
+
     def __init__(self, dest: Any, timeout: float = TIMEOUT_S, salt: str = "") -> None:
         super().__init__(dest, timeout, salt)
         self._made: set[str] = set()
 
     def _path(self, rel: str = "") -> str:
-        base = self._url().path.rstrip("/")
+        base = self._url_path()
         folder = str(self.dest.folder or "").strip("/")
         parts = [p for p in (folder + "/" + rel).split("/") if p]
         return base + "/" + "/".join(urllib.parse.quote(p, safe="") for p in parts)
@@ -927,7 +1123,7 @@ class WebDavDestination(_Http):
         return UploadError(f"{what}: HTTP {status}" + (f" ({why})" if why else ""))
 
     def _check_sync(self) -> str:
-        status, _h, _b = self._request("PROPFIND", self._path("") + "/",
+        status, _h, _b = self._request("PROPFIND", self._path("").rstrip("/") + "/",
                                        self._headers({"Depth": "0"}))
         if status == 404:
             self._makedirs("")
@@ -946,7 +1142,7 @@ class WebDavDestination(_Http):
 
     def _makedirs(self, folder: str) -> None:
         parts = [p for p in (str(self.dest.folder or "").strip("/") + "/" + folder).split("/") if p]
-        base = self._url().path.rstrip("/")
+        base = self._url_path()
         for i in range(1, len(parts) + 1):
             p = base + "/" + "/".join(urllib.parse.quote(x, safe="") for x in parts[:i]) + "/"
             if p in self._made:
@@ -965,8 +1161,7 @@ class WebDavDestination(_Http):
             raise self._status_error("PUT", status)
 
     def _rename(self, old: str, new: str) -> None:
-        u = self._url()
-        dest = urllib.parse.urlunsplit((u.scheme, u.netloc, self._path(new), "", ""))
+        dest = f"{self._url().scheme}://{self._host_header()}{self._path(new)}"
         status, _h, _b = self._request("MOVE", self._path(old), self._headers(
             {"Destination": dest, "Overwrite": "F"}))
         if status in (412, 404) and self.retried and self._size(old) is None and \
@@ -979,6 +1174,11 @@ class WebDavDestination(_Http):
 
     def _remove(self, tmp: str) -> None:
         self._request("DELETE", self._path(tmp), self._headers())
+
+    async def discard(self, path: str) -> None:
+        await super().discard(path)
+        with contextlib.suppress(Exception):   # (one of a version before 3.13)
+            await self._call(self._remove, temp_name(path, self.token(path)))
 
 
 _S3_CODE = re.compile(r"[A-Za-z]{1,64}")
@@ -1006,15 +1206,17 @@ class S3Destination(_Http):
         return self._base_host(), path
 
     def _signed(self, method: str, rel: str, payload_hash: str,
-                more: Optional[dict[str, str]] = None,
-                bucket: bool = False) -> tuple[str, dict[str, str]]:
+                more: Optional[dict[str, str]] = None, bucket: bool = False,
+                query: Optional[dict[str, str]] = None) -> tuple[str, dict[str, str]]:
         host, path = self._target(rel, bucket)
         creds = _creds(self.dest)
-        base = self._url().path.rstrip("/")
+        base = self._url_path()
         path = base + path if base else path
         headers = {"host": host, **(more or {})}
-        signed = sigv4.sign(method, path, {}, headers, payload_hash, self.dest.username,
+        signed = sigv4.sign(method, path, query or {}, headers, payload_hash, self.dest.username,
                             creds.get("secret_key", ""), self.dest.region or "us-east-1")
+        if query:
+            path += "?" + urllib.parse.urlencode(query)
         return path, {("Host" if k == "host" else k): v for k, v in signed.items()}
 
     def _connect(self) -> None:
@@ -1042,7 +1244,16 @@ class S3Destination(_Http):
 
     def _check_sync(self) -> str:
         path, headers = self._signed("HEAD", "", sigv4.EMPTY_SHA256, bucket=True)
-        status, _h, body = self._request("HEAD", path, headers)
+        status, _h, _body = self._request("HEAD", path, headers)
+        if status == 403:
+            # (a HEAD's answer has no error code. A key that may only write signs right and
+            # may not list: AccessDenied, not a wrong key)
+            path, headers = self._signed("GET", "", sigv4.EMPTY_SHA256, bucket=True,
+                                         query={"list-type": "2", "max-keys": "0"})
+            _status, _h, body = self._request("GET", path, headers)
+            if b"<Code>AccessDenied</Code>" in body:
+                return (f"the bucket {self.dest.bucket} answers and knows this key, which may "
+                        "not list it: whether it may write shows at the first upload")
         if status != 200:
             why = {403: "the access key, secret key or region is wrong, or not allowed",
                    404: "there is no such bucket"}.get(status, "")
@@ -1169,6 +1380,8 @@ class SftpDestination(Destination):
     async def _connect(self) -> None:
         import asyncssh
 
+        if not self.dest.username:
+            raise UploadError("SFTP needs a user name")
         if not self.dest.host_key:
             line, fp = await self._fetch_key()
             raise HostKeyUnknown(line, fp)
@@ -1246,7 +1459,10 @@ class SftpDestination(Destination):
                 sftp.exit()
         if conn is not None:
             with contextlib.suppress(Exception):
-                conn.close()
+                if self.cancel.is_set():   # (stopped: without waiting for the server)
+                    conn.abort()
+                else:
+                    conn.close()
                 await asyncio.wait_for(conn.wait_closed(), 5)
 
     async def _do(self, coro: Any, timeout: Optional[float] = None) -> Any:
@@ -1296,8 +1512,8 @@ class SftpDestination(Destination):
         async def remove() -> None:
             if self.sftp is None:
                 await self._connect()
-            await asyncio.wait_for(self.sftp.remove(self._path(temp_name(path, self.token(
-                path)))), self.timeout)
+            await asyncio.wait_for(self.sftp.remove(self._path(self.temp(path))),
+                                   self.timeout)
         with contextlib.suppress(Exception):
             await self._in_ssh(remove())
 
@@ -1308,7 +1524,7 @@ class SftpDestination(Destination):
             await self._connect()
         folder = path.rpartition("/")[0]
         await self._makedirs(self._path(folder))
-        tmp = self._path(temp_name(path, self.token(path)))
+        tmp = self._path(self.temp(path))
         cancel = self.cancel
 
         def progress(_src: Any, _dst: Any, _done: int, _total: int) -> None:

@@ -20,10 +20,10 @@ simulated bus (a scripted peer node acknowledges and answers):
     services.
 
 Binds sockets on 127.0.0.1 (the beacon part: on a network with a broadcast address, as the
-dummy NIC of tools/in_netns.sh; else SKIP). The python-can parts need python-can (else SKIP;
+dummy NIC (.github/workflows/ci.yml adds it); else SKIP). The python-can parts need python-can (else SKIP;
 SER2NETWEB_OPTIONAL_TESTS=1 makes that a failure).
 
-Run: tools/in_netns.sh python3 tests/test_can_services.py
+Run (in a network namespace of its own, see ci.yml): python3 tests/can/test_can_services.py
 """
 from __future__ import annotations
 
@@ -619,7 +619,7 @@ def test_socketcand_beacon():
         pass
     if not targets:
         print("SKIP the socketcand beacon: no IPv4 network with a broadcast address "
-              "(tools/in_netns.sh has one)")
+              "(.github/workflows/ci.yml adds one)")
         return
     ip, broadcast = targets[0]
     port = free_port()

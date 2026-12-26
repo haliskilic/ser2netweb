@@ -79,7 +79,11 @@ def unmet(state: Any, snap: dict[str, list[str]]) -> list[str]:
         if mapping is None or not mapping.enabled:
             continue
         st = statuses.get(mid) or {}
-        if st.get("state") != "running":
+        if st.get("state") == "running" and st.get("device") == "" and not st.get("waiting"):
+            # (it runs as soon as it listens; its serial port was not opened yet, and an open
+            # can take a while to fail. Not one that waits for a client to open it)
+            problems.append(f"the mapping {mapping.name!r} has not opened its serial port yet")
+        elif st.get("state") != "running":
             why = st.get("last_error") or ""
             problems.append(f"the mapping {mapping.name!r} does not run "
                             f"({st.get('state') or 'not started'}{': ' + why if why else ''})")

@@ -41,6 +41,7 @@ from typing import Any, Optional
 from . import envtext
 from .envtext import matches
 from .escape import Unescapable, custom_value, setenv_line
+from .profile import DEFAULT_VOLATILE
 
 RAM_MARGIN = 1024 * 1024        # between the data and U-Boot's own memory
 # when the profile keeps the default ${loadaddr} and the board has none, these are tried
@@ -52,6 +53,9 @@ LINUX_LINE_MAX = 4000           # a terminal's line (canonical mode takes 4095)
 # what U-Boot refuses to delete (its environment callbacks: "Baudrate may not be deleted",
 # "Can't delete stdin"): an exact apply leaves them
 UNDELETABLE = ("baudrate", "stdin", "stdout", "stderr", "ver")
+# what a job's own commands set on the board (loady, loadx): volatile whatever the profile
+# lists
+JOB_SETS = ("filesize", "fileaddr")
 
 
 @dataclass
@@ -138,6 +142,33 @@ class Plan:
                 "force": self.force}
 
 
+def volatile_of(options: dict[str, Any]) -> list[str]:
+    """The profile's volatile names and those a job's own commands set (JOB_SETS)."""
+    names = list(options.get("volatile") or [])
+    return names + [n for n in JOB_SETS if n not in names]
+
+
+def left_by_exact(name: str, volatile: list[str]) -> bool:
+    """A variable an exact apply leaves on the board by design: one U-Boot refuses to
+    delete, a volatile one, one whose name can't be named on a command line."""
+    return name in UNDELETABLE or matches(name, volatile) or not envtext.safe_name(name)
+
+
+def differences(wanted: dict[str, str], mode: str, board: dict[str, str],
+                options: dict[str, Any]) -> list[dict[str, Any]]:
+    """How the board's variables differ from what an apply of `wanted` in `mode` leaves
+    (envtext.diff's shape): the variables it writes or deletes, and for an exact one those
+    it would delete — not the ones it leaves by design, nor the protected and U-Boot's
+    runtime ones."""
+    protected = options.get("protected") or []
+    names = list(wanted)
+    if mode == "exact":
+        volatile = volatile_of(options)
+        names += [k for k in board if k not in wanted and not left_by_exact(k, volatile)]
+    return [x for x in envtext.diff(board, wanted, names=names, ignore=DEFAULT_VOLATILE)
+            if not matches(x["name"], protected)]
+
+
 def resolve_addr(text: str, board: dict[str, str]) -> Optional[int]:
     """A RAM address as written (hex, or ${variable} / $variable of the board)."""
     text = text.strip()
@@ -170,6 +201,14 @@ def ram_check(addr: Optional[int], size: int, probe: Probe) -> str:
     return ""
 
 
+def _encodes(value: str, encoding: str) -> bool:
+    try:
+        value.encode(encoding)
+    except UnicodeError:
+        return False
+    return True
+
+
 def make_plan(wanted: dict[str, str], mode: str, board: dict[str, str], probe: Probe,
               options: dict[str, Any], *, method: str = "auto", ram_addr: str = "",
               force: bool = False, expect: Optional[dict[str, str]] = None,
@@ -183,7 +222,7 @@ def make_plan(wanted: dict[str, str], mode: str, board: dict[str, str], probe: P
     plan = Plan(mode=mode, force=force, wanted=dict(wanted), unwritable=set(multiline))
     protected_pats = list(options.get("protected") or [])
     plan.protected_names = protected_pats
-    plan.volatile = list(options.get("volatile") or [])
+    plan.volatile = volatile_of(options)
     # ---- identity
     for key, value in (expect or {}).items():
         have = board.get(key)
@@ -202,6 +241,14 @@ def make_plan(wanted: dict[str, str], mode: str, board: dict[str, str], probe: P
         elif envtext.has_control(value):
             plan.problem("invalid", f"{name}: the value holds a control character (Ctrl-C, "
                                     "Esc, ...), which is never sent to a board")
+        elif board.get(name) != value or mode == "factory":
+            if envtext.UNDECODED in value:
+                plan.problem("invalid", f"{name}: the value holds a character that could "
+                                        "not be decoded when it was read: writing it would "
+                                        "change it")
+            elif not _encodes(value, encoding):
+                plan.problem("invalid", f"{name}: the value has characters the mapping's "
+                                        f"console encoding ({encoding}) can't carry")
     plan.protected = {k: v for k, v in board.items() if matches(k, protected_pats)}
     for name, value in wanted.items():
         if matches(name, protected_pats):
@@ -232,7 +279,8 @@ def make_plan(wanted: dict[str, str], mode: str, board: dict[str, str], probe: P
                 else:
                     plan.warnings.append(f"{name!r} is left: its name can't be named on a "
                                          "command line")
-    if "baudrate" in plan.sets or "baudrate" in plan.deletes:
+    if plan.sets.get("baudrate", board.get("baudrate")) != board.get("baudrate") \
+            or "baudrate" in plan.deletes:
         if not force:
             plan.problem("baudrate", "the profile changes baudrate: U-Boot switches its "
                                      "console's speed at once and the job loses the board "
@@ -299,8 +347,9 @@ def _restore(plan: Plan, probe: Probe, options: dict[str, Any], encoding: str,
     for name, value in plan.restore.items():
         if name in plan.unwritable:
             plan.problem("unescapable", f"{name} (protected): the board's value can't be "
-                                        "written back (several lines or a control "
-                                        "character)")
+                                        "written back (several lines, a control "
+                                        "character, or bytes the console's encoding can't "
+                                        "decode)")
             continue
         try:
             if custom is not None:
@@ -401,7 +450,8 @@ def _method(plan: Plan, probe: Probe, options: dict[str, Any], method: str, ram_
         return
     bad = _lines(plan, probe, options, encoding, None)
     imported = {**plan.sets, **{k: "" for k in plan.deletes}}
-    plan.import_data = envtext.import_text(imported, encoding)
+    if all(_encodes(v, encoding) for v in imported.values()):   # (else a problem: make_plan)
+        plan.import_data = envtext.import_text(imported, encoding)
     why_a = fallback = ""
     if not probe.binary:
         why_a = ("the serial port's settings lose bytes of a binary transfer (XON/XOFF flow "
@@ -461,7 +511,6 @@ def verify(plan: Plan, after: dict[str, str]) -> list[dict[str, Any]]:
     if plan.mode == "exact":
         for name, have in after.items():
             if name not in plan.expected and not matches(name, plan.protected_names) \
-                    and not matches(name, plan.volatile) and name not in UNDELETABLE \
-                    and envtext.safe_name(name):
+                    and not left_by_exact(name, plan.volatile):
                 out.append({"name": name, "want": None, "have": have})
     return out
