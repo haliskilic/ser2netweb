@@ -269,9 +269,12 @@ def _span(seconds: float) -> str:
 
 def shown_bytes(data: bytes) -> str:
     """Bytes as one line of ASCII that says exactly what they are: printable characters as
-    they are (a backslash doubled), the others as \\r, \\n, \\t or \\xNN."""
+    they are (a backslash doubled), the others as \\r, \\n, \\t or \\xNN; so are the spaces it
+    begins and ends with, which nobody would see."""
     names = {0x0d: "\\r", 0x0a: "\\n", 0x09: "\\t", 0x5c: "\\\\"}
-    return "".join(names.get(b) or (chr(b) if 0x20 <= b < 0x7f else f"\\x{b:02x}") for b in data)
+    first, last = len(data) - len(data.lstrip(b" ")), len(data.rstrip(b" "))
+    return "".join(names.get(b) or (chr(b) if 0x20 < b < 0x7f or b == 0x20 and first <= i < last
+                                    else f"\\x{b:02x}") for i, b in enumerate(data))
 
 
 def shown_text(text: str) -> str:

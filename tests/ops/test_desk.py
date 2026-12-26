@@ -895,6 +895,9 @@ def test_settings() -> None:
 def test_shown() -> None:
     assert D.shown_bytes(b"re\\boot \x1b[0m\r\n\t\xc5\x9f\x00~") == \
         "re\\\\boot \\x1b[0m\\r\\n\\t\\xc5\\x9f\\x00~"
+    for data, text in ((b" ", "\\x20"), (b"", ""), (b" a  b  ", "\\x20a  b\\x20\\x20"),
+                       (b"ls \r", "ls \\r"), (b"   ", "\\x20" * 3)):
+        assert D.shown_bytes(data) == text, (data, D.shown_bytes(data))
     print("the exact bytes as text  OK")
 
 
