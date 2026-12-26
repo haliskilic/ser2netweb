@@ -233,6 +233,16 @@ async def test_half_command(a):
     assert look._stands(O, look._lines[O]), "its own last byte"
     assert look.look(O, "", b"\x03") == "" and look.look(O, "", b"version\r") == ""
     a.tools.acting.acts.clear()
+    # (somebody else in the same tick: it no longer stands there alone)
+    await cut(rid=18)
+    half, now = look._lines[O], max(runner.inputs.values())
+    await runner.serial_write(b"x", "client 10.0.0.5:51234")
+    runner.inputs["client 10.0.0.5:51234"] = now
+    look._lines[O] = dataclasses.replace(half, at=now)
+    assert look.look(O, "", b"version\r") == ""
+    await until(lambda: odd.heard.endswith(b"x"))
+    runner.inputs.clear()
+    a.tools.acting.acts.clear()
     # what was whole, or ended a line, leaves nothing: "one" CR "tw"
     odd.heard.clear()
     await cut("abcdefg\r")

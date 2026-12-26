@@ -63,6 +63,7 @@ from ser2netweb.can.hub import HubError
 from ser2netweb.can.sim import SimBus, SimNode
 from ser2netweb.desk import Refused
 from ser2netweb.engine import serial_io, serial_link
+from ser2netweb.history.export import iso_utc
 from ser2netweb.web import auth, mcp, mcp_act, mcp_listen
 from ser2netweb.web.mcp_listen import Ear, Echo, standing
 
@@ -580,6 +581,18 @@ def test_never_sleeps_past():
 
 
 @lab()
+async def test_from_there_on(a):
+    """`from` is never later than what was sent, also when the clock stands still meanwhile."""
+    now = time.time_ns()
+    for n in range(20):
+        at = now + n * 15_625_000
+        with mock.patch.object(mcp_act.time, "time_ns", lambda at=at: at):
+            head, _ = await a.ok("send_and_read", line=O, text=f"version {n}", timeout_s=0.1)
+        assert head["from"] == iso_utc(at), (head["from"], iso_utc(at))
+    print("reading on from where a call began has all of it, to the nanosecond  OK")
+
+
+@lab()
 async def test_command(a):
     """A command at a boot prompt and at a login: the answer ends at the next prompt."""
     head, out = await a.ok("send_and_read", line=B, text="printenv bootdelay")
@@ -611,8 +624,11 @@ async def test_command(a):
     head, out = await a.ok("send_and_read", line=B, text="echo hello")
     assert "hello" in out.split("echo hello", 1)[1], out
     # what was sent is in the traffic history in the token's name; reading it back works
-    await asyncio.sleep(1.2)
+    end = time.monotonic() + 10   # (it is on record within a second or so)
     rec, out = await a.ok("read_output", line=B, from_=head["from"])
+    while "hello" not in out and time.monotonic() < end:
+        await asyncio.sleep(0.2)
+        rec, out = await a.ok("read_output", line=B, from_=head["from"])
     assert "hello" in out, (rec, out)
     print("a command and its answer: U-Boot, its boot, login, password, shell  OK")
 
@@ -1436,6 +1452,7 @@ async def test_can(a):
     head, out = await a.ok("can_send", line=C, frames=[{"id": "7DF"}] * 4, gap_ms=60,
                            max_replies=1)
     assert (head["sent"], head["replies"]) == (4, 1), (head, out)
+    await asyncio.sleep(0.3)   # (the last frame's answer is none to the next call)
     head, out = await a.ok("can_send", line=C, frames=[{"id": "100"}], reply_id="7E8",
                            listen_s=0.2)
     assert out == "" and "nothing came" in head["note"], head
