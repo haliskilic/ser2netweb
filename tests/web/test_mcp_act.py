@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 import os
 import re
@@ -101,7 +102,7 @@ def config(channel: str, **extra) -> dict:
         "api_tokens": [{"id": "00000000000000f1", "name": "operator", "role": "operator",
                         "sha256": auth.hash_token(raw_token("operator")), "created": 1.7e9,
                         "expires": 0}],
-        "admin_ui": {"mcp": True}, "console_library": SAVED,
+        "admin_ui": {"mcp": True}, "console_library": copy.deepcopy(SAVED),
         "device_tokens": [
             token(1, "rig"), token(2, "second"), token(3, "reader", rights={"read": "free"}),
             token(4, "asks", rights={**dict.fromkeys(RIGHTS, "ask"), "read": "free"}),
@@ -628,7 +629,7 @@ async def test_boot_prompt(a):
     head, out = await a.ok("set_lines", line=B, action="Reset", **stop)
     assert a.board.state == "prompt" and a.board.boots == boots + 1, a.board.state
     assert head["ended"] == "wait_for" and "U-Boot 2023.01" in out and out.endswith("=> "), out
-    assert head["sent"] == "line action “Reset”, 1 byte" and head["dtr"] is True, head
+    assert head["sent"] == "DTR / RTS: Reset, 1 byte" and head["dtr"] is True, head
     head, out = await a.ok("send_and_read", line=B, text="reset", **stop)
     assert a.board.state == "prompt" and a.board.boots == boots + 2 and "=> " in out, head
     head, out = await a.ok("set_lines", line=B, pulse="dtr", pulse_ms=30, **stop)
@@ -711,7 +712,8 @@ async def test_asked(a):
         said = await a.no("send_and_read", "NOT DONE YET", "left", text="version", **rig)
         assert "Exactly the same call" in said, said
         [ask] = a.desk.waiting()
-        assert (ask.action.data, ask.action.what) == (b"version\r", "send 8 bytes"), ask.action
+        assert (ask.action.data, ask.action.what) == (
+            b"version\r", "send 8 bytes and read the answer"), ask.action
         await a.no("send_and_read", "NOT DONE YET", text="version", **rig)
         assert [x.id for x in a.desk.waiting()] == [ask.id] and not a.board.heard
         a.desk.answer(ask.id, "once", "admin")
@@ -737,7 +739,7 @@ async def test_asked(a):
         await a.no("run_saved", "NOT DONE YET", item="aaaa000000000002",
                    params={"value": "5"}, **rig)
         [ask] = a.desk.waiting()
-        for part in ("value = 5", "1. send text 'setenv x {value}'", "4. wait text 'x={value}'"):
+        for part in ("value = 5", "1. setenv x 5", "4. wait “x=5”"):
             assert part in ask.action.detail, ask.action.detail
         a.desk.answer(ask.id, "once", "admin")
         steps = a.state.config.console_library["shared"][1]["steps"]
@@ -747,7 +749,7 @@ async def test_asked(a):
         steps += [{"type": "send", "text": f"echo {i} {'x' * 90}"} for i in range(60)]
         await a.no("run_saved", "NOT DONE YET", item="aaaa000000000002",
                    params={"value": "6"}, **rig)
-        assert "characters more" in a.desk.waiting()[-1].action.detail
+        assert re.search(r"\(version [0-9a-f]{12}\)$", a.desk.waiting()[-1].action.detail)
     # the answer comes while the call waits
     a.desk._lines.clear()
     call = asyncio.ensure_future(a.ok("send_and_read", text="version", **rig))
