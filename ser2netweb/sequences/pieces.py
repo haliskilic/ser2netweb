@@ -5,8 +5,9 @@ A port takes thousands of bytes at once, and then sends them for as long as its 
 take: 4000 bytes at 1200 baud are 33 s in which nobody could stop them. So a write that takes
 longer than PIECE_S on the line goes in pieces of about that much, each after a look whether it
 may still go out, and each LEAD_S before the one before has left the port: the bytes stay
-together on the line. Other writers' bytes are handed over whole, as ever. A client's can come
-between two pieces, what ser2netweb sends by itself can't (MappingRunner.undivided).
+together on the line. Other writers' bytes are handed over whole, as ever. A client's or an MQTT
+write can come between two pieces (and the look before the next one stops there), what ser2netweb
+sends by itself can't (MappingRunner.undivided).
 
     out = Pieces(data, byte_s)              # byte_s 0: all of it at once
     await out.send(port.link, look, 5.0)    # look() raises when no more may go out

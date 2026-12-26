@@ -383,7 +383,8 @@ async def test_long_write(a):
 @lab()
 async def test_own_writes(a):
     """What ser2netweb sends to the device by itself never lands inside a slow write: the poll
-    string skips its turn, an MQTT message and the close string come after it."""
+    string skips its turn, the close string comes after it. An MQTT message is somebody's (it may be
+    a stop command): it goes out at once and ends the write, as a client's bytes do."""
     odd, port = a.odd, a.state.config.get_mapping(ODD).network.port
     odd.echoes = False
     async with a.state.edit_config():
@@ -401,9 +402,10 @@ async def test_own_writes(a):
     try:
         await until(lambda: b"?POLL?\r" in odd.heard)
         long, slow = b"y" * 200 + b"\r", b"setenv bootcmd run_test\r"
-        for sent, args in ((long, {"text": "y" * 200}),
-                           (slow, {"text": slow[:-1].decode(), "char_delay_ms": 40}),
-                           (long[:-1], {"reply_when": "Hit", "reply": "y" * 200})):
+        shapes = ((long, {"text": "y" * 200}),
+                  (slow, {"text": slow[:-1].decode(), "char_delay_ms": 40}),
+                  (long[:-1], {"reply_when": "Hit", "reply": "y" * 200}))
+        for sent, args in shapes:
             _r, w = await asyncio.open_connection("127.0.0.1", port)
             await until(lambda: len(runner._clients) == 1)
             odd.heard.clear()
@@ -412,27 +414,54 @@ async def test_own_writes(a):
             if "reply" in args:
                 await asyncio.sleep(0.1)
                 odd.say(b"Hit any key\r\n")
-            # in the middle of it a message comes, and the last client leaves
+            # in the middle of it the last client leaves
             await until(lambda: sent[:3] in odd.heard)
-            runner._on_mqtt_tx("lab/tx", b"<MQTT>")
             w.close()
-            await until(lambda: not runner._clients)
-            await until(lambda: b"<BYE>" in odd.heard and b"<MQTT>" in odd.heard)
+            await until(lambda: b"<BYE>" in odd.heard)
             heard = bytes(odd.heard)
             assert sent in heard, (args, heard)
             start = heard.index(sent)
-            assert min(heard.index(b"<BYE>"), heard.index(b"<MQTT>")) >= start + len(sent), heard
+            assert heard.index(b"<BYE>") >= start + len(sent) and heard.count(b"<BYE>") == 1, heard
             await until(lambda: b"?POLL?\r" in odd.heard[start + len(sent):])   # (it goes on)
-            assert heard.count(b"<BYE>") == heard.count(b"<MQTT>") == 1, heard
-            runner._mqtt.publish_raw.assert_called_with("lab/tx/result", b"ok")
             odd.say(b"done\r\n")
             await asyncio.wait_for(call, 2)
-            runner.inputs.clear()   # (the message is another client's: it would be in use)
-        assert not runner._undivided and runner._between_writes.is_set() and not runner._deferred
+        assert not runner._undivided and not runner._deferred
+        # a message in the middle of it
+        for sent, args in shapes:
+            odd.heard.clear()
+            call = a.begin("send_and_read", 7, line=O, timeout_s=3, wait_for="done", **args)
+            if "reply" in args:
+                await asyncio.sleep(0.1)
+                odd.say(b"Hit any key\r\n")
+            await until(lambda: sent[:3] in odd.heard)
+            runner._on_mqtt_tx("lab/tx", b"<STOP>")
+            t = time.monotonic()
+            await until(lambda: b"<STOP>" in odd.heard)
+            assert time.monotonic() - t < 0.1, "it waited"
+            _st, body = await asyncio.wait_for(call, 1)
+            before, _, after = bytes(odd.heard).partition(b"<STOP>")
+            n = len(before) - before.index(sent[:3])
+            assert before.endswith(sent[:n]) and 3 <= n < len(sent), (n, before)
+            await asyncio.sleep(0.4)
+            after = bytes(odd.heard).partition(b"<STOP>")[2]
+            assert not after.replace(b"?POLL?\r", b""), after   # (nothing more of it)
+            runner._mqtt.publish_raw.assert_called_with("lab/tx/result", b"ok")
+            said = body["result"]["content"][0]["text"]
+            assert "Another client wrote to this line meanwhile. Look at the line" in said, said
+            if "reply" in args:
+                head = json.loads(said)
+                assert head["hint"].startswith(f"reply was cut off: only {n} of 200 bytes of it went "
+                                               "out. Another") and head["ended"] == "in_use", head
+            else:
+                assert said.startswith("in_use: the call was ended. This went out before: "
+                                       f"{n} of {len(sent)} bytes."), said
+            assert not a.desk.unfinished.look(O, "")   # (the message came after it)
+            runner.inputs.clear()
+            a.desk._lines.clear()
     finally:
         messages.cancel()
         runner._mqtt = None
-    print("the poll string, MQTT and the close string: never inside a slow write  OK")
+    print("the poll string, the close string: never inside a slow write; MQTT ends it  OK")
 
 
 @lab()
