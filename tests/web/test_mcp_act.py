@@ -1514,7 +1514,7 @@ async def test_bounds(a):
 def test_lab():
     """A real server, two boards on pseudo-terminals, a CAN bus; one token for one board."""
     if sys.platform == "win32":
-        print("the lab: pseudo-terminals are not there on Windows  SKIP")
+        print("SKIP (part): the lab needs pseudo-terminals, which Windows doesn't have")
         return
     asyncio.run(_lab())
 
