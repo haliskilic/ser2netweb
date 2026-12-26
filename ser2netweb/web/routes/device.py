@@ -54,7 +54,7 @@ CAN_MAX_AGE_MS = 10_000  # a device token's frame waits no longer for its turn: 
 #                          the bus over is not surprised by one much later
 STATUS = {"paused": 403, "no_right": 403, "act_ended": 403, "denied": 403, "revoked": 403,
           "kept_off": 409, "taken_over": 409, "reserved": 409, "in_use": 409, "waiting": 409,
-          "changed": 409, "limit": 429}
+          "changed": 409, "too_long": 400, "limit": 429}
 
 
 @dataclass
@@ -276,16 +276,11 @@ class SavedRun:
         level, key = found[:2] if found is not None else ("", "")
         whose = {"shared": "from the shared library", "mapping": "from this mapping's own library",
                  "personal": f"from the personal library of {key}"}
-        head = [shown_text(line) for line in (
+        head = [
             whose.get(level, "no longer in the library"),
             *(f"{name} = {shown.quoted(value)}" for name, value in self.values.items()),
-            *shown.limits_of(self.what))]
-        steps, left = shown.steps_of(self.what, self.values, options), DETAIL_MAX
-        for i, step in enumerate(steps):   # (no further than can be shown)
-            if left <= 0:
-                break
-            steps[i] = shown_text(step[:left]) + step[left:]
-            left -= len(steps[i])
+            *shown.limits_of(self.what)]
+        steps = shown.steps_of(self.what, self.values, options)
         all_of_it: list[Any] = [self.what.to_dict(), self.values, level, key]
         if options is not None:   # (what the mapping makes of it)
             named = {} if isinstance(self.what, Command) else {
@@ -294,7 +289,7 @@ class SavedRun:
                           [[name, a.steps if a is not None else ""] for name, a in named.items()]]
         kind = "command" if isinstance(self.what, Command) else "sequence"
         return Action(devtokens.RUN, f"run the saved {kind} “{self.what.name}”" + self._repeat(),
-                      detail=shown.cut(head, steps, DETAIL_MAX), item=self.item,
+                      detail=beginning(head, steps, DETAIL_MAX), item=self.item,
                       version=hashlib.sha256(json.dumps(all_of_it).encode()).hexdigest())
 
     def _repeat(self) -> str:
@@ -315,6 +310,18 @@ class SavedRun:
                 or parse_item(found[2]) != self.what or self.action() != asked
         except SequenceError:
             return True
+
+
+def beginning(head: list[str], steps: list[str], limit: int) -> str:
+    """shown.cut() of an item's lines as whoever decides about it sees them (desk.shown_text),
+    worked out no further than can be shown."""
+    left = limit
+    for i, step in enumerate(steps):
+        if left <= 0:
+            break
+        steps[i] = shown_text(step[:left]) + step[left:]
+        left -= len(steps[i])
+    return shown.cut([shown_text(line) for line in head], steps, limit)
 
 
 def frame_text(r: TxRequest) -> str:

@@ -506,6 +506,16 @@ def anonymous_user(cfg: AppConfig, headers: Mapping[str, str]) -> User | None:
     return User(username=ANONYMOUS_USERNAME, role=ui.anonymous_role, source="anonymous")
 
 
+def anyone_answers(cfg: AppConfig) -> bool:
+    """May a visitor who doesn't sign in answer what an assistant asks (an operator does)? Then
+    so may the assistant's own computer: the pages say it (_ask_open.html)."""
+    from ..config import ROLE_RANK
+
+    ui = cfg.admin_ui
+    return cfg.password_set and not ui.require_login \
+        and ROLE_RANK.get(ui.anonymous_role, 0) >= ROLE_RANK["operator"]
+
+
 def request_user(cfg: AppConfig, token: str | None, headers: Mapping[str, str],
                  revoked: RevokedSessions | None = None) -> User | None:
     """The user a request acts as: its session's user, else the anonymous pseudo-user
