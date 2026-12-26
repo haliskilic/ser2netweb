@@ -1,13 +1,13 @@
 ---
 title: "Features: serial, network, web UI, security"
-description: "What ser2netweb does: TCP, UDP and serial↔serial bridges, raw, telnet, RFC 2217 and TLS, the web UI, monitoring, notifications, accounts, REST API, CAN."
+description: "What ser2netweb does: TCP, UDP and serial↔serial bridges, raw, telnet, RFC 2217 and TLS, the web UI, notifications, accounts, REST API, AI assistants, CAN."
 ---
 
 **🌐 [Türkçe](../tr/kilavuz/features.md) · [English](features.md)**
 
 # Features
 
-What ser2netweb does, area by area: the bridges and their protocols, the web UI, monitoring, notifications, accounts, the REST API and the LAN cluster, CAN and the platforms. The Modbus gateway and MQTT have [a page of their own](modbus-mqtt.md).
+What ser2netweb does, area by area: the bridges and their protocols, the web UI, monitoring, notifications, accounts, the REST API, AI assistants and the LAN cluster, CAN and the platforms. The Modbus gateway and MQTT have [a page of their own](modbus-mqtt.md).
 
 ## Serial and network
 
@@ -37,7 +37,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   than 1 KiB (real ones are a few bytes) ends that client's session, and the log says why.
   **Serial BREAK:** a telnet client's BREAK (IAC BRK: PuTTY's *Special Command → Break*,
   `send brk` in telnet) and an RFC 2217 client's (SET-CONTROL BREAK on/off, or IAC BRK)
-  reach the serial line after the data sent before them (a telnet BREAK lasts 0.25 s); a
+  reach the serial line after the data sent before them (a telnet BREAK lasts 0.25 s unless the mapping
+  sets another length); a
   read-only mapping sends none, and a BREAK an RFC 2217 client leaves on is turned off when
   it disconnects. BREAKs sent in one go with no data between them are one, and at most a few
   are carried out from one go. Raw TCP has no in-band BREAK. Commands keep their order with

@@ -549,7 +549,7 @@ P=http://HOST:8080/api/v1/mappings; H="Authorization: Bearer $TOKEN"
 # teraziyi oku: yanıt CR LF ile biter
 curl -H "$H" -d '{"text":"W","until":{"delimiter":"\r\n"}}' $P/<terazi>/exchange
 # {"reply":{"hex":"20 20 31 …","base64":"ICAxMi…","text":"  12.40 kg\r\n"},"bytes":12,"ended":"delimiter","ms":38,"more":0}
-# projektörü aç (RS-232 komutları üreticiye göre değişir: kılavuzuna bak)
+# projektörü aç (RS-232 komutları üreticiye göre değişir: kılavuzuna bakın)
 curl -H "$H" -d '{"text":"PWR ON","until":{"regex":"OK|ERR"},"timeout_s":10}' $P/<projektör>/exchange
 # UPS'e durum satırını sor
 curl -H "$H" -d '{"text":"Q1","until":{"delimiter":"\r"},"timeout_s":2}' $P/<ups>/exchange
@@ -606,7 +606,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"item":"<öğe kimliği>","csv":"mapping,ipaddr\nkart-1,10.0.0.11\nkart-2,10.0.0.12"}' \
   http://HOST:8080/api/v1/console/run
-# YMODEM ile dosya gönder (önce cihazda loady'yi başlat), sonra izle
+# YMODEM ile dosya gönder (önce cihazda loady'yi başlatın), sonra izle
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/octet-stream" \
   --data-binary @u-boot.itb \
   "http://HOST:8080/api/v1/console/transfers?mapping=<kimlik>&protocol=ymodem&name=u-boot.itb"

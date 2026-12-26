@@ -375,7 +375,7 @@ yenisinin yanıtı sanabilirdi. Bu yüzden ağ geçidi, o master'dan daha yeni b
 göndermez; istek yine de yerine getirilmiştir: log, unit'e giden her yazmanın sonucunu yazar
 (okumalar ve hiç gönderilmeyen yazmalar dakikada bir yazılır), master'ın oturumunun
 sonunda da böyle yanıtların sayısı bulunur (`unsent`). Master'ın zaman aşımını ağ geçidinin yanıt
-süresinden uzun tut ve diğer master'ları bekleyeceği süreyi de ekle. Yanıtları beklemeden istek
+süresinden uzun tutun ve diğer master'ları bekleyeceği süreyi de ekleyin. Yanıtları beklemeden istek
 gönderen bir master bu yüzden yalnızca sonuncunun yanıtını alır: her yanıtı beklemeli ya da
 Modbus/TCP kullanmalıdır. Uzunluğu bilinmeyen bir fonksiyon kodunun isteği, master
 50 ms durunca biter: hemen arkasından başka istek gönderme. **İkisi de** seçiliyken,
@@ -384,7 +384,7 @@ bağlantı kapatılır; ilk baytları bir RTU isteği gibi (yaklaşık 65.536'da
 okunan (örneğin transaction id 16, unit 12) bir Modbus/TCP bağlantısı böylece bir kez yanlış
 okunabilir ya da kapatılabilir. Çok kısa bir ilk istekte (FC7, FC11, FC17, kısmen FC24 ya da
 kullanıcı tanımlı bir fonksiyon) bu, unit ne olursa olsun, düşük baytı 22 ya da 23 olan her
-transaction id'de olur. RTU konuşan master yoksa **Modbus/TCP**'yi seç. UDP üzerinden RTU desteklenmez.
+transaction id'de olur. RTU konuşan master yoksa **Modbus/TCP**'yi seçin. UDP üzerinden RTU desteklenmez.
 
 ### Bellekten verilen yanıtlar
 
@@ -408,8 +408,8 @@ Bu yolla yanıtlanan okumaları durumda `bus.from_memory`, `/metrics`'te
 kayıtları yoktur (kaç tane olduğu master'ın oturumunda yazar).
 
 Sınırlar: bir master, ayarlanan süre kadar eski bir değer alabilir; kontrol döngüsünün
-gerektirdiğinden kısasını seç. Okununca değişen register'lar (okununca sıfırlanan sayaçlar, alarm
-mandalları) varsa kapalı bırak: ikinci master değişikliği fark etmez, ilki de değeri iki kez alır.
+gerektirdiğinden kısasını seçin. Okununca değişen register'lar (okununca sıfırlanan sayaçlar, alarm
+mandalları) varsa kapalı bırakın: ikinci master değişikliği fark etmez, ilki de değeri iki kez alır.
 Bir panelden ya da hattaki başka bir cihazdan yapılan yazmayı ağ geçidi göremez.
 
 ### Unit başına istatistikler
@@ -421,7 +421,7 @@ bozuk yanıtlar (yarım kalmış, CRC'si yanlış ya da başka bir şeyin yanıt
 sonlandırma direnci ya da aynı adresli iki cihaz), yanıt süresi dolduktan sonra gelenler ve yanıt
 zamanı. Üstünde hattın son bir dakikadaki doluluğu, isteklerin hattı ne kadar beklediği ve
 *Bellekten verilen yanıtlar* açıksa kaç isteğin böyle yanıtlandığı yazar. **Saymaya baştan
-başla** (operatörler) tabloyu sıfırlar; örneğin bir kabloyu değiştirdikten sonra kullan.
+başla** (operatörler) tabloyu sıfırlar; örneğin bir kabloyu değiştirdikten sonra kullanın.
 
 Unit'ler, unit map uygulandıktan sonra hatta kullanılanlardır; poll edilmeleri gerekmez. Bir kez
 bile yanıt vermeyenler *hiç yanıt vermedi* satırında toplanır; böylece bütün adresleri tarayan

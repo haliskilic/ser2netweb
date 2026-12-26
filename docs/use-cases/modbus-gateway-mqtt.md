@@ -31,8 +31,9 @@ same gateway polls chosen registers and publishes them to an MQTT broker.
 2. **Data handling:** the **Response timeout** (1 s by default, 0.01–60 s; it starts once the
    request has gone out on the line). Optional **Unit map**: `255=1, 0=1` sends a master's
    requests for unit 255 and unit 0 to RTU unit 1. With several slaves or masters on the
-   line, see also [Gateway settings](../MODBUS-MQTT.md#gateway-settings), such as a pause for
-   a slave that is switched off.
+   line, see also [Gateway settings](../MODBUS-MQTT.md#gateway-settings): a pause for a slave
+   that is switched off, requests that go first, masters that speak RTU over TCP, and answers
+   from memory for masters that read the same registers.
 3. **Masters** (**Clients and access**): **Allowed client IPs**; **Max connections**
    (1 by default: set it to the number of masters, a further one is disconnected at once);
    **Read-only** answers every request that is not a read with exception `0x01`, without

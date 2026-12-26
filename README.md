@@ -14,12 +14,18 @@ TCP, telnet, RFC 2217, UDP or a Modbus RTU↔TCP gateway) that any program on th
 reopens the port after an unplug, and runs as a service you set up in a browser, not a config file.
 
 - **Serial ↔ network:** TCP server or client, UDP, serial↔serial; raw, telnet, RFC 2217; TLS; RS-485.
-- **Modbus and MQTT:** several Modbus/TCP masters on one RTU bus; points and lines to MQTT / Sparkplug B.
+- **Modbus and MQTT:** several masters on one RTU bus (Modbus/TCP, RTU over TCP); points and lines to
+  MQTT and [Home Assistant](docs/use-cases/home-assistant.md), points to Sparkplug B too.
 - **CAN buses:** SocketCAN and Kvaser adapters shared over the network, with trace, DBC signals and replay.
-- **In the browser:** live state of every mapping, a serial console with a hex view, saved commands.
+- **In the browser:** live state of every mapping; a serial console that opens with the device's last
+  output, with a hex view, saved commands, DTR / RTS (a board's reset) and BREAK.
 - **Traffic history:** each line's sessions and bytes, searchable, exported (pcapng, CSV), replayable.
-- **Secure defaults:** 127.0.0.1 until you choose; roles, two-factor sign-in, LDAP / AD, OIDC, TLS.
-- **Automation:** REST API with OpenAPI, Prometheus metrics, Syslog, webhook and e-mail notifications.
+- **AI assistants (MCP):** [Claude Code, Cursor or VS Code](docs/user-guide/ai-assistants.md) can read device
+  output and search the history. They only read, and it is off by default.
+- **Secure defaults:** 127.0.0.1 until you choose; roles, two-factor sign-in, LDAP / AD, OIDC with rules
+  for who may sign in, TLS.
+- **Automation:** REST API with OpenAPI, Prometheus metrics, Syslog; notifications by webhook or e-mail,
+  through Microsoft 365 without a password too.
 - **Many nodes:** a LAN cluster in one table, verified one-click updates, fleet updates.
 
 ![The dashboard: mappings with their serial port, network address, state, clients and traffic](docs/screenshots/02-dashboard.png)

@@ -15,12 +15,18 @@ cihaz çıkarılıp yeniden takılınca portu yeniden açar ve yapılandırma do
 servis olarak çalışır.
 
 - **Seri ↔ ağ:** TCP sunucu ya da istemci, UDP, seri↔seri; raw, telnet, RFC 2217; TLS; RS-485.
-- **Modbus ve MQTT:** tek RTU hattında birden çok Modbus/TCP master; noktalar ve satırlar MQTT / Sparkplug B'ye.
+- **Modbus ve MQTT:** tek RTU hattında birden çok master (Modbus/TCP, TCP üzerinden RTU); noktalar ve satırlar
+  MQTT'ye ve [Home Assistant'a](docs/tr/use-cases/home-assistant.md), noktalar Sparkplug B'ye de.
 - **CAN hatları:** ağ üzerinden paylaşılan SocketCAN ve Kvaser adaptörleri; trace, DBC sinyalleri, oynatma.
-- **Tarayıcıda:** her eşlemenin canlı durumu, hex görünümlü seri konsol, kayıtlı komutlar.
+- **Tarayıcıda:** her eşlemenin canlı durumu; cihazın son çıktısıyla açılan seri konsol, hex görünümü,
+  kayıtlı komutlar, DTR / RTS (kart sıfırlama) ve BREAK.
 - **Trafik geçmişi:** her hattın oturumları ve baytları; aranabilir, dışa aktarılabilir (pcapng, CSV), oynatılabilir.
-- **Güvenli varsayılanlar:** siz seçene kadar 127.0.0.1; roller, iki adımlı giriş, LDAP / AD, OIDC, TLS.
-- **Otomasyon:** OpenAPI'li REST API, Prometheus metrikleri, Syslog, webhook ve e-posta bildirimleri.
+- **Yapay zekâ asistanları (MCP):** [Claude Code, Cursor ya da VS Code](docs/tr/kilavuz/ai-assistants.md)
+  cihaz çıktısını okuyup geçmişte arayabilir. Yalnızca okurlar; özellik varsayılan olarak kapalıdır.
+- **Güvenli varsayılanlar:** siz seçene kadar 127.0.0.1; roller, iki adımlı giriş, LDAP / AD, kimin
+  girebileceğine kurallarla karar veren OIDC, TLS.
+- **Otomasyon:** OpenAPI'li REST API, Prometheus metrikleri, Syslog; webhook ya da e-postayla bildirimler,
+  parolasız Microsoft 365 ile de.
 - **Çok düğüm:** tek tabloda LAN cluster, tek tıkla kurulan doğrulanmış güncellemeler, filo güncellemeleri.
 
 ![Pano: seri portu, ağ adresi, durumu, istemcileri ve trafiğiyle eşlemeler](docs/screenshots/tr/02-dashboard.png)

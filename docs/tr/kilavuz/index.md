@@ -27,6 +27,7 @@ düzenlemeye gerek yok.
 - Bir sunucuya bağlı 10+ USB-serial cihazı ağdaki uygulamalara açmak
 - SCADA / Modbus-RTU cihazlarını uzak istemcilere ulaştırmak (raw veya RFC2217)
 - Cihaz konsollarına (switch, router, gömülü kart) ağdan erişim
+- Bir yapay zekâ asistanının, cihazların gönderdiklerini MCP ile okuması
 - Uzak baud/parite değişimi gereken cihazlar için RFC2217
 - İki seri portu birbirine köprüleme (serial↔serial)
 - Laboratuvardaki bir CAN hattını (Kvaser Leaf v3 gibi bir USB-CAN adaptörünü)
@@ -82,7 +83,8 @@ derinleştirdiği sayfanın ardından gelir.
 
 - [Kullanım](usage.md): web arayüzünde eşlemeler, konsol, Ayarlar, /metrics
 - [Canlı ve varsayılan ayarlar](live-settings.md): değişiklik hemen çalışır; Varsayılan olarak kaydet onu korur
-- [Konsol komutları ve diziler](console.md): kayıtlı komutlar, birçok eşlemede diziler, dosya gönderme
+- [Konsol komutları ve diziler](console.md): kayıtlı komutlar, birçok eşlemede diziler, dosya
+  gönderme, son çıktı, BREAK ve SysRq, DTR / RTS
 - [Seri ve ağ hatlarının trafik geçmişi](line-history.md): bir eşlemenin kaydettikleri, sanal cihaz olarak oynatma
 - [Trafik geçmişi](traffic-history.md): Geçmiş sekmesi, indirmeler, boyutlar, diğer düğümler
 - [Trafik içeriği uyarıları](content-alerts.md): trafikteki bir metni ya da baytları bildiren kurallar
@@ -97,7 +99,8 @@ derinleştirdiği sayfanın ardından gelir.
 
 - [REST API](rest-api.md): /api/v1'de JSON, token'lar, örnekler
 - [Yapay zekâ asistanları (MCP)](ai-assistants.md): bir asistan cihaz çıktısını okur, geçmişte arar
-- [Modbus ve MQTT: genel bakış](modbus-mqtt.md): ağ geçidi, Modbus noktaları, MQTT, Sparkplug B;
+- [Modbus ve MQTT: genel bakış](modbus-mqtt.md): ağ geçidi, Modbus noktaları, MQTT, Sparkplug B,
+  Home Assistant;
   nokta nokta: [MQTT, Modbus, Sparkplug B: başvuru](../MODBUS-MQTT.md)
 - [Arşiv hedefleri](archives.md): geçmiş başka yerde: klasör, SFTP, FTPS, SMB, WebDAV, S3
 - [Komut satırı seçenekleri ve ortam değişkenleri](command-line.md): her seçenek ve ortam değişkeni
@@ -108,7 +111,7 @@ derinleştirdiği sayfanın ardından gelir.
 ### Güvenlik ve işletme
 
 - [Güvenlik](security.md): parolalar, TLS, roller, ağa açmadan önce; ayrıntısı:
-  [LDAP / AD ve OIDC ile giriş](../SSO.md), [reverse proxy](../REVERSE-PROXY.md)
+  [LDAP / AD ve OIDC ile giriş](../SSO.md) ve kimin girebileceği, [reverse proxy](../REVERSE-PROXY.md)
 - [LAN cluster](cluster.md): düğümler arası güven, kümeyi yükseltme
 - [Güncellemeler](updates.md): sürüm denetimi, Kur, küme, Linux güncelleyicisi
 - [Otomatik ve filo güncellemeleri](fleet-updates.md): otomatik yama kurulumu, güncelleme halkaları, birçok düğüm
