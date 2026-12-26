@@ -78,9 +78,9 @@ they came, once the job's last bytes have left the port); a port pool hands no c
 a held mapping; everyone keeps receiving the device's output.
 
 A device token's write that takes long on the line goes out in pieces without holding the port
-(sequences/pieces.py; undivided): a client's bytes still come in between, and stop it, but
-nothing that ser2netweb sends by itself does: the poll string skips its turn, MQTT writes wait
-for the write to end, and so does all that waits for a hold (unless_held).
+(sequences/pieces.py; undivided): a client's bytes and an MQTT write still come in between, and
+stop it, but nothing that ser2netweb sends by itself does: the poll string skips its turn, and
+what waits for a hold (unless_held) waits for the write to end.
 """
 from __future__ import annotations
 
@@ -1582,10 +1582,7 @@ class MappingRunner:
         # a command sequence or file transfer that alone writes now (hold_writers), and what
         # waits for it to end (unless_held)
         self._hold: Optional[WriterHold] = None
-        # the writes that go out in pieces now (undivided), and when there is none
-        self._undivided = 0
-        self._between_writes = asyncio.Event()
-        self._between_writes.set()
+        self._undivided = 0   # the writes that go out in pieces now (undivided)
         # who wrote to the device last (source -> time.monotonic(), newest last, at most
         # INPUTS_KEPT; not the poll string): a feature that might reset the board asks how
         # long it has been idle, leaving out its own writes (bootenv: no reset while
@@ -1777,16 +1774,13 @@ class MappingRunner:
         """While a write goes out in pieces, without a hold: nothing that ser2netweb sends or
         sets by itself comes between them (module docstring)."""
         self._undivided += 1
-        self._between_writes.clear()
         before = self.status.bytes_out
         try:
             yield
         finally:
             self._undivided -= 1
-            if not self._undivided:
-                self._between_writes.set()
-                if self._hold is None:   # (else once that ends)
-                    self._do_deferred(self.status.bytes_out - before)
+            if not self._taken:   # (else once that ends)
+                self._do_deferred(self.status.bytes_out - before)
 
     @property
     def _taken(self) -> bool:
@@ -2112,8 +2106,6 @@ class MappingRunner:
             await self._tx_wake.wait()
             self._tx_wake.clear()
             while self._tx_queue:
-                while self._undivided:   # (40 s at most: mcp_act.WRITE_MAX_S)
-                    await self._between_writes.wait()
                 payload = self._tx_queue.pop(0)
                 err: Optional[str]
                 source = f"MQTT {self._tx_topic}"

@@ -866,13 +866,14 @@ class Acting:
         echo = Echo(talk.echo, spot, ECHO_WAIT_S
                     + Pieces(talk.data, line_s, talk.delay_s).behind_s) if talk.echo else None
         replied: Optional[bool] = None
-        came = ""   # who came in between, so that the reply was not sent
+        came = ""   # who came in between, so that the reply was not sent, or not all of it
         if not talk.timeout_s:
             why = "not_read"
         elif talk.reply_when:
             why = await listen(ear, Ends(text=talk.reply_when), spot, echo, until, False)
             replied = why == "wait_for"
             if replied:
+                before = len(call.sent)
                 try:
                     async with self._port(call, mapping, runner,
                                           len(Pieces(talk.reply, line_s).parts) < 2) as port:
@@ -881,7 +882,10 @@ class Acting:
                 except Refused as e:
                     if e.code != "in_use":
                         raise
-                    why, replied, came = "in_use", False, _between(e)
+                    part = "".join(call.sent[before:])   # ("24 of 200 bytes")
+                    came = (f"reply was cut off: only {part} of it went out" if part else
+                            "reply was not sent") + f". {_between(e)}"
+                    why, replied = "in_use", False
                 else:
                     said = talk.reply.decode(console_encoding(mapping.options), "replace")
                     why = await listen(ear, talk.ends, spot, Echo(said, spot), until)
@@ -890,7 +894,7 @@ class Acting:
         answer = self._heard(call, mapping, talk, ear, why, replied, echo,
                              time.monotonic() - began, short)
         if came:
-            answer.head["hint"] = f"reply was not sent. {came}. {_LOOK}" + (
+            answer.head["hint"] = f"{came}. {_LOOK}" + (
                 f" {answer.head['hint']}" if "hint" in answer.head else "")
         return answer
 
