@@ -293,6 +293,8 @@ def test_ended_early():
                 except (seqport.Busy, seqport.Stopped) as e:
                     return type(e).__name__
             await opened(port)
+            # no time left: an idle port is taken all the same
+            assert await quick(job(wait_s=0)) == "began" and runner.writer_hold is None
             play = asyncio.create_task(why_refused(runner.play_lines(long, "me")))
             await asyncio.sleep(0.05)
             # a job that is stopped, one whose time is over: no hold is left, the pattern goes on

@@ -28,6 +28,7 @@ Checked:
 Run: python3 tests/history/test_history_export.py [--regen]  (--regen writes the golden files)
 """
 import csv
+import datetime
 import gzip
 import importlib.util
 import io
@@ -38,7 +39,9 @@ import struct
 import sys
 import tempfile
 import time
+import types
 import zipfile
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -745,6 +748,18 @@ def test_names_and_times():
             pass
         else:
             raise AssertionError(bad)
+
+    class NoLocalTime(datetime.datetime):   # (Windows: its C library can't convert it)
+        def astimezone(self, tz=None):
+            raise OSError(22, "Invalid argument")
+    with mock.patch.object(hx, "datetime", types.SimpleNamespace(
+            datetime=NoLocalTime, timezone=datetime.timezone, timedelta=datetime.timedelta)):
+        try:
+            hx.parse_time("1969-07-20T20:17:00")
+        except ValueError as e:
+            assert str(e).startswith("not a time: '1969-07-20T20:17:00'"), e
+        else:
+            raise AssertionError("1969")
     assert hx.time_text(data.START, utc=True) == "2027-01-15 08:00:00.000Z"
     assert hx.iso_utc(data.START + 5) == "2027-01-15T08:00:00.000000005Z"
     assert hx.text_of(b"a\r\n\x00\xff", "utf-8") == "a␍␊·�"

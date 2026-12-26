@@ -412,6 +412,7 @@ class HistoryReplayJob(ReplayJob):
         self._cache: Optional[_LoopCache] = None
         self._uncached = False         # a loop did not fit LOOP_CACHE_BYTES: read every loop
         self._loop_frames = 0
+        self._loop_ns = 0              # the offset of its last frame (at speed 1)
         self._first_no = 0             # the range's first CAN record when the replay started
 
     # ------------------------------------------------------------------ the source
@@ -517,15 +518,17 @@ class HistoryReplayJob(ReplayJob):
             yield from self._cache.items(self.spec.max_age_ms * 1_000_000)
             return
         keep = _LoopCache() if self.spec.loops != 1 and not self._uncached else None
-        count = 0
+        count = last = 0
         for item in super()._frames():
             count += 1
+            last = item[0]
             if keep is not None and not keep.add(*item):
                 keep = None                  # (too large: the next loops read the history
                 self._uncached = True        # again, without trying to keep it)
             yield item
         # (only a loop read to its end is kept and counted)
         self._loop_frames = count
+        self._loop_ns = last
         if keep is not None:
             self._cache = keep
 
@@ -546,6 +549,7 @@ class HistoryReplayJob(ReplayJob):
 
     def _first_loop_done(self) -> None:
         self.total = self._loop_frames
+        self.duration_s = self._loop_ns / 1e9
         self.estimated = False
         self.progress(self.progress_done, self.total * self.spec.loops if self.spec.loops
                       else None)
