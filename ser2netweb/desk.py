@@ -1032,10 +1032,8 @@ class Desk:
         finally:
             if not task.done():   # (who waits for it was cancelled)
                 task.cancel()
-                await asyncio.wait({task})
+                await asyncio.wait({task}, timeout=STOP_WAIT_S)
         if call.told and turn.ended is not None:
-            if not task.cancelled():
-                task.exception()   # (seen: what it failed with is of no use now)
             raise turn.ended
         return task.result()
 
@@ -1050,8 +1048,10 @@ class Desk:
             calls = at.calls
         calls.add(call)
 
-        def gone(_done: asyncio.Future[Any]) -> None:
+        def gone(done: asyncio.Future[Any]) -> None:
             calls.discard(call)
+            if not done.cancelled():
+                done.exception()   # (seen: of a call that was ended it is of no use)
             if not turn.reads:
                 self._tidy(line)
         over.add_done_callback(gone)
@@ -1281,7 +1281,8 @@ class Desk:
             self._remember(job, owner)
         for (kind, job_id), _owner in running:
             self._stop_job(line, kind, job_id, by, ip)
-        if why not in ("taken_over", "changed") or not (at.held or live or running or at.grants or calls):
+        if why not in ("taken_over", "changed") \
+                or not (at.held or live or running or at.grants or calls):
             return
         tokens = {at.held.label: at.held.name} if at.held else {a.label: a.name for a in live}
         for owner in [owner for _job, owner in running] + [call.turn.token.id for call in calls]:

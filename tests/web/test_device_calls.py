@@ -13,7 +13,14 @@ token reaches the first board and the bus. The second board never gets a byte.
     same call again goes on waiting), a client that hangs up meanwhile;
   * runs: library items only, on one line of its own, not another line's or account's items;
     it sees and stops the jobs it started and no other;
-  * a job ends when its token is paused, loses the right or is revoked.
+  * a job ends when its token is paused, loses the right or is revoked;
+  * a call under way (an exchange, DTR / RTS with what the device says after, BREAK, SysRq, a
+    run or CAN frames waited for) ends at once when a person types, takes the line over or
+    keeps assistants off it, when they are all paused, and when its token is paused, revoked,
+    edited or its time is over: why is told, whether something went out, and nothing the
+    device says; the port is let go in a defined state and the person's first key arrives;
+  * a call that only reads ends with its token, not with a person; so does a download;
+  * a line whose port was changed is another line: the yes for the old one counts no more.
 
 Run: python3 tests/web/test_device_calls.py
 """
@@ -23,6 +30,7 @@ import json
 import os
 import sys
 import time
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -33,9 +41,10 @@ from tests._server import free_port
 from ser2netweb import devtokens
 from ser2netweb.desk import DETAIL_MAX
 from ser2netweb.engine import serial_io, serial_link
+from ser2netweb.sequences import exchange
 from ser2netweb.sequences.model import parse_item, resolve_params
 from ser2netweb.web.auth import hash_token, issue_session
-from ser2netweb.web.routes import can, device
+from ser2netweb.web.routes import can, device, history
 
 MINE, OTHER, BUS, BUS2 = "aa11", "bb22", "cc33", "dd44"
 M, C = f"/api/v1/mappings/{MINE}", f"/api/v1/can/buses/{BUS}"
@@ -126,13 +135,22 @@ class Lab:
                         (b"content-length", str(len(raw)).encode())]}, receive, send)
         return out[0]["status"], "", []
 
-    async def page(self, user: str, path: str) -> tuple[int, str]:
+    def cookie(self, user: str) -> str:
         version = next(u.pwd_version for u in self.state.config.users if u.username == user)
-        session = issue_session(self.state.config.secret_key, 600, user, version)
+        return "ser2net_session=" + issue_session(self.state.config.secret_key, 600, user, version)
+
+    async def page(self, user: str, path: str) -> tuple[int, str]:
         st, _h, text = await self.app._call(
-            "GET", path, None, {"Cookie": f"ser2net_session={session}", "Accept-Language": "en"},
+            "GET", path, None, {"Cookie": self.cookie(user), "Accept-Language": "en"},
             "127.0.0.1", "127.0.0.1:8080")
         return st, text
+
+    async def change(self, name: str, **changes) -> None:
+        """Edits the token `name` (no changes: revokes it)."""
+        async with self.state.edit_config():
+            cfg = self.state.config
+            cfg.device_tokens = [devtokens.replaced(t, **changes) if t.name == name else t
+                                 for t in cfg.device_tokens if changes or t.name != name]
 
     async def answers(self, text: bytes) -> None:
         for end in self.mine._ends:
@@ -153,6 +171,9 @@ class Lab:
             assert time.monotonic() < end, self.desk.waiting()
             await asyncio.sleep(0.01)
         return self.desk.waiting()
+
+    def under_way(self, line: str) -> bool:
+        return line in self.desk._lines and bool(self.desk._lines[line].calls)
 
     def fresh(self) -> None:
         """Nobody is at a line any more."""
@@ -217,10 +238,28 @@ async def test_taken_while_waiting(lab: Lab) -> None:
         "text": "two", "timeout_s": 5}))
     await asyncio.sleep(0.2)
     lab.desk.person_acted(f"m-{MINE}", "op", "typed")
-    assert (await first)[0] == 504
+    st, got, _h = await first
+    assert st == 409 and got["error"] == "taken_over" and got["sent"] is True, (st, got)
     st, got, _h = await second
     assert st == 409 and got["error"] == "taken_over" and "nothing was sent" in got["detail"], got
+    assert "sent" not in got, got
     assert not lab.mine.heard, lab.mine.heard
+    # another client writes meanwhile: nothing goes out in between
+    runner = lab.state.supervisor.get_runner(MINE)
+    for path, body in ((M + "/exchange", {"text": "two"}), (M + "/break", None),
+                       (M + "/lines", {"dtr": False})):
+        lab.fresh()
+        lock = asyncio.Lock() if path.endswith("exchange") else runner._break_lock
+        with mock.patch.dict(exchange._turns, {runner: lock}):
+            async with lock:
+                call = asyncio.ensure_future(lab.call("free", "POST", path, body))
+                await asyncio.sleep(0.15)
+                assert not call.done(), call.result()
+                runner.inputs["client 10.0.0.5:4"] = time.monotonic()
+            st, got, _h = await asyncio.wait_for(call, 5)
+        assert (st, got["error"]) == (409, "in_use") and "sent" not in got, (path, st, got)
+        ser = runner.serial_instance
+        assert not lab.mine.heard and ser.dtr and not ser.break_condition, path
     print("a line taken while a call waits for the port: nothing goes out  OK")
 
 
@@ -547,15 +586,7 @@ async def test_runs(lab: Lab) -> None:
 async def test_jobs_end(lab: Lab) -> None:
     """A repeated command and BREAK end with what let them."""
     async def change(**changes):
-        async with lab.state.edit_config():
-            cfg = lab.state.config
-            cfg.device_tokens = [devtokens.replaced(t, **changes) if t.name == "free" else t
-                                 for t in cfg.device_tokens]
-
-    async def revoke():
-        async with lab.state.edit_config():
-            lab.state.config.device_tokens = [t for t in lab.state.config.device_tokens
-                                              if t.name != "free"]
+        await lab.change("free", **changes)
     for how in ("paused", "rights", "lines", "act_until", "revoked"):
         lab.fresh()
         jobs = []
@@ -576,7 +607,7 @@ async def test_jobs_end(lab: Lab) -> None:
         elif how == "act_until":
             await change(act_until=time.time() - 1)
         else:
-            await revoke()
+            await change()
         end = time.monotonic() + 5
         while any(j.running for j in jobs):
             assert time.monotonic() < end, (how, [j.status() for j in jobs])
@@ -587,6 +618,215 @@ async def test_jobs_end(lab: Lab) -> None:
             await change(paused=False, rights=dict(FREE), act_until=0.0,
                          lines=(f"m-{MINE}", f"c-{BUS}"))
     print("jobs: they end when the token is paused, changed or revoked  OK")
+
+
+async def test_cut(lab: Lab) -> None:
+    """Every kind of call × every way the line or the token is taken from it."""
+    lab.mine.echo = False
+    line, desk = f"m-{MINE}", lab.desk
+    ser = lab.state.supervisor.get_runner(MINE).serial_instance
+
+    async def person():   # (a real console; it checks that the first key arrives)
+        await lab.app.console(MINE, lab.cookie("op"), lab.mine, b"w")
+
+    async def undo_token():
+        await lab.change("free", paused=False, rights=dict(FREE), act_until=0.0)
+    ways = (("taken_over", person, None),
+            ("kept_off", lambda: desk.keep_off(line, 1, "op"), lambda: desk.let_on(line, "op")),
+            ("paused", lambda: desk.pause("op"), lambda: desk.resume("op")),
+            ("paused", lambda: lab.change("free", paused=True), undo_token),
+            ("no_right", lambda: lab.change("free", rights={"read": "free"}), undo_token),
+            ("act_ended", lambda: lab.change("free", act_until=time.time() - 1), undo_token))
+
+    async def said():
+        while b"q" not in lab.mine.heard:
+            await asyncio.sleep(0.01)
+        await lab.answers(b"DEV1 ")
+    slow = "dtr off, 8000 ms, dtr on"
+
+    async def switched():
+        while ser.dtr:
+            await asyncio.sleep(0.01)
+
+    async def breaking():
+        while not ser.break_condition:
+            await asyncio.sleep(0.01)
+
+    async def captured():
+        while not lab.under_way(line):
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.15)
+        await lab.answers(b"DEV1 ")
+    calls = ((M + "/exchange", {"text": "q", "timeout_s": 60, "until": {"length": 500}}, said),
+             (M + "/lines", {"action": "reset", "capture_s": 30}, captured),
+             (M + "/lines", {"steps": slow}, switched),
+             (M + "/break", {"ms": 3000}, breaking),
+             (M + "/break", {"sysrq": "h", "ms": 3000}, breaking),
+             ("/api/v1/console/run?wait=30", {"item": WHO, "mapping": MINE},
+              lambda: lab.heard(b"whoami -a\r")))
+
+    async def cut(path, body, begun, code, end, undo):
+        lab.fresh()
+        call = asyncio.ensure_future(lab.call("free", "POST", path, body))
+        start = asyncio.ensure_future(begun())
+        await asyncio.wait({start, call}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+        assert start.done() and not call.done(), (path, body, call.done() and call.result())
+        await asyncio.sleep(0.05)
+        assert not call.done(), (path, call.result())
+        at = time.monotonic()
+        did = asyncio.ensure_future(end())
+        st, got, h = await asyncio.wait_for(call, 5)
+        took = time.monotonic() - at
+        await did
+        await lab.answers(b"DEV2")
+        await asyncio.sleep(0.02)
+        if undo is not None:
+            await undo()
+        where = (path, body, code, st, got)
+        assert took < 1.5 and got["error"] == code and st == device.STATUS[code], (took, where)
+        assert got["sent"] is True and "went out" in got["detail"], where
+        assert "DEV" not in json.dumps(got), where
+        assert set(got) <= {"error", "detail", "sent", "holder", "retry_s", "job"}, where
+        assert ser.dtr and not ser.break_condition, where
+        assert not lab.under_way(line), where
+        if "job" in got:
+            job = lab.state.sequences.get(got["job"])   # (None: written to the disk by now)
+            assert job is None or not job.running, where
+    for code, end, undo in ways:
+        for path, body, begun in calls:
+            await cut(path, body, begun, code, end, undo)
+    # revoked: last, as it doesn't come back by itself
+    tokens = list(lab.state.config.device_tokens)
+
+    async def back():
+        async with lab.state.edit_config():
+            lab.state.config.device_tokens = list(tokens)
+    for path, body, begun in calls:
+        await cut(path, body, begun, "revoked", lambda: lab.change("free"), back)
+    # the port was changed under it, and while a person was asked about it
+    m = lab.state.config.get_mapping(MINE)
+
+    async def move(port="dev-new"):
+        async with lab.state.edit_config():
+            m.serial.port = port
+
+    async def home():
+        await move("dev-mine")
+    for path, body, begun in calls[:2]:
+        await cut(path, body, begun, "changed", move, home)
+    lab.fresh()
+    call = asyncio.ensure_future(lab.call("ask", "POST", M + "/exchange", {"text": "q"}))
+    (want,) = await lab.asked(call)
+    await move()
+    st, got, _h = await call
+    assert (st, got["error"]) == (409, "changed") and not lab.mine.heard, (st, got)
+    assert desk.answer(want.id, "15min", "eve") == "gone" and not desk.waiting()
+    await home()
+    # the server stops: whoever waits is told
+    lab.fresh()
+    call = asyncio.ensure_future(lab.call("free", "POST", *calls[0][:2]))
+    await said()
+    desk.close()
+    st, got, _h = await asyncio.wait_for(call, 2)
+    desk.open()
+    assert got["error"] == "paused" and "stopping" in got["detail"] and got["sent"], (st, got)
+    lab.fresh()
+    print("a call under way: each way it ends, at once, the port let go as it should be, "
+          "nothing told of what the device says; the person's first key arrives  OK")
+
+
+async def test_cut_can(lab: Lab) -> None:
+    """Frames that wait in the queue never go once the bus is taken, also after the answer."""
+    line, hub = f"c-{BUS}", lab.state.can.hub(BUS)
+    frames = {"frames": [{"id": "1", "data": ""}, {"id": "2", "data": ""}]}
+    for query in ("?wait=30", "?wait=0"):
+        lab.fresh()
+        hub.sched.pause("test", 30)   # (they stay queued)
+        try:
+            call = asyncio.ensure_future(lab.call("free", "POST", f"{C}/send{query}", frames))
+            end = time.monotonic() + 5
+            while not lab.under_way(line):
+                assert time.monotonic() < end and (query == "?wait=0" or not call.done())
+                await asyncio.sleep(0.01)
+            if query == "?wait=0":
+                st, got, _h = await call
+                assert st == 200 and not got["done"], (st, got)
+                batch = can.batches_of(lab.state).get(BUS, got["batch"])
+            lab.desk.person_acted(line, "op", "sent a frame")
+            await lab.desk.settled(line)
+            if query == "?wait=30":
+                st, got, _h = await asyncio.wait_for(call, 2)
+                assert st == 409 and got["error"] == "taken_over" and got["sent"] is False, got
+                assert [(r["result"], r["error"]) for r in got["results"]] == [
+                    ("failed", "cancelled")] * 2, got
+            else:
+                await asyncio.sleep(0.1)
+                assert batch.sink.complete and batch.told()[1] is False, batch.told()
+        finally:
+            hub.sched.resume("test")
+        assert lab.desk.activity[-1].what.endswith(": nothing went out (cancelled)"), \
+            lab.desk.activity[-1]
+    print("CAN frames still queued: dropped when a person takes the bus  OK")
+
+
+async def test_reading_ends(lab: Lab) -> None:
+    lab.fresh()
+    st, got, _h = await lab.call("run", "POST", "/api/v1/console/run",
+                                 {"item": WHO, "mapping": MINE})
+    assert st == 202, (st, got)
+    path = f"/api/v1/console/jobs/{got['job']['id']}?wait=30"
+    look = asyncio.ensure_future(lab.call("run", "GET", path))
+    await asyncio.sleep(0.1)
+    assert not look.done()
+    await lab.change("run", paused=True)
+    st, got, _h = await asyncio.wait_for(look, 2)
+    assert (st, got["error"]) == (403, "paused") and set(got) == {"error", "detail"}, (st, got)
+    await lab.change("run", paused=False)
+    # the history: a long read, and the pieces of a download
+    calls = history.calls_of(lab.state)
+    gate, at_it = asyncio.Event(), asyncio.Event()
+
+    async def slow(request, who):
+        at_it.set()
+        await gate.wait()
+        return history.JSONResponse({"secret": 1})
+    endpoint = history._api_endpoint(lab.state, slow, "viewer")
+    tok = next(t for t in lab.state.config.device_tokens if t.name == "look")
+    request = SimpleNamespace(state=SimpleNamespace(device_reach=devtokens.Reach(
+        f"m-{MINE}", devtokens.READ)))
+    with mock.patch.object(devtokens, "of_request", return_value=tok), \
+            mock.patch.object(history, "who_of_token",
+                              return_value=SimpleNamespace(rank=3, scope="")):
+        call = asyncio.ensure_future(endpoint(request))
+        await asyncio.wait_for(at_it.wait(), 5)
+        lab.desk.person_acted(f"m-{MINE}", "op", "typed")
+        await asyncio.sleep(0.05)
+        assert not call.done(), "a person ends no reading"
+        over = device.over(request, lab.state)
+        assert over() is None
+        await lab.change("look", paused=True)
+        answer = await asyncio.wait_for(call, 2)
+        assert answer.status_code == 403 and b"secret" not in answer.body, answer.body
+        assert over().code == "paused"
+        await lab.change("look", paused=False)
+
+        # a download is broken off, and its place given back
+        pieces, left, ended = iter((b"one", b"two", b"three")), [], []
+        down = history._Download(
+            history._Pull(pieces, pool=calls.work.pools["download"]), calls.work,
+            lambda: ended.append(1), device.over(request, lab.state))
+
+        async def send(msg):
+            if msg.get("body"):
+                left.append(msg["body"])
+                await lab.change("look", paused=True)
+        with contextlib.suppress(Exception):
+            await down({"type": "http", "asgi": {"spec_version": "2.4"}},
+                       asyncio.Event().wait, send)
+        await lab.change("look", paused=False)
+        assert left == [b"one"] and ended == [1], (left, ended)
+    lab.fresh()
+    print("a call that only reads ends with its token, not with a person  OK")
 
 
 async def scenario(app: App) -> None:
@@ -610,6 +850,9 @@ async def scenario(app: App) -> None:
             await test_ask(lab)
             await test_saved(lab)
             await test_runs(lab)
+            await test_cut(lab)
+            await test_cut_can(lab)
+            await test_reading_ends(lab)
             await test_jobs_end(lab)
             assert not lab.other.heard, bytes(lab.other.heard)
         finally:

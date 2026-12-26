@@ -204,9 +204,11 @@ asistanının ya da test düzeneğinin [cihaz token'ıyla](ai-assistants.md) ça
 operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:
 
 - **Bir şey yazdığında ya da hatta başka bir işlem yaptığında** (komut, DTR / RTS, BREAK, yeniden
-  başlatma, CAN hattına bir çerçeve) hat senin olur: asistanın ayırması ve çalışan işleri biter,
-  yanıt bekleyen istekleri geri çekilir ve son işleminden bir dakika sonrasına kadar hiçbir
-  asistan orada iş yapmaz. Terminalin cihaza kendiliğinden verdiği yanıtlar yazmak sayılmaz.
+  başlatma, CAN hattına bir çerçeve) hat senin olur: asistanın ayırması, çalışan işleri ve o an
+  yaptığı işlem hemen biter, yanıt bekleyen istekleri geri çekilir ve son işleminden bir dakika
+  sonrasına kadar hiçbir asistan orada iş yapmaz. Yarıda kesilen bir DTR / RTS dizisi hatları son
+  adımlarının bırakacağı durumda bırakır, BREAK kapatılır, porta çoktan verilmiş baytlar da
+  seninkilerden önce gider. Terminalin cihaza kendiliğinden verdiği yanıtlar yazmak sayılmaz.
 - **Devral** hiçbir şey göndermeden aynısını yapar.
 - **Asistanlara kapat** hattı hepsine kapatır: 1 saatliğine, 8 saatliğine ya da biri yeniden açana
   kadar. Yalnızca sonuncusu ser2netweb yeniden başladığında da sürer.
@@ -222,8 +224,10 @@ duraklat**. Bu düğme hepsini anında durdurur ve ser2netweb yeniden başlasa b
 verene kadar sürer. Öteki sayfaların hepsi, bekleyen bir işlem olduğunu söyler. *Bir kez izin ver*
 yalnızca o işlem içindir; *15 dakika izin ver* o token'ın o hattaki, istekte adı geçen
 türden her işlemini kapsar. İki türden bir işlem (önyükleme istemini de yanıtlayan bir sıfırlama)
-bunu söyleyen tek bir istektir. 2 dakika içinde yanıt gelmezse hayır sayılır. Denetim kaydı yanıtları `assistant_approve`
-ve `assistant_deny` olarak tutar.
+bunu söyleyen tek bir istektir. 2 dakika içinde yanıt gelmezse hayır sayılır. İkisi de o an bağlı
+olan cihaz içindir: hattın portu, seri ayarları, ağda bağlandığı adres ya da CAN hattının adaptörü
+veya bit hızı değişince o hattaki ayırmalar, istekler ve izinler biter. Denetim kaydı yanıtları
+`assistant_approve` ve `assistant_deny` olarak tutar.
 
 ## BREAK ve SysRq
 

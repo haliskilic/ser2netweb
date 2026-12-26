@@ -6,6 +6,11 @@ refusal's code, "detail", and what is known of "holder", "retry_s", "approval", 
 Retry-After). Where a person has to say yes it waits up to ASK_WAIT_S; the same call again goes
 on waiting. For any other token, and for the web UI, everything here does nothing.
 
+What the call then does, and lasts, runs in during(): it ends at once when the line or the token
+is taken from it (a person comes, a pause, ...), and is answered with why (ended(): the same
+refusal, "sent" true when something went out before) and with nothing the device said. A call that
+only reads and lasts runs in reading().
+
 What became of it: the call's endpoint runs through recorded(), and says went() as soon as
 something went out (note_job() says it too). An answer that is an error without it means that
 nothing did: it is written down so, and the line is let go at once. A call that answers before
@@ -15,12 +20,13 @@ What a device token runs is written down for the desk (note_job), and it sees an
 its own (own_job)."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
 from starlette.responses import JSONResponse, Response
 
@@ -37,8 +43,10 @@ if TYPE_CHECKING:
     from starlette.requests import Request
 
     from ...can.frame import TxRequest
-    from ...desk import Desk
+    from ...desk import Desk, Turn
     from ...state import AppState
+
+T = TypeVar("T")
 
 ASK_WAIT_S = 45.0        # for a person's answer, in one call (a proxy cuts off longer ones)
 NOTHING = "nothing went out"
@@ -57,12 +65,14 @@ class _Act:
     line: str
     action: Action
     ip: str
+    turn: Turn
     told: bool = False
+    out: bool = False        # something went out, or may have
     later: bool = False      # (later(): recorded() leaves it to who was given tell())
 
     def tell(self, outcome: str = "", went: bool = True) -> None:
         if not self.told:
-            self.told = True
+            self.told, self.out = True, went
             self.desk.done(self.token, self.line, self.action, outcome, went=went, ip=self.ip)
 
 
@@ -102,9 +112,64 @@ async def recorded(request: Request, call: Awaitable[Response]) -> Response:
                 act.tell()
 
 
-def refused(e: Refused) -> Response:
+def _act_of(request: Request) -> Optional[_Act]:
+    act = getattr(request.state, "device_act", None)
+    return act if isinstance(act, _Act) else None
+
+
+async def during(request: Request, work: Coroutine[Any, Any, T]) -> T:
+    """`work`, what the call does with what permit() let it do (Desk.during): raises Refused when
+    that is over first. Another token's call: `work` as it is."""
+    act = _act_of(request)
+    return await (work if act is None else act.desk.during(act.turn, work))
+
+
+def lasting(request: Request, over: asyncio.Future[Any], stop: Callable[[], object]) -> None:
+    """Something the call did goes on after its answer, until `over` is done: `stop` is called when
+    the line or the token is taken from it first."""
+    if (act := _act_of(request)) is not None:
+        act.desk.running(act.turn, over, stop)
+
+
+async def reading(request: Request, state: AppState, work: Coroutine[Any, Any, T]) -> T:
+    """`work` of a call that only reads, for as long as its token may (Desk.reading). Raises
+    Refused."""
+    token = devtokens.of_request(request)
+    if token is None:
+        return await work
+    reach = getattr(request.state, "device_reach", None)
+    try:
+        turn = state.desk.reading(token, *(reach if reach is not None else ()))
+    except Refused:
+        work.close()
+        raise
+    return await state.desk.during(turn, work)
+
+
+def over(request: Request, state: AppState) -> Callable[[], Optional[Refused]]:
+    """For an answer that is sent piece by piece: what says why the token may read no more of it
+    (None: it may)."""
+    token, reach = devtokens.of_request(request), getattr(request.state, "device_reach", None)
+    if token is None or reach is None:
+        return lambda: None
+    turn = state.desk.reading(token, *reach)
+    return lambda: state.desk.lost(turn)
+
+
+def ended(request: Request, e: Refused, **more: Any) -> Response:
+    """The answer of a call that during() ended: why, and whether something went out before
+    (`more`: what else is known of that)."""
+    act = _act_of(request)
+    sent = act is not None and act.out
+    return refused(Refused(e.code, (
+        "This call was ended after it had begun: what it sent went out, and what the device "
+        "answered is not told here. " if sent else "This call was ended and nothing was sent. ")
+        + e.text, holder=e.holder, retry_s=e.retry_s), **({"sent": True} if sent else {}), **more)
+
+
+def refused(e: Refused, **more: Any) -> Response:
     """The desk's refusal as the REST API answers it."""
-    out: dict[str, Any] = {"error": e.code, "detail": e.text}
+    out: dict[str, Any] = {"error": e.code, "detail": e.text, **more}
     if e.holder:
         out["holder"] = e.holder
     if e.approval:
@@ -127,36 +192,33 @@ async def permit(request: Request, state: AppState, line: str, action: Action
     if token is None:
         return None
     try:
-        await while_connected(request, state.desk.permit(
+        turn = await while_connected(request, state.desk.permit(
             token, line, action, ip=client_ip(request), wait_s=ASK_WAIT_S, record=False))
     except Hung:
         return JSONResponse({"error": "client_closed"}, status_code=499)
     except Refused as e:
         return refused(e)
-    request.state.device_act = _Act(state.desk, token, line, action, client_ip(request))
+    request.state.device_act = _Act(state.desk, token, line, action, client_ip(request), turn)
     return None
 
 
-def still(request: Request, state: AppState, line: str) -> Callable[[], None]:
+def still(request: Request) -> Callable[[], None]:
     """For just before the bytes go out, when the port had to be waited for since permit():
-    raises Refused when the line is no longer the token's."""
-    token = devtokens.of_request(request)
+    raises Refused when the line is no longer the call's, or somebody else wrote there."""
+    act = _act_of(request)
 
     def look() -> None:
-        if token is not None and not state.desk.still_mine(token.id, line):
-            raise Refused("taken_over", "Somebody took this line, or the token was changed, "
-                                        "while this waited for the port: nothing was sent. Look "
-                                        "at the line's latest output before you go on.",
-                          retry_s=1.0)
+        if act is not None and (why := act.desk.lost(act.turn)
+                                or act.desk.in_use(act.line)) is not None:
+            raise why
     return look
 
 
 def note_job(request: Request, state: AppState, line: str, job_id: str) -> None:
     """A job was started for the call (right after permit())."""
-    token = devtokens.of_request(request)
-    if token is not None:
+    if (act := _act_of(request)) is not None:
         went(request, f"job {job_id} started")
-        state.desk.note_job(token.id, line, job_id, "serial")
+        state.desk.note_job(act.token.id, line, job_id, "serial", act.turn)
 
 
 async def own_job(request: Request, state: AppState, job_id: str) -> bool:

@@ -32,6 +32,7 @@ from starlette.responses import JSONResponse, Response
 from ...config import (ROLE_RANK, ConfigError, ConfigWriteError, PersonalToken,
                        console_encoding)
 from ... import devtokens, storage
+from ...desk import Refused
 from ...history.manager import mapping_key
 from ...i18n import _
 from ...sequences import library as lib
@@ -557,7 +558,10 @@ class ConsoleCalls:
             return _invalid(e)
         except JobRefused as e:
             return self._refused(who, e)
-        ended = await jobs.wait(job, wait) if wait else False
+        try:
+            ended = await device.during(request, jobs.wait(job, wait)) if wait else False
+        except Refused as e:
+            return device.ended(request, e, job=job.id)
         return JSONResponse({"job": job.status()}, status_code=200 if ended else 202)
 
     async def _may_run(self, request: Request, who: Who, token: devtokens.DeviceToken,
@@ -613,7 +617,10 @@ class ConsoleCalls:
             return self._no_job(who)
         job = self._job(request)
         if job is not None and wait:
-            await self.state.sequences.wait(job, wait)
+            try:
+                await device.reading(request, self.state, self.state.sequences.wait(job, wait))
+            except Refused as e:
+                return device.refused(e)
         status = await self.state.sequences.status_of(
             jid, transcript=_transcript_count(request, who))
         if status is None:

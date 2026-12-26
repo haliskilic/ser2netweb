@@ -51,7 +51,7 @@ from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _coer
                        valid_mapping_id)
 from ... import devtokens, live
 from ...changes import secret_field
-from ...desk import Action
+from ...desk import Action, Refused
 from ...history.manager import bus_key
 from ...i18n import _
 from .. import proxy
@@ -362,13 +362,13 @@ class SendBatch:
 
     def told(self) -> tuple[str, bool]:
         """What became of its frames, in words, and whether any went out, or may have (a failed
-        one: it was in the adapter)."""
+        one: it was in the adapter, unless it was dropped from the queue)."""
         rows = [row or ("failed", "", 0, 0, 0) for row in self.sink.rows()]
         sent = sum(row[0] == "sent" for row in rows)
         if sent == len(rows):
             return device.plural(sent, "frame") + " went out", True
         why = next(row[1] or row[0] for row in rows if row[0] != "sent")
-        if not any(row[0] in ("sent", "failed") for row in rows):
+        if not any(row[0] in ("sent", "failed") and row[1] != "cancelled" for row in rows):
             return f"{device.NOTHING} ({why})", False
         return f"{sent} of {device.plural(len(rows), 'frame')} went out ({why})", True
 
@@ -503,6 +503,10 @@ def batches_of(state: AppState) -> SendBatches:
 
 
 # ---------------------------------------------------------------- answers
+async def _done_within(done: asyncio.Future[None], seconds: float) -> None:
+    await asyncio.wait({done}, timeout=seconds)
+
+
 def _json_bytes(content: Any) -> bytes:
     """`content` as JSONResponse writes it."""
     return json.dumps(content, ensure_ascii=False, allow_nan=False, indent=None,
@@ -1108,12 +1112,21 @@ class CanCalls:
         batch = self._submit(hub, bus, c, reqs, refs)
         batch.tell = device.later(request)
         kept = batches_of(self.state).add(batch)
-        if wait > 0 and not batch.sink.complete:
-            await asyncio.wait({batch.sink.done}, timeout=wait)
+        why: Optional[Refused] = None
+        if not batch.sink.complete:
+            # (whoever takes the bus from a device token: what it still has queued never goes)
+            device.lasting(request, batch.sink.done, batch.cancel)
+            if wait > 0:
+                try:
+                    await device.during(request, _done_within(batch.sink.done, wait))
+                except Refused as e:
+                    why = e
         batch.settle()
         answer = batch.view(bus.id, answer=True)
         if not kept:
             answer["batch"] = None
+        if why is not None:
+            return device.refused(why, **answer, sent=batch.told()[1])
         return JSONResponse(answer)
 
     def _batch(self, request: Request, c: Caller,
@@ -1156,7 +1169,10 @@ class CanCalls:
         if batch is None:
             return self._no_batch(c)
         if wait > 0 and batch.finished is None and not batch.sink.complete:
-            await asyncio.wait({batch.sink.done}, timeout=wait)
+            try:
+                await device.reading(request, self.state, _done_within(batch.sink.done, wait))
+            except Refused as e:
+                return device.refused(e)
         batch.settle()
         return Response(batch.body(bus.id, results), media_type="application/json")
 
