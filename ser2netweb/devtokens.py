@@ -337,12 +337,19 @@ def stopped(state: AppState, token: DeviceToken, now: Optional[float] = None) ->
         if rests:
             return Stop(401, "unauthorized", "the token's account has not signed in for "
                         f"{cfg.device_token_idle_days} days: the token works again after it does")
-    if token.paused:
-        return Stop(403, "paused", "a person paused this device token")
     # (at once, also while the setting is still being saved)
     if state.desk.paused:
         return Stop(403, "paused", "a person paused all device tokens")
+    if token.paused:
+        return Stop(403, "paused", "a person paused this device token")
     return None
+
+
+def at_rest(token: DeviceToken) -> DeviceToken:
+    """A paused token (also while all of them are) as POST /mcp gets it, the one route it still
+    reaches: the assistant is told in words that a person paused it, where a bare 403 reads as a
+    broken server. It has no line, so that nothing there can read or do anything with it."""
+    return replaced(token, paused=True, lines=(), gone=())
 
 
 def live(state: AppState, token_id: str) -> Optional[DeviceToken]:
@@ -360,6 +367,7 @@ class Reach(NamedTuple):
     right: str
 
 
+MCP_PATH = "/mcp"
 _M, _C = r"/api/v1/mappings/(?P<m>[A-Za-z0-9_]{1,64})", r"/api/v1/can/buses/(?P<c>[A-Za-z0-9_]{1,64})"
 _H = r"/api/v1/history/(?P<key>[mc]-[A-Za-z0-9_]{1,64})"
 _A = r"/api/v1/assistants/reservations/(?P<key>[mc]-[A-Za-z0-9_]{1,64})"
@@ -370,7 +378,7 @@ _A = r"/api/v1/assistants/reservations/(?P<key>[mc]-[A-Za-z0-9_]{1,64})"
 _ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
     (method, re.compile(path), right) for method, path, right in (
         # MCP (its tools check the token themselves) and what the token is (view())
-        ("POST", r"/mcp", READ),
+        ("POST", MCP_PATH, READ),
         ("GET", r"/api/v1/info", READ),
         # the state of a line, its settings (without secrets) and its history
         ("GET", _M, READ),

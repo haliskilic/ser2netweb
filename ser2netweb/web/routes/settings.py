@@ -281,9 +281,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       new_personal_token=new_personal_token,
                       device_tokens=device_token_routes.settings_rows(state, request),
                       new_device_token=new_device_token,
+                      # (never the token itself: a project's .mcp.json ends up in a repository)
                       device_mcp_config=mcp.client_config(
                           mcp.address(request, state.config.admin_ui)).replace(
-                              "TOKEN", str(new_device_token)) if new_device_token else "",
+                              "TOKEN", "${SER2NETWEB_TOKEN}") if new_device_token else "",
                       new_api_token=new_api_token, new_cluster_key=new_cluster_key,
                       me=current_user(request), users=state.config.users, roles=ROLES,
                       last_sign_in={u.username: _sign_in_time(u) for u in state.config.users},

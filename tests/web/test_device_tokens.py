@@ -284,6 +284,50 @@ def test_gate(app):
     print("gate: its lines and rights; one and the same answer for all else, no other name  OK")
 
 
+def test_paused_mcp(app):
+    """A paused token gets as far as POST /mcp, without a line; nowhere else."""
+    from ser2netweb import devtokens
+    from ser2netweb.web import auth
+    state, seen = app.state, []
+    check = auth.check_api_token
+
+    def looking(*args, **kw):
+        seen.append(check(*args, **kw))
+        return seen[-1]
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    before, auth.check_api_token = list(state.config.device_tokens), looking
+    try:
+        for why in ("it", "all"):
+            if why == "it":
+                state.config.device_tokens = [devtokens.with_pause(t, devtokens.OWNER, True)
+                                              for t in before]
+            else:
+                state.config.device_tokens, state.config.assistants_paused = list(before), True
+            for n in (1, 4):   # (4: every line)
+                for path in ("/mcp", "/mcp/"):   # (the server takes both for the same)
+                    st, _h, body = app.call("POST", path, json_body=call, headers=bearer(n))
+                    refusal, token = seen[-1]
+                    assert st == 200 and refusal is None, (why, n, st, body[:200])
+                    assert token.paused and token.lines == () and not devtokens.lines_of(
+                        state.config, token), (why, n, token)
+                assert devtokens.live(state, token.id) is None
+                for method, path in (("GET", "/api/v1/info"), ("GET", f"/api/v1/mappings/{MINE}"),
+                                     ("GET", "/mcp"),
+                                     ("POST", f"/api/v1/mappings/{MINE}/exchange")):
+                    st, _h, body = app.call(method, path, headers=bearer(n),
+                                            json_body=call if method == "POST" else None)
+                    assert st in (403, 405) and "Board" not in body, (why, method, path, st)
+            want = "this device token" if why == "it" else "all device tokens"
+            assert want in app.call("GET", "/api/v1/info", headers=bearer(1))[2]
+        # one that is refused for another reason stays refused
+        state.config.device_tokens = [devtokens.replaced(t, expires=1.0) for t in before]
+        assert app.call("POST", "/mcp", json_body=call, headers=bearer(1))[0] == 401
+    finally:
+        auth.check_api_token = check
+        state.config.device_tokens, state.config.assistants_paused = before, False
+    print("a paused token: MCP may tell it so, with no line; everything else 403  OK")
+
+
 def test_base_path(app):
     app.state.config.admin_ui.public_url = "https://gw.example.net/serial"
     app.state.config.admin_ui.trusted_proxies = ["127.0.0.1"]
@@ -418,6 +462,7 @@ def main():
                                                 list(app.state.config.can_buses))
         test_routes(app)
         test_gate(app)
+        test_paused_mcp(app)
         test_base_path(app)
         test_works(app)
         test_gone_line(app)
