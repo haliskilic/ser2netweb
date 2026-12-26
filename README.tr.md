@@ -22,7 +22,8 @@ servis olarak çalışır.
   kayıtlı komutlar, DTR / RTS (kart sıfırlama) ve BREAK.
 - **Trafik geçmişi:** her hattın oturumları ve baytları; aranabilir, dışa aktarılabilir (pcapng, CSV), oynatılabilir.
 - **Yapay zekâ asistanları (MCP):** [Claude Code, Cursor ya da VS Code](docs/tr/kilavuz/ai-assistants.md)
-  cihaz çıktısını okuyup geçmişte arayabilir. Yalnızca okurlar; özellik varsayılan olarak kapalıdır.
+  cihaz çıktısını okur; seçilen hatlar ve işlemler için bir token'la [laboratuvar kartlarında da
+  çalışır](docs/tr/kilavuz/ai-lab.md). Önce bir insana sorabilir, insan istediği an devralır. Varsayılan olarak kapalıdır.
 - **Güvenli varsayılanlar:** siz seçene kadar 127.0.0.1; roller, iki adımlı giriş, LDAP / AD, kimin
   girebileceğine kurallarla karar veren OIDC, TLS.
 - **Otomasyon:** OpenAPI'li REST API, Prometheus metrikleri, Syslog; webhook ya da e-postayla bildirimler,

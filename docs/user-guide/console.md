@@ -59,9 +59,11 @@ that mapping closed. A command writes like any client: it doesn't hold the port.
 - **parameters**: `{ipaddr}` in a send, a wait or a verify is asked for when the sequence
   runs (text, a whole number, an IPv4 or MAC address, hex digits or one of a list; an
   optional pattern the value must match; a default). A value can't hold control
-  characters (so it can't add a second command), and in a regular expression it is matched
-  literally. *Preview* shows every step with the values filled in, as it will be sent. For
-  the text `{ipaddr}` itself write `{{ipaddr}}`; every other brace, in a command too, is
+  characters (so it can't add a second line), and in a regular expression it is matched
+  literally. A text can still add a command to its own line (`1; setenv bootcmd …`): where
+  that matters, or an [AI assistant](ai-lab.md) may run the sequence, use a list, another kind
+  or a pattern, which the whole value has to match. *Preview* shows every step with the
+  values filled in, as it will be sent. For the text `{ipaddr}` itself write `{{ipaddr}}`; every other brace, in a command too, is
   sent as it is typed (`{"cmd":{"led":1}}`), and `{{{ipaddr}}}` is the value in braces.
   Up to 3.12.0 every `{{` and `}}` was sent as one brace: a command or sequence saved then
   with doubled braces (`{{"led":1}}`, `\d{{2}}`) sends them doubled since 3.12.1. It is not
@@ -201,7 +203,7 @@ at most 256, `0` turns it off and the console opens empty as before. Limits:
 ## An AI assistant on the line
 
 Since 3.14.0 a console (and a CAN bus's page) says above the terminal which AI assistant or test
-rig works on the line with a [device token](ai-assistants.md), why, and, for operators, what it
+rig works on the line with a [device token](ai-lab.md), why, and, for operators, what it
 sent last. People come first:
 
 - **Type, or act on the line in any other way** (a command, DTR / RTS, BREAK, a restart, a frame
@@ -212,7 +214,7 @@ sent last. People come first:
   has still go out before yours. What the terminal answers to the device by itself is not typing.
 - **Take over** does the same without sending anything.
 - **Keep assistants off** closes the line to all of them for 1 hour, for 8 hours, or until someone
-  lets them on again. Only the last one outlasts a restart of ser2netweb.
+  lets them on again, also over a restart of ser2netweb.
 
 Whoever opens the web pages without signing in, where that is allowed, counts as a person too. A
 call with a REST API token doesn't: on a serial line it is another client, and an assistant only

@@ -684,6 +684,85 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
   "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
 ```
 
+## Cihaz token'ları
+
+Cihaz token'ı (3.14.0; API 1.15.0, özellikler `device-tokens`, `assistants` ve `/mcp`'deki iş yapan
+araçlar için `mcp-act`) bir test düzeneği, bir betik ya da bir [yapay zekâ asistanı](ai-lab.md) içindir: yalnızca adını verdiği hatlara ulaşır, orada
+da yalnızca haklarının izin verdiğini yapar. `GET /api/v1/info` ona ikisini de `caller.device_token`
+altında söyler.
+
+**Oluşturma:** web arayüzünde (*Ayarlar → Cihaz token'ları*) ya da `/api/v1/device-tokens` ile; bu yol
+bir admin token'ı ya da bir operatörün veya adminin kişisel erişim token'ını ister. `GET` listeler,
+`POST` oluşturur ve token'ı bir kez gösteren bir `201` döner; `GET`, `PATCH` ve `DELETE
+/device-tokens/<id>` birine bakar, onu değiştirir (`"paused": true` da) ve iptal eder. Alanlar:
+
+- `name`: 1–64 harf, rakam, `.`, `_`, `-`;
+- `lines`: `m-<eşleme kimliği>` ve `c-<CAN hattı kimliği>` listesi ya da sonradan eklenenler de içinde
+  bütün hatlar için `"*"`;
+- `rights`: `read`, `send`, `control` (DTR / RTS, BREAK), `run` (kayıtlı komutlar ve diziler) ve
+  `restart`; her biri `free`, `ask` (her işleme önce bir insan izin verir) ya da `no`; `read` hiçbir
+  zaman `ask` olmaz, diğerlerinin hepsi onu gerektirir;
+- `expires_days` (30; `0`: hiçbir zaman) ve `act_hours` (`0`: sınırsız); bu süreden sonra yalnızca
+  okur. Başka bir token'la oluşturulan ya da uzatılan, ondan geç bitmez;
+- `account`: hiçbir hesaba ait olmayan bir token için `false` (adminler).
+
+REST API ile oluşturulan, onu oluşturan token'la birlikte gider: kişisel bir erişim token'ı, adlı bir
+token ya da ana token (`made_with` onun adıdır, ana token için `api-token`). O iptal edilince,
+değiştirilince ya da süresi dolunca oluşturduğu cihaz token'ları da iptal edilir; o çalışmazken onlar da
+çalışmaz. `device_token_idle_days` gündür oturum açmamış bir LDAP ya da SSO hesabının erişim token'ı
+cihaz token'ı oluşturamaz; hatlarını, haklarını ve bitişlerini de değiştiremez: `403` `resting`.
+
+Bir `PATCH` ya bütünüyle yapılır ya da hiç yapılmaz; token'ın o an yaptığını da bitirir. Tek bir token
+hakkındaki yanıtlarda `ETag` bulunur. `PATCH` ya da `DELETE` ile `If-Match` olarak geri gönderilirse
+çağrı yalnızca token'ın hatları, hakları ve bitişleri hâlâ aynıysa geçer; yoksa hiçbir şey değişmez ve
+yanıt `412` `precondition_failed` olur. Duraklatma `ETag`'i değiştirmez.
+
+```bash
+# bir test düzeneği için token: tek kart, sıfırlaması ve kayıtlı diziler, bir yıllığına
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"rig-1","lines":["m-<kimlik>"],"rights":{"read":"free","control":"free","run":"free"},
+       "expires_days":365,"account":false}' http://HOST:8080/api/v1/device-tokens
+```
+
+**Ulaştıkları;** yalnızca kendi hatlarında, başka hiçbir yerde:
+
+| Hak | Çağrılar |
+|---|---|
+| `read` | `GET /mappings/<id>` ve `/lines`; `GET /can/buses/<id>` ile `/status`, `/ids`, `/frames`, `/diagnosis` ve `/signals`; `GET /history/<hat>` ile `/sessions`, `/events`, `/export`, `/verify` ve `/marks` |
+| `send` | `POST /mappings/<id>/exchange`; `POST /can/buses/<id>/send`, o işin `GET` ve `DELETE`'i |
+| `control` | `POST /mappings/<id>/lines` ve `/break` |
+| `run` | kayıtlı bir `item` ile tek bir `mapping`'de `POST /console/run`; kendi başlattığı işler: `GET /console/jobs/<iş kimliği>`, `/transcript`, `POST …/stop` |
+| `restart` | `POST /mappings/<id>/restart`, `POST /can/buses/<id>/restart` |
+| `read` dışında herhangi biri | `POST` ve `DELETE /assistants/reservations/<hat>` |
+
+Geri kalan her şey `403` alır: eşleme listeleri, ayarlar, WebSocket'ler ve var olsun olmasın
+başkalarının hatları.
+
+**Bir işlem o anda yapılamıyorsa** yanıtta `error`, `detail` ve biliniyorsa `holder` ile `retry_s`
+(`Retry-After` olarak da) bulunur: `403` ile `paused`, `act_ended`, `denied` ya da `revoked`;
+`409` ile `taken_over`, `reserved`, `kept_off`, `in_use`, `changed`, `waiting` ya da `unfinished`
+([istemde yarım bir komut](ai-lab.md#bir-çağrı-yarıda-kalınca) duruyor); `429` ile `limit`; bir insanın
+gözden geçiremeyeceği kadar uzun olana `400` ile `too_long`
+([her biri ne demek](ai-lab.md#bir-çağrı-reddedilince)). Başladıktan sonra bitirilen bir çağrı da böyle
+yanıtlanır; bir şey gönderilmişse yanıtta `"sent": true` bulunur. Hakkı `ask` olan bir çağrı bir insanı 45
+saniyeye kadar bekler. `waiting`, henüz kimsenin yanıt vermediği anlamına gelir (`left_s`: daha ne kadar
+yanıt verilebileceği); aynı çağrı yinelenince beklemeyi sürdürür, istenen de yalnızca bir kez yapılır.
+
+**Ayırma,** diğer cihaz token'larını bir hattan uzak tutar: `{"reason": "gece testi", "minutes": 60}`
+ile `POST /assistants/reservations/<hat>` (verilmezse 120, en çok 1440); `DELETE` hattı geri verir.
+Token'ın o hattaki son çağrısından 10 dakika sonra da biter. Ayırma yoksa yapılan her işlem hattı bir
+dakika tutar. Diğer token'ları ayırma bağlamaz. Onlardan biri bir seri cihaza yazdıysa cihaz token'ı
+bundan 5 saniye sonrasına kadar bekler.
+
+**Onlara göz kulak olmak** operatör ya da admin token'ı ister, hiçbir zaman cihaz token'ı olmaz: `GET
+/assistants` onay bekleyenleri, hangi hattın kimde olduğunu ve son işlemleri verir; `POST
+/assistants/approvals/<id>` `{"answer": "once"}`, `"15min"` ya da `"no"` alır, isterseniz isteği
+okuduğunuzda onda yazan `right`'ı da: bu arada başka bir yanıt onu kapsamışsa ve `15min` artık başka bir
+şeye izin verecekse hiçbir şeye izin verilmez, yanıt `409` `changed` olur; `POST /assistants/pause` ve
+`/assistants/resume` bütün cihaz token'larını durdurur ve yeniden çalıştırır; `DELETE
+/assistants/reservations/<hat>` hattı devralır; `PUT /assistants/kept-off/<hat>` `{"hours": 8}` ile (`0`:
+yeniden açılana kadar) hattı onlara kapatır, `DELETE` açar.
+
 ---
 
 **Sonraki:** [Güvenlik](security.md) · **İlgili:** [Canlı ve varsayılan ayarlar](live-settings.md) · [Konsol komutları ve diziler](console.md) · [Trafik geçmişi](traffic-history.md)

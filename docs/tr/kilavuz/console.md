@@ -58,8 +58,11 @@ birkaç saniye sonra durur. Komut her istemci gibi yazar: portu tutmaz.
 - **parametreler**: bir gönderme, bekleme ya da doğrulamadaki `{ipaddr}` dizi çalışırken
   sorulur (metin, tam sayı, IPv4 ya da MAC adresi, hex rakamlar ya da bir listeden biri;
   değerin uyması gereken isteğe bağlı bir desen; bir varsayılan). Bir değer kontrol
-  karakteri içeremez (böylece ikinci bir komut ekleyemez) ve düzenli ifadede harfiyen
-  eşleşir. *Önizleme* her adımı değerler yerleştirilmiş olarak, gönderileceği gibi gösterir.
+  karakteri içeremez (böylece ikinci bir satır ekleyemez) ve düzenli ifadede harfiyen
+  eşleşir. Bir metin yine de kendi satırına bir komut ekleyebilir (`1; setenv bootcmd …`):
+  bunun önemli olduğu ya da diziyi bir [yapay zekâ asistanının](ai-lab.md) çalıştırabileceği
+  yerde bir liste, başka bir tür ya da değerin tamamının uyması gereken bir desen kullanın.
+  *Önizleme* her adımı değerler yerleştirilmiş olarak, gönderileceği gibi gösterir.
   `{ipaddr}` metninin kendisi için `{{ipaddr}}` yazın; diğer her süslü parantez, komutlarda
   da, yazıldığı gibi gönderilir (`{"cmd":{"led":1}}`); `{{{ipaddr}}}` süslü parantez içinde
   değerdir. 3.12.0'a kadar her `{{` ve `}}` tek parantez olarak gönderilirdi: o zaman çift
@@ -190,7 +193,7 @@ Ne kadarının tutulacağını eşleme formunda *Trace ve konsol* altındaki *Ko
   ser2netweb'in yeniden başlaması ve eşlemede kaydedilen bir değişiklik onu sıfırlar. Daha
   eskisi için [trafik geçmişini](traffic-history.md) kullanın.
 - Yalnızca cihazın gönderdiklerini tutar. Yazılanı geri yansıtan bir cihaz onu da gönderir;
-  konsolu sonra açan kişi, viewer'lar da, son komutları görür. Bunun istenmediği yerde `0` yap.
+  konsolu sonra açan kişi, viewer'lar da, son komutları görür. Bunu istemediğiniz yerde `0` yapın.
 - Tutulandan fazlası geldiyse bir sonraki satırın başından, satır sonu olmayan bir çıktıda bir
   sonraki satır başı karakterinden (CR) ya da kaçış dizisinden başlar.
 - Yalnızca web konsolunun metin görünümü gösterir: ağ istemcileri ve hex görünümü yalnızca
@@ -200,18 +203,18 @@ Ne kadarının tutulacağını eşleme formunda *Trace ve konsol* altındaki *Ko
 ## Hatta bir yapay zekâ asistanı varken
 
 3.14.0'dan beri konsol (ve CAN hattının sayfası), terminalin üstünde o hatta hangi yapay zekâ
-asistanının ya da test düzeneğinin [cihaz token'ıyla](ai-assistants.md) çalıştığını, nedenini ve
+asistanının ya da test düzeneğinin [cihaz token'ıyla](ai-lab.md) çalıştığını, nedenini ve
 operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:
 
-- **Bir şey yazdığında ya da hatta başka bir işlem yaptığında** (komut, DTR / RTS, BREAK, yeniden
-  başlatma, CAN hattına bir çerçeve) hat senin olur: asistanın ayırması, çalışan işleri ve o an
-  yaptığı işlem hemen biter, yanıt bekleyen istekleri geri çekilir ve son işleminden bir dakika
+- **Bir şey yazdığınızda ya da hatta başka bir işlem yaptığınızda** (komut, DTR / RTS, BREAK, yeniden
+  başlatma, CAN hattına bir çerçeve) hat sizin olur: asistanın ayırması, çalışan işleri ve o an
+  yaptığı işlem hemen biter, yanıt bekleyen istekleri geri çekilir ve son işleminizden bir dakika
   sonrasına kadar hiçbir asistan orada iş yapmaz. Yarıda kesilen bir DTR / RTS dizisi hatları son
   adımlarının bırakacağı durumda bırakır, BREAK kapatılır, porta çoktan verilmiş baytlar da
-  seninkilerden önce gider. Terminalin cihaza kendiliğinden verdiği yanıtlar yazmak sayılmaz.
+  sizinkilerden önce gider. Terminalin cihaza kendiliğinden verdiği yanıtlar yazmak sayılmaz.
 - **Devral** hiçbir şey göndermeden aynısını yapar.
 - **Asistanlara kapat** hattı hepsine kapatır: 1 saatliğine, 8 saatliğine ya da biri yeniden açana
-  kadar. Yalnızca sonuncusu ser2netweb yeniden başladığında da sürer.
+  kadar; ser2netweb yeniden başlasa da sürer.
 
 Oturum açmadan girişe izin verilen yerde, web sayfalarını öyle açan biri de insan sayılır. REST
 API token'ıyla yapılan bir çağrı sayılmaz: seri hatta o da bir istemcidir ve asistan yalnızca bir
@@ -281,7 +284,7 @@ API'de `options.line_actions`). Her birinin bir adı ve virgülle ayrılmış ad
 
 *on*, hattın etkin olmasıdır. TTL adaptörlerinin çoğunda bu, pinde **düşük** seviyedir: RTS bir
 reset girişine bağlıysa `rts on` kartı sıfırlamada tutar. Formda başlangıç için örnekler var;
-kendi kartının bağlantısıyla karşılaştır:
+kendi kartınızın bağlantısıyla karşılaştırın:
 
 | Örnek | Nerede |
 |---|---|

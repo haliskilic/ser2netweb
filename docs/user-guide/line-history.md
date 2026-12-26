@@ -38,7 +38,7 @@ its byte counts are those of the whole connection. A history turned on starts wi
 | `web` | a hex view, or the mapping form's Modbus test read | the signed-in user |
 | `job` | a console command, sequence or file transfer, or a bootloader environment job, while it runs (`job`: its id; what it sends, its BREAKs, what it got) | who started it (an account or a token) |
 
-A session of a [device token](ai-assistants.md) (an AI assistant, a test rig; since 3.14.0) also
+A session of a [device token](ai-lab.md) (an AI assistant, a test rig; since 3.14.0) also
 has `assistant`, the token's name, and the pages show it as *AI: name*; its `auth` is `token`, as
 any other token's.
 

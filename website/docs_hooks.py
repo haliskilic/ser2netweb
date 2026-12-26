@@ -120,6 +120,11 @@ GROUPS = (
          "Konsol sunucusu",
          "Switch, router ve kartların seri konsolları telnet ile ve tarayıcıda, sıfırlama ve "
          "BREAK ile"),
+        ("use-cases/lab-boards-ai.md", "Lab boards and AI assistants",
+         "Boards shared by people, an AI assistant limited to one of them and a nightly test rig",
+         "Laboratuvar kartları ve asistanlar",
+         "İnsanların, tek karta sınırlı bir yapay zekâ asistanının ve gece testinin paylaştığı "
+         "kartlar"),
         ("use-cases/can-over-ethernet.md", "CAN bus over Ethernet",
          "A USB-CAN adapter shared with developers' PCs: browser, client, python-can, socketcand",
          "Ethernet üzerinden CAN",
@@ -201,10 +206,17 @@ GROUPS = (
         ("user-guide/rest-api.md", "REST API", "JSON at /api/v1 with tokens, OpenAPI, examples",
          "REST API", "/api/v1'de JSON, token'lar, OpenAPI, örnekler"),
         ("user-guide/ai-assistants.md", "AI assistants (MCP)",
-         "An AI assistant lists the lines, reads device output and searches the history; read-only",
+         "An AI assistant lists the lines, reads device output and searches the history; every "
+         "tool, limit and refusal",
          "Yapay zekâ asistanları (MCP)",
-         "Bir yapay zekâ asistanı hatları listeler, cihaz çıktısını okur, geçmişte arar; salt "
-         "okunur"),
+         "Bir yapay zekâ asistanı hatları listeler, cihaz çıktısını okur, geçmişte arar; bütün "
+         "araçlar, sınırlar ve retler"),
+        ("user-guide/ai-lab.md", "AI assistants in a lab",
+         "An assistant works on the boards you choose: device tokens, a person's approval, take "
+         "over, Claude Code, Cursor and VS Code",
+         "Laboratuvarda yapay zekâ asistanları",
+         "Bir asistan seçtiğiniz kartlarda çalışır: cihaz token'ı, insan onayı, devralma; Claude "
+         "Code, Cursor ve VS Code"),
         ("user-guide/modbus-mqtt.md", "Modbus and MQTT: overview",
          "How the Modbus gateway, Modbus points, MQTT, Home Assistant and Sparkplug B behave",
          "Modbus ve MQTT: genel bakış",
