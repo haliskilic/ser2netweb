@@ -131,12 +131,13 @@ def _ask_view(desk: Desk, a: Approval, saved: bool = False, me: str = "") -> dic
                              "on this line without asking again."),
             devtokens.RESTART: _("“15 minutes” lets this token restart this line without asking "
                                  "again.")}
-    more = [r for r in a.action.rights if r != a.right]
+    more, token = [r for r in a.action.kinds if r != a.right], desk.token(a.token_id)
+    asks = token is not None and any(token.may(a.line, r) == devtokens.ASK for r in more)
     return {"id": a.id, "line": a.line, "user": a.user, "ip": a.ip, "right": a.right,
             "also": " ".join([*(also[r] for r in more if r in also),
                               _("“Allow once” covers all of it.")]) if more else "",
             "long": long.get(a.right, long[devtokens.SEND])
-            + (" " + _("What the heading doesn’t name is asked again.") if more else ""),
+            + (" " + _("What the heading doesn’t name is asked again.") if asks else ""),
             "item": a.action.item if saved else "", "mapping": a.line.partition("-")[2],
             "head": head.get(a.right, head[devtokens.SEND]) % {
                 "name": a.name, "line": desk.name_of(a)},
@@ -181,6 +182,8 @@ def _became(a: Approval) -> str:
                                    "A part of it went out: {0} of {1} frames.", fate.of),
                  "ms": _("A part of it went out: {0} of {1} ms.")}
         return texts[fate.unit].format(_grouped(fate.sent), _grouped(fate.of))
+    if fate is not None and fate.no_reply:
+        return _("Done, but the reply was not sent: what it waits for did not come.")
     if fate is not None and fate.cut:
         return _("It went out, but was cut off before its end.")
     if fate is not None:
@@ -431,7 +434,7 @@ def _t(epoch: float) -> Optional[float]:
 def _approval_json(desk: Desk, a: Approval) -> dict[str, Any]:
     return {"id": a.id, "token": a.name, "account": a.user, "line": a.line,
             "line_name": desk.name_of(a), "right": a.right,
-            "rights": list(a.action.rights), "what": a.action.what,
+            "rights": list(a.action.kinds), "what": a.action.what,
             "detail": a.action.detail, "data": a.action.data.hex(), "ip": a.ip,
             "item": a.action.item, "asked": _t(a.asked), "until": _t(a.until)}
 

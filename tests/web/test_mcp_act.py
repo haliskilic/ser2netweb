@@ -1049,7 +1049,12 @@ async def test_person_wins(a):
     # kept off, and let on again
     a.desk._acted.clear()
     await a.desk.keep_off(B, 1, "op")
-    await a.no("send_and_read", "kept_off", "tell the person", line=B, text="x")
+    with mock.patch.object(a.state, "log") as said:
+        await a.no("send_and_read", "kept_off", "tell the person", line=B, text="x")
+        await a.no("send_and_read", "no_right", who="runner", line=B, text="x")
+    whys = [c.args[0].split(" -> ")[1].split(" by ")[0] for c in said.call_args_list
+            if " -> " in c.args[0]]
+    assert whys == ["refused (kept_off)", "refused (no_right)"], said.call_args_list
     head, _ = await a.ok("line_status", line=B)
     assert head["kept_off_until"].startswith("20") and head["line_actions"] == ["Reset"], head
     assert await a.desk.let_on(B, "op")
@@ -1612,9 +1617,10 @@ async def _lab():
         # the assistant looks, reserves, resets the board and stops it in the boot prompt
         head, _ = await use("reserve_line", line=B, reason="Read the board's boot settings")
         assert "reserved_until" in head, head
+        # (once it has booted: a line sent during the countdown would stop it in the boot prompt)
+        await until(lambda: board.state == "login", 30)
         head, out = await use("send_and_read", line=B, text="", wait_for="login: ")
-        if "login: " not in out:   # (it was still booting)
-            head, out = await use("send_and_read", line=B, wait_for="login: ", timeout_s=20)
+        assert "login: " in out, (head, out)
         for text in ("root", "secret"):
             head, out = await use("send_and_read", line=B, text=text)
         assert head["device_waits_at"] == "prompt", (head, out)

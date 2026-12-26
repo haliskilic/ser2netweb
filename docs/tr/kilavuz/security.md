@@ -187,7 +187,7 @@ aynı şeyler sınırlar:
   (`"device_tokens_enabled": false`). Token'ların yalnızca SHA-256 özeti tutulur (`config.json`'da
   `device_tokens`). Bir yedek onları yalnızca hesaplarla birlikte geri getirir, önizlemesi de onları
   listeler; şu an duraklatılmış olan duraklatılmış kalır. 3.14.0 öncesi bir sürüm onları yok sayar ve
-  bir sonraki kayıtta atar.
+  dosyayı yazınca atar.
 - Denetim kaydında bir token'daki her değişiklik (`device_token_create`, `_edit`, `_pause`, `_resume`,
   `_revoke`), her işlem ve her onay bulunur; bir token'ın dakikada 60 kaydı aşanları tek kayıtta
   toplanır (`assistant_actions`).

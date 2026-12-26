@@ -177,16 +177,16 @@ def refusal(e: Refused) -> ToolError:
     if e.code == "waiting":
         return ToolError(f"waiting: NOT DONE YET. {label(e.text, 400)} Exactly the same call "
                          "joins the same question: nobody is asked twice, and nothing is done "
-                         "twice.")
+                         "twice.", e.code)
     text = f"{e.code}: nothing was done. {label(e.text, 400)}"
     if e.text.startswith("A person said no"):   # (its text says to stop: no time to wait for)
-        return ToolError(text)
+        return ToolError(text, e.code)
     if e.code == "denied":   # (nobody answered)
         text += " Tell the person that this waits for an answer, and don't try it another way."
     if e.retry_s > 0 and e.code in ("in_use", "denied", "limit", "paused"):   # (the others' texts
         # say it; "paused": ser2netweb is stopping)
         text += f" Possible again in {math.ceil(e.retry_s)} s."
-    return ToolError(f"{text} {_advice(e)}".rstrip())
+    return ToolError(f"{text} {_advice(e)}".rstrip(), e.code)
 
 
 class Same(Exception):
@@ -365,10 +365,10 @@ class Call:
         if known:
             self.note(f"{what} went out", right=right, fate=fate)
 
-    def cut_short(self) -> None:
+    def cut_short(self, fate: Fate = Fate(cut=True)) -> None:
         """What went out was ended before its end (for the Assistants page)."""
         if self.action is not None:
-            self.desk.cut(self.token, self.line, self.action)
+            self.desk.cut(self.token, self.line, self.action, fate)
 
     def told(self, why: str) -> str:
         """A failure, with what went out before it."""
@@ -385,7 +385,7 @@ class Call:
         elif e.retry_s > 0 and e.code != "taken_over":   # (what it does could go on later)
             text = f"{text.rstrip()} Look at the device's output first: don't send this again blindly."
         return ToolError(f"{e.code}: the call was ended. This went out before: "
-                         f"{', '.join(self.sent)}. {text}".rstrip())
+                         f"{', '.join(self.sent)}. {text}".rstrip(), e.code)
 
     def left(self) -> float:
         """What is left of the time one call may last."""
@@ -932,6 +932,7 @@ class Acting:
             head["reply_sent"] = False
         elif replied is False:
             head["reply_sent"] = False
+            call.cut_short(Fate(no_reply=True))
             hints.append("reply_when did not come, so reply was not sent.")
         if not ear.count:
             hints.append("The device sent nothing. It may be off, busy, at another speed, or "

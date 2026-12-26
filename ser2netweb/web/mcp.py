@@ -295,7 +295,12 @@ NOT_ALLOWED = "this token may not use this tool"
 
 
 class ToolError(Exception):
-    """What a tool answers instead of a result, for the model to act on (isError)."""
+    """What a tool answers instead of a result, for the model to act on (isError). `code`: the
+    desk's, when it is one of its refusals (all.log says it)."""
+
+    def __init__(self, text: str, code: str = "") -> None:
+        super().__init__(text)
+        self.code = code
 
 
 class Cancelled(Exception):
@@ -610,7 +615,7 @@ class Tools:
                                 "line_status says more")
             raise ToolError("no_right: nothing was done. This token has no right to "
                             f"{' or '.join(tool.rights)} on this line. Don't look for another "
-                            "way: tell the person what you need")
+                            "way: tell the person what you need", "no_right")
 
     def _own_row(self, key: str, token: devtokens.DeviceToken) -> dict[str, Any]:
         """What list_lines adds for a device token: what it may do, and who works there."""
@@ -979,14 +984,14 @@ class Tools:
 
     async def call(self, request: Request, who: Caller, tool: Tool, args: Any
                    ) -> dict[str, Any]:
-        line, sent = "", False
+        line, sent, code = "", False, ""
         try:
             if who.device is not None and who.device.paused:   # (devtokens.at_rest)
-                raise ToolError(self._paused(who.device))
+                raise ToolError(self._paused(who.device), "paused")
             if who.device is not None:
                 if tool not in self.offered(who):
                     raise ToolError(f"no_right: {NOT_ALLOWED} on any of its lines. Don't look for "
-                                    "another way: tell the person what you need")
+                                    "another way: tell the person what you need", "no_right")
             elif not tool.allowed(who):
                 raise ToolError(NOT_ALLOWED
                                 + (": the traffic itself is for operator and admin tokens and "
@@ -1001,11 +1006,12 @@ class Tools:
             sent = checked.get("include_sent", False) or checked.get("format") == "modbus"
             texts, failed = await tool.run(self, request, who, checked), False
         except ToolError as e:
-            texts, failed = [str(e)], True
+            texts, failed, code = [str(e)], True, e.code
         except Cancelled:
             self._note(who, tool, line, sent, "cancelled")
             raise
-        self._note(who, tool, line, sent, "refused" if failed else "ok")
+        self._note(who, tool, line, sent, "refused" + f" ({code})" * bool(code) if failed
+                   else "ok")
         return {"content": [{"type": "text", "text": t} for t in texts], "isError": failed}
 
 

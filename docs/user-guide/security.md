@@ -177,7 +177,7 @@ alike:
 - Admins see, pause and revoke everybody's and can switch the whole kind off
   (`"device_tokens_enabled": false`). Only the tokens' SHA-256 is kept (`device_tokens` in
   `config.json`). A backup brings them back only with the accounts, and its preview lists them; one that
-  is paused now stays paused. A release before 3.14.0 ignores them and drops them at its next save.
+  is paused now stays paused. A release before 3.14.0 ignores them and drops them when it writes the file.
 - The audit log has every change of a token (`device_token_create`, `_edit`, `_pause`, `_resume`,
   `_revoke`), every action and every approval; past 60 records a minute, the rest of one token's are
   summed up in one (`assistant_actions`).

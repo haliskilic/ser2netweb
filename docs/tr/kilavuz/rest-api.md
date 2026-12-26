@@ -701,7 +701,8 @@ bir admin token'ı ya da bir operatörün veya adminin kişisel erişim token'ı
   bütün hatlar için `"*"`;
 - `rights`: `read`, `send`, `control` (DTR / RTS, BREAK), `run` (kayıtlı komutlar ve diziler) ve
   `restart`; her biri `free`, `ask` (her işleme önce bir insan izin verir) ya da `no`; `read` hiçbir
-  zaman `ask` olmaz, diğerlerinin hepsi onu gerektirir;
+  zaman `ask` olmaz, diğerlerinin hepsi onu gerektirir. `control` hakkı `ask` ise DTR / RTS'yi
+  değiştiren ya da BREAK gönderen kayıtlı bir dizi de sorar;
 - `expires_days` (30; `0`: hiçbir zaman) ve `act_hours` (`0`: sınırsız); bu süreden sonra yalnızca
   okur. Başka bir token'la oluşturulan ya da uzatılan, ondan geç bitmez;
 - `account`: hiçbir hesaba ait olmayan bir token için `false` (adminler).

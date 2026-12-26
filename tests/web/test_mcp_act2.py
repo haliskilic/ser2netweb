@@ -263,7 +263,8 @@ async def test_half_command(a):
             assert not look.look(O, "x"), how
             serial.port = "/dev/odd"
         else:
-            kept, runner.lines_moved = look._lines[O], 0.0
+            # (never moved: -inf, as 590 s ago is before 0 on a computer that started just now)
+            kept, runner.lines_moved = look._lines[O], float("-inf")
             runner.inputs.clear()
             look._lines[O] = dataclasses.replace(kept, at=kept.at - 590)
             assert look._stands(O, look._lines[O])
