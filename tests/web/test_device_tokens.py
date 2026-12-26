@@ -1,0 +1,428 @@
+"""Device tokens (ser2netweb/devtokens.py): API tokens limited to lines and rights.
+
+  * config: no new key while there are none; an entry is read to at most what it says (an
+    unknown right or line is dropped, an unreadable end has passed, reading is never "ask"),
+    with a note; the round trip is stable; a deleted account's go with it; a backup's account
+    leaves with its own;
+  * a line deleted for good leaves the tokens (`gone`) and doesn't come back to them with a line
+    of the same id; one only deleted live keeps its place;
+  * route_right: of all the routes the app registers a device token reaches the ones listed here
+    and no other (a new route is out of reach until somebody says otherwise);
+  * the gate over HTTP: its own lines, its rights, HEAD as GET, and one answer for everything
+    else: another line, an unknown one, a deleted one, a list, an encoded slash, a trailing one,
+    another letter case, the cluster's and the pages' addresses, a WebSocket; under a public URL's
+    path the same;
+  * no answer it gets names another line, or shows a secret;
+  * whether it works at all: expired, switched off, paused, all paused, its account gone, below
+    operator, unable to sign in, or (LDAP / OIDC) not signed in for N days, with nothing written
+    to config.json at a sign-in; the same days for ordinary access tokens, off by default.
+
+Run: python3 tests/web/test_device_tokens.py
+"""
+import dataclasses
+import json
+import re
+import time
+
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from tests._asgi import App
+from tests._server import free_port
+
+from ser2netweb import devtokens
+from ser2netweb.config import AppConfig, ConfigError, _drop_backup_account
+from ser2netweb.devtokens import DeviceToken, Reach, route_right
+from ser2netweb.web.auth import hash_token
+
+MINE, OTHER, BUS, BUS2 = "aa11", "bb22", "cc33", "dd44"
+FULL = {r: "free" for r in devtokens.RIGHTS}
+SECRET_NAMES = ("Neighbour", "Foreign bus", "/dev/ser2net-other", OTHER, BUS2)
+
+
+def raw_token(n: int) -> str:
+    return f"s2n_device-token-number-{n}"
+
+
+def entry(n: int, **extra) -> dict:
+    return {"id": f"{n:016x}", "name": f"rig{n}", "sha256": hash_token(raw_token(n)),
+            "created": time.time() - 100 * 86400, "expires": 0, "act_until": 0,
+            "lines": [f"m-{MINE}", f"c-{BUS}"], "rights": dict(FULL), **extra}
+
+
+def mapping(mid: str, name: str, port: str) -> dict:
+    return {"id": mid, "name": name, "enabled": False, "kind": "net", "serial": {"port": port},
+            "network": {"mode": "server", "bind_ip": "127.0.0.1", "port": free_port()},
+            "mqtt": {"enabled": False, "password": "broker-pw"}}
+
+
+def bus(bid: str, name: str) -> dict:
+    return {"id": bid, "name": name, "enabled": False,
+            "adapter": {"backend": "sim", "channel": name.replace(" ", "")}}
+
+
+def config(tokens, **extra) -> dict:
+    return {"users": [{"username": "admin", "password_hash": "x", "role": "admin"},
+                      {"username": "op", "password_hash": "x", "role": "operator"},
+                      {"username": "eve", "role": "operator", "source": "oidc"}],
+            "oidc": {"enabled": True, "issuer": "https://id.example.net", "client_id": "s2n",
+                     "client_secret": "x"},
+            "mappings": [mapping(MINE, "Board", "/dev/ser2net-mine"),
+                         mapping(OTHER, "Neighbour", "/dev/ser2net-other")],
+            "can_buses": [bus(BUS, "Bench"), bus(BUS2, "Foreign bus")],
+            "admin_ui": {"mcp": True}, "device_tokens": tokens, **extra}
+
+
+def bearer(n: int, **more) -> dict:
+    return {"Authorization": f"Bearer {raw_token(n)}", **more}
+
+
+# ---------------------------------------------------------------- config.json
+def test_config():
+    plain = AppConfig.from_dict({}).to_dict()
+    assert not [k for k in plain if "device" in k or "idle" in k], plain.keys()
+    cfg = AppConfig.from_dict({"device_tokens": [entry(1)], "device_token_idle_days": 7,
+                               "device_tokens_enabled": False, "personal_token_idle_days": 90})
+    assert not cfg.load_notes, cfg.load_notes
+    out = json.loads(json.dumps(cfg.to_dict()))
+    assert out["device_tokens"] == [entry(1, created=cfg.device_tokens[0].created)], out
+    assert (out["device_tokens_enabled"], out["device_token_idle_days"],
+            out["personal_token_idle_days"]) == (False, 7, 90)
+    assert AppConfig.from_dict(out).device_tokens == cfg.device_tokens
+    t = cfg.device_tokens[0]
+    assert t.role == "viewer" and t.audit_label == "device-token:rig1", t
+
+    odd = [entry(1, rights={"read": "ask", "send": "yes", "run": "ask", "admin": "free",
+                            "control": True}, lines=["m-a", "m-a", "x-1", "m-../etc", 5],
+                 expires="soon", act_until="later", paused="no", role="admin"),
+           entry(2, name="rig1"), entry(3, sha256="zz"), entry(4, lines="*"), "text",
+           entry(5, lines=["m-a", "*"], rights=None), entry(1, name="same-id"),
+           entry(6, user="gone"), entry(7, expires=True, act_until=float("nan"))]
+    cfg = AppConfig.from_dict({"device_tokens": odd})
+    cfg.validate()
+    got = {t.name: t for t in cfg.device_tokens}
+    assert list(got) == ["rig1", "rig5", "same-id", "rig7"], list(got)
+    a = got["rig1"]
+    assert a.rights == {"read": "free", "run": "ask"} and a.lines == ("m-a",), a
+    assert a.expired() and a.act_ended() and a.paused is True and a.role == "viewer", a
+    assert got["rig5"].lines == ("*",) and got["rig5"].rights == {}, got["rig5"]
+    assert got["same-id"].id != a.id
+    assert got["rig7"].expired() and got["rig7"].act_ended(), got["rig7"]
+    notes = "\n".join(cfg.load_notes)
+    for part in ('"soon"', "entry #2", "entry #3", "entry #4", "entry #5",
+                 "its rights are now read, run (asks)", "accounts that no longer exist"):
+        assert part in notes, (part, notes)
+    for raw, days in ((-4, 30), ("x", 30), (True, 30), (1e9, 3650), (0, 0), (None, 30)):
+        assert AppConfig.from_dict({"device_token_idle_days": raw}).device_token_idle_days \
+            == days, raw
+    assert AppConfig.from_dict({"device_tokens_enabled": "yes"}).device_tokens_enabled is False
+    doc = {"users": [{"username": "op"}, {"username": "x"}],
+           "device_tokens": [{"user": "op"}, {"user": ""}]}
+    assert _drop_backup_account(doc, "op") and doc["device_tokens"] == [{"user": ""}], doc
+    print("config: no key without them; read to at most what is said; stable round trip  OK")
+
+
+def test_may():
+    t = DeviceToken(id="1", name="a", lines=("m-a",), rights={"read": "ask", "send": "ask",
+                                                              "run": "free", "fly": "free"})
+    assert [t.may("m-a", r) for r in ("read", "send", "run", "control", "fly")] \
+        == ["free", "ask", "free", "", ""]
+    assert t.may("m-b", "read") == "" and not t.acts_on("m-b") and t.acts_on("m-a")
+    everywhere = dataclasses.replace(t, lines=("*",), rights={"read": "free"})
+    assert everywhere.may("c-x", "read") == "free" and not everywhere.acts_on("c-x")
+    print("may: a line and a right it was given, nothing else; reading never asks  OK")
+
+
+# ---------------------------------------------------------------- the routes
+OPEN = {
+    ("POST", "/mcp"): Reach("", "read"),
+    ("GET", "/api/v1/info"): Reach("", "read"),
+    ("GET", "/api/v1/mappings/{mid}"): Reach("m-x1", "read"),
+    ("GET", "/api/v1/mappings/{mid}/lines"): Reach("m-x1", "read"),
+    ("GET", "/api/v1/can/buses/{bid}"): Reach("c-x1", "read"),
+    ("GET", "/api/v1/can/buses/{bid}/status"): Reach("c-x1", "read"),
+    ("GET", "/api/v1/can/buses/{bid}/ids"): Reach("c-x1", "read"),
+    ("GET", "/api/v1/can/buses/{bid}/frames"): Reach("c-x1", "read"),
+    ("GET", "/api/v1/can/buses/{bid}/diagnosis"): Reach("c-x1", "read"),
+    ("GET", "/api/v1/can/buses/{bid}/signals"): Reach("c-x1", "read"),
+    ("GET", "/api/v1/can/buses/{bid}/signals/messages"): Reach("c-x1", "read"),
+    ("GET", "/api/v1/history/{key}"): Reach("m-x1", "read"),
+    ("GET", "/api/v1/history/{key}/sessions"): Reach("m-x1", "read"),
+    ("GET", "/api/v1/history/{key}/events"): Reach("m-x1", "read"),
+    ("GET", "/api/v1/history/{key}/export"): Reach("m-x1", "read"),
+    ("GET", "/api/v1/history/{key}/verify"): Reach("m-x1", "read"),
+    ("GET", "/api/v1/history/{key}/marks"): Reach("m-x1", "read"),
+    ("POST", "/api/v1/mappings/{mid}/exchange"): Reach("m-x1", "send"),
+    ("POST", "/api/v1/can/buses/{bid}/send"): Reach("c-x1", "send"),
+    ("GET", "/api/v1/can/buses/{bid}/send/{batch}"): Reach("c-x1", "send"),
+    ("DELETE", "/api/v1/can/buses/{bid}/send/{batch}"): Reach("c-x1", "send"),
+    ("POST", "/api/v1/mappings/{mid}/lines"): Reach("m-x1", "control"),
+    ("POST", "/api/v1/mappings/{mid}/break"): Reach("m-x1", "control"),
+    ("POST", "/api/v1/console/run"): Reach("", "run"),
+    ("GET", "/api/v1/console/jobs/{jid}"): Reach("", "run"),
+    ("GET", "/api/v1/console/jobs/{jid}/transcript"): Reach("", "run"),
+    ("POST", "/api/v1/console/jobs/{jid}/stop"): Reach("", "run"),
+    ("POST", "/api/v1/can/buses/{bid}/restart"): Reach("c-x1", "restart"),
+    ("POST", "/api/v1/assistants/reservations/{line}"): Reach("m-x1", "act"),
+    ("DELETE", "/api/v1/assistants/reservations/{line}"): Reach("m-x1", "act"),
+}
+
+
+def test_routes(app):
+    from tests.web.test_route_access import registered_routes
+    filled = {"key": "m-x1", "line": "m-x1", "name:path": "a/b"}
+    seen = set()
+    for method, path in registered_routes(app.app):
+        real = re.sub(r"\{([^}]+)\}", lambda m: filled.get(m.group(1), "x1"), path)
+        got = route_right(method, real)
+        want = OPEN.get((method, path))
+        if (method, path) == ("POST", "/api/v1/mappings/{mid}/{action}"):
+            assert got is None and route_right(method, "/api/v1/mappings/x1/restart") \
+                == Reach("m-x1", "restart")
+            continue
+        assert got == want, (method, path, got)
+        seen.add((method, path))
+    missing = {k for k in OPEN if k not in seen and "/assistants/" not in k[1]}
+    assert not missing, missing   # (the /assistants routes: the desk's)
+    for method, path in (
+            ("GET", "/api/v1/mappings"), ("GET", "/api/v1/mappings/"), ("GET", "/api/v1/status"),
+            ("GET", "/api/v1/mappings/x1/"), ("GET", "/api/v1/mappings/x1/lines/"),
+            ("GET", "/api/v1/mappings/x1\n"), ("GET", "/api/v1/mappings/x1/../bb"),
+            ("GET", "/api/v1/mappings//x1"), ("GET", "/API/v1/mappings/x1"),
+            ("GET", "/api/v1/mappings/x%31"), ("GET", "/x/api/v1/mappings/x1"),
+            ("GET", "/api/v1/history"), ("GET", "/api/v1/history/overview"),
+            ("GET", "/api/v1/history/nodes/n/m-x1"), ("GET", "/api/v1/history/archive"),
+            ("GET", "/api/v1/history/z-x1"), ("GET", "/api/v1/history/m-x1/settings"),
+            ("GET", "/api/v1/can/buses"), ("GET", "/api/v1/can/buses/x1/pcap"),
+            ("POST", "/api/v1/mappings/x1/start"), ("POST", "/api/v1/mappings/x1/stop"),
+            ("POST", "/api/v1/mappings/x1/revert"), ("PUT", "/api/v1/mappings/x1"),
+            ("DELETE", "/api/v1/mappings/x1"), ("WS", "/api/v1/can/buses/x1/stream"),
+            ("GET", "/mcp"), ("POST", "/mcp/"), ("post", "/mcp"), ("", "/mcp"),
+            ("GET", "/api/v1/assistants"), ("POST", "/api/v1/assistants/pause"),
+            ("GET", "/api/v1/assistants/reservations/m-x1"),
+            ("GET", "/api/mappings/x1/lines"), ("GET", "/api/cluster/local")):
+        assert route_right(method, path) is None, (method, path)
+    assert route_right("HEAD", "/api/v1/mappings/x1") == Reach("m-x1", "read")
+    print(f"routes: {len(OPEN) + 1} of the app's routes are in reach, no other  OK")
+
+
+# ---------------------------------------------------------------- over HTTP
+def test_gate(app):
+    def get(path, n=1, method="GET", **kw):
+        st, _h, body = app.call(method, path, headers=bearer(n, **kw))
+        return st, body
+
+    m, c, h = f"/api/v1/mappings/{MINE}", f"/api/v1/can/buses/{BUS}", f"/api/v1/history/m-{MINE}"
+    for path in (m, m + "/lines", c, c + "/status", c + "/ids", c + "/frames", c + "/diagnosis",
+                 c + "/signals", c + "/signals/messages", h, h + "/sessions", h + "/events",
+                 h + "/export?format=csv", h + "/verify", h + "/marks", "/api/v1/info"):
+        st, body = get(path)
+        assert st == 200, (path, st, body[:200])
+        assert not [s for s in SECRET_NAMES if s in body], (path, body[:400])
+        assert "broker-pw" not in body, path
+        assert get(path, method="HEAD")[0] == 200, path
+    info = json.loads(get("/api/v1/info")[1])["caller"]
+    assert info["role"] == "viewer" and info["scopes"] == [], info
+    assert [(x["line"], x["name"]) for x in info["device_token"]["lines"]] \
+        == [(f"m-{MINE}", "Board"), (f"c-{BUS}", "Bench")], info
+    assert info["device_token"]["lines"][0]["may"] == FULL, info
+
+    # everything else has one answer, whatever there is
+    refused = get(f"/api/v1/mappings/{OTHER}")
+    assert refused[0] == 403 and json.loads(refused[1])["error"] == "forbidden", refused
+    assert not [s for s in SECRET_NAMES if s in refused[1]], refused
+    for path in ("/api/v1/mappings/nosuch", "/api/v1/mappings", "/api/v1/status",
+                 "/api/v1/metrics", "/api/v1/history", f"/api/v1/history/m-{OTHER}/events",
+                 "/api/v1/history/m-nosuch/events", f"/api/v1/can/buses/{BUS2}/frames",
+                 "/api/v1/can/buses", m + "/", m + "/lines/", f"/api/v1/mappings/{MINE.upper()}",
+                 f"/api/v1/mappings/{MINE}/../{OTHER}", f"/api/v1/mappings//{MINE}",
+                 f"/api/v1/history/nodes/x/m-{MINE}", "/api/v1/history/overview",
+                 "/api/v1/console/library", "/api/v1/console/jobs", "/api/v1/config/versions",
+                 "/api/v1/nosuch", "/api/v1", "/api/v1/", m + "/traces", m + "/bootenv",
+                 c + "/pcap", c + "/recordings", "/api/v1/ports", "/api/v1/updates"):
+        assert get(path) == refused, (path, get(path)[0])
+        assert get(path, method="HEAD")[0] == 403, path
+    for method, path in (("PUT", m), ("PATCH", m), ("DELETE", m), ("POST", m + "/start"),
+                         ("POST", m + "/stop"), ("POST", m + "/save-default"),
+                         ("POST", m + "/capture"), ("POST", "/api/v1/mappings"),
+                         ("POST", "/api/v1/import"), ("POST", "/api/v1/config/restore"),
+                         ("POST", "/api/v1/console/library"), ("POST", c + "/lock"),
+                         ("POST", c + "/periodic"), ("POST", c + "/jobs"), ("PUT", c + "/settings"),
+                         ("OPTIONS", m), ("POST", f"/api/v1/mappings/{OTHER}/exchange"),
+                         ("POST", f"/api/v1/can/buses/{BUS2}/send")):
+        assert get(path, method=method) == refused, (method, path, get(path, method=method))
+    # the pages, the cluster's calls: no session, so no way in with a token
+    for path in ("/", "/settings", "/api/status", f"/api/mappings/{MINE}/lines", "/metrics",
+                 "/api/cluster/local", f"/api/cluster/mapping-data?id={MINE}"):
+        st, body = get(path)
+        assert st in (303, 401, 403, 404), (path, st)
+        assert "Board" not in body and "Neighbour" not in body, path
+    for path in (f"/api/v1/can/buses/{BUS}/stream", f"/api/mappings/{MINE}/console",
+                 f"/api/mappings/{MINE}/traffic"):
+        msg = app.websocket(path, headers=bearer(1))
+        assert msg["type"] != "websocket.accept", (path, msg)
+
+    # a right it doesn't have; another token's reading only
+    st, body = get(m + "/exchange", 2, "POST")
+    assert st == 403 and "'send' on this line" in body, (st, body)
+    assert get(f"/api/v1/mappings/{OTHER}/exchange", 2, "POST")[1] == refused[1]
+    st, body = get("/api/v1/console/run", 2, "POST")
+    assert st == 403 and "'run'" in body, (st, body)
+    st, body = get(f"/api/v1/assistants/reservations/m-{MINE}", 2, "POST")
+    assert st == 403 and "only reads on this line" in body, (st, body)
+    # its time to act is over: it still reads
+    st, body = get(m + "/exchange", 3, "POST")
+    assert st == 403 and json.loads(body)["error"] == "act_ended", (st, body)
+    assert get(m, 3)[0] == 200
+    # "every line": those there are, and those to come
+    assert get(f"/api/v1/mappings/{OTHER}", 4)[0] == 200
+    assert get("/api/v1/mappings/nosuch", 4) == refused == get("/api/v1/mappings", 4)
+    # MCP: in reach (and nothing there for it but what the tools give)
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    st, _h, body = app.call("POST", "/mcp", json_body=call, headers=bearer(1))
+    assert st == 200 and "Neighbour" not in body, (st, body[:300])
+    print("gate: its lines and rights; one and the same answer for all else, no other name  OK")
+
+
+def test_base_path(app):
+    app.state.config.admin_ui.public_url = "https://gw.example.net/serial"
+    app.state.config.admin_ui.trusted_proxies = ["127.0.0.1"]
+    try:
+        head = bearer(1, **{"X-Forwarded-Prefix": "/serial"})
+        for path, want in ((f"/serial/api/v1/mappings/{MINE}", 200),
+                           (f"/serial/api/v1/mappings/{OTHER}", 403),
+                           ("/serial/api/v1/mappings", 403),
+                           (f"/serial/serial/api/v1/mappings/{MINE}", (303, 401, 404))):
+            st, _h, body = app.call("GET", path, headers=head)
+            assert st == want or isinstance(want, tuple) and st in want, (path, st, body[:200])
+    finally:
+        app.state.config.admin_ui.public_url = ""
+        app.state.config.admin_ui.trusted_proxies = []
+    print("under a public URL's path: the same  OK")
+
+
+# ---------------------------------------------------------------- does it work now
+def test_works(app):
+    state, m = app.state, f"/api/v1/mappings/{MINE}"
+    cfg = state.config
+
+    def ask(n):
+        st, h, body = app.call("GET", m, headers=bearer(n))
+        return st, json.loads(body).get("detail", "") if st != 200 else ""
+
+    state.signins.loaded = True
+    assert ask(1) == (200, "") == ask(6)
+    assert ask(5) == (401, "API token expired")
+    assert ask(7) == (403, "a person paused this device token")
+    assert state.api_token_used.get(f"{1:016x}") and f"{5:016x}" not in state.api_token_used
+    cfg.device_tokens_enabled = False
+    assert ask(1)[0] == 401 and "switched off" in ask(1)[1]
+    cfg.device_tokens_enabled, cfg.personal_tokens_enabled = True, False   # (their own switch)
+    assert ask(1)[0] == ask(6)[0] == 200
+    cfg.personal_tokens_enabled = True
+
+    op = cfg.get_user("op")
+    op.role = "viewer"
+    assert ask(6) == (401, "the token's account is no longer an operator")
+    assert devtokens.live(state, f"{6:016x}") is None
+    op.role = "admin"
+    assert ask(6)[0] == 200 and json.loads(app.call("GET", "/api/v1/info", headers=bearer(6))[2]
+                                           )["caller"]["role"] == "viewer"
+    op.role = "operator"
+    cfg.users.remove(op)
+    assert ask(6)[0] == 401 and "no longer exists" in ask(6)[1]
+    cfg.users.append(op)
+
+    # an OIDC account's rest once it has not signed in for so many days
+    assert ask(8)[0] == 401 and "not signed in for 30 days" in ask(8)[1], ask(8)
+    before = json.dumps(cfg.to_dict())
+    state.signins.note("eve", "oidc", time.time() - 29 * 86400)
+    assert ask(8) == (200, "")
+    assert json.dumps(cfg.to_dict()) == before
+    cfg.device_token_idle_days = 10
+    assert ask(8)[0] == 401
+    state.signins.note("eve", "oidc")
+    assert ask(8)[0] == 200
+    state.signins._last.clear()
+    cfg.device_token_idle_days = 0
+    assert ask(8)[0] == 200
+    cfg.device_token_idle_days = 30
+    state.signins.loaded = False
+    assert ask(8)[0] == 503, ask(8)    # (the audit log isn't read yet)
+    state.signins.loaded = True
+    eve = cfg.get_user("eve")
+    eve.no_role = True
+    assert ask(8)[0] == 401 and "can't sign in" in ask(8)[1]
+    eve.no_role = False
+    # ordinary access tokens: only when an admin sets the days
+    assert ask(9)[0] == 200
+    cfg.personal_token_idle_days = 20
+    assert ask(9)[0] == 401 and "not signed in for 20 days" in ask(9)[1], ask(9)
+    state.signins.note("eve", "oidc")
+    assert ask(9)[0] == 200
+    cfg.personal_token_idle_days = 0
+    print("works: its switch, pause, end, account and the days without a sign-in  OK")
+
+
+# ---------------------------------------------------------------- a line that goes
+def test_gone_line(app):
+    state = app.state
+
+    async def edit(change):
+        async with state.edit_config():
+            change(state.config)
+
+    def run(change):
+        app.loop.run_until_complete(edit(change))
+
+    def token():
+        return next(t for t in state.config.device_tokens if t.name == "rig1")
+
+    board = state.config.get_mapping(MINE)
+    run(lambda cfg: cfg.mappings.remove(board))
+    assert token().lines == (f"m-{MINE}", f"c-{BUS}"), token()   # (deleted live only)
+    assert app.call("GET", f"/api/v1/mappings/{MINE}", headers=bearer(1))[0] == 403
+    assert app.call("GET", f"/api/v1/history/m-{MINE}/events", headers=bearer(1))[0] == 403
+    assert app.call("GET", f"/api/v1/history/m-{MINE}/events", headers=bearer(4))[0] == 403
+    run(lambda cfg: cfg.mappings.append(board))
+    assert app.call("GET", f"/api/v1/mappings/{MINE}", headers=bearer(1))[0] == 200
+
+    run(lambda cfg: (cfg.mappings.remove(board), state.saved.mappings[:0], state.saved.mappings
+                     .remove(next(m for m in state.saved.mappings if m.id == MINE))))
+    assert token().lines == (f"c-{BUS}",) and token().gone == (f"m-{MINE}",), token()
+    run(lambda cfg: cfg.mappings.append(board))
+    assert app.call("GET", f"/api/v1/mappings/{MINE}", headers=bearer(1))[0] == 403
+    assert state.config.to_dict()["device_tokens"][0]["gone"] == [f"m-{MINE}"]
+    try:   # (a refused change leaves the tokens as they were)
+        run(lambda cfg: (cfg.can_buses.clear(), state.saved.can_buses.clear(),
+                         (_ for _ in ()).throw(ConfigError("no"))))
+    except ConfigError:
+        pass
+    assert token().lines == (f"c-{BUS}",), token()
+    run(lambda cfg: cfg.users.remove(cfg.get_user("op")))
+    assert not [t for t in state.config.device_tokens if t.user == "op"]
+    print("a line deleted for good leaves the tokens and doesn't come back to them  OK")
+
+
+def main():
+    test_config()
+    test_may()
+    tokens = [entry(1), entry(2, rights={"read": "free"}), entry(3, act_until=5),
+              entry(4, lines=["*"]), entry(5, expires=5), entry(6, user="op", source="local"),
+              entry(7, paused=True), entry(8, user="eve", source="oidc")]
+    mine = {**entry(9), "role": "operator", "user": "eve", "source": "oidc"}
+    with App(config(tokens, personal_tokens=[{k: v for k, v in mine.items() if k not in (
+            "lines", "rights", "act_until")}])) as app:
+        assert len(app.state.config.device_tokens) == 8, app.state.config.load_notes
+        app.state.saved = type(app.state.saved)(list(app.state.config.mappings),
+                                                list(app.state.config.can_buses))
+        test_routes(app)
+        test_gate(app)
+        test_base_path(app)
+        test_works(app)
+        test_gone_line(app)
+    print("ALL OK")
+
+
+if __name__ == "__main__":
+    main()
