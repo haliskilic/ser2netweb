@@ -6182,7 +6182,7 @@ class AppConfig:
         if gone := cfg.prune_personal_tokens():
             cfg.load_notes.append(
                 f"Access tokens: {len(gone)} token(s) of accounts that no longer exist, or made "
-                "with an access token that no longer exists, were removed: "
+                "with a REST token that no longer exists, were removed: "
                 + ", ".join(t.audit_label for t in gone[:10]))
         cfg.load_notes += pool_notes
         cfg.load_notes += update_notes
@@ -6449,14 +6449,14 @@ class AppConfig:
                               ) -> list[Union[PersonalToken, _devtokens.DeviceToken]]:
         """Drop the personal tokens and the device tokens whose account no longer exists (or has
         another sign-in method now), so an account made again under the same name never gets
-        them, and the device tokens made with an access token that is gone (with `now`: or has
+        them, and the device tokens made with a REST token that is gone (with `now`: or has
         expired); returns them. state.edit_config() calls it with every change."""
         sources = {u.username: u.source for u in self.users}
         gone = [t for t in self.owned_tokens() if sources.get(t.user) != t.source]
         if gone:
             self.drop_tokens(gone)
-        with_it = [t for t in self.device_tokens
-                   if _devtokens.outlived(t, self.personal_tokens, now)]
+        there = _devtokens.makers(self)
+        with_it = [t for t in self.device_tokens if _devtokens.outlived(t, there, now)]
         if with_it:
             self.drop_tokens(with_it)
         return [*gone, *with_it]

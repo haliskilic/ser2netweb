@@ -5660,12 +5660,12 @@
   "Yes": "Evet",
   "and %(num)s more": "ve %(num)s hat daha",
   "Reset the device": "Cihazı sıfırla",
-  "Made with the access token “%(name)s”: it goes when that one is revoked or expires.": "“%(name)s” erişim token'ıyla oluşturuldu: o iptal edilince ya da süresi bitince bu da gider.",
+  "Made with the access token “{0}”: it goes when that one is revoked or expires.": "“{0}” erişim token'ıyla oluşturuldu: o iptal edilince ya da süresi bitince bu da gider.",
   "%(num)s device token made with it is revoked too.": "Onunla oluşturulan %(num)s cihaz token'ı da iptal edilir.",
   "%(num)s device tokens made with it are revoked too.": "Onunla oluşturulan %(num)s cihaz token'ı da iptal edilir.",
   "{0} device token made with it was revoked too.": "Onunla oluşturulan {0} cihaz token'ı da iptal edildi.",
   "{0} device tokens made with it were revoked too.": "Onunla oluşturulan {0} cihaz token'ı da iptal edildi.",
-  "The access token this was asked with was revoked meanwhile.": "Bunun istendiği erişim token'ı bu arada iptal edildi.",
+  "The token this was asked with was revoked meanwhile.": "Bunun istendiği token bu arada iptal edildi.",
   "It was made with an access token, and those are switched off.": "Bir erişim token'ıyla oluşturuldu, onlar da kapalı.",
   "The account whose access token made it can’t sign in or is no operator any more: the token works again when it is.": "Erişim token'ıyla bunu oluşturan hesap oturum açamıyor ya da artık operatör değil: yeniden operatör olunca token da çalışır.",
   "The account whose access token made it has not signed in for {0} days: the token works again once it does.": "Erişim token'ıyla bunu oluşturan hesap {0} gündür oturum açmadı: açınca token yeniden çalışır.",
@@ -5684,5 +5684,10 @@
   "Your account has not signed in for {0} days: sign in to the web pages first.": "Hesabın {0} gündür oturum açmadı: önce web sayfalarında oturum aç.",
   "after the year 9999": "9999 yılından sonra",
   "Device tokens that stay paused, though they weren’t then: {0}": "O zaman duraklatılmamış olsa da duraklatılmış kalan cihaz token'ları: {0}",
-  "For Cursor (now Grok Build), write ${env:SER2NETWEB_TOKEN} instead of ${SER2NETWEB_TOKEN}.": "Cursor (yeni adıyla Grok Build) için ${SER2NETWEB_TOKEN} yerine ${env:SER2NETWEB_TOKEN} yaz."
+  "For Cursor (now Grok Build), write ${env:SER2NETWEB_TOKEN} instead of ${SER2NETWEB_TOKEN}.": "Cursor (yeni adıyla Grok Build) için ${SER2NETWEB_TOKEN} yerine ${env:SER2NETWEB_TOKEN} yaz.",
+  "Made with the API token “{0}”: it goes when that one is revoked or expires.": "“{0}” API token'ıyla oluşturuldu: o iptal edilince ya da süresi bitince bu da gider.",
+  "Made with the REST API token: it goes when that one is replaced or revoked.": "REST API token'ıyla oluşturuldu: o yenilenince ya da iptal edilince bu da gider.",
+  "The API token it was made with only reads now: the token works again once that one has more of a role.": "Oluşturulduğu API token'ı artık yalnızca okuyor: o yeniden daha yetkili bir rol alınca bu token da çalışır.",
+  "{0} device token made with the one before was revoked.": "Öncekiyle oluşturulan {0} cihaz token'ı iptal edildi.",
+  "{0} device tokens made with the one before were revoked.": "Öncekiyle oluşturulan {0} cihaz token'ı iptal edildi."
 }

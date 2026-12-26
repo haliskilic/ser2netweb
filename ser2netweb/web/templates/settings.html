@@ -171,7 +171,7 @@
       <div>{% for name, asks in t.rights %}<span class="tag"{% if asks %} title="{{ _('A person is asked each time') }}"{% endif %}>{{ name }}{% if asks %} · {{ _("asks first") }}{% endif %}</span> {% else %}<span class="muted">{{ _("nothing") }}</span>{% endfor %}</div>
       <div>{% if t.all_lines %}{{ _("on all lines") }}{% elif t.names %}{{ _("on %(lines)s", lines=t.names[:4]|join(', ')) }}{% if t.names|length > 4 %} <details class="more-lines" id="dt-{{ t.id }}-lines"><summary>{{ ngettext("and %(num)s more", "and %(num)s more", t.names|length - 4) }}</summary><ul>{% for n in t.names[4:] %}<li>{{ n }}</li>{% endfor %}</ul></details>{% endif %}{% else %}{{ _("on no line") }}{% endif %}{% if t.gone %} · {{ ngettext("%(num)s line was deleted", "%(num)s lines were deleted", t.gone) }}{% endif %}</div>
       <div class="muted">{% if t.act_until %}{% if t.act_ended %}{{ _("only reads since %(time)s", time=t.act_until) }}{% else %}{{ _("acts until %(time)s", time=t.act_until) }}{% endif %} · {% endif %}{{ _("created %(date)s", date=t.created) }} · {% if t.expires %}{{ _("expires %(date)s", date=t.expires) }}{% else %}{{ _("never expires") }}{% endif %} · {{ _("last used: %(time)s", time=t.last_used) }}</div>
-      {% if t.maker %}<div class="muted">{{ _("Made with the access token “%(name)s”: it goes when that one is revoked or expires.", name=t.maker) }}</div>{% endif %}
+      {% if t.maker %}<div class="muted">{{ t.maker }}</div>{% endif %}
       {% if t.why %}<div class="muted">{{ t.why }}</div>{% endif %}
       <div class="token-acts">
         {% if t.edits %}<a class="btn sm" href="{{ base }}/settings/device-tokens/{{ t.id }}" aria-label="{{ _('Change %(name)s', name=t.name) }}">{{ _("Change…") }}</a>{% endif %}
@@ -1192,7 +1192,7 @@
     </label>
     {% if api_token_set %}
     <button class="btn primary" type="submit"
-            data-confirm="{{ _('Replace the REST API token? Everything that uses the current one gets 401 until it is given the new one.') }}">{{ _("Regenerate token") }}</button>
+            data-confirm="{{ _('Replace the REST API token? Everything that uses the current one gets 401 until it is given the new one.') }}{% if api_token_made %} {{ ngettext('%(num)s device token made with it is revoked too.', '%(num)s device tokens made with it are revoked too.', api_token_made) }}{% endif %}">{{ _("Regenerate token") }}</button>
     {# the same token, another role: nothing that uses it has to change #}
     <button class="btn" type="submit" formaction="{{ base }}/settings/api-token/role">{{ _("Change the role only") }}</button>
     {% else %}
@@ -1201,7 +1201,7 @@
   </form>
   {% if api_token_set %}
   <form method="post" action="{{ base }}/settings/api-token/revoke" class="inline mt-sm"
-        data-confirm="{% if api_token_rows %}{{ _('Revoke the REST API token? Everything that uses it gets 401; the other tokens keep working.') }}{% else %}{{ _('Revoke the REST API token? The REST API is switched off, and everything that uses it gets 401.') }}{% endif %}">
+        data-confirm="{% if api_token_rows %}{{ _('Revoke the REST API token? Everything that uses it gets 401; the other tokens keep working.') }}{% else %}{{ _('Revoke the REST API token? The REST API is switched off, and everything that uses it gets 401.') }}{% endif %}{% if api_token_made %} {{ ngettext('%(num)s device token made with it is revoked too.', '%(num)s device tokens made with it are revoked too.', api_token_made) }}{% endif %}">
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <button class="btn" type="submit">{{ _("Revoke") }}</button>
   </form>
@@ -1234,7 +1234,7 @@
           </details>
           {% endif %}
           <form method="post" action="{{ base }}/settings/api-tokens/revoke" class="inline"
-                data-confirm="{{ _('Revoke the token “%(name)s”? Everything that uses it gets 401; the other tokens keep working.', name=t.name) }}">
+                data-confirm="{{ _('Revoke the token “%(name)s”? Everything that uses it gets 401; the other tokens keep working.', name=t.name) }}{% if t.made %} {{ ngettext('%(num)s device token made with it is revoked too.', '%(num)s device tokens made with it are revoked too.', t.made) }}{% endif %}">
             <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
             <input type="hidden" name="id" value="{{ t.id }}">
             <button class="btn sm danger" type="submit">{{ _("Revoke") }}</button>

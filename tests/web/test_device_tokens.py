@@ -32,9 +32,10 @@ from tests._asgi import App
 from tests._server import free_port
 
 from ser2netweb import devtokens, storage
-from ser2netweb.config import AppConfig, ConfigError, _drop_backup_account
+from ser2netweb.config import ApiToken, AppConfig, ConfigError, _drop_backup_account
 from ser2netweb.devtokens import DeviceToken, Reach, route_right
 from ser2netweb.web.auth import hash_token
+from ser2netweb.web.routes import device_tokens
 
 MINE, OTHER, BUS, BUS2 = "aa11", "bb22", "cc33", "dd44"
 FULL = {r: "free" for r in devtokens.RIGHTS}
@@ -466,6 +467,92 @@ def test_made_with(app):
     print("made with an access token: ends, rests and goes with it  OK")
 
 
+def test_made_with_api_token(app):
+    """One made with a named API token, or the main one, goes with that one too."""
+    state, cfg = app.state, app.state.config
+    before = list(cfg.device_tokens)
+    main, named = raw_token(40), raw_token(41)
+    new = {"lines": "*", "rights": {"read": "free"}, "account": False}
+
+    def make(raw, name, **more):
+        st, _h, body = app.call("POST", "/api/v1/device-tokens", json_body={
+            **new, "name": name, **more}, headers={"Authorization": f"Bearer {raw}"})
+        return st, json.loads(body)
+
+    def works(made):
+        st, _h, body = app.call("GET", "/api/v1/info", headers={
+            "Authorization": "Bearer " + made["token"]})
+        return st, json.loads(body).get("detail", "") if st != 200 else ""
+
+    async def edit(change):
+        async with state.edit_config():
+            change()
+
+    def run(change):
+        n = len(said())
+        app.loop.run_until_complete(edit(change))
+        return said()[n:]
+
+    def said():
+        with open(state.audit_path, encoding="utf-8") as f:
+            return [x for x in f if "device_token_revoke" in x]
+
+    def main_is(raw, role="admin"):
+        cfg.api_token_hash, cfg.api_token_role = hash_token(raw) if raw else "", role
+    try:
+        run(lambda: main_is(main))
+        run(lambda: cfg.api_tokens.append(ApiToken(
+            id="ab" * 8, name="lab", sha256=hash_token(named), role="admin", created=1.0,
+            expires=time.time() + 5 * 86400)))
+        (st, a), (_s, b), (_s, c) = make(main, "a"), make(named, "b", expires_days=0), \
+            make(named, "c")
+        assert st == 201 and (a["made_with"], b["made_with"]) == ("api-token", "lab"), (a, b)
+        assert b["expires"] == cfg.api_tokens[-1].expires, "no longer than its maker"
+        assert [works(t)[0] for t in (a, b, c)] == [200, 200, 200]
+        raw = cfg.to_dict()
+        assert cfg.api_token_hash[:12] not in json.dumps(raw["device_tokens"])
+        # config.json as it is: they stay; without the tokens they were made with: gone, a note
+        assert len(AppConfig.from_dict(raw).device_tokens) == len(before) + 3
+        for less in ({"api_token_hash": hash_token("another")}, {"api_tokens": []}):
+            loaded = AppConfig.from_dict({**raw, **less})
+            left = {t.name for t in loaded.device_tokens} & {"a", "b", "c"}
+            assert left == ({"b", "c"} if "api_token_hash" in less else {"a"}), left
+            assert any("made with a REST token that no longer exists" in n
+                       for n in loaded.load_notes), loaded.load_notes
+        # the main token's role: with less than an operator's they rest, and are back with it
+        assert run(lambda: main_is(main, "viewer")) == []
+        assert works(a) == (401, "the API token it was made with only reads now")
+        assert run(lambda: main_is(main)) == [] and works(a)[0] == 200
+        # it is replaced: what it made goes, and why
+        lines = run(lambda: main_is(raw_token(42)))
+        assert len(lines) == 1 and "made with the API token api-token, which was replaced or " \
+            "revoked" in lines[0] and "a: " in lines[0] and "(with its API token)" in lines[0], lines
+        assert works(a)[0] == 401 and works(b)[0] == 200
+        st, a = make(raw_token(42), "a")
+        assert st == 201 and len(run(lambda: main_is(""))) == 1 and works(a)[0] == 401
+        # the named one expires (b, c end with it at the latest), or is revoked
+        cfg.api_tokens[-1].expires = time.time() - 1
+        assert works(b)[0] == works(c)[0] == 401 and "expired" in works(c)[1], works(c)
+        cfg.api_tokens[-1].expires = 0.0
+        assert works(c)[0] == 200
+        lines = run(lambda: cfg.api_tokens.pop())
+        assert len(lines) == 2 and all(
+            "made with the API token api-token:lab, which was revoked" in x for x in lines), lines
+        assert [t.name for t in cfg.device_tokens] == [t.name for t in before]
+        # it was there when the call was checked, not any more when the token is made
+        gone = device_tokens.Manager("", "", "admin", "api-token:lab", "1", 0.0, "ab" * 8)
+        try:
+            app.loop.run_until_complete(device_tokens.make(
+                state, gone, name="late", lines="*", rights={"read": "free"}, for_account=False))
+            raise AssertionError("made with a token that is gone")
+        except ConfigError as e:
+            assert "revoked meanwhile" in str(e), e
+    finally:
+        cfg.device_tokens, cfg.api_token_hash, cfg.api_tokens = before, "", []
+        cfg.api_token_role = "admin"
+    print("made with an API token: goes with it, replaced, revoked or expired  OK")
+
+
 def test_resting_maker(app):
     """While its account rests, an access token (9: eve's) neither makes a device token nor
     changes one: it would go on that way without anybody signing in. Pausing goes on."""
@@ -625,6 +712,7 @@ def main():
         test_base_path(app)
         test_works(app)
         test_made_with(app)
+        test_made_with_api_token(app)
         test_resting_maker(app)
         test_starting(app)
         test_clock(app)

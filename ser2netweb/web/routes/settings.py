@@ -270,7 +270,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                           proxy.TRUSTED_ENV, envvars.old_name(proxy.TRUSTED_ENV)) else ""),
                       api_token_set=bool(state.config.api_token_hash),
                       api_token_role=state.config.api_token_role,
-                      api_token_last_used=_used(""), api_token_rows=_api_token_rows(),
+                      api_token_last_used=_used(""), api_token_made=_main_made(),
+                      api_token_rows=_api_token_rows(),
                       api_token_max=API_TOKENS_MAX, api_token_days_max=API_TOKEN_DAYS_MAX,
                       scope_choices=[(s, scope_text(s)) for s in API_TOKEN_SCOPES],
                       personal_tokens=_personal_rows(me), personal_max=PERSONAL_TOKENS_PER_USER,
@@ -906,6 +907,23 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             set_session(resp, request, me)
         return resp
 
+    def _made_with(token: ApiToken) -> int:
+        """How many device tokens go with this REST token (devtokens.maker_id)."""
+        maker = devtokens.maker_id(token)
+        return sum(d.made_by == maker for d in state.config.device_tokens)
+
+    def _main_made() -> int:
+        """_made_with() of the main REST API token."""
+        digest = state.config.api_token_hash
+        return _made_with(ApiToken(sha256=digest)) if digest else 0
+
+    def _went_too(n: int) -> str:
+        """How many device tokens were revoked with the REST token they were made with, to go
+        after the message that this one was."""
+        return " " + ngettext("{0} device token made with it was revoked too.",
+                              "{0} device tokens made with it were revoked too.",
+                              n).format(n) if n else ""
+
     # ---------------- REST API token ----------------
     async def settings_api_token_post(request: Request) -> Response:
         if deny := require_role(request, "admin"):
@@ -920,6 +938,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         token = auth.new_api_token()
         try:
             async with state.edit_config():
+                with_it = _main_made()
                 state.config.api_token_hash = auth.hash_token(token)
                 state.config.api_token_role = role
         except ConfigError as e:  # not saved: the token in use stays (this one is never shown)
@@ -931,7 +950,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # leads to, from the flash: never in a URL)
         return _done(request, "api-token", new_api_token=token,
                      ok=_("New API token generated (role: {0}). Copy it now — it "
-                          "is not shown again.").format(role))
+                          "is not shown again.").format(role) + (" " + ngettext(
+                              "{0} device token made with the one before was revoked.",
+                              "{0} device tokens made with the one before were revoked.",
+                              with_it).format(with_it) if with_it else ""))
 
     async def settings_api_token_role(request: Request) -> Response:
         """Give the REST API token another role, keeping the token: what uses it goes on
@@ -966,6 +988,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return csrf_failed()
         try:
             async with state.edit_config():
+                with_it = _main_made()
                 state.config.api_token_hash = ""
         except ConfigError as e:  # not saved: the token still works
             return await _failed(request, "api-token", str(e))
@@ -974,8 +997,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         ctx.audit(request, "api_token_revoke", "")
         if state.config.api_tokens:
             return _done(request, "api-token", ok=_("API token revoked. The other tokens keep "
-                                                    "working."))
-        return _done(request, "api-token", ok=_("API token revoked. The REST API is now disabled."))
+                                                    "working.") + _went_too(with_it))
+        return _done(request, "api-token", ok=_("API token revoked. The REST API is now disabled.")
+                     + _went_too(with_it))
 
     # ---------------- named REST API tokens ----------------
     def _used(token_id: str) -> str:
@@ -987,7 +1011,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
 
         return [{"id": t.id, "name": t.name, "role": t.role, "created": day(t.created) or "—",
                  "expires": day(t.expires), "expired": t.expired(), "last_used": _used(t.id),
-                 "scope": getattr(t, "scope", ""), "scopes": list(getattr(t, "scopes", ())),
+                 "made": _made_with(t), "scope": getattr(t, "scope", ""), "scopes": list(getattr(t, "scopes", ())),
                  "scope_text": scope_text(getattr(t, "scopes", ()))}
                 for t in [*state.config.api_tokens, *state.config.scoped_api_tokens]]
 
@@ -1101,11 +1125,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         token_id = str(form.get("id") or "")
         try:
             async with state.edit_config():
-                gone = None
+                gone, with_it = None, 0
                 for tokens in (state.config.api_tokens, state.config.scoped_api_tokens):
                     found = next((t for t in tokens if t.id == token_id), None)
                     if found is not None:
-                        gone = found
+                        gone, with_it = found, _made_with(found)
                         tokens.remove(found)   # type: ignore[arg-type]
                         break
                 if gone is None:
@@ -1115,7 +1139,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         state.api_token_used.pop(gone.id, None)
         state.log(f"REST API token {gone.name!r} revoked")
         ctx.audit(request, "api_token_revoke", gone.name)
-        return _done(request, "api-token", ok=_("API token '{0}' revoked.").format(gone.name))
+        return _done(request, "api-token", ok=_("API token '{0}' revoked.").format(gone.name)
+                     + _went_too(with_it))
 
     # ---------------- personal access tokens (Settings -> Access tokens) ----------------
     def _personal_rows(me: User | None) -> tuple[list[dict], list[dict]]:
@@ -1138,7 +1163,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                    "created": day(t.created) or "—", "expires": day(t.expires),
                    "expired": t.expired(), "last_used": _used(t.id),
                    # (3.14.0: device tokens made with it go with it)
-                   "made": sum(d.made_by == t.id for d in state.config.device_tokens)}
+                   "made": _made_with(t)}
             if t.user == me.username and t.source == me.source:
                 mine.append(row)
             elif me.role == "admin":
@@ -1262,19 +1287,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                     or me.role == "admin")), None)
                 if gone is None:
                     raise ConfigError(_("No such token (it may have been revoked already)."))
-                with_it = sum(d.made_by == gone.id for d in state.config.device_tokens)
+                with_it = _made_with(gone)
                 tokens.remove(gone)
         except ConfigError as e:  # not saved: the token still works
             return await _failed(request, "access-tokens", str(e))
         state.api_token_used.pop(gone.id, None)
         state.log(f"access token {gone.name!r} of {gone.user!r} revoked")
         ctx.audit(request, "access_token_revoke", gone.audit_label)
-        ok = _("Access token '{0}' revoked.").format(gone.name)
-        if with_it:
-            ok += " " + ngettext("{0} device token made with it was revoked too.",
-                                 "{0} device tokens made with it were revoked too.",
-                                 with_it).format(with_it)
-        return _done(request, "access-tokens", ok=ok)
+        return _done(request, "access-tokens", ok=_("Access token '{0}' revoked.").format(
+            gone.name) + _went_too(with_it))
 
     # ---------------- LDAP / AD settings (admin only) ----------------
     def _directory_off_problem(before: tuple[int, int], name: str) -> str | None:

@@ -7,7 +7,7 @@ after those as their own; of the other accounts' tokens an admin sees all, and p
 revokes them, but doesn't change what they reach; one an admin paused goes on when an admin says
 so. Over the REST API the caller is the account of a personal access token, or (an admin token)
 an admin without one; what a token makes or prolongs ends no later than it does itself, and what
-an access token makes goes with it (DeviceToken.made_by): revoked or expired, it takes them along.
+it makes goes with it (DeviceToken.made_by): revoked, replaced or expired, it takes them along.
 A device token reaches none of this (devtokens.route_right).
 
 A change says what is new only: the lines, the rights, the two end times, the pause; all of it
@@ -72,7 +72,7 @@ def _stale() -> Refusal:
 class Manager:
     """Who looks after device tokens: the account ("": none), the role now, the audit log's name
     and address; `until`: when the REST token that calls ends (0: never, or the web UI);
-    `token`: its id when it is a personal access token."""
+    `token`: which one that is (devtokens.maker_id; "": the web UI)."""
     user: str
     source: str
     role: str
@@ -122,10 +122,11 @@ def of_token(request: Request) -> Optional[Manager]:
         return None
     if isinstance(token, PersonalToken):
         return Manager(token.user, token.source, token.role, token.audit_label,
-                       client_ip(request), token.expires, token.id)
+                       client_ip(request), token.expires, devtokens.maker_id(token))
     if token.role != "admin":
         return None
-    return Manager("", "", "admin", token.audit_label, client_ip(request), token.expires)
+    return Manager("", "", "admin", token.audit_label, client_ip(request), token.expires,
+                   devtokens.maker_id(token))
 
 
 # ---------------------------------------------------------------- what is asked for
@@ -195,23 +196,18 @@ def _act_end(hours: Any) -> float:
 
 
 # ---------------------------------------------------------------- the changes
-def _maker(state: AppState, t: DeviceToken) -> Optional[PersonalToken]:
-    """The access token it was made with, if there is one."""
-    return next((m for m in state.config.personal_tokens if t.made_by and m.id == t.made_by),
-                None)
-
-
 def _awake(state: AppState, by: Manager) -> None:
     """An access token neither makes a device token nor changes what one reaches while its account
     rests (device_token_idle_days): or it would go on that way without anybody signing in."""
     if not by.token:
         return
     cfg = state.config
-    calling = next((m for m in cfg.personal_tokens if m.id == by.token), None)
+    calling = devtokens.makers(cfg).get(by.token)
+    if calling is not None and not isinstance(calling, PersonalToken):   # (no account's)
+        return
     owner = cfg.token_owner(calling) if calling is not None else None
     if calling is None or owner is None:
-        raise Refusal(_("The access token this was asked with was revoked meanwhile."), 403,
-                      "forbidden")
+        raise Refusal(_("The token this was asked with was revoked meanwhile."), 403, "forbidden")
     rests = devtokens.owner_rests(state, owner, calling.created, cfg.device_token_idle_days)
     if rests is None:
         raise Refusal(devtokens.STARTING.text, 503, "starting")
@@ -305,7 +301,7 @@ def _reaching(state: AppState, by: Manager, old: DeviceToken, lines: Any, rights
     if rights is not None:
         new["rights"] = _rights(rights)
     if days is not None:
-        maker = _maker(state, old)   # (no longer than the token it was made with, either)
+        maker = devtokens.maker_of(state.config, old)   # (no longer than the token it was made with, either)
         ends = [e for e in (by.until, maker.expires if maker is not None else 0.0) if e]
         new["expires"] = _end(days, min(ends, default=0.0))
     if act_hours is not None:
@@ -366,10 +362,10 @@ def view(state: AppState, by: Manager, t: DeviceToken,
     """A token as the REST API and the pages' code see it; never its hash. `names`: the lines'
     (devtokens.line_names), for more than one token."""
     names = devtokens.line_names(state.config) if names is None else names
-    stop, maker = devtokens.stopped(state, t), _maker(state, t)
+    stop, maker = devtokens.stopped(state, t), devtokens.maker_of(state.config, t)
     used = state.api_token_used.get(t.id)
     return {"id": t.id, "name": t.name, "account": t.user or None, "created": t.created or None,
-            "made_with": maker.name if maker is not None else None,
+            "made_with": maker.name or maker.audit_label if maker is not None else None,
             "expires": t.expires or None, "act_until": t.act_until or None,
             "lines": ALL_LINES if ALL_LINES in t.lines else [
                 {"line": k, "name": names.get(k, "")} for k in t.lines],
@@ -419,9 +415,14 @@ def _state_text(state: AppState, t: DeviceToken) -> tuple[str, str]:
                                  cfg.device_token_idle_days):
             return _("resting"), _("Its account has not signed in for {0} days: the token works "
                                    "again once it does.").format(cfg.device_token_idle_days)
-    if (maker := _maker(state, t)) is not None:
+    if (maker := devtokens.maker_of(cfg, t)) is not None:
         if maker.expired():
             return _("expired"), ""
+        if not isinstance(maker, PersonalToken):
+            if ROLE_RANK.get(maker.role, 0) >= ROLE_RANK["operator"]:
+                return _paused_text(t)
+            return _("suspended"), _("The API token it was made with only reads now: the token "
+                                     "works again once that one has more of a role.")
         if cfg.personal_tokens_enabled is not True:
             return _("resting"), _("It was made with an access token, and those are switched "
                                    "off.")
@@ -433,9 +434,27 @@ def _state_text(state: AppState, t: DeviceToken) -> tuple[str, str]:
             return _("resting"), _("The account whose access token made it has not signed in for "
                                    "{0} days: the token works again once it does.").format(
                                        cfg.personal_token_idle_days)
-    if t.paused:
-        return _("paused"), _("An admin paused it.") if devtokens.ADMIN in t.paused_by else ""
-    return "", ""
+    return _paused_text(t)
+
+
+def _paused_text(t: DeviceToken) -> tuple[str, str]:
+    if not t.paused:
+        return "", ""
+    return _("paused"), _("An admin paused it.") if devtokens.ADMIN in t.paused_by else ""
+
+
+def made_with_text(cfg: AppConfig, t: DeviceToken) -> str:
+    """Which REST token it was made with, for a page ("": none)."""
+    maker = devtokens.maker_of(cfg, t)
+    if maker is None:
+        return ""
+    if isinstance(maker, PersonalToken):
+        text = _("Made with the access token “{0}”: it goes when that one is revoked or expires.")
+    elif maker.id:
+        text = _("Made with the API token “{0}”: it goes when that one is revoked or expires.")
+    else:
+        text = _("Made with the REST API token: it goes when that one is replaced or revoked.")
+    return text.format(maker.name)
 
 
 def settings_rows(state: AppState, request: Request) -> dict[str, Any]:
@@ -453,7 +472,6 @@ def settings_rows(state: AppState, request: Request) -> dict[str, Any]:
         names = [line_names.get(k) or _("(deleted)") for k in t.lines
                  if k != ALL_LINES]
         word, why = _state_text(state, t)
-        maker = _maker(state, t)
         used = state.api_token_used.get(t.id)
         (mine if by.edits(t) else others).append({
             "id": t.id, "name": t.name, "user": t.user, "created": local_time(t.created, True) or "—",
@@ -462,7 +480,7 @@ def settings_rows(state: AppState, request: Request) -> dict[str, Any]:
             "rights": [(texts[r][0], t.rights[r] == ASK) for r in RIGHTS if r in t.rights],
             "act_until": local_time(t.act_until), "act_ended": t.act_ended(),
             "state": word, "why": why, "paused": t.paused, "edits": by.edits(t),
-            "resumes": by.resumes(t), "maker": maker.name if maker is not None else ""})
+            "resumes": by.resumes(t), "maker": made_with_text(state.config, t)})
     cfg = state.config
     return {"mine": mine, "others": others, "enabled": cfg.device_tokens_enabled is True,
             "idle_days": cfg.device_token_idle_days, "idle_max": devtokens.IDLE_DAYS_MAX,
@@ -522,7 +540,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             # (what was sent and refused goes with the token it was sent for)
             revision=shown.get("revision") or devtokens.revision(t) if t is not None else "",
             me=current_user(request),
-            maker=m.name if t is not None and (m := _maker(state, t)) is not None else "")
+            maker=made_with_text(state.config, t) if t is not None else "")
 
     async def form_page(request: Request) -> Response:
         if deny := ctx.require_role(request, "operator"):
@@ -790,8 +808,9 @@ def openapi_schemas() -> dict[str, Any]:
             "id": {"type": "string"}, "name": {"type": "string"},
             "account": {"type": "string", "nullable": True},
             "made_with": {"type": "string", "nullable": True, "description":
-                          "the personal access token it was made with, and goes with: that one "
-                          "revoked or expired, this one is revoked"},
+                          "the token it was made with over this API, by its name (api-token: "
+                          "the main one), and goes with: that one revoked, replaced or expired, "
+                          "this one is revoked"},
             "created": when, "expires": when, "act_until": when, "last_used": when,
             "lines": {"oneOf": [{"type": "string", "enum": ["*"]}, {
                 "type": "array", "items": {"type": "object", "properties": {
@@ -828,8 +847,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             "post": op("Make a device token (an AI assistant's or a test rig's: chosen lines, "
                        "chosen actions)", ("201", "DeviceToken", "The token, shown once"),
                        "BadRequest", "Conflict", "SaveFailed", write=True,
-                       body=body("DeviceTokenNew"), description=who + "One made with a personal "
-                       "access token goes with it, when that is revoked or expires.")},
+                       body=body("DeviceTokenNew"), description=who + "It goes with the "
+                       "token it was made with, when that is revoked, replaced or expires.")},
         path + "/{tid}": {
             "parameters": [tid],
             "get": op("One device token", ("200", "DeviceToken", "The token (ETag header)"),
