@@ -10,6 +10,7 @@
   <form method="post" action="{{ base }}/settings/device-tokens/{{ token.id if token else 'new' }}" class="authform" data-device-token>
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     {% if token %}
+    <input type="hidden" name="revision" value="{{ revision }}">
     <p><span class="mono">{{ token.name }}</span>{% if token.user %} <span class="muted">({{ token.user }})</span>{% endif %}</p>
     {% if maker %}<p class="muted">{{ _("Made with the access token “%(name)s”: it goes when that one is revoked or expires.", name=maker) }}</p>{% endif %}
     {% else %}
@@ -56,6 +57,7 @@
         </span>
       </div>
       {% endfor %}
+      <p class="muted">{{ _("Everything but “Read” needs “Read” too: what the device answers comes with it.") }}</p>
       <p class="muted">{{ _("“Ask first”: an operator sees what is about to be sent and says yes or no; without an answer nothing happens. “Run” without “Send” lets it send only what somebody saved, with the values it fills in where a sequence has parameters.") }}</p>
     </fieldset>
 

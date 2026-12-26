@@ -949,6 +949,9 @@ details[open] > summary .fold-caret::before, details[open] > summary .fsec-caret
 .token-list { list-style: none; margin: 0 0 var(--sp-3); padding: 0; font-size: var(--fs-ui); }
 .token-list > li { padding: 10px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .token-list > li > div + div { margin-top: 4px; }
+.more-lines[open] { display: block; }
+.more-lines { display: inline-block; }
+.more-lines ul { max-height: 14rem; overflow-y: auto; margin: 4px 0 0; padding-left: 18px; }
 .token-acts { display: flex; flex-wrap: wrap; gap: 6px; }
 /* (a checkbox lines up with the first line of its label, which may have a hint under it) */
 label.chk { align-items: flex-start; }

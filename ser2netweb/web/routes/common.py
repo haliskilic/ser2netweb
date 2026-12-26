@@ -22,7 +22,7 @@ from starlette.datastructures import ImmutableMultiDict
 from starlette.responses import HTMLResponse, PlainTextResponse, Response
 
 from ...config import ROLE_RANK
-from ...devtokens import DeviceToken
+from ...devtokens import LATE, DeviceToken
 from ...explain import explain
 from ...history.capture import Actor
 from ...i18n import _
@@ -294,6 +294,19 @@ async def person_acts(state: AppState, user: Any, lines: Iterable[str], how: str
 
 def csrf_failed() -> PlainTextResponse:
     return PlainTextResponse(_("CSRF validation failed. Reload the page."), status_code=403)
+
+
+def local_time(when: float, day: bool = False) -> str:
+    """A stored time (epoch seconds) for a page, local; "" for none. config.json can hold one that
+    no calendar has (1e18): said in words."""
+    if not when:
+        return ""
+    try:
+        if when < LATE:
+            return time.strftime("%Y-%m-%d" if day else "%Y-%m-%d %H:%M", time.localtime(when))
+    except (OverflowError, ValueError, OSError):   # (Windows has less room)
+        pass
+    return _("after the year 9999")
 
 
 def plain_text(value: Any, limit: int) -> str:

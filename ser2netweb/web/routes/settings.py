@@ -65,7 +65,7 @@ from . import history as history_routes
 from . import ops
 from . import updates as updates_view
 from .common import (
-    SCOPES_ROLE, Ctx, acting_user, client_ip, csrf_failed, has_role, read_form, scope_text,
+    SCOPES_ROLE, Ctx, acting_user, client_ip, csrf_failed, has_role, local_time, read_form, scope_text,
     set_token_scopes, unchanged_or,
 )
 from .forms import (
@@ -141,8 +141,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 optional.load("authlib.jose", "authlib")[1] if state.config.oidc.enabled else None)
 
     def _sign_in_time(user: User) -> str:
-        when = state.signins.last(user)
-        return time.strftime("%Y-%m-%d %H:%M", time.localtime(when)) if when else "—"
+        return local_time(state.signins.last(user) or 0) or "—"
 
     def _server_clock(admin: bool) -> dict:
         """The server's time for the Admin interface panel, and (admins only: it names the
@@ -980,12 +979,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
 
     # ---------------- named REST API tokens ----------------
     def _used(token_id: str) -> str:
-        when = state.api_token_used.get(token_id)
-        return time.strftime("%Y-%m-%d %H:%M", time.localtime(when)) if when else "—"
+        return local_time(state.api_token_used.get(token_id) or 0) or "—"
 
     def _api_token_rows() -> list[dict]:
         def day(when: float) -> str:
-            return time.strftime("%Y-%m-%d", time.localtime(when)) if when else ""
+            return local_time(when, True)
 
         return [{"id": t.id, "name": t.name, "role": t.role, "created": day(t.created) or "—",
                  "expires": day(t.expires), "expired": t.expired(), "last_used": _used(t.id),
@@ -1123,7 +1121,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     def _personal_rows(me: User | None) -> tuple[list[dict], list[dict]]:
         """(the signed-in account's own tokens, every other account's - for an admin)."""
         def day(when: float) -> str:
-            return time.strftime("%Y-%m-%d", time.localtime(when)) if when else ""
+            return local_time(when, True)
 
         mine: list[dict] = []
         others: list[dict] = []
@@ -2606,6 +2604,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                     prepared = await _admin_tls(cur.admin_ui)  # (as Settings -> Admin TLS)
                 if with_accounts:
                     cur.secret_key = secrets.token_hex(32)
+                    # (somebody paused it since: that is a say as of now, too)
+                    cur.device_tokens = devtokens.keep_pauses(cur.device_tokens,
+                                                              previous["device_tokens"])
                 else:  # both cluster keys are credentials: the key and the one still accepted
                     was = previous["cluster"]
                     cur.cluster = dataclasses.replace(cur.cluster, key=was.key,
@@ -3267,7 +3268,7 @@ def _device_token_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig
         return (t.name, t.user, t.source, t.lines, t.rights, t.expires, t.act_until, t.paused,
                 t.made_by)
     before = {t.sha256: t for t in getattr(old, "device_tokens", [])}
-    after = {t.sha256: t for t in new.device_tokens}
+    after = {t.sha256: t for t in devtokens.keep_pauses(new.device_tokens, before.values())}
     out = []
     for digest, t in after.items():
         now = before.get(digest)
@@ -3276,6 +3277,9 @@ def _device_token_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig
                 device_token_routes.text(new, t)))
     if gone := [t.name for digest, t in before.items() if digest not in after]:
         out.append(_("Device tokens it removes: {0}").format(", ".join(gone)))
+    if stay := [t.name for t in new.device_tokens if not t.paused and after[t.sha256].paused]:
+        out.append(_("Device tokens that stay paused, though they weren’t then: {0}").format(
+            ", ".join(stay)))
     for name, what, default in (
             ("device_tokens_enabled", _("Device tokens"), True),
             ("device_token_idle_days", _("Device tokens rest after (days without a sign-in)"),

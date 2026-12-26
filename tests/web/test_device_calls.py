@@ -40,6 +40,7 @@ from ser2netweb.web.routes import can, device
 MINE, OTHER, BUS, BUS2 = "aa11", "bb22", "cc33", "dd44"
 M, C = f"/api/v1/mappings/{MINE}", f"/api/v1/can/buses/{BUS}"
 FREE = {r: "free" for r in devtokens.RIGHTS}
+READ = {"read": "free"}
 ASK = {**{r: "ask" for r in devtokens.ACTING}, "read": "free"}
 OPERATOR = "operator-token-" + "x" * 20
 WHO, VER, TICK, THEIRS, OPS, EVES = (f"{n:016x}" for n in range(0xa0, 0xa6))   # library items
@@ -86,7 +87,7 @@ CONFIG = {
                      "eve": [{"id": EVES, "name": "Eve's own", "kind": "command",
                               "text": "x"}]}},
     "device_tokens": [token(1, "free", FREE), token(2, "ask", ASK, user="op", source="local"),
-                      token(3, "look", {"read": "free"}), token(4, "run", {"run": "free"},
+                      token(3, "look", {"read": "free"}), token(4, "run", {**READ, "run": "free"},
                                                                 user="op", source="local"),
                       token(5, "second", FREE)]}
 

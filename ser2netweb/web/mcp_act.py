@@ -667,10 +667,6 @@ class Acting:
         return Answer(head, text, nonce)
 
     async def send_and_read(self, call: Call, args: dict[str, Any]) -> Answer:
-        sends = any(k in args for k in ("text", "hex", "key"))
-        if not sends and "reply" not in args and not call.token.may(call.line, READ):
-            raise ToolError("no_right: listening needs the right to read, which this token "
-                            "doesn't have on this line")
         mapping, runner = self._serial(call)
         talk = await self._talk(args, console_encoding(mapping.options), sends=True)
         if not talk.data and not talk.reply:
@@ -1111,9 +1107,6 @@ class Acting:
             head["more_points"] = [label(p.name) for p in points[POINTS_MAX:][:200]]
             points = points[:POINTS_MAX]
         if not args.get("now"):
-            if not call.token.may(call.line, READ):
-                raise ToolError("the last values need the right to read, which this token "
-                                "doesn't have; now true reads the device")
             last = {p.get("name"): p for p in runner.status.points or ()}
             rows = [{**self._point_row(p), **{
                 k: v for k, v in (("value", (last.get(p.name) or {}).get("value")),
@@ -1543,7 +1536,7 @@ ACT_TOOLS: dict[str, Tool] = {t.name: t for t in (
               "type": "string", "minLength": 1, "maxLength": 200},
                      "description": "Their names. Default: all."},
           "now": {"type": "boolean", "description": "Ask the device. Default false."}},
-         ("line",), _acts(Acting.modbus_read, "modbus_read"), rights=(READ, SEND),
+         ("line",), _acts(Acting.modbus_read, "modbus_read"), rights=(READ,),
          kinds=("modbus",)),
     Tool("modbus_write", "Write a Modbus point",
          "Writes one value to a writable named point of a Modbus gateway, within its min, max and "

@@ -1756,7 +1756,8 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
         "SetupIncomplete": _json("Error", "The first-run setup is not done yet "
                                           "(setup_incomplete)."),
         "PreconditionFailed": _json("Error", "If-Match names another revision of the mapping "
-                                             "(precondition_failed): GET it again."),
+                                             "or device token (precondition_failed): GET it "
+                                             "again."),
         "RegexTooSlow": _json("Error", "The regex took too long on the device's answer "
                                        "(regex); the bytes were sent (`sent`)."),
         "NoReply": _json("Error", "The device sent nothing in time (no_reply)."),

@@ -345,8 +345,7 @@ async def test_tools_listed(a):
             "send_and_read", "set_lines", "send_break", "run_saved", "can_send", "job_status")
     assert await a.names("operator") == READING
     assert await a.names("reader") == [*READING, "modbus_read"]
-    assert await a.names("blind") == ["list_lines", "send_and_read", "reserve_line",
-                                      "release_line"]
+    assert await a.names("blind") == ["list_lines"]   # (acting needs the right to read)
     assert await a.names("runner") == [*READING, "list_saved", "run_saved", "job_status",
                                        "stop_job", "reserve_line", "release_line"]
     assert await a.names("bus") == [*READING, "can_send", "reserve_line", "release_line",

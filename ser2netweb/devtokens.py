@@ -17,12 +17,14 @@ tokens (forget_lines): one that comes back under its id, from a backup or the ch
 is reached again only when a person says so."""
 from __future__ import annotations
 
+import hashlib
+import json
+import math
 import re
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Collection, Iterable, NamedTuple, Optional, Union
 
-from . import storage
 from .config import (API_TOKEN_NAME, ROLE_RANK, ApiToken, FieldNote, _API_TOKEN_ID, _SHA256_HEX,
                      _epoch, _shown, _unknown_keys, new_api_token_id)
 
@@ -47,20 +49,23 @@ LINES_MAX = 1000             # lines one token names
 DAYS_DEFAULT = 30            # how long a new one works unless its maker says otherwise
 IDLE_DAYS_DEFAULT = 30       # AppConfig.device_token_idle_days
 IDLE_DAYS_MAX = 3650
+LATE = 253_370_764_800.0     # (epoch seconds) after the year 9999: no date to show
 LINE_KEY = re.compile(r"[mc]-[A-Za-z0-9_]{1,64}")
 
 
 @dataclass
 class DeviceToken(ApiToken):
     """`lines`: line keys, or (ALL_LINES,); `rights`: right -> FREE or ASK (a right that isn't
-    there: no); `act_until`: epoch seconds after which it only reads (0: no end); `paused`: it
+    there: no; each of them needs READ: what a line answers comes with whatever is done to it);
+    `act_until`: epoch seconds after which it only reads (0: no end); `paused`: it
     answers nothing until whoever paused it (`paused_by`: OWNER, ADMIN, both) lets it go on
     (with_pause); `user`/`source`: the account it belongs to ("": made by an admin for no
     account); `gone`: the lines it had that were deleted since (it reaches none of them, also
     not when one comes back); `made_by`: the id of the personal access token it was made with
-    over the REST API (""): it ends with that one and rests with it (outlived, stopped). Its role is always viewer: only may() lets it
-    do more. A change of one replaces the object in AppConfig.device_tokens (dataclasses.replace),
-    so a request that began before keeps what it was checked with."""
+    over the REST API (""): it ends with that one and rests with it (outlived, stopped). Its
+    role is always viewer: only may() lets it do more. A change of one replaces the object in
+    AppConfig.device_tokens (dataclasses.replace), so a request that began before keeps what it
+    was checked with."""
     lines: tuple[str, ...] = ()
     rights: dict[str, str] = field(default_factory=dict)
     act_until: float = 0.0
@@ -81,8 +86,8 @@ class DeviceToken(ApiToken):
 
     def may(self, key: str, right: str) -> str:
         """FREE, ASK or NO: this right on this line. (Not whether it may act now: desk.permit.)
-        Reading is never asked for: a right to read is FREE."""
-        if not self.has_line(key):
+        Reading is never asked for: a right to read is FREE. Without it there is no other."""
+        if not self.has_line(key) or self.rights.get(READ, NO) not in (FREE, ASK):
             return NO
         got = self.rights.get(right, NO)
         if got not in (FREE, ASK) or right not in RIGHTS:
@@ -115,6 +120,13 @@ def line_name(cfg: AppConfig, key: str) -> str:
     return bus.label() if bus is not None else ""
 
 
+def line_names(cfg: AppConfig) -> dict[str, str]:
+    """Every line's name by its key: for whoever names many (line_name() looks through all of
+    them for each)."""
+    return {**{f"m-{m.id}": m.name for m in cfg.mappings},
+            **{f"c-{b.id}": b.label() for b in cfg.can_buses}}
+
+
 def line_keys(cfg: Union[AppConfig, SavedLayer]) -> list[str]:
     """Every line there is now, in the configuration's order."""
     return [f"m-{m.id}" for m in cfg.mappings] + [f"c-{b.id}" for b in cfg.can_buses]
@@ -122,7 +134,8 @@ def line_keys(cfg: Union[AppConfig, SavedLayer]) -> list[str]:
 
 def lines_of(cfg: AppConfig, token: DeviceToken) -> list[str]:
     """The lines there are that the token reaches."""
-    return [k for k in line_keys(cfg) if token.has_line(k)]
+    named = set(token.lines)
+    return [k for k in line_keys(cfg) if ALL_LINES in named or k in named]
 
 
 def forget_lines(tokens: Iterable[DeviceToken], keys: Collection[str]) -> list[DeviceToken]:
@@ -142,12 +155,41 @@ def replaced(token: DeviceToken, **changes: Any) -> DeviceToken:
     return replace(token, **{"rights": dict(token.rights), **changes})
 
 
+def revision(token: DeviceToken) -> str:
+    """Changes with what the token reaches and until when (not with its pause): a form that was
+    opened before somebody else's change doesn't undo that one."""
+    return hashlib.sha256(json.dumps([
+        list(token.lines), sorted(token.rights.items()), token.expires, token.act_until
+    ]).encode()).hexdigest()[:16]
+
+
 # ---------------------------------------------------------------- config.json
+def keep_pauses(tokens: Iterable[DeviceToken], now: Iterable[DeviceToken]) -> list[DeviceToken]:
+    """`tokens` (a backup's, about to be restored) with the pauses they have `now` too: a
+    backup doesn't let one go on that somebody paused since."""
+    paused = {t.sha256: t for t in now if t.paused}
+    out = []
+    for t in tokens:
+        for who in paused[t.sha256].paused_by or (OWNER,) if t.sha256 in paused else ():
+            t = with_pause(t, who, True)
+        out.append(t)
+    return out
+
+
 def with_pause(token: DeviceToken, who: str, on: bool) -> DeviceToken:
     """Paused by `who` (OWNER, ADMIN) too, or no longer: it goes on once nobody pauses it."""
     was = token.paused_by or ((OWNER,) if token.paused else ())
     by = [w for w in (OWNER, ADMIN) if (on if w == who else w in was)]
     return replaced(token, paused=bool(by), paused_by=tuple(by))
+
+
+def lacks_read(rights: dict[str, str]) -> bool:
+    """Does it name rights to do something, but not to read? There are none without."""
+    return READ not in rights and bool(rights)
+
+
+def with_pause_of(token: DeviceToken, other: DeviceToken) -> DeviceToken:
+    return replaced(token, paused=other.paused, paused_by=other.paused_by)
 
 
 def clean_rights(raw: Any) -> dict[str, str]:
@@ -229,6 +271,10 @@ def load(raw: Any, taken: Collection[str], unknown: Optional[list[FieldNote]] = 
             notes.append(f"{entry} ({name!r}): its rights are now "
                          f"{rights_text(rights)} (each of {', '.join(RIGHTS)} is \"free\", "
                          "\"ask\" or left out; reading is never asked for)")
+        if lacks_read(rights):   # (never the other way round: it doesn't get to read by this)
+            rights = {}
+            notes.append(f"{entry} ({name!r}) had rights to do something without \"read\", which "
+                         "each of them needs: it has no right now. Set them again under Settings")
         paused_by = d.get("paused_by")
         by = tuple(w for w in (OWNER, ADMIN) if isinstance(paused_by, list) and w in paused_by) \
             or ((OWNER,) if d.get("paused", False) is not False else ())
@@ -261,10 +307,11 @@ def to_raw(t: DeviceToken) -> dict[str, Any]:
 
 def idle_days(value: Any, default: int) -> int:
     """device_token_idle_days, personal_token_idle_days from a config file: 0 (never) to
-    IDLE_DAYS_MAX; anything else is the default (never "never" by mistake)."""
+    IDLE_DAYS_MAX, a part of a day counts as one; anything else is the default (never "never"
+    by mistake)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not value >= 0:
         return default
-    return int(min(value, IDLE_DAYS_MAX))
+    return math.ceil(min(value, IDLE_DAYS_MAX))
 
 
 # ---------------------------------------------------------------- as text (audit log, notes)
@@ -292,8 +339,9 @@ def described(cfg: Optional[AppConfig], t: DeviceToken) -> str:
 
 def view(cfg: AppConfig, t: DeviceToken) -> dict[str, Any]:
     """What a device token may know of itself (GET /api/v1/info): its lines by name."""
+    names = line_names(cfg)
     return {"name": t.name, "expires": t.expires or None, "act_until": t.act_until or None,
-            "lines": [{"line": k, "name": line_name(cfg, k),
+            "lines": [{"line": k, "name": names[k],
                        "may": {r: t.may(k, r) for r in RIGHTS if t.may(k, r)}}
                       for k in lines_of(cfg, t)]}
 
@@ -307,19 +355,31 @@ class Stop(NamedTuple):
     text: str
 
 
+STARTING = Stop(503, "starting", "the server has just started: try again in a moment")
+
+
 def owner_rests(state: AppState, user: User, created: float, days: int) -> Optional[bool]:
     """Has the LDAP / OIDC account `user` not signed in for `days` (0: that never counts)? The
-    sign-ins are kept in memory and read from the audit log at the start (signins.py); a token
-    made since (`created`) shows it was signed in then. None: that log isn't read yet."""
+    sign-ins are kept in memory and read at the start (signins.py); a token made since in a
+    session (`created`: signed_in_then) shows it was signed in then. None: they aren't read
+    yet."""
     if days <= 0 or user.source not in ("ldap", "oidc"):
         return False
-    since = storage.now() - days * 86400
+    since = time.time() - days * 86400
     if created >= since:
         return False
     last = state.signins.last(user)
     if last is not None and last >= since:
         return False
     return True if state.signins.loaded else None
+
+
+def signed_in_then(cfg: AppConfig, token: DeviceToken) -> float:
+    """The latest time a device token shows its account to have been signed in: when it was made,
+    or, for one that an access token made, when that one was (0: not known)."""
+    if not token.made_by:
+        return token.created
+    return next((m.created for m in cfg.personal_tokens if m.id == token.made_by), 0.0)
 
 
 def outlived(token: DeviceToken, makers: Iterable[PersonalToken], now: Optional[float] = None
@@ -345,7 +405,7 @@ def _maker_stops(state: AppState, token: DeviceToken, now: Optional[float]) -> O
                                          "or is no longer an operator")
     rests = owner_rests(state, owner, maker.created, cfg.personal_token_idle_days)
     if rests is None:
-        return Stop(503, "starting", "the server has just started: try again in a moment")
+        return STARTING
     return Stop(401, "unauthorized", "the access token it was made with rests: its account has "
                 f"not signed in for {cfg.personal_token_idle_days} days") if rests else None
 
@@ -365,9 +425,10 @@ def stopped(state: AppState, token: DeviceToken, now: Optional[float] = None) ->
                         "the token's account no longer exists or can't sign in")
         if ROLE_RANK.get(owner.role, 0) < ROLE_RANK["operator"]:
             return Stop(401, "unauthorized", "the token's account is no longer an operator")
-        rests = owner_rests(state, owner, token.created, cfg.device_token_idle_days)
+        rests = owner_rests(state, owner, signed_in_then(cfg, token),
+                            cfg.device_token_idle_days)
         if rests is None:
-            return Stop(503, "starting", "the server has just started: try again in a moment")
+            return STARTING
         if rests:
             return Stop(401, "unauthorized", "the token's account has not signed in for "
                         f"{cfg.device_token_idle_days} days: the token works again after it does")
