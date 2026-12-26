@@ -146,9 +146,34 @@ audited (`login_notice_set`). None is set by default.
 **AI assistants (MCP):** `/mcp` is off by default (*Settings → AI assistants*, `admin_ui.mcp`;
 `mcp_set` in the audit log). It takes only REST API tokens, never a session, and refuses pages of
 other sites (`Origin`, `Sec-Fetch-Site`) and host names that aren't this machine's or the public
-URL's (DNS rebinding). Its tools only read, with the token's role. What a device sent is marked as
-data and cleaned of escape sequences and invisible characters, which lowers the risk of prompt
-injection but doesn't end it: [AI assistants](ai-assistants.md#before-you-use-it).
+URL's (DNS rebinding). With an ordinary token its tools only read, with the token's role. What a device
+sent is marked as data and cleaned of escape sequences and invisible characters, which lowers the risk
+of prompt injection but doesn't end it: [AI assistants](ai-assistants.md#before-you-use-it).
+
+**Device tokens** (3.14.0; *Settings → Device tokens*) are the only tokens with which an assistant or a
+test rig may act on a line without an operator's role. What limits them, over MCP and the REST API
+alike:
+
+- They reach the lines they name, and there the rights they were given: read, send, reset, run,
+  restart. Everything else is refused, and a foreign line is answered like one that doesn't exist.
+- A right can ask first: a person sees the exact bytes and says yes or no. A device token can't approve
+  anything, not its own requests either.
+- They end by themselves, after 30 days unless their maker says otherwise. One that belongs to an account
+  stops when the account is deleted, suspended or no longer an operator; an LDAP or SSO account's rests
+  after 30 days without a sign-in (`device_token_idle_days`; `0`: never).
+- A person who types or acts on a line takes it from them. Operators keep them off a line, or pause all
+  of them with one click.
+- Admins see, pause and revoke everybody's and can switch the whole kind off
+  (`"device_tokens_enabled": false`). Only the tokens' SHA-256 is kept (`device_tokens` in
+  `config.json`), and a release before 3.14.0 drops them.
+- The audit log has every change of a token (`device_token_create`, `_edit`, `_pause`, `_resume`,
+  `_revoke`), every action and every approval.
+
+A mapping's TCP port is not limited by them: whoever reaches it can use it, so give it **Allowed client
+IPs**. More in [what stays a matter of trust](ai-lab.md#what-stays-a-matter-of-trust).
+
+The ordinary access tokens of LDAP and SSO accounts can rest the same way: *Settings → Access tokens*,
+`personal_token_idle_days`, off (`0`) by default.
 
 **Requests from other sites:** a change (any POST, PUT, PATCH or DELETE of the web UI) is
 refused with 403 when the browser says a page of another site sent it: `Sec-Fetch-Site`

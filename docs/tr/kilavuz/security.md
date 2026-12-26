@@ -153,10 +153,36 @@ kaydına yazılır (`login_notice_set`). Varsayılan olarak hiçbiri yoktur.
 **Yapay zekâ asistanları (MCP):** `/mcp` varsayılan olarak kapalıdır (*Ayarlar → Yapay zekâ
 asistanları*, `admin_ui.mcp`; denetim kaydında `mcp_set`). Yalnızca REST API token'larını kabul eder,
 oturumu etmez; başka sitelerin sayfalarını (`Origin`, `Sec-Fetch-Site`) ve bu makinenin ya da genel
-URL'nin olmayan host adlarını (DNS rebinding) reddeder. Araçları token'ın rolüyle yalnızca okur. Bir
-cihazın gönderdikleri veri olarak işaretlenir, kaçış dizilerinden ve görünmez karakterlerden
-arındırılır; bu, prompt injection riskini azaltır ama bitirmez:
+URL'nin olmayan host adlarını (DNS rebinding) reddeder. Sıradan bir token'la araçları, token'ın
+rolüyle, yalnızca okur. Bir cihazın gönderdikleri veri olarak işaretlenir, kaçış dizilerinden ve
+görünmez karakterlerden arındırılır; bu, prompt injection riskini azaltır ama bitirmez:
 [Yapay zekâ asistanları](ai-assistants.md#kullanmadan-önce).
+
+**Cihaz token'ları** (3.14.0; *Ayarlar → Cihaz token'ları*), bir asistanın ya da test düzeneğinin
+operatör rolü olmadan bir hatta işlem yapabildiği tek token türüdür. Onları MCP'de de REST API'de de
+aynı şeyler sınırlar:
+
+- Yalnızca adını verdikleri hatlara ulaşırlar, orada da yalnızca verilen hakları kullanırlar: okuma,
+  gönderme, sıfırlama, çalıştırma, yeniden başlatma. Gerisi reddedilir; başkasının hattı, olmayan bir
+  hat gibi yanıtlanır.
+- Bir hak önce sorabilir: bir insan gönderilecek baytları olduğu gibi görür, evet ya da hayır der.
+  Cihaz token'ı hiçbir şeyi onaylayamaz, kendi isteklerini de.
+- Kendiliğinden biterler; oluşturan başka bir süre vermediyse 30 günde. Bir hesaba ait olan, hesap
+  silinince, askıya alınınca ya da operatörlükten çıkınca çalışmaz; LDAP ya da SSO hesabınınki, hesap 30
+  gün oturum açmazsa beklemeye geçer (`device_token_idle_days`; `0`: hiçbir zaman).
+- Hatta yazan ya da işlem yapan bir insan hattı onlardan alır. Operatörler bir hattı onlara
+  kapatabilir ya da hepsini tek tıkla duraklatabilir.
+- Adminler herkesinkini görür, duraklatır, iptal eder; bu türü bütünüyle de kapatabilir
+  (`"device_tokens_enabled": false`). Token'ların yalnızca SHA-256 özeti tutulur (`config.json`'da
+  `device_tokens`); 3.14.0 öncesi bir sürüm onları atar.
+- Denetim kaydında bir token'daki her değişiklik (`device_token_create`, `_edit`, `_pause`, `_resume`,
+  `_revoke`), her işlem ve her onay bulunur.
+
+Bir eşlemenin TCP portunu bunlar sınırlamaz: porta ulaşan herkes onu kullanabilir; bu yüzden **İzin
+verilen istemci IP’leri**'ni girin. Dahası [güvene kalanlar](ai-lab.md#güvene-kalanlar) bölümünde.
+
+LDAP ve SSO hesaplarının sıradan erişim token'ları da aynı biçimde beklemeye geçebilir: *Ayarlar →
+Erişim token'ları*, `personal_token_idle_days`; varsayılan olarak kapalıdır (`0`).
 
 **Başka sitelerden gelen istekler:** tarayıcı bir değişikliği (web arayüzüne giden her
 POST, PUT, PATCH ya da DELETE) başka bir sitenin sayfasının gönderdiğini söylüyorsa istek

@@ -24,7 +24,7 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
 - Expose 10+ USB-serial devices attached to one server to networked applications
 - Reach SCADA / Modbus-RTU devices from remote clients (raw or RFC2217)
 - Network access to device consoles (switches, routers, embedded boards)
-- Let an AI assistant read what the devices sent, through MCP
+- Let an AI assistant read what the devices sent, or work on the lab boards you choose, through MCP
 - RFC2217 for devices that need remote baud/parity changes
 - Bridge two serial ports together (serial↔serial)
 - Share a lab's CAN bus (a USB-CAN adapter such as a Kvaser Leaf v3) with developers' PCs
@@ -64,6 +64,7 @@ deeper into.
     - [Modbus RTU↔TCP gateway with MQTT](../use-cases/modbus-gateway-mqtt.md)
     - [Modbus and serial lines in Home Assistant](../use-cases/home-assistant.md)
     - [Console server](../use-cases/console-server.md)
+    - [Lab boards for people, AI assistants and test rigs](../use-cases/lab-boards-ai.md)
     - [CAN bus over Ethernet](../use-cases/can-over-ethernet.md)
 - [Troubleshooting](troubleshooting.md): short answers to common problems — ports,
   permissions, the web UI, sign-in, CAN adapters, updates, logs
@@ -95,6 +96,8 @@ deeper into.
 
 - [REST API](rest-api.md): JSON at /api/v1 with tokens, examples
 - [AI assistants (MCP)](ai-assistants.md): an assistant reads device output and searches the history
+- [AI assistants in a lab](ai-lab.md): one works on chosen lines, within a device token's rights; set-up,
+  approval, take over
 - [Modbus and MQTT: overview](modbus-mqtt.md): the gateway, Modbus points, MQTT, Sparkplug B,
   Home Assistant;
   point by point: [MQTT, Modbus, Sparkplug B: reference](../MODBUS-MQTT.md)
