@@ -50,10 +50,10 @@ async def held(runner: MappingRunner, label: str, job: str = "") -> AsyncIterato
     refusals and the mapping's log; `job`: its job id, which a refused REST call gets).
     Raises Busy (the other holder's label) when the port is held already, Gone when the
     runner stopped."""
-    if runner.status.state == "stopped":
+    if runner.stopping:
         raise Gone("the mapping stopped or restarted")
     await runner.deferred_done()   # (the previous hold's last bytes out, the line put back)
-    if runner.status.state == "stopped":
+    if runner.stopping:
         raise Gone("the mapping stopped or restarted")
     h = WriterHold(label, job)
     other = runner.hold_writers(h)
@@ -76,7 +76,7 @@ async def write(runner: MappingRunner, h: WriterHold, data: bytes, *, sid: int =
 async def send_break(runner: MappingRunner, h: WriterHold, *, sid: int = 0,
                      user: str = "") -> bool:
     """A serial BREAK as the holder (a LINE_EVENT "break" by session `sid` / `user`);
-    False when none was sent."""
+    False when none was sent, or not to its end."""
     return await runner.send_break(h.label, sid, user, hold=h)
 
 

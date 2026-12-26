@@ -174,6 +174,8 @@ BREAK_S = BREAK_MS / 1000
 # how long a job waits for a pattern on DTR / RTS or a BREAK under way (lines_idle): the
 # longest of both, one after the other, and a little
 LINES_IDLE_S = (TOTAL_MAX_MS + BREAK_RANGE_MS[1]) / 1000 + 1.0
+# how long stop() waits for the one it ended to put the lines in their end state
+LINES_STOP_S = 0.5
 # before a BREAK or an RFC 2217 setting change, the data the client sent ahead of it gets
 # up to this long to leave the port (its line time, twice, plus 0.2 s): a port that holds
 # its output (flow control, a driver that never reports an empty queue) delays the command
@@ -1127,6 +1129,9 @@ class _ClientConn:
 
     async def run(self) -> None:
         m = self.runner.mapping
+        if self._kicked.is_set():   # (while it waited for the port: _line_ready)
+            await _close_client(self.writer)
+            return
         # Create the protocol session. RFC2217 needs the live serial instance.
         ser = self.runner.serial_instance
         if ((m.network.protocol == "rfc2217" and ser is None)
@@ -1637,6 +1642,12 @@ class MappingRunner:
                 + (", one datagram per frame" if m.network.mode == "udp" else ""))
 
     @property
+    def stopping(self) -> bool:
+        """The mapping has stopped, or stop() has begun: a job, a session or a call that
+        waited must not begin on it any more (nothing would feed or end it)."""
+        return self._stop.is_set() or self.status.state == "stopped"
+
+    @property
     def serial_instance(self):
         """The open pyserial object (None while the port is closed)."""
         return self._link.serial
@@ -1969,6 +1980,7 @@ class MappingRunner:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(self._server.wait_closed(), timeout=5.0)
             self._server = None
+        await self.lines_idle(LINES_STOP_S)   # (a pattern's end state, while the port is open)
         for task in (self._serial_task, self._main_task, self._tx_task, self._poll_task):
             if task:
                 task.cancel()
@@ -2230,12 +2242,15 @@ class MappingRunner:
         await sent_within(w, min(SETTLE_MAX_S, 0.2 + 2 * line_time))
 
     async def send_break(self, who: str, sid: int = 0, user: str = "", *,
-                         hold: Optional[WriterHold] = None, ms: Optional[int] = None) -> bool:
+                         hold: Optional[WriterHold] = None, ms: Optional[int] = None,
+                         on_begin: Callable[[], None] = lambda: None) -> bool:
         """Send a serial BREAK (a telnet client's IAC BRK, the web console; ``who`` for the
         log): the line is held in the break condition for ``ms`` milliseconds (None:
         options.break_ms), on the event loop's timer. One at a time; False when none was
         sent (a read-only mapping, the port not open, a port that can't, another writer's
-        hold: hold_writers). Logged at most once a minute, with a count; one sent is a
+        hold: hold_writers) or the port closed or the mapping stopped during it.
+        ``on_begin`` is called once it is on the line (an audit record: whatever happens
+        after, the device saw a BREAK). Logged at most once a minute, with a count; one sent is a
         LINE_EVENT "break" by the session ``sid`` / ``user``."""
         if self.mapping.network.read_only:
             self._break_log(f"serial BREAK from {who} not sent: the mapping is read-only")
@@ -2268,12 +2283,15 @@ class MappingRunner:
                 return False
             self.history.event("break", user, sid, ms=ms)
             try:
-                await self._line_wait(ms)
+                on_begin()
+                whole = await self._line_wait(ms)
             finally:
                 with contextlib.suppress(Exception):
                     ser.break_condition = False
-        self._break_log(f"serial BREAK sent ({who})")
-        return True
+        self._break_log(f"serial BREAK sent ({who})" if whole else
+                        f"serial BREAK from {who} cut short: the serial port closed or the "
+                        "mapping stopped")
+        return whole
 
     async def _line_wait(self, ms: int) -> bool:
         """Hold the lines as they are for `ms`: False when the port closed or the mapping

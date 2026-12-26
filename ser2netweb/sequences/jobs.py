@@ -147,6 +147,7 @@ class Job:
         self.task: Optional[asyncio.Task] = None
         self.stopped_by = ""
         self.persisted = False    # its status and transcript are on disk (store.py)
+        self.on_break: Optional[Callable[[Job], None]] = None
         self._stopped = asyncio.Event()   # a stop was asked for
 
     @property
@@ -485,11 +486,11 @@ class Jobs:
                              item: str = "", level: str = "", bulk: str = "",
                              gate: Optional[asyncio.Semaphore] = None,
                              checked: bool = False,
-                             on_step: Optional[Callable[[Job, int], None]] = None) -> Job:
+                             on_break: Optional[Callable[[Job], None]] = None) -> Job:
         """Run `seq` with `values` (checked: model.resolve_params, and unless `checked` its
         regular expressions and its parameters' patterns in the regex worker) on a mapping,
-        holding its port. `on_step(job, index)` as each step begins. Raises JobRefused
-        (SequenceError: invalid values or expressions)."""
+        holding its port. `on_break(job)`: one of its BREAKs is on the line. Raises
+        JobRefused (SequenceError: invalid values or expressions)."""
         mapping, runner = self._target(mapping_id)
         self._busy(runner)
         self._room()
@@ -502,16 +503,12 @@ class Jobs:
         actions = compile_sequence(seq, resolved, console_encoding(mapping.options))
         job = Job(self, "sequence", mapping.id, mapping.name, seq.name, who, item=item,
                   level=level, params=resolved, bulk=bulk, steps_total=len(actions))
+        job.on_break = on_break
         options = Options(char_delay=seq.char_delay_ms / 1000, line_delay=seq.line_delay_ms / 1000,
                           echo_timeout=seq.echo_timeout_s)
 
-        def begins(index: int) -> None:
-            job._on_step(index)
-            if on_step is not None:
-                on_step(job, index)
-
         async def body(session: Session) -> None:
-            run = job.run = SequenceRun(session, actions, on_step=begins)
+            run = job.run = SequenceRun(session, actions, on_step=job._on_step)
             res: RunResult = await run.run()
             job.result = res.to_dict()
 
@@ -705,16 +702,15 @@ class Jobs:
                      and j.who.user == user and not j.who.rest), None)
 
     async def start_sysrq(self, mapping_id: str, key: str, who: Who, *, ms: int = 0,
-                          on_break: Callable[[Job], None] = lambda job: None) -> Job:
+                          on_break: Optional[Callable[[Job], None]] = None) -> Job:
         """A BREAK and the SysRq key `key` (is_sysrq) for a Linux console, alone on the port, so
-        that nothing another writer sends is taken for the key. `on_break(job)`: the BREAK has gone out (what comes
-        after may still fail). Raises JobRefused."""
+        that nothing another writer sends is taken for the key. `on_break(job)`: the BREAK is
+        on the line (whatever comes after). Raises JobRefused."""
         seq = Sequence(name=f"SysRq {key}", steps=[
             Step("send", key=BREAK_KEY, ms=ms),
             Step("delay", seconds=0.05),   # (the receiver is past the break condition)
             Step("send", text=key, eol="none")])
-        return await self.start_sequence(
-            mapping_id, seq, {}, who, on_step=lambda job, i: on_break(job) if i == 1 else None)
+        return await self.start_sequence(mapping_id, seq, {}, who, on_break=on_break)
 
     def may_still_write(self, who: Who) -> bool:
         """Does whoever started a long job still have write permission? (A repeat ends when
@@ -887,6 +883,8 @@ class Jobs:
                         if not binary:   # (from the first byte: the port may open now)
                             port.inbox.on_text = lambda text: job.transcript.add("received",
                                                                                    text)
+                        if (on_break := job.on_break) is not None:
+                            port.link.on_break = lambda: on_break(job)
                         job.history = port.session
                         job.state = "running"
                         self._started(job, runner)

@@ -457,7 +457,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         409 the port is not open (or can't send one) or a job holds it: their text is shown
         there. `how` (3.13.0): long (LONG_BREAK_MS), repeat (every second as a job, until
         "stop", the console's end or 60 s), stop, sysrq (with `key`: BREAK and the key
-        alone on the port, as a job)."""
+        alone on the port, as a job: 409 when it was stopped or cut short)."""
         mapping, bad = _break_target(request)
         if mapping is None:
             return bad or Response(status_code=404)
@@ -484,15 +484,27 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                     said, what = (_("A BREAK goes out on “{0}” every second, for 60 s or until "
                                     "you stop it.").format(name), "repeated" if new else "")
                 else:
-                    # (recorded once the BREAK is out, also when the job fails after it)
-                    job = await state.sequences.start_sysrq(
-                        mapping.id, key, who, on_break=lambda _job: ctx.audit(
-                            request, "mapping_break", f"{name} (SysRq {key})"))
-                    await state.sequences.wait(job, SYSRQ_WAIT_S)
-                    if job.state == "failed":
-                        return _no_break(state.supervisor.get_runner(mapping.id))
-                    said, what = (_("BREAK and SysRq “{0}” were sent on “{1}”.").format(
-                        key, name), "")
+                    begun = False
+
+                    def on_break(_job: Job) -> None:   # (whatever comes after)
+                        nonlocal begun
+                        begun = True
+                        ctx.audit(request, "mapping_break", f"{name} (SysRq {key})")
+                    job = await state.sequences.start_sysrq(mapping.id, key, who,
+                                                            on_break=on_break)
+                    ended = await state.sequences.wait(job, SYSRQ_WAIT_S)
+                    if ended and job.state == "stopped":
+                        return PlainTextResponse(
+                            _("SysRq “{0}” on “{1}” was stopped before it was finished.").format(
+                                key, name), status_code=409)
+                    if ended and job.state != "done":
+                        return PlainTextResponse(
+                            _("SysRq “{0}” on “{1}” was cut short: the serial port closed or the "
+                              "mapping stopped.").format(key, name), status_code=409) \
+                            if begun else _no_break(state.supervisor.get_runner(mapping.id))
+                    said, what = ((_("BREAK and SysRq “{0}” were sent on “{1}”.") if ended else
+                                   _("SysRq “{0}” on “{1}” is not finished yet: it goes on, and "
+                                     "shows under Jobs.")).format(key, name), "")
             except JobRefused as e:
                 return PlainTextResponse(
                     _("Another job holds the serial port: {0}").format(e) if e.code == "busy"
@@ -504,11 +516,19 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         runner = state.supervisor.get_runner(mapping.id)
         send = getattr(runner, "send_break", None)
         ms = LONG_BREAK_MS if how == "long" else None
+        on_line = False
+
+        def on_begin() -> None:
+            nonlocal on_line
+            on_line = True
+            ctx.audit(request, "mapping_break", f"{name} ({ms} ms)" if ms else name)
         if send is None or not await send(f"web console, {ctx.actor(request)}",
-                                          user=acting_user(request),
+                                          user=acting_user(request), on_begin=on_begin,
                                           **({"ms": ms} if ms else {})):
-            return _no_break(runner)
-        ctx.audit(request, "mapping_break", f"{name} ({ms} ms)" if ms else name)
+            return PlainTextResponse(
+                _("The serial BREAK on “{0}” was cut short: the serial port closed or the "
+                  "mapping stopped.").format(name), status_code=409) \
+                if on_line else _no_break(runner)
         return Response(status_code=204, headers=notice(
             _("A serial BREAK was sent on “{0}”.").format(name)))
 

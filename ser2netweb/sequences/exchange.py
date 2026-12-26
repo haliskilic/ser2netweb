@@ -5,8 +5,9 @@ send bytes, take what comes back until it ends, give the exact bytes back.
     reply.data, reply.ended      # b"  12.40 kg\\r\\n", "delimiter"
 
 It holds the port alone for as long as it takes (port.attach), so no other writer's bytes get
-between; everyone keeps receiving. Exchanges on one mapping take turns, and wait for a pattern
-on DTR / RTS under way: for the turn and that, `timeout` seconds at most. What is read begins as
+between; everyone keeps receiving. Exchanges on one mapping take turns, and wait for
+what the last job left to do and a pattern on DTR / RTS under way: `timeout` seconds at most in
+all (a port that opens on connect has PORT_OPEN_WAIT_S more to open). What is read begins as
 the bytes are handed to the port: a device that speaks by itself can put its own text into the
 answer. No job is stored; the line's traffic history has a session in the caller's name.
 
@@ -89,7 +90,7 @@ async def exchange(runner: MappingRunner, data: bytes, until: Until, timeout: fl
         raise
     try:
         async with attach(runner, f"exchange ({who.label})", encoding=encoding, who=who,
-                          quiet=True, lines_wait=max(0.0, until_s - time.monotonic())) as port:
+                          quiet=True, wait_s=max(0.0, until_s - time.monotonic())) as port:
             if runner.on_demand:   # (open on connect: opened for this call)
                 await port.link.wait_open(PORT_OPEN_WAIT_S)
             return await _exchange(port.link, port.inbox, data, until, timeout, max_bytes,

@@ -497,10 +497,11 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 `POST /api/v1/mappings/<id>/break` (feature `break`) sends a serial BREAK: without a body one of the
 mapping's length (`options.break_ms`), `{"ms": 500}` one that long (50 to 3000); the answer is
 `{"sent": true, "ms": 500}`. `{"sysrq": "s"}` sends a BREAK and that Linux SysRq key (a lower-case
-letter or a digit; nothing asks before `b` or `c`), and answers with its `job` once both went out.
+letter or a digit; nothing asks before `b` or `c`), and answers with its `job` once both went out
+(202 when that takes longer than 10 seconds).
 `{"repeat_for_s": 30}` (1 to 60) sends one every second for that long and answers 202 with the
 `job`, which `POST /console/jobs/<job id>/stop` ends. Refusals: 409 `unsupported`, `busy`, `port`
-(not open, or it can't send one), 429 `limit` ([BREAK and SysRq](console.md#break-and-sysrq)).
+(not open, it can't send one, or it closed meanwhile), `stopped` (the SysRq job was stopped), 429 `limit` ([BREAK and SysRq](console.md#break-and-sysrq)).
 
 **One question, one answer** (3.13.0, feature `exchange`; an operator or admin token): `POST
 /api/v1/mappings/<id>/exchange` sends bytes to the device and answers with what came back. What to

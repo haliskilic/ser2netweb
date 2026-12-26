@@ -22,10 +22,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
+from .. import asyncwait
 from ..config import line_action
 from ..engine.bridge import LINES_IDLE_S, LineRefused, MappingRunner
 from ..engine.serial_compat import read_lines, set_lines
@@ -69,7 +71,7 @@ def unsupported_code(mapping: MappingConfig, runner: Any) -> tuple[str, str]:
         return "read_only", "the mapping is read-only: nothing is written to its device"
     if not isinstance(runner, MappingRunner):
         return "stopped", "the mapping is not running"
-    if runner.status.state in ("stopped", "error"):
+    if runner.stopping or runner.status.state == "error":
         return "stopped", "the mapping is not running"
     return "", ""
 
@@ -98,6 +100,7 @@ class RunnerLink:
     def __init__(self, runner: MappingRunner, label: str, hold: Optional[WriterHold],
                  session: Optional[LineSession] = None) -> None:
         self.runner, self.label, self.hold, self.session = runner, label, hold, session
+        self.on_break: Callable[[], None] = lambda: None   # one of its BREAKs is on the line
 
     def _sid(self) -> int:
         return self.session.sid if self.session is not None else 0
@@ -119,7 +122,7 @@ class RunnerLink:
         held = self.runner.writer_hold
         if held is not None and held is not self.hold:
             raise LinkError("busy", f"{held.label} holds the serial port")
-        if self.runner.status.state == "stopped":
+        if self.runner.stopping:
             raise LinkError("mapping_stopped", "the mapping stopped")
 
     async def write(self, data: bytes) -> None:
@@ -134,9 +137,19 @@ class RunnerLink:
 
     async def send_break(self, ms: Optional[int] = None) -> None:
         self._check()
+        begun = False
+
+        def on_begin() -> None:
+            nonlocal begun
+            begun = True
+            self.on_break()
         if not await self.runner.send_break(
                 self.label, self._sid(),
-                self.session.user if self.session is not None else "", hold=self.hold, ms=ms):
+                self.session.user if self.session is not None else "", hold=self.hold, ms=ms,
+                on_begin=on_begin):
+            if begun:
+                self._check()
+                raise LinkError("port", "the serial BREAK was cut short: the serial port closed")
             raise LinkError("port", "no serial BREAK was sent: the serial port is not open, "
                                     "or it can't send one")
 
@@ -191,7 +204,7 @@ class RunnerLink:
         loop = asyncio.get_running_loop()
         end = loop.time() + timeout
         while self.runner.serial_instance is None:
-            if loop.time() >= end or self.runner.status.state == "stopped":
+            if loop.time() >= end or self.runner.stopping:
                 return False
             await asyncio.sleep(0.05)
         return True
@@ -248,7 +261,7 @@ async def lines_free(runner: MappingRunner, hold: WriterHold, timeout: float = L
                 w.cancel()
         if not free:
             raise Busy("a pattern on DTR / RTS or a BREAK")
-        if runner.status.state == "stopped":
+        if runner.stopping:
             raise Gone("the mapping stopped or restarted")
     except BaseException:
         runner.release_writers(hold)
@@ -260,7 +273,7 @@ async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
                  encoding: str = "utf-8", job: str = "", who: Any = None,
                  meta: Optional[dict[str, Any]] = None, start: Optional[dict[str, Any]] = None,
                  keep_session: bool = False, quiet: bool = False,
-                 lines_wait: float = LINES_IDLE_S,
+                 wait_s: Optional[float] = None,
                  stopped: Optional[asyncio.Event] = None) -> AsyncIterator[Attached]:
     """The runner's port for a job (module docstring). Raises Busy when another job
     holds it, Gone when the runner stopped (nothing would feed or close its inbox). An
@@ -269,21 +282,27 @@ async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
     session in the line's traffic history (`meta`: more of its attributes; `start`: the
     details of its job-start event, first in it), closed here unless `keep_session` (the
     caller closes it, with the job's end: jobs.py). `quiet`: a hold of moments (exchange.py):
-    in the log and as a hold-end event only when it discarded something. `lines_wait`,
-    `stopped`: how long it waits for a pattern on DTR / RTS under way, and what ends that wait
+    in the log and as a hold-end event only when it discarded something. `wait_s`:
+    how long it waits at most, for the previous hold and for a pattern on DTR / RTS under way
+    (None: as long as these last at most); Busy after it. `stopped` ends the wait for a pattern
     (lines_free)."""
-    if runner.status.state == "stopped":
+    until = time.monotonic() + wait_s if wait_s is not None else None
+    if runner.stopping:
         raise Gone("the mapping stopped or restarted")
     if exclusive:
-        await runner.deferred_done()
-        if runner.status.state == "stopped":
+        try:
+            await asyncwait.wait_for(runner.deferred_done(), wait_s)
+        except asyncio.TimeoutError:
+            raise Busy("the end of the last job") from None
+        if runner.stopping:
             raise Gone("the mapping stopped or restarted")
     hold = WriterHold(label, job, quiet) if exclusive else None
     if hold is not None:
         other = runner.hold_writers(hold)
         if other is not None:
             raise Busy(other.label)
-        await lines_free(runner, hold, lines_wait, stopped)
+        await lines_free(runner, hold, LINES_IDLE_S if until is None
+                         else max(0.0, until - time.monotonic()), stopped)
     elif runner.writer_hold is not None:
         raise Busy(runner.writer_hold.label)
     inbox = Inbox(encoding)

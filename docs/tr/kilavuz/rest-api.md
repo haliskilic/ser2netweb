@@ -530,9 +530,10 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 eşlemenin süresinde (`options.break_ms`), `{"ms": 500}` o kadar uzun (50 ile 3000 arası) bir
 BREAK; yanıt `{"sent": true, "ms": 500}` olur. `{"sysrq": "s"}` bir BREAK ve o Linux SysRq
 tuşunu gönderir (küçük bir harf ya da rakam; `b` ya da `c` için kimse sormaz) ve ikisi de gidince
-`job` ile yanıtlar. `{"repeat_for_s": 30}` (1 ile 60) o süre boyunca her saniye bir tane gönderir
-ve 202 ile `job`'u yanıtlar; `POST /console/jobs/<iş id>/stop` onu bitirir. Reddedilirse: 409
-`unsupported`, `busy`, `port` (açık değil ya da gönderemiyor), 429 `limit` ([BREAK ve
+`job` ile yanıtlar (10 saniyeden uzun sürerse 202 ile).
+`{"repeat_for_s": 30}` (1 ile 60) o süre boyunca her saniye bir tane gönderir ve 202 ile `job`'u yanıtlar; `POST /console/jobs/<iş id>/stop` onu bitirir. Reddedilirse: 409
+`unsupported`, `busy`, `port` (açık değil, gönderemiyor ya da o sırada kapandı),
+`stopped` (SysRq işi durduruldu), 429 `limit` ([BREAK ve
 SysRq](console.md#break-ve-sysrq)).
 
 **Bir soru, bir yanıt** (3.13.0, özellik `exchange`; operatör ya da admin token'ı): `POST

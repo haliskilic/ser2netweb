@@ -22,17 +22,20 @@ import types
 import urllib.error
 import urllib.parse
 import urllib.request
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._server import Browser, Server, free_port
 from tests._slowport import SlowPort, running
 
-from ser2netweb import linesteps
+from ser2netweb import asyncwait, linesteps
 from ser2netweb.config import ConfigError, MappingConfig, line_action
-from ser2netweb.engine import serial_compat
+from ser2netweb.engine import bridge, serial_compat
 from ser2netweb.engine.bridge import LineRefused, _ClientConn
 from ser2netweb.engine.writerhold import WriterHold
+from ser2netweb.sequences import exchange as ex
+from ser2netweb.sequences import hold as seqhold
 from ser2netweb.sequences import jobs
 from ser2netweb.sequences import port as seqport
 from ser2netweb.sequences.engine import Session, SequenceRun
@@ -273,8 +276,8 @@ def test_ended_early():
     """A pattern or BREAK ends at once with its port or its mapping; a job that waits for one
     ends at once when it is stopped, and after its own time; a port opened again plays on."""
     async def run():
-        port = SlowPort()
-        async with running(_mapping(), port, []) as runner:
+        port, logs = SlowPort(), []
+        async with running(_mapping(), port, logs) as runner:
             long = linesteps.parse("rts on, 5000 ms, rts off")
 
             async def quick(aw, within=1.0):
@@ -299,13 +302,10 @@ def test_ended_early():
             assert runner.writer_hold is not None and not waiting.done()
             stopped.set()
             assert await quick(waiting) == "Stopped" and runner.writer_hold is None
-            assert await quick(job(lines_wait=0.2)) == "Busy" and runner.writer_hold is None
+            assert await quick(job(wait_s=0.2)) == "Busy" and runner.writer_hold is None
             assert not play.done() and not runner._monitors
             # the same through the jobs: stopped before it began, and nothing was sent
-            js = jobs.Jobs(types.SimpleNamespace(
-                config=types.SimpleNamespace(get_mapping=lambda mid: runner.mapping),
-                supervisor=types.SimpleNamespace(get_runner=lambda mid: runner),
-                audit=lambda *a, **kw: None, log=print))
+            js = _jobs(runner, [])
             who = jobs.Who("op", "operator", "op", "127.0.0.1")
             job_ = await js.start_sysrq("m1", "s", who)
             await asyncio.sleep(0.05)
@@ -328,7 +328,9 @@ def test_ended_early():
             await asyncio.sleep(0.05)
             opens = port.opens
             port.fail(OSError("unplugged"))
-            await quick(brk)
+            assert await quick(brk) is False, "a BREAK cut short counts as sent"
+            assert any("cut short" in x for x in logs), logs
+            assert not any("BREAK sent" in x for x in logs), logs
             port.present = True
             await opened(port, opens + 1)
             play = asyncio.create_task(why_refused(runner.play_lines(long, "me")))
@@ -337,6 +339,111 @@ def test_ended_early():
             assert await quick(play) == "port", "it outlives its mapping"
     asyncio.run(run())
     print("a pattern ends with its port or mapping, a job's wait with the job  OK")
+
+
+def _jobs(runner, audits):
+    return jobs.Jobs(types.SimpleNamespace(
+        config=types.SimpleNamespace(get_mapping=lambda mid: runner.mapping),
+        supervisor=types.SimpleNamespace(get_runner=lambda mid: runner),
+        audit=lambda *a, **kw: audits.append(a), log=print))
+
+
+def test_stopping():
+    """The mapping stops during a pattern: the lines get their end state while the port is still
+    open (also with Python 3.10's wait_for), and what waited for the pattern ends with the
+    mapping: a job, an exchange, another feature's hold, an RFC 2217 session."""
+    who = jobs.Who("op", "operator", "op", "127.0.0.1")
+
+    async def run(protocol):
+        port = SlowPort()
+        async with running(_mapping(protocol=protocol), port, []) as runner:
+            await opened(port)
+            closed_with = []
+            close = port.writer.abort
+
+            def closing():
+                closed_with.append((port.serial.rts, port.serial.break_condition))
+                close()
+            port.writer.abort = port.writer.close = closing
+            play = asyncio.create_task(why_refused(runner.play_lines(
+                linesteps.parse("rts on, break on, 3000 ms, rts off, break off"), "me")))
+            await asyncio.sleep(0.05)
+            waiting, client, js = [], None, _jobs(runner, [])
+            if protocol == "rfc2217":
+                client = await asyncio.open_connection("127.0.0.1", runner.mapping.network.port)
+                await asyncio.sleep(0.1)
+                assert [c.waits for c in runner._clients] == [True]
+            else:
+                seq = _sequence({"type": "wait", "text": "login:", "timeout_s": 6})
+                job = await js.start_sequence("m1", seq, {}, who)
+
+                async def another():
+                    async with seqhold.held(runner, "replay"):
+                        return "began"
+                waiting = [asyncio.create_task(js.wait(job, 10))]
+                await asyncio.sleep(0.05)
+                assert runner.writer_hold is not None
+                # (a hold lets one wait at a time: the exchange and the replay wait on their own)
+                runner._hold = None
+                waiting.append(asyncio.create_task(ex.exchange(runner, b"?", ex.Until(), 6, 100, who, "utf-8")))
+                await asyncio.sleep(0.05)
+                runner._hold = None
+                waiting.append(asyncio.create_task(another()))
+                await asyncio.sleep(0.05)
+            t0 = time.monotonic()
+            with mock.patch.object(bridge, "make_session", side_effect=AssertionError("a session began")) as made:
+                await runner.stop()
+                got = await asyncio.gather(*waiting, return_exceptions=True)
+                await asyncio.sleep(0.05)
+            assert time.monotonic() - t0 < 1.5 and await play == "port", time.monotonic() - t0
+            assert closed_with and closed_with[0] == (False, False), f"closed in a reset: {closed_with}"
+            assert not made.called and not runner._monitors and runner.writer_hold is None
+            assert port.serial.rts is False and not port.waiting
+            if client is not None:
+                client[1].close()
+            else:
+                assert (job.state, job.result["reason"]) == ("failed", "mapping_stopped"), job.result
+                assert [type(g) for g in got[1:]] == [seqport.Gone] * 2, got
+            assert runner.stopping
+    for fixed in (True, False):
+        with mock.patch.object(asyncwait, "_FIXED", fixed and asyncwait._FIXED):
+            asyncio.run(run("raw"))
+            asyncio.run(run("rfc2217"))
+    print("a mapping that stops during a pattern: the end state, and nothing begins on it  OK")
+
+
+def test_sysrq_told():
+    """start_sysrq's on_break: as the BREAK goes on the line, once, whatever comes after."""
+    who = jobs.Who("op", "operator", "op", "127.0.0.1")
+
+    async def run():
+        port = SlowPort()
+        async with running(_mapping(), port, []) as runner:
+            await opened(port)
+            port.pace(1_000_000)
+            js, told = _jobs(runner, []), []
+
+            async def start(ms):
+                told.clear()
+                return await js.start_sysrq("m1", "b", who, ms=ms, on_break=lambda j: told.append(
+                    (j.id, port.serial.break_condition)))
+            job = await start(60)
+            assert await js.wait(job, 5) and job.state == "done" and told == [(job.id, True)], (job.result, told)
+            await asyncio.sleep(0.1)
+            assert bytes(port.heard) == b"b"
+            job = await start(3000)
+            await asyncio.sleep(0.2)
+            assert told == [(job.id, True)], "only told after the BREAK"
+            js.stop(job.id, who)
+            assert await js.wait(job, 1) and job.state == "stopped" and len(told) == 1, job.result
+            assert port.serial.break_condition is False and bytes(port.heard) == b"b"
+            job = await start(3000)
+            await asyncio.sleep(0.2)
+            port.fail(OSError("unplugged"))
+            assert await js.wait(job, 1) and job.result["reason"] == "port" and len(told) == 1, job.result
+            assert "cut short" in job.result["detail"], job.result
+    asyncio.run(run())
+    print("a SysRq job says when its BREAK is on the line, once  OK")
 
 
 def test_ioctl():
@@ -581,6 +688,8 @@ def main():
     test_play()
     test_job_during_pattern()
     test_ended_early()
+    test_stopping()
+    test_sysrq_told()
     test_ioctl()
     test_sequence_step()
     test_rest_plays()

@@ -159,6 +159,17 @@ def test_hold_and_turns():
                 assert 0.2 < time.monotonic() - t0 < 1, time.monotonic() - t0
             assert not sent and len(dev.questions) == asked and runner.writer_hold is None
             await play
+            # the last job's end under way counts too
+            async def last():
+                await asyncio.sleep(1)
+            runner._later(last())
+            t0 = time.monotonic()
+            try:
+                await ask(runner, nl, timeout=0.3)
+                raise AssertionError("asked before the last job's end")
+            except Busy:
+                assert 0.2 < time.monotonic() - t0 < 0.9, time.monotonic() - t0
+            await runner.deferred_done()
             # a client that hangs up: the hold ends, the next one goes on
             gone = types.SimpleNamespace(is_disconnected=lambda: asyncio.sleep(0, True))
             t0 = time.monotonic()
