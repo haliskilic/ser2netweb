@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import re
 import struct
 import time
 from collections.abc import Callable, Coroutine
@@ -49,7 +50,7 @@ from ...i18n import _
 from ...sequences.jobs import JobRefused, is_sysrq
 from .. import auth, proxy
 from .common import (Ctx, acting_user, client_ip, console_interactive, current_user, lines_now,
-                     notice, read_form, sees_to_device)
+                     notice, person_acts, read_form, sees_to_device)
 from .console_seq import job_user, who_of_session
 
 if TYPE_CHECKING:
@@ -260,6 +261,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         interactive = console_interactive(v.user, v.mapping)
         mon, (code, reason) = _Monitor(), (1000, "")
         written = [0]  # how many bytes typed here the port took (never what)
+        key, typist, peer_ip = mapping_key(v.mapping.id), acting_user(websocket), \
+            client_ip(websocket)
         session = Session(line_of(state, mapping_key(v.mapping.id)), "console",
                           client_ip(websocket), acting_user(websocket), v.user.role,
                           may_write=interactive)
@@ -306,6 +309,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         async def write_typed() -> None:
             while True:
                 piece = await typed.take()
+                if not terminal_report(piece):   # (a key: people win over assistants)
+                    state.desk.person_acted(key, str(typist), "typed in the console", peer_ip)
+                    if state.desk.stopping(key):
+                        await state.desk.settled(key)
                 taken = True   # (a write cut off while the port was full: the port has it)
                 try:
                     # (the runner records it in the session's name once the port has it)
@@ -470,6 +477,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 state.sequences.stop(job.id, job.who)
             return Response(status_code=204, headers=notice(
                 _("The BREAK on “{0}” is not repeated any more.").format(name)))
+        await person_acts(state, acting_user(request), [mapping_key(mapping.id)],
+                          "sent a serial BREAK", client_ip(request))
         if how in ("repeat", "sysrq"):
             who = who_of_session(request)
             if who is None:
@@ -587,6 +596,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             steps = linesteps.parse(text)
         except ValueError as e:
             return PlainTextResponse(_("Nothing was switched: {0}.").format(e), status_code=400)
+        await person_acts(state, acting_user(request), [mapping_key(mapping.id)],
+                          "switched DTR / RTS", client_ip(request))
         runner = state.supervisor.get_runner(mapping.id)
         play = getattr(runner, "play_lines", None)
         shown = action.name if action is not None else text
@@ -627,6 +638,18 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/api/mappings/{mid}/break", break_menu, methods=["GET"]),
         Route("/api/mappings/{mid}/break", send_break, methods=["POST"]),
     ]
+
+
+# what a terminal sends by itself, answering the device (its attributes, the cursor's position,
+# the window's size, a mode, a colour) or when its window gains or loses the focus; an arrow or a
+# function key is none of them
+_REPORTS = re.compile(rb"(?:\x1b\[[?>=]?[0-9;]*(?:[cnRtIO]|\$y)"
+                      rb"|\x1b[P\]][^\x07\x1b]*(?:\x07|\x1b\\))+")
+
+
+def terminal_report(data: bytes) -> bool:
+    """Did the browser's terminal send this by itself, with nobody typing?"""
+    return data[:1] == b"\x1b" and _REPORTS.fullmatch(data) is not None
 
 
 class _Accepted:

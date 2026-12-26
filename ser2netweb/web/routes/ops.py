@@ -26,8 +26,10 @@ from ...config import (
     mapping_revision, mqtt_clashes, sparkplug_identity, valid_mapping_id,
 )
 from ...history.capture import Later, bus_event, mapping_event
+from ...history.manager import mapping_key
 from ...sequences.model import SequenceError
 from ...i18n import _
+from .common import person_acts
 from .forms import apply_usb_match as apply_usb_match  # where it was before 2.9.0
 from .forms import mapping_from_form
 
@@ -124,6 +126,7 @@ async def save_mapping_from_form(state: AppState, form: Form, user: str = ""
     except ConfigError as e:  # not saved, nothing changed (config.json unwritable too)
         return False, str(e), None
     if existing is None or existing.to_dict() != mapping.to_dict():  # (not a save of the same)
+        await person_acts(state, user, [mapping_key(mapping.id)], "changed the mapping")
         await record_change(state, mapping.id, "changed" if posted_id else "added", user)
     started, why = await state.supervisor.apply_mapping(mapping)
     retrying = not started and bool((state.supervisor.status(mapping.id) or {}).get("retrying"))
@@ -328,6 +331,9 @@ async def apply_actions(state: AppState, ids: Iterable[str], action: str,
         if mid in refused:
             results.append(ActionResult(True, m.name, error=refused[mid]))
             continue
+        await person_acts(state, user, [mapping_key(mid)], {
+            "stop": "stopped the mapping", "restart": "restarted the mapping"}.get(
+                action, "started the mapping"))
         # (in the traffic history before what a stop or restart closes, a start after it)
         if stop:
             if (state.supervisor.status(mid) or {}).get("state", "stopped") != "stopped":

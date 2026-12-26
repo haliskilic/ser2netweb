@@ -23,7 +23,7 @@ import contextlib
 import os
 import re
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import TYPE_CHECKING, Any, Optional
 
 from starlette.exceptions import HTTPException
@@ -31,6 +31,7 @@ from starlette.responses import JSONResponse, Response
 
 from ...config import ROLE_RANK, ConfigError, ConfigWriteError, PersonalToken
 from ... import devtokens, storage
+from ...history.manager import mapping_key
 from ...i18n import _
 from ...sequences import library as lib
 from ...sequences.jobs import (REPEAT_FOR_DEFAULT_S, REPEAT_FOR_MAX_S, WAIT_MAX_S, Job,
@@ -39,7 +40,7 @@ from ...sequences.model import (Command, Sequence, SequenceError, compile_sequen
                                 parse_command, parse_item, parse_sequence, resolve_params)
 from ...sequences.regexwork import check_params, check_regexes, probe_sequence
 from ...sequences.xmodem import FILE_MAX_BYTES, PROTOCOLS, FileSource, Source
-from .common import Ctx, acting_user, client_ip, current_user
+from .common import Ctx, acting_user, client_ip, current_user, person_acts
 
 if TYPE_CHECKING:
     from starlette.requests import HTTPConnection, Request
@@ -503,6 +504,10 @@ class ConsoleCalls:
             {"mapping": mid, "name": (cfg.get_mapping(mid) or _Nameless()).name, "params": p}
             for mid, p in got]})
 
+    async def _acts(self, who: Who, mids: Iterable[str], how: str) -> None:
+        """A person's job is about to start (or to be stopped): assistants lose the mappings."""
+        await person_acts(self.state, who.actor, (mapping_key(m) for m in mids if m), how, who.ip)
+
     async def run(self, request: Request, who: Who) -> Response:
         body, bad = await _json(request)
         if bad is not None:
@@ -520,18 +525,21 @@ class ConsoleCalls:
                 if bulk:
                     return _error(400, "validation", "a command runs on one mapping" if who.rest
                                   else _("A command runs on one mapping."))
+                await self._acts(who, [str(body.get("mapping") or "")], "ran a saved command")
                 job = jobs.start_command(str(body.get("mapping") or ""), what, who, item=iid,
                                          level=level, repeat_for_s=body.get("repeat_for_s"),
                                          repeat_count=body.get("repeat_count"))
             elif bulk:
-                group = await jobs.start_bulk(what, await self._targets(what, body), who,
-                                              item=iid, level=level)
+                targets = await self._targets(what, body)
+                await self._acts(who, (mid for mid, _params in targets), "ran a sequence")
+                group = await jobs.start_bulk(what, targets, who, item=iid, level=level)
                 if wait:
                     await asyncio.gather(*(jobs.wait(j, wait) for j in group.running_jobs()))
                 status = group.status()
                 return JSONResponse({"bulk": status},
                                     status_code=200 if status["state"] == "done" else 202)
             else:
+                await self._acts(who, [str(body.get("mapping") or "")], "ran a sequence")
                 job = await jobs.start_sequence(str(body.get("mapping") or ""), what,
                                                 body.get("params"), who, item=iid,
                                                 level=level)
@@ -575,6 +583,8 @@ class ConsoleCalls:
                                  f'attachment; filename="job-{jid}.txt"'})
 
     async def job_stop(self, request: Request, who: Who) -> Response:
+        if (job := self._job(request)) is not None and job.running:
+            await self._acts(who, [job.mapping_id], "stopped a job")
         status = self.state.sequences.stop(request.path_params["jid"], who)
         if status is None:
             return self._no_job(who)
@@ -619,6 +629,7 @@ class ConsoleCalls:
                           if who.rest else _("Choose XMODEM, XMODEM-1K or YMODEM."))
         if self.state.config.get_mapping(mid) is None:
             return self._no_mapping(who)
+        await self._acts(who, [mid], "sent a file")
         try:   # (before the body is read: a refused transfer doesn't upload 64 MB first)
             self.state.sequences.transfer_problem(mid)
         except JobRefused as e:
@@ -675,6 +686,7 @@ class ConsoleCalls:
         except BaseException:   # (over the size limit: 413; the client went away)
             cleanup()
             raise
+        await self._acts(who, [mid], "sent a file")   # (the upload may have taken long)
         try:
             job = self.state.sequences.start_transfer(mid, protocol, sources, who,
                                                       cleanup=cleanup)
