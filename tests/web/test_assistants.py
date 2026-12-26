@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import os
 import re
@@ -335,6 +336,19 @@ async def test_answered(lab: Lab) -> None:
                      (await card(first, lang="tr"))[1])
     st, text, _h = await lab.web("ali", "POST", f"{UI}/approvals/{first.id}", answer="no")
     assert st == 409 and text.endswith("It went out."), text
+    # Take over is there while there is something to take: not once a person has the line, or
+    # assistants are kept off it or paused
+    lab.desk._acted[A] = D._Acted(lab.desk._now(), "op", "took over")
+    text = (await card(first))[1]
+    assert "take-over" not in text and "data-guard" not in text and "It went out." in text, text
+    lab.desk._acted.clear()
+    lab.desk._off[A] = D.KeptOff("op", 0, float("inf"))
+    assert "take-over" not in (await card(first))[1]
+    lab.desk._off.clear()
+    lab.desk._pause_now = True
+    assert "take-over" not in (await card(first))[1]
+    lab.desk._pause_now = False
+    assert "take-over" in (await card(first))[1]
     await late(first, went=True)
     # a no; one that was withdrawn; one that nobody answered
     assert (await lab.web("op", "POST", f"{UI}/approvals/{second.id}", answer="no"))[0] == 200
@@ -352,6 +366,10 @@ async def test_answered(lab: Lab) -> None:
     assert "Withdrawn at" in (await card(ask))[1]
     ask.state = D.EXPIRED
     assert "Nobody answered in time" in (await card(ask))[1]
+    # how much of it went out: what a program is told too
+    lab.desk._over[first.id].fate, lab.desk._over[first.id].outcome = D.Fate(3, 7, "byte"), "3 of 7"
+    assert "A part of it went out: 3 of 7 bytes.</p>" in (await card(first))[1]
+    await late(first, outcome="3 of 7")
     assert (await lab.rest("ci", "POST", f"{API}/approvals/{ask.id}", {"answer": "no"}))[0] == 404
     # nothing went out: nothing to take over; without a login nobody knows who it was
     ask.state, ask.answer, ask.by, ask.went = D.USED, "15min", "(no login)", False
@@ -361,6 +379,75 @@ async def test_answered(lab: Lab) -> None:
     lab.state.config.get_mapping("aa11").name = "Board <1>"
     lab.desk._over.clear()
     print("answered requests: they stay a moment, who and what became of it, take over  OK")
+
+
+async def test_pause_after_no(lab: Lab) -> None:
+    """After a person's no the page and the line's bar say when the token may ask again, and an
+    operator can let it ask at once; "Let assistants on again" does too."""
+    async def no(line=A, n=1):
+        for i in range(n):
+            task = lab.ask("shy", line, D.Action(devtokens.SEND, f"send {i}", b"%d" % i))
+            (ask,) = await lab.waiting()
+            assert (await lab.web("op", "POST", f"{UI}/approvals/{ask.id}", answer="no"))[0] == 200
+            with contextlib.suppress(D.Refused):
+                await task
+            key = (lab.token("shy").id, line)
+            if i < n - 1:   # (a minute later)
+                lab.desk._noes[key] = dataclasses.replace(lab.desk._noes[key], until=0.0)
+
+    async def seen(user="op", line=A, lang="en"):
+        head = {"Accept-Language": lang}
+        page = (await lab.web("op", "GET", f"{UI}/panel", headers=head))[1]
+        bar = (await lab.web(user, "GET", f"{UI}/lines/{line}/bar", headers=head))[1]
+        return page, bar
+    lab.fresh()
+    page, bar = await seen()
+    for text in (page, bar):
+        assert "may ask again" not in text and "ask-again" not in text
+    await no()
+    token = lab.token("shy").id
+    page, bar = await seen()
+    says = re.compile(r"“shy” may ask again on “Board &lt;1&gt;” at \d\d:\d\d:\d\d: a person said no\.")
+    assert says.search(page) and says.search(bar), bar
+    assert f'id="ai-q-{token}-{A}-ask"' in page and f'{{"token": "{token}"}}' in page
+    assert f'hx-post="{UI}/lines/{A}/ask-again"' in bar and ">Ask again now</button>" in bar
+    page, bar = await seen("view", lang="tr")
+    assert re.search(r"“shy”, “Board &lt;1&gt;” hattında \d\d:\d\d:\d\d olunca yeniden sorabilir: bir kişi "
+                     r"izin vermedi\.", bar) and "<button" not in bar, bar
+    assert "Şimdi sorabilsin" in page and "Şimdilik soramayanlar" in page
+    assert "may ask again" not in (await seen(line=C))[1], "another line's"
+    st, got, _h = await lab.rest("ci", "GET", API)
+    (p,) = got["asks_paused"]
+    assert (p["token"], p["line"], p["line_name"], p["noes"]) == ("shy", A, "Board <1>", 1) \
+        and 50 < p["until"] - time.time() <= 60, p
+    # nobody but an operator, on this server's own page
+    path = f"{UI}/lines/{A}/ask-again"
+    assert (await lab.web("view", "POST", path))[0] == 403
+    assert (await lab.web("op", "POST", path, headers={"X-CSRF-Token": "other"}))[0] == 403
+    assert lab.desk.ask_pauses()
+    st, _t, h = await lab.web("op", "POST", path, token="0" * 16)
+    assert st == 200 and lab.desk.ask_pauses(), "another token's"
+    st, _t, h = await lab.web("op", "POST", path, token=token)
+    assert st == 200 and header(h, "x-notice") and not lab.desk.ask_pauses()
+    assert await lab.code("shy", A, b"0") == "waiting", "the very same action too"
+    assert lab.audited("assistant_ask_again")[-1]["user"] == "op"
+    assert "may ask again" in (await seen())[0], "in the last actions"
+    # three in a row: 10 minutes; let on again lifts it, over REST too
+    lab.fresh()
+    await no(n=3)
+    assert "a person said no 3 times in a row." in (await seen())[1]
+    assert (await lab.rest("shy", "DELETE", f"{API}/kept-off/{A}"))[0] == 403
+    assert lab.desk.ask_pauses()[0].noes == 3
+    st, got, _h = await lab.rest("ci", "DELETE", f"{API}/kept-off/{A}")
+    assert (st, got["kept_off"]) == (200, False) and not lab.desk.ask_pauses(), got
+    # not said where nobody asks anyway
+    await no()
+    await lab.web("op", "POST", f"{UI}/lines/{A}/keep-off", hours="1")
+    assert "ask-again" not in (await seen())[1]
+    await lab.web("op", "POST", f"{UI}/lines/{A}/let-on")
+    assert not lab.desk.ask_pauses() and "ask-again" not in "".join(await seen())
+    lab.fresh()
+    print("the pause after a no: said on the page and in the bar, and a person can end it  OK")
 
 
 async def test_more_rights(lab: Lab) -> None:
@@ -590,6 +677,7 @@ async def scenario(app: App) -> None:
             await test_open(lab)
             await test_approve(lab)
             await test_answered(lab)
+            await test_pause_after_no(lab)
             await test_more_rights(lab)
             await test_lines(lab)
             await test_people(lab)

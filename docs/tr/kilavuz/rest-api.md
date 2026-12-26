@@ -747,10 +747,11 @@ gözden geçiremeyeceği kadar uzun olana `400` ile `too_long`
 yanıtlanır; bir şey gönderilmişse yanıtta `"sent": true` bulunur, `retry_s` bulunmaz: yeniden göndermeden
 önce cihazın çıktısına bakın. `retry_s` olmadan gelen `in_use`, hatta birinin işinin çalıştığı ya da onu
 başka bir şeyin tuttuğu anlamına gelir; `detail` adını verir, onay da çağrıyı geçirmez. `limit`, bir
-insanın o hatta hayır demesinden sonra bir dakika, üst üste üçüncüsünden sonra 10 dakika boyunca da gelir.
-Hakkı `ask` olan bir çağrı bir insanı 45
-saniyeye kadar bekler. `waiting`, henüz kimsenin yanıt vermediği anlamına gelir (`left_s`: daha ne kadar
-yanıt verilebileceği); aynı çağrı yinelenince beklemeyi sürdürür, istenen de yalnızca bir kez yapılır.
+insanın o hatta hayır demesinden sonra bir dakika, üst üste üçüncüsünden sonra 10 dakika boyunca da
+gelir; bir insan bunu daha erken bitirebilir. Birlikte bekleyen isteklere verilen hayırlar tek sayılır,
+üstünden bir saat geçen bir hayır artık sayılmaz. Hakkı `ask` olan bir çağrı bir insanı 45 saniyeye kadar
+bekler. `waiting`, henüz kimsenin yanıt vermediği anlamına gelir (`left_s`: daha ne kadar yanıt
+verilebileceği); aynı çağrı yinelenince beklemeyi sürdürür, istenen de yalnızca bir kez yapılır.
 
 **Ayırma,** diğer cihaz token'larını bir hattan uzak tutar: `{"reason": "gece testi", "minutes": 60}`
 ile `POST /assistants/reservations/<hat>` (verilmezse 120, en çok 1440); `DELETE` hattı geri verir.
@@ -759,15 +760,19 @@ dakika tutar. Diğer token'ları ayırma bağlamaz. Onlardan biri bir seri cihaz
 bundan 5 saniye sonrasına kadar bekler.
 
 **Onlara göz kulak olmak** operatör ya da admin token'ı ister, hiçbir zaman cihaz token'ı olmaz: `GET
-/assistants` onay bekleyenleri, hangi hattın kimde olduğunu ve son işlemleri verir; `POST
+/assistants` onay bekleyenleri, hangi hattın kimde olduğunu, son işlemleri ve `asks_paused` içinde, bir
+insanın hayır demesinden sonra hangi token'ın hangi hatta bir şey soramayacağını (`token`, `line`,
+`line_name`, `until` ve üst üste kaç hayır dendiğini söyleyen `noes`) verir; `POST
 /assistants/approvals/<id>` `{"answer": "once"}`, `"15min"` ya da `"no"` alır, isterseniz isteği
 okuduğunuzda onda yazan `right`'ı da: bu arada başka bir yanıt onu kapsamışsa ve `15min` artık başka bir
 şeye izin verecekse hiçbir şeye izin verilmez, yanıt `409` `changed` olur. Yanıtlanmış bir istek 10 dakika
-boyunca `409` `answered` verir; içinde `answer`, `by`, `at` ve `went` (bir şey gönderilip gönderilmediği;
-`null`: henüz bilinmiyor) bulunur. Sonra `404` gelir. `POST /assistants/pause` ve
+boyunca `409` `answered` verir; içinde `answer`, `by`, `at`, `went` (bir şey gönderilip gönderilmediği;
+`null`: henüz bilinmiyor) ve `outcome` (sonuç üzerine daha fazlası, İngilizce, örneğin `1344 of 4001 bytes
+went out`; bilinen başka bir şey yoksa boş) bulunur. Sonra `404` gelir. `POST /assistants/pause` ve
 `/assistants/resume` bütün cihaz token'larını durdurur ve yeniden çalıştırır; `DELETE
 /assistants/reservations/<hat>` hattı devralır; `PUT /assistants/kept-off/<hat>` `{"hours": 8}` ile (`0`:
-yeniden açılana kadar) hattı onlara kapatır, `DELETE` açar.
+yeniden açılana kadar) hattı onlara kapatır, `DELETE` açar ve oradaki bir `asks_paused` süresini de
+bitirir.
 
 ---
 

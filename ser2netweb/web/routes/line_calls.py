@@ -24,7 +24,7 @@ from starlette.responses import JSONResponse, Response
 from ... import asyncwait, devtokens, linesteps
 from ...config import (BREAK_RANGE_MS, MappingConfig, console_encoding, line_action,
                        poll_bytes)
-from ...desk import Action, Refused
+from ...desk import Action, Fate, Refused
 from ...engine.bridge import LineRefused, MappingRunner
 from ...linesteps import LineStep, Pulse
 from ...sequences import exchange as ex
@@ -254,6 +254,7 @@ class LineCalls:
         except Hung:
             return _error(499, "client_closed")
         except Refused as e:   # (cut off, the lines are as the pattern leaves them: play_lines)
+            device.cut(request)
             return device.ended(request, e)
 
     # ---------------- serial BREAK
@@ -328,6 +329,7 @@ class LineCalls:
                                                user=acting_user(request), ms=ms or None,
                                                on_begin=on_begin, before=device.still(request)):
                     if on_line:
+                        device.cut(request)
                         return _error(409, "port", "the serial BREAK was cut short: the serial "
                                                    "port closed or the mapping stopped")
                     if (held := runner.writer_hold) is not None:
@@ -339,6 +341,7 @@ class LineCalls:
             with self._counted():
                 return await device.during(request, send())
         except Refused as e:
+            device.cut(request)
             return device.ended(request, e)
 
     # ---------------- a question and its answer
@@ -446,7 +449,8 @@ class LineCalls:
                 sent["sent_bytes"] = out.sent
                 self.state.desk.unfinished.left(line, token.audit_label, data[:out.sent],
                                                 out.at, body.get("text") is None)
-            device.went(request, "" if out.whole else f"{out.said()} went out")
+            device.went(request, *(() if out.whole else (
+                f"{out.said()} went out", Fate(out.sent, len(data), "byte"))))
             self.state.exchange_records.note(who.ip, who.label, "api_exchange", name,
                                              key=(who.label, who.ip, line))
         try:

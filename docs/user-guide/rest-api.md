@@ -715,8 +715,10 @@ it began is answered the same way, with `"sent": true` when something had gone o
 `retry_s`: look at the device's output before you send again. `in_use` without `retry_s` means that
 somebody's job runs on the line, or something else holds it; `detail` names it, and an approval doesn't
 let the call through. `limit` also comes for a minute after a person's no on that line, for 10 minutes
-after the third in a row. A call whose right is `ask` waits up to 45 seconds for a person. `waiting` means that nobody has answered yet (`left_s`: how long they still can);
-the same call again goes on waiting, and what was asked is done only once.
+after the third in a row, unless a person ends that sooner; noes to requests that waited together count
+as one, and one from more than an hour ago doesn't count any more. A call whose right is `ask` waits up
+to 45 seconds for a person. `waiting` means that nobody has answered yet (`left_s`: how long they still
+can); the same call again goes on waiting, and what was asked is done only once.
 
 **A reservation** keeps other device tokens off a line: `POST /assistants/reservations/<line>` with
 `{"reason": "nightly test", "minutes": 60}` (120 when left out, at most 1440), `DELETE` gives it back.
@@ -724,16 +726,18 @@ It also ends 10 minutes after the token's last call on the line. Without one, ea
 carried out holds the line for a minute. Other tokens are not bound by it. Where one of them wrote to a
 serial device, a device token waits until 5 seconds after that.
 
-**Looking after them** takes an operator or admin token, never a device token: `GET /assistants`
-answers what waits for approval, who has which line and the last actions; `POST
-/assistants/approvals/<id>` takes `{"answer": "once"}`, `"15min"` or `"no"` and, if you like, the `right`
-the request had when you read it: when another answer has covered that meanwhile and `15min` would allow
-something else, nothing is allowed and the answer is `409` `changed`. A request that has its answer gets
-`409` `answered` for 10 minutes, with `answer`, `by`, `at` and `went` (whether anything went out; `null`:
-not known yet), then `404`. `POST /assistants/pause` and
-`/assistants/resume` stop all device tokens and let them go on; `DELETE
-/assistants/reservations/<line>` takes a line over; `PUT /assistants/kept-off/<line>` with `{"hours": 8}`
-(`0`: until let on again) keeps them off it, `DELETE` lets them on.
+**Looking after them** takes an operator or admin token, never a device token: `GET /assistants` answers
+what waits for approval, who has which line, the last actions and, as `asks_paused`, which token may ask
+for nothing on a line after a person's no (`token`, `line`, `line_name`, `until`, and `noes`, how many
+there were in a row); `POST /assistants/approvals/<id>` takes `{"answer": "once"}`, `"15min"` or `"no"`
+and, if you like, the `right` the request had when you read it: when another answer has covered that
+meanwhile and `15min` would allow something else, nothing is allowed and the answer is `409` `changed`.
+A request that has its answer gets `409` `answered` for 10 minutes, with `answer`, `by`, `at`, `went`
+(whether anything went out; `null`: not known yet) and `outcome` (more about it, such as `1344 of 4001
+bytes went out`; empty when nothing more is known), then `404`. `POST /assistants/pause` and
+`/assistants/resume` stop all device tokens and let them go on; `DELETE /assistants/reservations/<line>`
+takes a line over; `PUT /assistants/kept-off/<line>` with `{"hours": 8}` (`0`: until let on again) keeps
+them off it, `DELETE` lets them on and also ends an `asks_paused` there.
 
 ---
 

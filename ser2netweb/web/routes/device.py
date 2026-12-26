@@ -33,7 +33,7 @@ from starlette.responses import JSONResponse, Response
 from ... import devtokens
 from ...can.frame import CAN_EFF_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_RAW_DLC_SHIFT
 from ...config import console_encoding, line_action
-from ...desk import DETAIL_MAX, Action, Refused, shown_text
+from ...desk import DETAIL_MAX, Action, Fate, Refused, shown_text
 from ...sequences import library, shown
 from ...sequences.jobs import REPEAT_FOR_DEFAULT_S
 from ...sequences.model import Command, Sequence, SequenceError, parse_item
@@ -70,23 +70,31 @@ class _Act:
     out: bool = False        # something went out, or may have
     later: bool = False      # (later(): recorded() leaves it to who was given tell())
 
-    def tell(self, outcome: str = "", went: bool = True) -> None:
+    def tell(self, outcome: str = "", went: bool = True, fate: Optional[Fate] = None) -> None:
         if not self.told:
             self.told, self.out = True, went
-            self.desk.done(self.token, self.line, self.action, outcome, went=went, ip=self.ip)
+            self.desk.done(self.token, self.line, self.action, outcome, went=went, ip=self.ip,
+                           fate=fate)
 
 
-def went(request: Request, outcome: str = "") -> None:
-    """What permit() let go went out, or a part of it, or perhaps; `outcome`: more about it."""
+def went(request: Request, outcome: str = "", fate: Optional[Fate] = None) -> None:
+    """What permit() let go went out, or a part of it, or perhaps (`fate`); `outcome`: more
+    about it."""
     act = getattr(request.state, "device_act", None)
     if isinstance(act, _Act):
-        act.tell(outcome)
+        act.tell(outcome, True, fate)
 
 
-def later(request: Request) -> Optional[Callable[[str, bool], None]]:
+def cut(request: Request) -> None:
+    """What went() was told of was ended before its end."""
+    if (act := _act_of(request)) is not None and act.out:
+        act.desk.cut(act.token, act.line, act.action)
+
+
+def later(request: Request) -> Optional[Callable[[str, bool, Optional[Fate]], None]]:
     """What records the outcome of what permit() let go, for whoever knows it after the answer
-    (its words, and whether anything went out, or may have): it must be called. None for a call
-    that isn't a device token's."""
+    (its words, whether anything went out, or may have, and Desk.done's `fate`): it must be
+    called. None for a call that isn't a device token's."""
     act = getattr(request.state, "device_act", None)
     if not isinstance(act, _Act):
         return None
@@ -105,7 +113,7 @@ async def recorded(request: Request, call: Awaitable[Response]) -> Response:
         act = getattr(request.state, "device_act", None)
         if isinstance(act, _Act) and not act.later:
             if status == 0:    # (cancelled, or an error of ours)
-                act.tell("not known what became of it")
+                act.tell("not known what became of it", True, Fate(unsure=True))
             elif status >= 400:
                 act.tell(NOTHING, went=False)
             else:

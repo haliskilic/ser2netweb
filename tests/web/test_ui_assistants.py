@@ -11,6 +11,8 @@ _app_page.py: the app answers in this process; skips without Playwright, as test
     can be given again;
   * the keyboard focus goes to what became of the request; an answer that comes too late says who
     was first, with Take over beside it, which can't be clicked by mistake either;
+  * an answered card is as high as it was at every width, whatever it says; Take over goes once
+    it was used; after a no, "Ask again now" is there;
   * a refresh keeps how far a long text was scrolled, and the focus;
   * nothing on the other pages moves when a request comes: the count has its place in the bar;
   * the link and the console's bar come without a reload once there is a device token.
@@ -48,7 +50,7 @@ class Desk:
         self.w, self.page, self.desk = w, w.page, w.app.state.desk
         self.tasks: list[asyncio.Task] = []
 
-    async def ask(self, data: bytes, what: str = "", line: str = A, **more):
+    async def ask(self, data: bytes, what: str = "", line: str = A, right: str = "send", **more):
         """(the request, the call that waits for it: its result or the refusal's code)"""
         token = next(t for t in self.w.app.state.config.device_tokens if t.name == "ask")
         had = {a.id for a in self.desk.waiting()}
@@ -56,7 +58,7 @@ class Desk:
         async def go() -> str:
             try:
                 await self.desk.permit(token, line, D.Action(
-                    "send", what or f"send {len(data)} bytes", data, **more), wait_s=50)
+                    right, what or f"send {len(data)} bytes", data, **more), wait_s=50)
                 return "ok"
             except D.Refused as e:
                 return e.code
@@ -311,7 +313,63 @@ async def what_became_of_it(w: Page) -> None:
     await lab.go()
     await page.click(take)   # (waits until it can be clicked)
     assert await w.wait(lambda: A in lab.desk._acted, 5), "taken over"
+    # it goes then, and the focus to what is said there
+    assert await w.until("id => !document.getElementById(id)", take[1:], 5000)
+    assert await w.until("id => document.activeElement && document.activeElement.id === id",
+                         f"ask-{two.id}-said", 5000)
+    # ... after a no: when it may ask again, and a button that lets it
     lab.fresh()
+    one, first = await lab.ask(b"version\r")
+    await page.wait_for_selector(f"#ask-{one.id}-no")
+    await page.click(f"#ask-{one.id}-no")
+    assert await first == "denied"
+    again = f"#ai-q-{one.token_id}-{A}-ask"
+    await page.wait_for_selector(again)
+    assert "“ask” may ask again on “Board <1>” at " in await lab.text("#assistants")
+    await page.click(again)
+    assert await w.wait(lambda: not lab.desk.ask_pauses(), 5)
+    assert await w.until("id => !document.getElementById(id)", again[1:], 5000)
+    assert await w.until("() => document.activeElement.matches('[data-focus-back]')", None, 3000)
+    lab.fresh()
+
+
+async def same_height(w: Page) -> None:
+    """An answered card is as high as it was, whatever it says and however narrow the page is; a
+    text that is longer than its place scrolls there, and Take over can be reached."""
+    lab, page = Desk(w), w.page
+    tops = "() => [...document.querySelectorAll('.ai-request')].map(e => {" \
+           "const r = e.getBoundingClientRect(); return [r.top + scrollY, r.height]; })"
+    for width in (1300, 390, 320):
+        await page.set_viewport_size({"width": width, "height": 900})
+        for answer, who, more in (
+                ("once", "admin", {}), ("no", "admin", {}),
+                ("15min", "ayse.yilmaz-kaya@a-long-name.example.com", {}),
+                ("once", "ayse.yilmaz-kaya@a-long-name.example.com",
+                 {"down": "could not bind 0.0.0.0:7001: [Errno 98] Address already in use " * 3})):
+            lab.fresh()
+            one, first = await lab.ask(b"version\r", right="restart" if more else "send")
+            two, _second = await lab.ask(b"reboot\r\n", line=C)
+            await lab.open(one, two)
+            before = await page.evaluate(tops)
+            lab.desk.answer(one.id, answer, who)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(first, 5)
+            if more:
+                one.went, one.did, one.down = True, -1e9, more["down"]
+            await page.wait_for_selector(f"#ask-{one.id}-said")
+            after = await page.evaluate(tops)
+            assert all(abs(a - b) <= 0.5 for x, y in zip(before, after) for a, b in zip(x, y)), (
+                width, answer, who, before, after)
+            place = await page.evaluate("""id => { const p = document.getElementById(id),
+                r = p.parentElement; return [r.scrollWidth - r.clientWidth, r.scrollHeight -
+                r.clientHeight, getComputedStyle(r).overflowY]; }""", f"ask-{one.id}-said")
+            assert place[0] <= 0 and place[2] == "auto", (width, place)
+            if answer != "no":
+                await lab.at(f"#ask-{one.id}-take")   # (scrolled to)
+                await page.click(f"#ask-{one.id}-take")
+                assert await w.wait(lambda: A in lab.desk._acted, 5), (width, who)
+    lab.fresh()
+    await page.set_viewport_size({"width": 1300, "height": 950})
 
 
 async def long_text(w: Page) -> None:
@@ -385,7 +443,7 @@ async def token_made_later(w: Page) -> None:
 
 CHECKS = [(check, CONFIG, {"can": True}) for check in (
     two_clicks, stands_a_second, page_gets_shorter, one_answer_at_a_time, what_became_of_it,
-    long_text, nothing_moves, token_made_later)]
+    same_height, long_text, nothing_moves, token_made_later)]
 
 if __name__ == "__main__":
     run_checks(CHECKS, "the Assistants page and the other pages' part of it")
