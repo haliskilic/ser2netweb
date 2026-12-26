@@ -44,7 +44,7 @@ openSUSE, `uucp` on Arch. `stat -L -c %G /dev/ttyUSB0` shows it; add the account
 (`sudo usermod -aG dialout <account>`) and restart ser2netweb, as a group given while it runs
 counts from its next start. The generic systemd units give the group with
 `SupplementaryGroups=dialout` (on Arch, Manjaro and EndeavourOS set `uucp` with `sudo
-systemctl edit ser2netweb`; the AUR package's unit has `uucp` already), and the Docker image
+systemctl edit ser2netweb`), and the Docker image
 gives the container the device's group by itself. Never run ser2netweb as
 root for this ([Groups](../LINUX-SERIAL.md#groups)).
 

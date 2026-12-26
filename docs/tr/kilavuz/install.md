@@ -1,6 +1,6 @@
 ---
 title: "Windows, Linux, macOS ve Docker'a kurulum"
-description: "ser2netweb'i kurmanın her yolu: standalone binary, winget, Scoop, Chocolatey, .deb/.rpm, APT ve DNF depoları, pipx, Homebrew, AUR, Snap, Docker, kaynak."
+description: "ser2netweb'i kurmanın her yolu: standalone binary, winget, Scoop, Chocolatey, .deb/.rpm, APT ve DNF depoları, pipx, Homebrew, Snap, Docker, kaynak."
 ---
 
 **🌐 [Türkçe](install.md) · [English](../../user-guide/install.md)**
@@ -21,7 +21,6 @@ Aşağıdaki tablodan bir yol seçin, ser2netweb'i kurun ve başlatın; gereklil
 | [Docker](#docker) (GHCR, Docker Hub) | Linux host'lar: amd64, arm64, arm/v7 (32-bit Raspberry Pi OS) | Docker |
 | [pipx / pip](#pipx--pip) (PyPI) | her işletim sistemi ve işlemci | Python 3.10+, pipx; veri kullanıcının veri klasöründe |
 | [Homebrew](#homebrew-macos-linux) (`brew install haliskilic/tap/ser2netweb`) | macOS (Apple silicon, Intel), Linux | Homebrew; veri `$(brew --prefix)/var/ser2netweb`'te |
-| [AUR](#arch-linux-aur) (`ser2netweb-bin`) | Arch Linux, Manjaro, EndeavourOS (x86_64, aarch64) | bir AUR yardımcısı ya da `makepkg`; veri `/var/lib/ser2netweb`'te |
 | [Snap](#snap) (`snap install ser2netweb`) | snapd olan Linux (amd64, arm64): yalnızca USB seri adaptörler | snapd; veri `/var/snap/ser2netweb/common/data`'da |
 | Kaynaktan (aşağıda) | her işletim sistemi ve işlemci: macOS, 32-bit ARM, ARM üzerinde Windows da | pip'li Python 3.10+; paketlenmiş wheel'lerle offline |
 
@@ -313,25 +312,6 @@ sonraki sürümler orayı kullanmayı sürdürür. Seri portlar: macOS'ta
 `/dev/cu.usbserial-*` / `/dev/cu.usbmodem*`; Linux'ta hesabınızın portların grubunda olması
 gerekir (`dialout`, Arch'ta `uucp`). Tap her yeni sürümün formülünü bir gün içinde önerir
 (oradaki "bump" iş akışı); formülü `packaging/homebrew/make_formula.py` üretir.
-
-## Arch Linux (AUR)
-
-AUR paketi `ser2netweb-bin`, sürümün x86_64 ve aarch64 binary'sidir ve `.deb`'in kurduğu gibi
-kurulur:
-```bash
-yay -S ser2netweb-bin                     # ya da paru, ya da elle:
-# git clone https://aur.archlinux.org/ser2netweb-bin.git && cd ser2netweb-bin && makepkg -si
-sudo systemctl enable --now ser2netweb    # kurmak servisi başlatmaz
-sudo -u ser2netweb ser2netweb --set-password admin
-```
-`/usr/bin/ser2netweb`'i, `/usr/lib/systemd/system/ser2netweb.service` unit'ini (bu yol ve
-Arch'ın seri port grubu `SupplementaryGroups=uucp` ile `ser2netweb-standalone.service`), `ser2netweb`
-hesabını ve `/var/lib/ser2netweb`'i (`.deb`'deki gibi sysusers.d / tmpfiles.d) ve lisans
-metinlerini `/usr/share/licenses/ser2netweb-bin` altına kurar. Güncelleme çalışan servisi
-yeniden başlatmaz (`sudo systemctl try-restart ser2netweb`); paketi kaldırmak veriyi ve hesabı
-bırakır. Klasik daemon'un `ser2net` paketiyle ilgisi yoktur: ikisi birlikte kurulabilir. Her
-sürüm onu günceller (`.github/workflows/aur.yml`, önce bir Arch container'ında derleyip kurar);
-`PKGBUILD`'i `packaging/aur/make_pkgbuild.py` üretir.
 
 ## Snap
 

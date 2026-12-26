@@ -178,7 +178,6 @@ def platforms(version: str) -> list[dict]:
          "doc": {"en": "GUIDE.md#standalone-binary-nothing-else-to-install",
                  "tr": "tr/REHBER.md#standalone-binary-başka-hiçbir-şey-kurmak-gerekmez"},
          "blocks": [("binary", ["sudo sh ser2netweb-install.sh"]),
-                    ("aur", ["yay -S ser2netweb-bin", enable]),
                     ("snap", ["sudo snap install ser2netweb", "sudo snap connect ser2netweb:raw-usb",
                               "sudo snap start --enable ser2netweb.daemon"])],
          "downloads": {"binary": [(name, f"{download}/{name}") for name in (

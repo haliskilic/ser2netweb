@@ -159,7 +159,7 @@ bus-off): sayfaları ve istemcileri denemek için iyidir.
 
 | Paket | Ne için | Zaten içinde olduğu yerler |
 |---|---|---|
-| python-can | Linux sürücüsü olmayan adaptörler: Windows'ta Kvaser (CANlib), PCAN, Vector, …; Vector BLF dosyaları yazmak (okumak için gerekmez) | standalone çalıştırılabilir dosyalar (Windows, Linux), `.deb` / `.rpm` ve APT / DNF depoları, winget, Scoop, Chocolatey, AUR'daki `ser2netweb-bin`, snap, Docker imajı |
+| python-can | Linux sürücüsü olmayan adaptörler: Windows'ta Kvaser (CANlib), PCAN, Vector, …; Vector BLF dosyaları yazmak (okumak için gerekmez) | standalone çalıştırılabilir dosyalar (Windows, Linux), `.deb` / `.rpm` ve APT / DNF depoları, winget, Scoop, Chocolatey, snap, Docker imajı |
 | cantools | ARXML, KCD ve SYM veritabanları (DBC dosyaları hiçbir şey istemez: ser2netweb onları kendisi okur) | aynı yerler |
 
 pip / pipx: `ser2netweb[can]`, `ser2netweb[dbc]` ya da `ser2netweb[all]` ekstraları. Bir

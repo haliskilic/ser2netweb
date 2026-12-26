@@ -98,7 +98,7 @@ Yeni yeri: [Kurulum & Çalıştırma → Homebrew (macOS, Linux)](kilavuz/instal
 
 ### Arch Linux (AUR)
 
-Yeni yeri: [Kurulum & Çalıştırma → Arch Linux (AUR)](kilavuz/install.md#arch-linux-aur)
+AUR paketi yok; Arch Linux'ta: [Kurulum & Çalıştırma → Standalone binary](kilavuz/install.md#standalone-binary-başka-hiçbir-şey-kurmak-gerekmez)
 
 ### Snap
 

@@ -53,7 +53,7 @@ Fedora, RHEL, AlmaLinux, Rocky 8+ (DNF; openSUSE'nin zypper komutları: [docs/tr
 sudo curl -fsSLo /etc/yum.repos.d/ser2netweb.repo https://haliskilic.github.io/ser2netweb/ser2netweb.repo
 sudo dnf install ser2netweb && sudo systemctl enable --now ser2netweb
 ```
-İmza anahtarı: `B587 60E7 C0B0 515E 81D2  50F9 8164 D694 711B B799`. Chocolatey, AUR, Snap, bağımsız
+İmza anahtarı: `B587 60E7 C0B0 515E 81D2  50F9 8164 D694 711B B799`. Chocolatey, Snap, bağımsız
 çalıştırılabilir dosyalar: [bütün kurulum yolları](https://haliskilic.github.io/ser2netweb/tr/#install).
 
 ## 3 adımda ilk çalıştırma

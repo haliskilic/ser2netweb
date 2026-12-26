@@ -52,7 +52,7 @@ Fedora, RHEL, AlmaLinux, Rocky 8+ (DNF; openSUSE's zypper: [docs/PACKAGES.md](do
 sudo curl -fsSLo /etc/yum.repos.d/ser2netweb.repo https://haliskilic.github.io/ser2netweb/ser2netweb.repo
 sudo dnf install ser2netweb && sudo systemctl enable --now ser2netweb
 ```
-Signing key: `B587 60E7 C0B0 515E 81D2  50F9 8164 D694 711B B799`. Chocolatey, AUR, Snap, the
+Signing key: `B587 60E7 C0B0 515E 81D2  50F9 8164 D694 711B B799`. Chocolatey, Snap, the
 standalone binaries: [every way to install](https://haliskilic.github.io/ser2netweb/#install).
 
 ## First run in 3 steps

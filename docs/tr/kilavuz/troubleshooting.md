@@ -45,7 +45,7 @@ Arch'ta `uucp`. `stat -L -c %G /dev/ttyUSB0` onu gösterir; hesabı gruba ekleyi
 (`sudo usermod -aG dialout <hesap>`) ve ser2netweb'i yeniden başlatın: çalışırken verilen bir
 grup bir sonraki başlatmadan itibaren sayılır. Genel systemd unit'leri grubu
 `SupplementaryGroups=dialout` ile verir (Arch, Manjaro ve EndeavourOS'ta `sudo systemctl edit
-ser2netweb` ile `uucp` yapın; AUR paketinin unit'inde `uucp` zaten vardır), Docker imajı da
+ser2netweb` ile `uucp` yapın), Docker imajı da
 cihazın grubunu container'a kendiliğinden verir. Bunun için ser2netweb'i
 asla root olarak çalıştırmayın ([Gruplar](../LINUX-SERIAL.md#gruplar)).
 

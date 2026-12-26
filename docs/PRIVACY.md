@@ -11,7 +11,7 @@ the organisation running it to decide. Nothing here is legal advice.
 
 Everything ser2netweb writes is in its data directory (default `data/`; Docker: `/data`;
 systemd: `/opt/ser2netweb/data` for a source checkout, `/var/lib/ser2netweb` for the binary
-and the `.deb` / `.rpm` / AUR package, `/var/lib/ser2netweb/<name>` for an instance; Homebrew:
+and the `.deb` / `.rpm` package, `/var/lib/ser2netweb/<name>` for an instance; Homebrew:
 `$(brew --prefix)/var/ser2netweb`; the snap: `/var/snap/ser2netweb/common/data`; Windows
 service: `C:\ProgramData\ser2netweb`, a named one `C:\ProgramData\ser2netweb\<name>`; the
 same with `ser2net` up to 2.9.x; a pip / pipx install: the user's data folder,
