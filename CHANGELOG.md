@@ -25,9 +25,11 @@ first on a line. No assistant can act until you make such a token.
 - **Assistants page:** who works on which line, what waits for a person's yes (with exactly what
   would be sent, also the steps of a saved sequence), the last actions, and *Pause all
   assistants*.
-- **People come first:** typing or acting on a line ends what an assistant does there at once. The
-  console and the CAN pages show an assistant at work, with *Take over* and *Keep assistants off*;
-  the tables of mappings and buses and the traffic history name it too.
+- **People come first:** typing or acting on a line ends what an assistant does there at once, and
+  no assistant interrupts a job somebody else started. The console and the CAN pages show an
+  assistant at work, with *Take over* and *Keep assistants off* (which outlasts a restart, as the
+  pause does); the tables of mappings and buses and the traffic history name it too. After a *No*
+  a token can't ask again on that line for a while.
 - **Reservations:** an assistant or a script reserves a line, so that two of them don't work on
   the same board; a reservation ends by itself when it is not used.
 - **LDAP / SSO accounts:** a device token rests when its account has not signed in for 30 days
@@ -35,8 +37,8 @@ first on a line. No assistant can act until you make such a token.
 - **REST API 1.15.0:** `/device-tokens` (with `ETag` and `If-Match`) and `/assistants` with its
   approvals, reservations and lines kept off; features `device-tokens`, `assistants` and
   `mcp-act`. Refusals name their reason.
-- **Audit log:** what a device token does and what is refused to it; above 60 records a minute the
-  rest of that minute is summed.
+- **Audit log:** what a device token does, what is refused to it and what nobody answered; above 60
+  records a minute the rest of that minute is summed.
 - **Guide:** *AI assistants in a lab* and a use case for shared lab boards, in English and
   Turkish.
 
