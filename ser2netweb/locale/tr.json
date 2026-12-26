@@ -1925,6 +1925,7 @@
   "Access token '{0}' revoked.": "Erişim token'ı '{0}' iptal edildi.",
   "Access tokens": "Erişim token'ları",
   "Device tokens": "Cihaz token'ları",
+  "Assistants kept off": "Asistanlara kapalı hatlar",
   "CAN: %(running)s/%(total)s running": "CAN: %(running)s/%(total)s çalışıyor",
   "Frame {0}: {1}": "Çerçeve {0}: {1}",
   "It is sent once the adapter takes part in the bus and transmission is on.": "Adaptör hatta katıldığında ve gönderme açıldığında gönderilir.",

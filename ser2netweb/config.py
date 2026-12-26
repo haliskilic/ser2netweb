@@ -5900,6 +5900,12 @@ def _api_tokens(raw: Any, unknown: Optional[list[FieldNote]] = None
     return tokens, notes
 
 
+def _line_keys(raw: Any) -> list[str]:
+    """The line keys of a config file's list, once each; what is none is left out."""
+    return list(dict.fromkeys(k for k in (raw if isinstance(raw, list) else ())
+                              if isinstance(k, str) and _devtokens.LINE_KEY.fullmatch(k)))
+
+
 def new_pwd_version() -> int:
     """The first pwd_version of a new account. A session cookie is checked against the
     user name and this number only, so it is random rather than 1: an account deleted
@@ -5938,6 +5944,11 @@ class AppConfig:
     device_tokens: list[_devtokens.DeviceToken] = field(default_factory=list)
     device_tokens_enabled: bool = field(default=True, metadata=_ONLY_TRUE)
     device_token_idle_days: int = 30
+    # the desk (3.14.0; ser2netweb/desk.py): every device token paused by a person, and the
+    # lines (history keys: "m-<mapping id>", "c-<bus id>") kept free of them until a person
+    # lets them on again; both written only when set. Neither comes from a restored backup
+    assistants_paused: bool = field(default=False, metadata=_PROTECTIVE)
+    assistants_kept_off: list[str] = field(default_factory=list)
     # port pools (optional; written only when there are any): Settings -> Port pools
     pools: list[PortPool] = field(default_factory=list)
     # lifetime of a web-UI sign-in (cookie + signed token); Settings -> Web UI access
@@ -6018,7 +6029,8 @@ class AppConfig:
                "notifications", "syslog", "updates", "mappings", "can_buses", "load_notes",
                "console_library", "bootenv",
                "ids_created", "tolerated", "unknown_keys", "newer_writer", "bootenv_migrated",
-               "device_tokens", "device_token_idle_days", "personal_token_idle_days")
+               "device_tokens", "device_token_idle_days", "personal_token_idle_days",
+               "assistants_kept_off")
         top = _read_fields(AppConfig, d, notes, skip=own,
                            keep=("password_hash", "pwd_version", "written_by"))
         admin = dict(_section(d, "admin_ui"))
@@ -6076,6 +6088,7 @@ class AppConfig:
             history=history,
             console_library=console_library,
             bootenv=bootenv,
+            assistants_kept_off=_line_keys(d.get("assistants_kept_off")),
             mappings=[MappingConfig.from_dict(m) for m in _objects(d, "mappings")],
             **top,
         )
@@ -6354,6 +6367,10 @@ class AppConfig:
             # only when they are switched off (on is the default)
             **({"personal_tokens_enabled": False} if self.personal_tokens_enabled is not True
                else {}),
+            # only when set (a release before 3.14.0 drops both, and the device tokens too)
+            **({"assistants_paused": True} if self.assistants_paused else {}),
+            **({"assistants_kept_off": list(self.assistants_kept_off)}
+               if self.assistants_kept_off else {}),
             # only when there are any: a release before 3.5.0 drops the key, and the
             # tokens stop working there (never more than their scope)
             **({"scoped_api_tokens": [scoped_token_dict(t) for t in self.scoped_api_tokens]}

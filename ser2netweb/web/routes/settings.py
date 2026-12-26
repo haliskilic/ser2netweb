@@ -2516,8 +2516,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # found in config.json (Settings says so); and unless asked, the accounts and
         # credentials
         # (bootenv_migrated comes with the backup: the restore's save audits it)
+        # (nor whether the assistants are paused or kept off a line: a person's say as of now)
         keep = {"secret_key", "instance_id", "load_notes", "ids_created", "tolerated",
-                "unknown_keys", "newer_writer"}
+                "unknown_keys", "newer_writer", "assistants_paused", "assistants_kept_off"}
         if not with_accounts:
             # (and whether the accounts' tokens are on: a backup's must not switch them on)
             keep |= {"users", "api_token_hash", "api_token_role", "api_tokens",

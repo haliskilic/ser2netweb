@@ -52,6 +52,7 @@ from .history.archive.manager import ArchiveManager
 from .history.capture import ContentRecorder, MappingLines
 from .history.manager import HistoryManager
 from .i18n import _
+from .desk import Desk
 from .live import LiveChanges, SavedLayer, live_changes, note_dropped
 from .engine.bridge import remove_files
 from .engine.cluster import ClusterDiscovery
@@ -852,6 +853,8 @@ class AppState:
         self.sequences = Jobs(self)
         # a board's bootloader environment, on those jobs (ser2netweb/bootenv/)
         self.bootenv = BootEnv(self)
+        # who works on a line when device tokens (AI assistants) and people share it
+        self.desk = Desk(self)
         self.config_lock = asyncio.Lock()
         self.started_at = time.time()        # when this process started (wall clock)
         self.started_mono = time.monotonic()  # the same for how long it runs (uptime)
@@ -1715,6 +1718,7 @@ class AppState:
     async def start_engine(self) -> None:
         # a pip update's way back comes before anything runs (UpdateChecker.before_start)
         await self.updates.before_start()
+        self.desk.open()
         # drop the logs and traces of mappings (and the files of CAN buses) that no longer exist
         self.prune_mapping_logs()
         self.prune_orphan_traces()
@@ -1742,6 +1746,7 @@ class AppState:
                                                   name="account-requests")
 
     async def stop_engine(self) -> None:
+        self.desk.close()  # (the calls of assistants that wait for a person get their answer)
         note_dropped(self)  # (the live changes this stop drops: a log line, an audit record)
         changes.halt_background(self)  # (the change history's summaries: stop at once)
         # (the power-on requests of two-step resets go first, beside all that follows:

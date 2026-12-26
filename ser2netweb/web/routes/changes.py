@@ -75,6 +75,7 @@ def section_label(section: str) -> str:
     labels = {changes.GENERAL: _("General"), "admin_ui": _("Admin interface"),
               "users": _("User accounts"), "api_tokens": _("REST API tokens"),
               "personal_tokens": _("Access tokens"), "device_tokens": _("Device tokens"),
+              "assistants_kept_off": _("Assistants kept off"),
               "scoped_api_tokens": _("Tokens with a scope"), "pools": _("Port pools"),
               "ldap": "LDAP", "oidc": "OIDC", "cluster": _("LAN cluster"),
               "notifications": _("Notifications"), "syslog": _("Syslog"),
