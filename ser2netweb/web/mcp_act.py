@@ -1279,7 +1279,9 @@ class Acting:
         if self.state.can.hub(bus.id) is None:
             raise ToolError("nothing was sent: the CAN bus is not running")
         self._frames_left(call.token.id, bus, len(reqs))
-        await call.permit(device.can_frames(reqs))
+        listen_s = args.get("listen_s", 1)
+        # (a person is waited for so much less that the gaps and the replies still have their time)
+        await call.permit(device.can_frames(reqs), gap_us * (len(reqs) - 1) / 1e6 + listen_s)
         hub = self.state.can.hub(bus.id)   # (as it is after the wait)
         if hub is None:
             raise ToolError("nothing was sent: the CAN bus is not running")
@@ -1299,7 +1301,6 @@ class Acting:
         session = hub.open_session("api", call.who.label, "operator", call.who.ip, True, Both(),
                                    want_errors=False, filters=filters)
         replies: list[Any] = []
-        listen_s = args.get("listen_s", 1)
         enough = args.get("max_replies", 20)
 
         async def send() -> None:
@@ -1657,7 +1658,7 @@ def _silent(bus: Any) -> str:
 
 def _why_unsent(results: set[str], unsure: bool) -> str:
     """What to do about CAN frames that did not go out, by the scheduler's result codes."""
-    if unsure or "expired" in results:
+    if unsure or results & {"expired", "dropped"}:
         return ("Frames got no turn on the bus in time (not_sent). No frame goes out while no "
                 "other node acknowledges, the bus is off, or others fill it: line_status shows "
                 "its state.")
