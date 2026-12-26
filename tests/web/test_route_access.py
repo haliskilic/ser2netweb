@@ -771,6 +771,7 @@ ROUTES = {
     # ---- routes/assistants.py: the desk: what device tokens do and ask (the bar over a
     # console: who has the line; what was sent and the buttons only for operators) ----
     ("GET", "/assistants"): (OPERATOR, NONE),
+    ("GET", "/assistants/saved/{iid}"): (OPERATOR, NONE),   # (a personal item: its account)
     ("GET", "/api/assistants/panel"): (OPERATOR, NONE),
     ("GET", "/api/assistants/banner"): (OPERATOR, NONE),
     ("POST", "/api/assistants/pause"): (OPERATOR, HEADER),

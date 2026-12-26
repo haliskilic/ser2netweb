@@ -112,12 +112,16 @@ class Action:
     a short English sentence without secrets of ours ("send 12 bytes"); `data`: the exact bytes
     ("": none), shown to who approves; `detail`: anything else that makes it another action (all
     of it is part of digest()). `also`: further rights it needs (a reset that answers the boot
-    prompt also sends): `what` says all of it, and one yes is one to all of it."""
+    prompt also sends): `what` says all of it, and one yes is one to all of it. A run of
+    something saved: `item`, its id in the library, and `version`, which stands for all of it
+    where `detail` has only a part: a yes is for the item as it was then."""
     right: str
     what: str
     data: bytes = b""
     detail: str = ""
     also: tuple[str, ...] = ()
+    item: str = ""
+    version: str = ""
 
     @property
     def rights(self) -> tuple[str, ...]:
@@ -127,7 +131,8 @@ class Action:
         h = hashlib.sha256()
         for part in (self.right.encode(), self.what.encode("utf-8", "backslashreplace"),
                      self.data, self.detail.encode("utf-8", "backslashreplace"),
-                     *(right.encode() for right in self.also)):
+                     *(right.encode() for right in self.also),
+                     *(f"{self.item} {self.version}".encode(),) * bool(self.version)):
             h.update(len(part).to_bytes(8, "big") + part)
         return h.hexdigest()
 
@@ -501,9 +506,12 @@ class Desk:
                         f"Nobody answered within {_span(ANSWER_S)}, which counts as no."),
                         approval=ask.id, retry_s=left if ask.state == EXPIRED else 0.0)
                 del at.asks[key]
-        if len(action.data) > ASK_DATA_MAX or len(action.detail) > DETAIL_MAX:
+        if len(action.data) > ASK_DATA_MAX:
             raise Refused("limit", f"A person has to look at this first: at most {ASK_DATA_MAX} "
                                    "bytes at once. Send it in parts.")
+        if len(action.detail) > DETAIL_MAX:
+            raise Refused("limit", "A person has to look at this first, and it is too long for "
+                                   f"that: at most {DETAIL_MAX} characters.")
         waiting = [a for a in self.approvals() if a.state == WAITING]
         if len(waiting) >= ASKS_MAX or \
                 sum(a.token_id == token.id for a in waiting) >= ASKS_PER_TOKEN:

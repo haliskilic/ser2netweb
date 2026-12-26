@@ -769,7 +769,7 @@ async def test_asked(a):
         await a.no("run_saved", "NOT DONE YET", item="aaaa000000000002",
                    params={"value": "5"}, **rig)
         [ask] = a.desk.waiting()
-        for part in ("value = 5", "1. setenv x 5", "4. wait “x=5”"):
+        for part in ('value = "5"', '1. send "setenv x 5" CR', 'for "x=5"'):
             assert part in ask.action.detail, ask.action.detail
         a.desk.answer(ask.id, "once", "admin")
         steps = a.state.config.console_library["shared"][1]["steps"]
@@ -779,7 +779,7 @@ async def test_asked(a):
         steps += [{"type": "send", "text": f"echo {i} {'x' * 90}"} for i in range(60)]
         await a.no("run_saved", "NOT DONE YET", item="aaaa000000000002",
                    params={"value": "6"}, **rig)
-        assert re.search(r"\(version [0-9a-f]{12}\)$", a.desk.waiting()[-1].action.detail)
+        assert re.search(r"… and \d+ more steps$", a.desk.waiting()[-1].action.detail)
     # the answer comes while the call waits
     a.desk._lines.clear()
     call = asyncio.ensure_future(a.ok("send_and_read", text="version", **rig))

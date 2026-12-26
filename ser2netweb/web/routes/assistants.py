@@ -3,6 +3,8 @@ device tokens at work, and the REST calls /api/v1/assistants.
 
   /assistants                      the page (operators): what waits for an answer, the lines
                                    assistants have, those they are kept off, the last actions
+  /assistants/saved/{iid}          all of a saved command or sequence (its library's readers), for
+                                   who is asked about a long one
   /api/assistants/panel            what it shows (polled)
   /api/assistants/banner           every page's line about waiting requests (polled)
   /api/assistants/lines/{line}/bar the console's and a CAN bus page's bar (polled): who has the
@@ -31,9 +33,12 @@ from ...config import ROLE_RANK
 from ...desk import (ANSWERS, NOT, ONCE, WHILE, Activity, Approval, AtWork, KeptOff, NotSaved,
                      Refused, shown_bytes, shown_text)
 from ...i18n import _
+from ...sequences import library, shown
+from ...sequences.model import parse_item
 from ..starlette_compat import Route as LimitedRoute
 from . import device
 from .common import Ctx, acting_user, client_ip, has_role, notice, read_form, unchanged_or
+from .console_seq import who_of_session
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -79,12 +84,24 @@ def _result_text(a: Activity) -> str:
     return texts.get(a.result, a.result)
 
 
-def _ask_view(a: Approval) -> dict[str, Any]:
+def _saved(state: AppState, request: Request, iid: str
+           ) -> Optional[tuple[str, str, dict[str, Any]]]:
+    """(level, key, item) of an item of the console's library that who asks may see: a personal
+    one only its account."""
+    found, who = library.find(state.config.console_library, iid), who_of_session(request)
+    if found is None or who is None or found[0] == "personal" and found[1] != who.account:
+        return None
+    return found
+
+
+def _ask_view(a: Approval, saved: bool = False) -> dict[str, Any]:
+    """`saved`: what it is about is in the library, and who looks may see it there."""
     head = {devtokens.SEND: _("“%(name)s” wants to send to “%(line)s”"),
             devtokens.CONTROL: _("“%(name)s” wants to switch control lines of “%(line)s”"),
             devtokens.RUN: _("“%(name)s” wants to run something saved on “%(line)s”"),
             devtokens.RESTART: _("“%(name)s” wants to restart “%(line)s”")}
     return {"id": a.id, "line": a.line, "user": a.user, "ip": a.ip,
+            "item": a.action.item if saved else "", "mapping": a.line.partition("-")[2],
             "head": head.get(a.right, head[devtokens.SEND]) % {
                 "name": a.name, "line": a.line_name},
             "what": shown_text(a.action.what), "detail": shown_text(a.action.detail),
@@ -141,13 +158,35 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return deny
         return ctx.render(request, "assistants.html", on_assistants=True)
 
+    async def saved(request: Request) -> Response:
+        """All of a saved item, as the text that an approval has the beginning of."""
+        if deny := ctx.require_role(request, "operator"):
+            return deny
+        found = _saved(state, request, request.path_params["iid"])
+        if found is None:
+            return ctx.render(request, "saved_item.html", status_code=404, item=None)
+        level, key, item = found
+        mapping = state.config.get_mapping(
+            key if level == "mapping" else request.query_params.get("mapping", ""))
+        text, problem = "", library.problem(item)
+        if not problem:
+            what = parse_item(item)
+            text = shown_text("\n".join([
+                *shown.params_of(what), *shown.limits_of(what),
+                *shown.steps_of(what, None, mapping.options if mapping is not None else None)]))
+        return ctx.render(request, "saved_item.html", item=item, level=level, text=text,
+                          problem=problem, mapping=mapping,
+                          command=(item.get("kind") or (
+                              "sequence" if "steps" in item else "command")) == "command")
+
     async def panel(request: Request) -> Response:
         if deny := ctx.require_role(request, "operator"):
             return deny
         return unchanged_or(request, await ctx.arender(
             request, "_assistants.html", paused=state.desk.paused,
             tokens=len(state.config.device_tokens),
-            asks=[_ask_view(a) for a in state.desk.waiting()],
+            asks=[_ask_view(a, _saved(state, request, a.action.item) is not None)
+                  for a in state.desk.waiting()],
             work=[_work_view(w) for w in state.desk.at_work()],
             off=[_off_view(state.desk, line, o) for line, o in state.desk.kept_off_lines().items()],
             activity=[_activity_view(a) for a in reversed(state.desk.activity)]))
@@ -251,6 +290,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
 
     return [
         Route("/assistants", page, methods=["GET"]),
+        Route("/assistants/saved/{iid}", saved, methods=["GET"]),
         Route(f"{UI}/panel", panel, methods=["GET"]),
         Route(f"{UI}/banner", banner, methods=["GET"]),
         Route(f"{UI}/pause", pause, methods=["POST"]),
@@ -275,7 +315,7 @@ def _approval_json(a: Approval) -> dict[str, Any]:
     return {"id": a.id, "token": a.name, "account": a.user, "line": a.line,
             "line_name": a.line_name, "right": a.right, "what": a.action.what,
             "detail": a.action.detail, "data": a.action.data.hex(), "ip": a.ip,
-            "asked": _t(a.asked), "until": _t(a.until)}
+            "item": a.action.item, "asked": _t(a.asked), "until": _t(a.until)}
 
 
 def _work_json(w: AtWork) -> dict[str, Any]:
@@ -490,6 +530,7 @@ def openapi_schemas() -> dict[str, Any]:
             "right": {**text, "enum": list(devtokens.ACTING)},
             "what": text, "detail": text,
             "data": {**text, "description": "the exact bytes, hex"}, "ip": text,
+            "item": {**text, "description": "the console library's id of what it runs, or \"\""},
             "asked": epoch, "until": {**epoch, "description": "no answer by then is no"}}}
     ref = "#/components/schemas/"
     return {

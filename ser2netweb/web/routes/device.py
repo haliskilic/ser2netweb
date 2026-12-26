@@ -10,26 +10,31 @@ What a device token runs is written down for the desk (note_job), and it sees an
 its own (own_job)."""
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
 from starlette.responses import JSONResponse, Response
 
 from ... import devtokens
 from ...can.frame import CAN_EFF_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_RAW_DLC_SHIFT
-from ...desk import Action, Refused
-from .common import client_ip
+from ...config import console_encoding, line_action
+from ...desk import DETAIL_MAX, Action, Refused, shown_text
+from ...sequences import library, shown
+from ...sequences.jobs import REPEAT_FOR_DEFAULT_S
+from ...sequences.model import Command, Sequence, SequenceError, parse_item
+from .common import client_ip, plain_text
 
 if TYPE_CHECKING:
     from starlette.requests import Request
 
     from ...can.frame import TxRequest
-    from ...sequences.model import Command, Sequence
     from ...state import AppState
 
 ASK_WAIT_S = 45.0        # for a person's answer, in one call (a proxy cuts off longer ones)
-STEPS_SHOWN = 3000       # characters of a sequence's steps for who approves it
 CAN_MAX_AGE_MS = 10_000  # a device token's frame waits no longer for its turn: whoever takes
 #                          the bus over is not surprised by one much later
 STATUS = {"paused": 403, "no_right": 403, "act_ended": 403, "denied": 403, "revoked": 403,
@@ -109,23 +114,70 @@ def plural(n: int, what: str) -> str:
     return f"{n} {what}" + ("" if n == 1 else "s")
 
 
-def saved_run(item: str, level: str, what: Command | Sequence, params: dict[str, str],
-              shown: list[str], repeat: str = "") -> Action:
-    """A saved command or sequence, as the desk shows it to who approves it: its values and its
-    steps (`shown`; a personal one's stay its account's)."""
-    from ...sequences.model import Command as Cmd
-    kind = "command" if isinstance(what, Cmd) else "sequence"
-    detail = [f"library item {item} ({level})"]
-    detail += [f"{name} = {value}" for name, value in params.items()]
-    if level == "personal":
-        detail.append("(a personal item: only its account sees its steps)")
-    else:
-        detail += [f"{n}. {step}" for n, step in enumerate(shown, 1)]
-    text = "\n".join(detail)
-    if len(text) > STEPS_SHOWN:
-        text = text[:STEPS_SHOWN] + f" …\n({len(shown)} steps in all)"
-    return Action(devtokens.RUN, f"run the saved {kind} “{what.name}”" + repeat,
-                  detail=text)
+@dataclass(frozen=True)
+class SavedRun:
+    """A device token's run of an item of the console's library on one mapping, over REST and MCP:
+    `what` (as the library had it), its checked `values` and, of a command that repeats, for how
+    long and how often at most.
+
+    action() is what the desk asks a person about: what it is called, whose it is, its values and
+    its steps as text (sequences/shown.py), also a personal item's: who says yes decides about
+    these bytes. Steps that are too long for that are cut and counted, and the yes is for all of
+    them (Action.version). changed(): once permit() let it go, and right before it starts."""
+    state: AppState
+    mapping: str
+    item: str
+    what: Command | Sequence
+    values: dict[str, str]
+    repeat_for_s: Any = None
+    repeat_count: Any = None
+
+    def action(self) -> Action:
+        found = library.find(self.state.config.console_library, self.item)
+        mapping = self.state.config.get_mapping(self.mapping)
+        options = mapping.options if mapping is not None else None
+        level, key = found[:2] if found is not None else ("", "")
+        whose = {"shared": "from the shared library", "mapping": "from this mapping's own library",
+                 "personal": f"from the personal library of {key}"}
+        head = [shown_text(line) for line in (
+            whose.get(level, "no longer in the library"),
+            *(f"{name} = {shown.quoted(value)}" for name, value in self.values.items()),
+            *shown.limits_of(self.what))]
+        steps, left = shown.steps_of(self.what, self.values, options), DETAIL_MAX
+        for i, step in enumerate(steps):   # (no further than can be shown)
+            if left <= 0:
+                break
+            steps[i] = shown_text(step[:left]) + step[left:]
+            left -= len(steps[i])
+        all_of_it: list[Any] = [self.what.to_dict(), self.values, level, key]
+        if options is not None:   # (what the mapping makes of it)
+            named = {} if isinstance(self.what, Command) else {
+                s.action: line_action(options, s.action) for s in self.what.steps if s.action}
+            all_of_it += [console_encoding(options), options.break_ms,
+                          [[name, a.steps if a is not None else ""] for name, a in named.items()]]
+        kind = "command" if isinstance(self.what, Command) else "sequence"
+        return Action(devtokens.RUN, f"run the saved {kind} “{self.what.name}”" + self._repeat(),
+                      detail=shown.cut(head, steps, DETAIL_MAX), item=self.item,
+                      version=hashlib.sha256(json.dumps(all_of_it).encode()).hexdigest())
+
+    def _repeat(self) -> str:
+        if not isinstance(self.what, Command) or not self.what.repeat_s:
+            return ""
+        for_s = REPEAT_FOR_DEFAULT_S if self.repeat_for_s is None else self.repeat_for_s
+        for_s = f"{for_s:g}" if isinstance(for_s, (int, float)) else plain_text(for_s, 20)
+        return f" every {self.what.repeat_s:g} s for {for_s} s" + (
+            f", at most {plain_text(self.repeat_count, 20)} times"
+            if self.repeat_count is not None else "")
+
+    def changed(self, asked: Action) -> bool:
+        """Is it no longer what `asked` said (the item was edited, moved or deleted, the mapping's
+        line actions or its encoding are others)?"""
+        found = library.find(self.state.config.console_library, self.item)
+        try:
+            return found is None or self.state.config.get_mapping(self.mapping) is None \
+                or parse_item(found[2]) != self.what or self.action() != asked
+        except SequenceError:
+            return True
 
 
 def frame_text(r: TxRequest) -> str:
