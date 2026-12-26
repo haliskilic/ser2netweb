@@ -574,7 +574,7 @@ async def _sign_ins_gap(d: str) -> None:
     st, gone, resting = await start([(2.9, "mapping_edit", "admin")], 4)
     assert (gone, resting) == ([], []), (gone, resting)
     # a first record of a clock that wasn't set yet covers nothing
-    st, gone, resting = await start([*log[:2], (now / day, "mapping_edit", "admin")])
+    st, gone, resting = await start([*log[:2], (now / day - 1, "mapping_edit", "admin")])
     assert (gone, resting) == ([], []) and st.signins.began > now - 21 * day, (gone, resting)
     # one rule for the tokens' rest and the accounts' removal: a kind of sign-in counts from its
     # first one on record on (a release before didn't write them all down) ...
