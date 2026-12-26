@@ -53,7 +53,7 @@ from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
 from .. import asyncwait, linesteps
 from ..config import BREAK_RANGE_MS, MappingConfig, console_encoding, line_action
-from ..desk import Action, Refused, shown_bytes, source_label
+from ..desk import Action, Fate, Refused, shown_bytes, source_label
 from ..devtokens import CONTROL, READ, RESTART, RUN, SEND, DeviceToken
 from ..engine.bridge import LineRefused, MappingRunner
 from ..history import export as hx
@@ -230,6 +230,7 @@ class Call:
     began: float = field(default_factory=time.monotonic)
     started: bool = False     # something may have gone out: a lost connection doesn't end it now
     sent: list[str] = field(default_factory=list)   # what went out
+    used: set[str] = field(default_factory=set)     # ... by which of the action's rights
     sent_at: float = field(default_factory=time.time)   # when that began (epoch seconds)
     ended: float = 0.0
     task: Optional[asyncio.Task[Answer]] = None
@@ -305,13 +306,15 @@ class Call:
             raise RuntimeError("a call without a turn")
         return await self.desk.during(self.turn, work)
 
-    def note(self, outcome: str, went: bool = True, right: str = "") -> None:
+    def note(self, outcome: str, went: bool = True, right: str = "",
+             fate: Optional[Fate] = None) -> None:
         """For the audit log and the Assistants page: what became of the action, or of the part
-        of it that `right` allowed (the action's own, unless it is another)."""
+        of it that `right` allowed (the action's own, unless it is another). `fate`: when not
+        all of it went out, or nobody knows (Desk.done)."""
         if self.action is not None:
             self.noted = True
             self.desk.done(self.token, self.line, self.action, outcome, went=went,
-                           right=right or self.action.right, ip=self.who.ip)
+                           right=right or self.action.right, ip=self.who.ip, fate=fate)
 
     def lost(self) -> Optional[Refused]:
         """Why the call may not go on with the line now; None while it may."""
@@ -353,11 +356,19 @@ class Call:
             raise ToolError(f"unfinished: nothing was sent. {said}. The same call once more is sent "
                             "as it is")
 
-    def out(self, what: str, right: str = "", known: bool = True) -> None:
+    def out(self, what: str, right: str = "", known: bool = True,
+            fate: Optional[Fate] = None) -> None:
         """`what` went out. `known` False: what became of it shows later (the tool's own note)."""
         self.sent.append(what)
+        if self.action is not None:
+            self.used.add(right or self.action.right)
         if known:
-            self.note(f"{what} went out", right=right)
+            self.note(f"{what} went out", right=right, fate=fate)
+
+    def cut_short(self) -> None:
+        """What went out was ended before its end (for the Assistants page)."""
+        if self.action is not None:
+            self.desk.cut(self.token, self.line, self.action)
 
     def told(self, why: str) -> str:
         """A failure, with what went out before it."""
@@ -393,6 +404,7 @@ class Talk:
     limit: int
     as_hex: bool
     data: bytes = b""
+    binary: bool = False      # data was given as hex
     echo: str = ""            # the command line whose echo is no answer
     delay_s: float = 0.0      # between two characters
     write_s: float = 0.0      # what sending all of it takes (Acting._fits)
@@ -643,10 +655,13 @@ class Acting:
         finally:
             call.ended = time.monotonic()
             call.leave()
+            if why and call.sent and call.action and set(call.action.rights) - call.used:
+                call.cut_short()   # (the text that would follow a reset, say)
             if not call.noted:   # (a call the desk let go that did nothing, or didn't get to say)
                 why = f" ({label(why, 160)})" if why else ""
                 if call.sent:
-                    call.note(f"{', '.join(call.sent)}, not known what became of it{why}")
+                    call.note(f"{', '.join(call.sent)}, not known what became of it{why}",
+                              fate=Fate(unsure=True))
                 else:
                     call.note(f"nothing went out{why}", went=False)
 
@@ -712,10 +727,10 @@ class Acting:
         return label(self.reading.own_text(str(e), call.who), 300).rstrip(".")
 
     async def _write(self, call: Call, port: Attached, data: bytes, line_s: float,
-                     delay_s: float = 0.0, right: str = "") -> None:
+                     delay_s: float = 0.0, right: str = "", binary: bool = False) -> None:
         """`data` to the device, in pieces of what the line sends in a moment or a byte every
         `delay_s`, each after a look whether it may still go out (Call.check: Refused); `line_s`:
-        what one byte takes on the line; `right`: Call.note."""
+        what one byte takes on the line; `right`: Call.note; `binary`: it was given as hex."""
         out = Pieces(data, line_s, delay_s)
         try:
             await out.send(port.link, call.check, HOLD_WAIT_S, call.left())
@@ -726,10 +741,11 @@ class Acting:
             raise LinkError("port", f"the serial port went away: {e}") from None
         finally:
             if out.sent:
-                call.out(out.said(), right)
+                call.out(out.said(), right,
+                         fate=None if out.whole else Fate(out.sent, len(data), "byte"))
                 if not out.whole:
                     self.state.desk.unfinished.left(call.line, call.token.audit_label,
-                                                    data[:out.sent], out.at)
+                                                    data[:out.sent], out.at, binary)
 
     async def _talk(self, args: dict[str, Any], encoding: str, *, sends: bool = False) -> Talk:
         """The arguments the talking tools have in common, checked."""
@@ -746,7 +762,7 @@ class Acting:
             except RegexUnavailable:
                 raise ToolError("regular expressions can't be used now: give wait_for") from None
         out = Talk(ends, args.get("timeout_s", TIMEOUT_DEFAULT_S),
-                   args.get("max_chars", OUTPUT_DEFAULT), "hex" in args,
+                   args.get("max_chars", OUTPUT_DEFAULT), "hex" in args, binary="hex" in args,
                    delay_s=args.get("char_delay_ms", 0) / 1000)
         if "format" in args:
             out.as_hex = args["format"] == "hex"
@@ -850,13 +866,14 @@ class Acting:
         echo = Echo(talk.echo, spot, ECHO_WAIT_S
                     + Pieces(talk.data, line_s, talk.delay_s).behind_s) if talk.echo else None
         replied: Optional[bool] = None
-        came = ""   # who came in between, so that the reply was not sent
+        came = ""   # who came in between, so that the reply was not sent, or not all of it
         if not talk.timeout_s:
             why = "not_read"
         elif talk.reply_when:
             why = await listen(ear, Ends(text=talk.reply_when), spot, echo, until, False)
             replied = why == "wait_for"
             if replied:
+                before = len(call.sent)
                 try:
                     async with self._port(call, mapping, runner,
                                           len(Pieces(talk.reply, line_s).parts) < 2) as port:
@@ -865,7 +882,10 @@ class Acting:
                 except Refused as e:
                     if e.code != "in_use":
                         raise
-                    why, replied, came = "in_use", False, _between(e)
+                    part = "".join(call.sent[before:])   # ("24 of 200 bytes")
+                    came = (f"reply was cut off: only {part} of it went out" if part else
+                            "reply was not sent") + f". {_between(e)}"
+                    why, replied = "in_use", False
                 else:
                     said = talk.reply.decode(console_encoding(mapping.options), "replace")
                     why = await listen(ear, talk.ends, spot, Echo(said, spot), until)
@@ -874,7 +894,7 @@ class Acting:
         answer = self._heard(call, mapping, talk, ear, why, replied, echo,
                              time.monotonic() - began, short)
         if came:
-            answer.head["hint"] = f"reply was not sent. {came}. {_LOOK}" + (
+            answer.head["hint"] = f"{came}. {_LOOK}" + (
                 f" {answer.head['hint']}" if "hint" in answer.head else "")
         return answer
 
@@ -974,7 +994,8 @@ class Acting:
             async with self._port(call, mapping, runner, alone) as port:
                 await call.go()
                 ear.clear()
-                await self._write(call, port, talk.data, line_s, talk.delay_s)
+                await self._write(call, port, talk.data, line_s, talk.delay_s,
+                                  binary=talk.binary)
         action = Action(
             SEND, (f"send {_count(talk.data)} and read the answer" if talk.data else "listen")
             + self._reply_text(talk), talk.data or talk.reply, _detail(talk))
@@ -1016,6 +1037,7 @@ class Acting:
             except asyncio.CancelledError:   # (the lines are as the pattern leaves them)
                 if call.sent:
                     call.sent[-1] += " (cut short)"
+                    call.cut_short()
                 raise
             except LineRefused as e:
                 raise ToolError(call.told(self._said(call, e)) + (
@@ -1102,11 +1124,16 @@ class Acting:
                         lasted = round((time.monotonic() - began) * 1000)
                         if not whole:
                             call.sent[-1] = f"a BREAK of {min(lasted, ms)} ms instead of {ms}"
-                        call.note(f"{call.sent[-1]} went out")
+                        call.note(f"{call.sent[-1]} went out",
+                                  fate=None if whole else Fate(min(lasted, ms), ms, "ms"))
                 if key:
-                    await asyncio.sleep(SYSRQ_PAUSE_S)
-                    await self._write(call, port, key.encode("ascii"),
-                                      _line_s(runner, mapping))
+                    try:
+                        await asyncio.sleep(SYSRQ_PAUSE_S)
+                        await self._write(call, port, key.encode("ascii"),
+                                          _line_s(runner, mapping))
+                    except BaseException:   # (a BREAK alone is no SysRq)
+                        call.cut_short()
+                        raise
         action = self._with_reply(CONTROL, shown, "", talk, call)
         async with self._talking(call, action):
             await call.permit(action, talk.write_s)
@@ -1444,7 +1471,8 @@ class Acting:
             if call.sent:
                 went = f"{sent} of {_frames(len(rows))}" if why else _frames(sent)
                 call.note(f"{went} went out" + (f" ({label(why, 120)})" if why else ""),
-                          went=bool(sent or unsure))
+                          went=bool(sent or unsure), fate=Fate(
+                              sent, len(rows), "frame", unsure=not sent) if why else None)
                 call.sent[:] = [went + (f" ({unsure} more may have)" if unsure else "")] \
                     if sent or unsure else []
         if stop is not None:
@@ -1598,7 +1626,8 @@ class Acting:
                         call.note(f"nothing was written: {why}", went=False)
                     raise ToolError(f"nothing was written: {why}") from None
                 except Exception as e:
-                    call.note("it failed, and may have reached the device all the same")
+                    call.note("it failed, and may have reached the device all the same",
+                              fate=Fate(unsure=True))
                     raise ToolError(f"the write failed: {label(e, 300)}. It may have reached the "
                                     "device all the same: read the point before you try again"
                                     ) from None

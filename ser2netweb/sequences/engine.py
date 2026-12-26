@@ -364,7 +364,7 @@ class Session:
         self.on_sent = on_sent
         # what a send has sent so far, until all of it is out (unfinished.py)
         self.part: Optional[bytearray] = None
-        self.part_secret, self.part_at = False, 0.0
+        self.part_secret, self.part_at, self.part_binary = False, 0.0, False
         self.bytes_sent = 0
         self._stop = asyncio.Event()
         self._failure: Optional[StepFailed] = None
@@ -640,12 +640,14 @@ class Session:
     def _marks(self) -> None:
         self.send_mark = self.wait_mark = self.inbox.end
 
-    async def send(self, data: bytes, shown: str = "", secret: bool = False) -> None:
-        """Send bytes (paced), as a send step: the marks move to here first."""
+    async def send(self, data: bytes, shown: str = "", secret: bool = False,
+                   binary: bool = False) -> None:
+        """Send bytes (paced), as a send step: the marks move to here first. `binary`: they are
+        no text for a prompt."""
         self.check()
         self._marks()
         self.transcript.add("sent", "******" if secret else (shown or data.hex(" ")))
-        self.part, self.part_secret = bytearray(), secret
+        self.part, self.part_secret, self.part_binary = bytearray(), secret, binary
         await self.write_paced(data)
         self.part = None
         await self.delay(self.options.line_delay)
@@ -665,7 +667,7 @@ class Session:
         line = data if data is not None else text.encode(encoding)
         self.transcript.add("sent", ("******" if secret else text) + {
             b"\r": "⏎", b"\n": "↵", b"\r\n": "⏎↵"}.get(eol, ""))
-        self.part, self.part_secret = bytearray(), secret
+        self.part, self.part_secret, self.part_binary = bytearray(), secret, False
         if echo and line and not secret:
             await self._echoed(line, text)
         else:
@@ -740,7 +742,7 @@ class SequenceRun:
             if a.brk:
                 await s.send_break(a.ms)
             elif not a.lines:
-                await s.send(a.data, a.shown)
+                await s.send(a.data, a.shown, binary=True)
             else:
                 for i, (text, line) in enumerate(zip(a.texts, a.lines, strict=True)):
                     await s.send_line(text, a.eol, echo=a.echo, data=line, keep_marks=i > 0)

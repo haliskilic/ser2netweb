@@ -82,6 +82,7 @@ DENIED_S = 60.0          # the same action is not asked for again this soon afte
 NO_S = 60.0              # after a person's no the token asks for nothing on that line this long,
 NOS_S = 600.0            # ... and this long after NOS_IN_ROW of them with no yes in between
 NOS_IN_ROW = 3
+NOES_S = 3600.0          # a no counts among the next ones this long
 NOS_KEPT = 1024          # (token, line) pairs a no is remembered of
 OVER_S = 600.0           # an answered question is remembered this long,
 OVER_KEPT = 200          # ... at most this many
@@ -99,7 +100,9 @@ DETAIL_MAX = 4000
 ACTIVITY_KEPT = 200      # what was done, by device tokens and about them
 NOT_DONE_KEPT = 100      # what was only asked for or refused
 JOBS_KEPT = 1000         # ended jobs whose token is remembered (owns_job)
-ACTED_KEPT = 1024        # lines whose last person is remembered
+ACTED_LOOK = 64          # so many lines with a person's action: those of long ago are forgotten
+UP_S = 3.0               # a restarted line may take this long to run,
+UP_LOOK_S = 10.0         # ... and is looked at this long for what became of it
 SWEEP_S = 2.0
 STOP_WAIT_S = 2.0        # settled(): for a stopped job or call to let go of the port
 CALL_LOOK_S = 0.5        # how often a call under way looks whether its token's time is over
@@ -223,6 +226,12 @@ class Approval:
     went: Optional[bool] = None   # after a yes: did it go out (None: not known yet)
     shown: float = 0.0      # until when the page has it (the desk's clock)
     kept: float = 0.0       # until when it is remembered
+    # what became of it (Desk.done), from the call that took the yes: `took`, its action
+    took: Optional[Action] = field(default=None, repr=False)
+    did: float = 0.0        # when that was first told (the desk's clock)
+    outcome: str = ""       # as the last actions have it
+    fate: Optional[Fate] = None
+    down: str = ""          # restarted, but it doesn't run: why
 
     def settle(self, state: str, now: float, by: str = "") -> None:
         self.state, self.answered = state, now
@@ -232,11 +241,43 @@ class Approval:
             self.caller.set()
 
 
+@dataclass(frozen=True)
+class Fate:
+    """What became of an action that went out, where "it went out" would say too much: `sent` of
+    `of` `unit`s ("byte", "frame", "ms") did; `unsure`: nobody knows whether any did; `cut`: it
+    was ended before its end."""
+    sent: int = 0
+    of: int = 0
+    unit: str = ""
+    unsure: bool = False
+    cut: bool = False
+
+
+@dataclass(frozen=True)
+class AskPause:
+    """A token that asks for nothing on a line now, after a person's no (or several)."""
+    token_id: str
+    name: str
+    line: str
+    line_name: str
+    again: float         # when it may ask again (epoch)
+    noes: int            # how many there were in a row
+
+
+@dataclass(frozen=True)
+class _Noes:
+    n: int               # in a row; those to questions that waited together are one
+    last: float          # when the last was given (the desk's clock)
+    until: float         # nothing is asked until then
+    again: float         # ... the same, epoch
+    upto: int            # the last question there was at the first no of these
+
+
 @dataclass
 class Activity:
     """One of the last actions (the page, GET /api/v1/assistants). `result`: done, not_done, asked,
     approved, denied, expired, refused:<code>, reserved, released, taken_over, changed, paused,
-    resumed, kept_off, let_on, ended; `count`: that many in a row, `at`: the last of them, `n`: its
+    resumed, kept_off, let_on, ask_again, ended; `count`: that many in a row, `at`: the last of them, `n`: its
     place among all."""
     at: float
     name: str
@@ -257,7 +298,7 @@ class LastActions:
     pushes nothing out that happened."""
 
     DONE = frozenset(("done", "approved", "denied", "taken_over", "changed", "paused", "resumed",
-                      "kept_off", "let_on"))
+                      "kept_off", "let_on", "ask_again"))
 
     def __init__(self) -> None:
         self._done: deque[Activity] = deque(maxlen=ACTIVITY_KEPT)
@@ -459,8 +500,8 @@ class Desk:
         self.activity = LastActions()
         self._over: OrderedDict[str, Approval] = OrderedDict()   # ended questions, by their id
         self._asked = 0   # how many questions there were
-        # (token id, line) -> (a person's noes in a row, until when it asks for nothing there)
-        self._noes: dict[tuple[str, str], tuple[int, float]] = {}
+        self._noes: dict[tuple[str, str], _Noes] = {}   # (token id, line): a person said no
+        self._acted_look = ACTED_LOOK
         from .state import RepeatRecords   # (it imports this module)
         self.records = RepeatRecords(
             lambda *a, **kw: self.state.audit(*a, **kw), AUDIT_MAX, AUDIT_WINDOW_S,
@@ -515,18 +556,18 @@ class Desk:
         return Turn(live, line, action.rights, False, target, span)
 
     def done(self, token: DeviceToken, line: str, action: Action, outcome: str = "", *,
-             went: bool = True, right: str = "", ip: str = "") -> None:
+             went: bool = True, right: str = "", ip: str = "", fate: Optional[Fate] = None
+             ) -> None:
         """Writes down an action permit() let go, in the audit log and the last actions.
         `outcome`: what became of it, `went` False: nothing of it was done (so it doesn't keep
-        the line any longer); `right`: the one this part of it used ("": each it needed)."""
+        the line any longer); `right`: the one this part of it used ("": each it needed);
+        `fate`: when not all of it went out, or nobody knows."""
         if not went:
             self._let_go(token.id, line)
-        if self._over:
-            key = (token.id, line, action.digest())
-            for ask in reversed(self._over.values()):
-                if (ask.token_id, ask.line, ask.digest) == key and ask.answer in (ONCE, WHILE):
-                    ask.went = went if ask.went is None else ask.went
-                    break
+        if (ask := self._asked_for(token.id, line, action)) is not None:
+            ask.took, ask.did = action, ask.did or self._now()
+            ask.went = went or bool(ask.went)   # (a part of it did)
+            ask.outcome, ask.fate = _plain(outcome), fate or ask.fate
         what = _plain(action.what) + (f": {_plain(outcome)}" if outcome else "")
         self._note(token.name, token.audit_label, line, what, "done" if went else "not_done",
                    data=action.data)
@@ -534,6 +575,21 @@ class Desk:
             self.records.note(ip, token.audit_label, f"assistant_{used}",
                               f"{self.line_name(line) or line}: {what}",
                               key=(token.id, line, action.digest(), used, outcome))
+
+    def _asked_for(self, token_id: str, line: str, action: Action) -> Optional[Approval]:
+        """The remembered question whose yes the call with `action` took."""
+        if not self._over:
+            return None
+        key = (token_id, line, action.digest())
+        ask = next((a for a in reversed(self._over.values()) if a.answer in (ONCE, WHILE)
+                    and (a.token_id, a.line, a.digest) == key), None)
+        return ask if ask is not None and (ask.took is None or ask.took is action) else None
+
+    def cut(self, token: DeviceToken, line: str, action: Action) -> None:
+        """What done() was told went out was ended before its end."""
+        ask = self._asked_for(token.id, line, action)
+        if ask is not None and ask.went and ask.fate is None:
+            ask.fate = Fate(cut=True)
 
     def _token(self, token_id: str) -> Optional[DeviceToken]:
         """The token as config.json has it now."""
@@ -745,12 +801,12 @@ class Desk:
                         f"Nobody answered within {_span(ANSWER_S)}, which counts as no."),
                         approval=ask.id, retry_s=left if ask.state == EXPIRED else 0.0)
                 del at.asks[key]
-        noes, until = self._noes.get((token.id, line), (0, 0.0))
-        if until > now:
+        noes = self._noes.get((token.id, line))
+        if noes is not None and noes.until > now:
             raise Refused("limit", "A person said no to this token on this line"
-                          + (f" {noes} times in a row" if noes >= NOS_IN_ROW else "")
+                          + (f" {noes.n} times in a row" if noes.n >= NOS_IN_ROW else "")
                           + ". Do not ask again and do not try it another way: tell the person you "
-                            "work for.", retry_s=until - now)
+                            "work for.", retry_s=noes.until - now)
         if len(action.data) > ASK_DATA_MAX:
             raise Refused("too_long", f"A person has to look at this first: at most {ASK_DATA_MAX} "
                                       "bytes at once. Send it in parts.")
@@ -846,12 +902,15 @@ class Desk:
     def questions(self) -> list[Approval]:
         """What the page shows: the requests that wait, and those that waited until a moment ago
         where they stood; the oldest first, so that a new one never moves the others."""
+        self._look_at_restarts()
         now = self._now()
         over = [a for a in self._over.values() if now < a.shown][-SHOWN_MAX:]
         return sorted([*self.waiting(), *over], key=lambda a: a.n)
 
     def answered(self, approval_id: str) -> Optional[Approval]:
-        """A request somebody answered in the last OVER_S: `answer`, `by`, `at`, `went`."""
+        """A request somebody answered in the last OVER_S: `answer`, `by`, `at`, `went`, `outcome`,
+        `fate`, `down`."""
+        self._look_at_restarts()
         ask = self._over.get(approval_id)
         return ask if ask is not None and ask.answer and self._now() < ask.kept else None
 
@@ -879,7 +938,7 @@ class Desk:
         what = _plain(ask.action.what)
         ask.answer = answer
         self._settle(ask, DENIED if answer == NOT else APPROVED, who)
-        self._count_no((ask.token_id, ask.line), answer == NOT)
+        self._count_no(ask, answer == NOT)
         if answer == WHILE:
             at.grants[(ask.token_id, ask.right)] = now + GRANT_S
             token = self._token(ask.token_id)
@@ -903,17 +962,68 @@ class Desk:
                             f"{_span(GRANT_S)}" if answer == WHILE else ""), user=who)
         return ""
 
-    def _count_no(self, key: tuple[str, str], no: bool) -> None:
+    def _count_no(self, ask: Approval, no: bool) -> None:
         """A person answered a request of this token on this line."""
-        now = self._now()
-        noes, _until = self._noes.pop(key, (0, 0.0))
+        now, key = self._now(), (ask.token_id, ask.line)
+        was = self._noes.pop(key, None)
         if not no:
             return
+        for k in [k for k, x in self._noes.items() if now - x.last >= NOES_S]:
+            del self._noes[k]
         if len(self._noes) >= NOS_KEPT:
-            old = sorted(self._noes, key=lambda k: self._noes[k][1])[:NOS_KEPT // 2]
-            for k in old:
-                del self._noes[k]
-        self._noes[key] = noes + 1, now + (NOS_S if noes + 1 >= NOS_IN_ROW else NO_S)
+            del self._noes[min(self._noes, key=lambda k: self._noes[k].until)]
+        if was is not None and now - was.last >= NOES_S:
+            was = None
+        same = was is not None and ask.n <= was.upto   # (it waited when the no before was given)
+        n = 1 if was is None else was.n if same else was.n + 1
+        pause = NOS_S if n >= NOS_IN_ROW else NO_S
+        self._noes[key] = _Noes(n, now, now + pause, time.time() + pause,
+                                was.upto if was is not None and same else self._asked)
+
+    def ask_pauses(self, line: str = "") -> list[AskPause]:
+        """The tokens that ask for nothing now after a person's no, on `line` or on every one."""
+        now, out = self._now(), []
+        for (token_id, there), x in self._noes.items():
+            token = self._token(token_id) if x.until > now and line in ("", there) else None
+            if token is not None and self.line_name(there):
+                out.append(AskPause(token_id, token.name, there, self.line_name(there), x.again,
+                                    x.n))
+        return sorted(out, key=lambda p: (p.again, p.name))
+
+    def ask_again(self, line: str, who: str, ip: str = "", token_id: str = "") -> bool:
+        """A person lets the tokens (or only this one) ask on the line again right now, whatever
+        they were told no to; False when none has to wait there."""
+        pauses = [p for p in self.ask_pauses(line) if token_id in ("", p.token_id)]
+        for p in pauses:
+            self._forget_noes(line, p.token_id)
+            self._note(p.name, "", line, "", "ask_again", by=who)
+            self.state.audit(ip, "assistant_ask_again", f"{p.line_name}: {p.name}", user=who)
+        return bool(pauses)
+
+    def _forget_noes(self, line: str, token_id: str = "") -> None:
+        for key in [k for k in self._noes if k[1] == line and token_id in ("", k[0])]:
+            del self._noes[key]
+        if (at := self._lines.get(line)) is not None:
+            for key in [k for k, a in at.asks.items()
+                        if a.state in (DENIED, EXPIRED) and token_id in ("", a.token_id)]:
+                del at.asks[key]
+            self._tidy(line)
+
+    def _look_at_restarts(self) -> None:
+        """Whether a line that a person let restart runs again: that shows only a moment later."""
+        now = self._now()
+        for ask in self._over.values():
+            if ask.went and ask.action.right == RESTART and now - ask.did < UP_LOOK_S:
+                ask.down = self._down(ask.line, now - ask.did < UP_S)
+
+    def _down(self, line: str, soon: bool) -> str:
+        """Why the line doesn't run ("": it does, or there is none). `soon`: it may still start."""
+        status = self.state.supervisor.status if line.startswith("m-") else self.state.can.status
+        st = status(line[2:]) or {}
+        state = str(st.get("state") or "")
+        if state in ("", "running") or soon and state != "error":
+            return ""
+        return _plain(st.get("last_error") or st.get("link_error") or st.get("error") or state)
 
     # ---------------------------------------------------------------- reservations
     def reserve(self, token: DeviceToken, line: str, reason: str, minutes: float) -> Reservation:
@@ -1045,10 +1155,9 @@ class Desk:
         if acted is not None:
             acted.at, acted.who, acted.how = now, who, how
         else:
-            if len(self._acted) >= ACTED_KEPT:
-                old = sorted(self._acted, key=lambda k: self._acted[k].at)[:ACTED_KEPT // 2]
-                for k in old:
-                    del self._acted[k]
+            if len(self._acted) >= self._acted_look:   # (never one that still counts)
+                self._acted = {k: a for k, a in self._acted.items() if now - a.at < PERSON_S}
+                self._acted_look = max(ACTED_LOOK, 2 * len(self._acted))
             self._acted[line] = _Acted(now, who, how)
         if line in self._lines:
             self._end_line(line, "taken_over", who, how=how, ip=ip)
@@ -1108,14 +1217,15 @@ class Desk:
         await self._save_kept_off()
 
     async def let_on(self, line: str, who: str, ip: str = "") -> bool:
-        """Ends keep_off(); False when nobody keeps them off."""
+        """Ends keep_off(), and the pause after a person's no; False when there was neither."""
         if self.kept_off(line) is None:
-            return False
+            return self.ask_again(line, who, ip)
         was = self._off.get(line)
         await self._save_kept_off(line)   # (not saved: they stay off)
         if self._off.get(line) not in (None, was):   # (kept off again meanwhile)
             return True
         self._off.pop(line, None)
+        self._forget_noes(line)
         self._note("", "", line, "", "let_on", by=who)
         self.state.audit(ip, "assistant_let_on", self.line_name(line) or line, user=who)
         return True
@@ -1584,6 +1694,7 @@ class Desk:
 
     def sweep(self) -> None:
         """What time ends, and what nobody told the desk."""
+        self._look_at_restarts()
         now = self._now()
         for line in list(self._lines):
             if self.paused or self.kept_off(line) is not None or not self.line_name(line):

@@ -31,9 +31,9 @@ from starlette.routing import BaseRoute, Route
 
 from ... import devtokens
 from ...config import ROLE_RANK
-from ...desk import (ANSWERS, EXPIRED, NOT, ONCE, WAITING, WHILE, Activity, Approval, AtWork,
-                     KeptOff, NotSaved, Refused, shown_bytes, shown_text)
-from ...i18n import _
+from ...desk import (ANSWERS, EXPIRED, NOT, ONCE, WAITING, WHILE, Activity, Approval, AskPause,
+                     AtWork, KeptOff, NotSaved, Refused, shown_bytes, shown_text)
+from ...i18n import _, current, ngettext
 from ...sequences import library, shown
 from ...sequences.model import parse_item
 from .. import auth
@@ -75,6 +75,7 @@ def _result_text(a: Activity) -> str:
              "ended": _("reservation ended"), "taken_over": _("a person took over"),
              "paused": _("all assistants paused"), "resumed": _("all assistants allowed again"),
              "kept_off": _("assistants kept off"), "let_on": _("assistants let on again"),
+             "ask_again": _("may ask again"),
              "refused:paused": _("not done: paused"),
              "refused:kept_off": _("not done: kept off this line"),
              "refused:no_right": _("not done: not allowed to this token"),
@@ -143,7 +144,9 @@ def _ask_view(desk: Desk, a: Approval, saved: bool = False, me: str = "") -> dic
             "text": shown_bytes(a.action.data), "hex": a.action.data.hex(" "),
             "size": len(a.action.data), "asked": when(a.asked), "until": when(a.until),
             "state": a.state, "said": "" if a.state == WAITING else _over_text(a, me),
-            "take": a.answer in (ONCE, WHILE) and a.went is not False}
+            # (not where nothing is left to take: a person has the line, or they are kept off)
+            "take": a.answer in (ONCE, WHILE) and a.went is not False and not (
+                desk.paused or (now := desk.line_view(a.line))["taken_over_by"] or now["kept_off"])}
 
 
 def _over_text(a: Approval, me: str) -> str:
@@ -158,10 +161,46 @@ def _over_text(a: Approval, me: str) -> str:
     anyone = a.by.startswith("(no login)")   # (whoever that was)
     text = (mine if a.by == me and not anyone else theirs)[a.answer].format(
         when(a.at), _("someone without a login") if anyone else a.by)
-    if a.answer == NOT or a.went is None:
-        return text
-    return text + " " + (_("Nothing went out.") if not a.went else _("The restart was done.")
-                         if a.right == devtokens.RESTART else _("It went out."))
+    return text if a.answer == NOT or a.went is None else f"{text} {_became(a)}"
+
+
+def _grouped(n: int) -> str:
+    """1344 as "1,344", in Turkish "1.344"."""
+    return f"{n:,}".replace(",", "." if current() == "tr" else ",")
+
+
+def _became(a: Approval) -> str:
+    """What became of an action somebody allowed: no more than is known."""
+    fate = a.fate
+    if not a.went:
+        return _("Nothing went out.")
+    if fate is not None and fate.of and fate.sent:
+        texts = {"byte": ngettext("A part of it went out: {0} of {1} byte.",
+                                  "A part of it went out: {0} of {1} bytes.", fate.of),
+                 "frame": ngettext("A part of it went out: {0} of {1} frame.",
+                                   "A part of it went out: {0} of {1} frames.", fate.of),
+                 "ms": _("A part of it went out: {0} of {1} ms.")}
+        return texts[fate.unit].format(_grouped(fate.sent), _grouped(fate.of))
+    if fate is not None and fate.cut:
+        return _("It went out, but was cut off before its end.")
+    if fate is not None:
+        return _("It is not known whether anything went out.")
+    if a.action.right == devtokens.RESTART:
+        return _("It was restarted, but does not run: {0}").format(shown_text(a.down)) if a.down \
+            else _("The restart was done.")
+    return _("It was started.") if a.action.right == devtokens.RUN else _("It went out.")
+
+
+def _outcome(a: Approval) -> str:
+    """The same for a program: as the last actions have it."""
+    return f"restarted, but it does not run: {a.down}" if a.down else a.outcome
+
+
+def _pause_view(p: AskPause) -> dict[str, Any]:
+    return {"token": p.token_id, "line": p.line, "text": (
+        _("“{0}” may ask again on “{1}” at {2}: a person said no.") if p.noes < 2 else
+        _("“{0}” may ask again on “{1}” at {2}: a person said no {3} times in a row.")
+        ).format(p.name, p.line_name, when(p.again), p.noes)}
 
 
 def _work_view(w: AtWork) -> dict[str, Any]:
@@ -246,6 +285,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             may_close=has_role(ctx.current_user(request), "admin"),
             asks=[_ask_view(state.desk, a, _saved(state, request, a.action.item) is not None, me)
                   for a in state.desk.questions()],
+            pauses=[_pause_view(p) for p in state.desk.ask_pauses()],
             work=[_work_view(w) for w in state.desk.at_work()],
             off=[_off_view(state.desk, line, o) for line, o in state.desk.kept_off_lines().items()],
             activity=[_activity_view(a) for a in reversed(state.desk.activity)]))
@@ -282,6 +322,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             request, "_assistant_bar.html", line=line, can_edit=operator, paused=state.desk.paused,
             work=_work_view(work) if work is not None else None, waiting=view["waiting"],
             kept_off=view["kept_off"], taken_over_by=view["taken_over_by"],
+            pauses=[_pause_view(p) for p in state.desk.ask_pauses(line)],
             off_until=when(view["kept_off_until"]) if view["kept_off_until"] else "",
             last=_activity_view(last) if last is not None else None))
 
@@ -334,7 +375,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if deny := ctx.require_role(request, "operator"):
             return deny
         line, what = line_of(request), request.path_params["what"]
-        if what not in ("take-over", "keep-off", "let-on"):
+        if what not in ("take-over", "keep-off", "let-on", "ask-again"):
             return PlainTextResponse(_("Unknown action"), status_code=400)
         if not line:
             return PlainTextResponse(_("This line no longer exists."), status_code=404)
@@ -344,6 +385,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             await state.desk.step_in(line, name, "took over", ip)
             return said(_("“{0}” is yours: assistants wait until a minute after your last "
                           "action.").format(shown))
+        if what == "ask-again":
+            state.desk.ask_again(line, name, ip, (await read_form(request)).get("token", ""))
+            return said(_("Questions about “{0}” may come again now.").format(shown))
         try:
             if what == "let-on":
                 await state.desk.let_on(line, name, ip)
@@ -411,6 +455,8 @@ def view(state: AppState) -> dict[str, Any]:
             "kept_off": [{"line": line, "line_name": desk.line_name(line), "by": off.by,
                           "until": _t(off.until)}
                          for line, off in desk.kept_off_lines().items()],
+            "asks_paused": [{"token": p.name, "line": p.line, "line_name": p.line_name,
+                             "until": _t(p.again), "noes": p.noes} for p in desk.ask_pauses()],
             "activity": [{"at": _t(a.at), "token": a.name, "line": a.line,
                           "line_name": a.line_name, "what": a.what, "data": a.data.hex(),
                           "result": a.result, "by": a.by, "count": a.count}
@@ -501,7 +547,8 @@ def api_routes(state: AppState) -> list[Route]:
         if why:
             first = state.desk.answered(request.path_params["aid"])
             return _error(409, "answered", "it has an answer already", **({} if first is None else {
-                "answer": first.answer, "by": first.by, "at": _t(first.at), "went": first.went}))
+                "answer": first.answer, "by": first.by, "at": _t(first.at), "went": first.went,
+                "outcome": _outcome(first)}))
         return JSONResponse({"id": request.path_params["aid"], "answer": given})
 
     async def reserve(request: Request) -> Response:
@@ -627,8 +674,15 @@ def openapi_schemas() -> dict[str, Any]:
             "kept_off": {"type": "array", "items": {"type": "object", "properties": {
                 "line": text, "line_name": text, "by": text,
                 "until": {**epoch, "description": "null: until let on again"}}}},
-            "activity": {"type": "array", "description": "the last actions, newest first (at "
-                         "most 200, in memory)", "items": {"type": "object", "properties": {
+            "asks_paused": {
+                "type": "array", "description": "the tokens that may ask for nothing on a line "
+                "until then, because a person said no (`noes` in a row)", "items": {
+                    "type": "object", "properties": {
+                        "token": text, "line": text, "line_name": text, "until": epoch,
+                        "noes": {"type": "integer"}}}},
+            "activity": {"type": "array", "description": "the last actions, newest first (in "
+                         "memory: the last 200 that were done, and the last 100 that were only "
+                         "asked for or refused)", "items": {"type": "object", "properties": {
                              "at": epoch, "token": text, "line": text, "line_name": text,
                              "what": text, "data": text, "result": text, "by": text,
                              "count": {"type": "integer",
@@ -672,7 +726,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                         "this token on this line for 15 minutes. `no`. An operator or admin "
                         "token; never a device token. 409 answered: somebody was first, `by`, `at` "
                         "(epoch) and `answer` say who and how, `went` whether anything went out "
-                        "(null: not known yet).")},
+                        "(null: not known yet), `outcome` more about it (\"\": nothing more is "
+                        "known).")},
         "/assistants/reservations/{line}": {
             "parameters": [line],
             "post": op("Reserve a line of the device token that calls",
@@ -700,7 +755,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                   "`until`, or a restart of ser2netweb."),
             "delete": op("Let device tokens on a line again",
                          ("200", "AssistantsKeptOff", "not kept off any more"), "NotFound",
-                         write=True)},
+                         write=True, description="Also ends the time in which a token may not ask "
+                                                 "there after a person's no (`asks_paused`).")},
     }
 
 

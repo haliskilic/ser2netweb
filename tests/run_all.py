@@ -93,6 +93,7 @@ PORTABLE = [
     "web/test_device_tokens.py",  # API tokens limited to lines and rights
     "web/test_device_calls.py",   # ... acting on a line: the desk first, runs, jobs
     "web/test_assistants.py",     # the Assistants page, its REST calls; people win on the pages
+    "web/test_became.py",         # what the page says became of an allowed action: a part of it, cut off, doesn't run
     "web/test_people_first.py",   # what a person does on every page and route ends an assistant's turn first
     "web/test_device_token_admin.py",  # ... made, changed, paused and revoked: UI and REST
     "ops/test_desk.py",           # the gate of device tokens: refusals, approvals, reservations, jobs

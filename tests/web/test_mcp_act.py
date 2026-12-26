@@ -1128,7 +1128,7 @@ async def test_turn_ends(a):
     real, seen = mcp_act.asyncwait.wait_for, []
 
     async def late(aw, timeout):
-        if getattr(aw, "__qualname__", "") == "Pieces.send.<locals>.one":
+        if re.fullmatch(r"Pieces\..*\.one", getattr(aw, "__qualname__", "")):
             seen.append(aw)
             a.desk.person_acted(B, "op", "typed in the console")
         return await real(aw, timeout)

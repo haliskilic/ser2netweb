@@ -1,5 +1,6 @@
 {#- The console's and a CAN bus page's bar (routes/assistants.py bar): which assistant has the
-    line. `work`: AtWork as the page shows it, `last`: the newest thing one sent (operators);
+    line. `work`: AtWork as the page shows it, `last`: the newest thing one sent (operators),
+    `pauses`: the tokens that may not ask there for now, after a person's no;
     the buttons are the operators'. -#}
 {% set act = base ~ "/api/assistants/lines/" ~ line %}
 <div class="ai-bar-row">
@@ -10,13 +11,15 @@
   {%- elif taken_over_by %}<span class="tag tag-ai">AI</span> {{ _("Assistants wait: %(who)s works here. They may come back a minute after the last action.", who=taken_over_by) }}
   {%- else %}<span class="tag tag-ai">AI</span> {{ _("No assistant works on this line now.") }}
   {%- endif %}
-  {%- if waiting and can_edit %} <a id="ai-bar-answer" href="{{ base }}/assistants">{{ ngettext("%(num)s action waits for your answer", "%(num)s actions wait for your answer", waiting) }}</a>{% endif %}</p>
+  {%- if waiting and can_edit %} <a id="ai-bar-answer" href="{{ base }}/assistants">{{ ngettext("%(num)s action waits for your answer", "%(num)s actions wait for your answer", waiting) }}</a>{% endif %}
+  {%- if not paused and not kept_off %}{% for p in pauses %} {{ p.text }}{% endfor %}{% endif %}</p>
   {% if can_edit and not paused %}
   <div class="btn-group">
     {% if kept_off %}
     <button type="button" class="btn sm" id="ai-bar-let-on" hx-post="{{ act }}/let-on" hx-swap="none" hx-disabled-elt="this">{{ _("Let assistants on again") }}</button>
     {% else %}
     {% if work or waiting %}<button type="button" class="btn sm" id="ai-bar-take" hx-post="{{ act }}/take-over" hx-swap="none" hx-disabled-elt="this">{{ _("Take over") }}</button>{% endif %}
+    {% if pauses %}<button type="button" class="btn sm" id="ai-bar-ask" hx-post="{{ act }}/ask-again" hx-swap="none" hx-disabled-elt="this">{{ _("Ask again now") }}</button>{% endif %}
     {% include "_assistants_off_menu.html" %}
     {% endif %}
   </div>
