@@ -736,10 +736,11 @@ class Jobs:
     def may_still_write(self, who: Who) -> bool:
         """Does whoever started a long job still have write permission? (A repeat ends when
         not: an account deleted or no longer an operator, a REST token deleted, expired or
-        made read-only, a personal access token deleted, expired or switched off with all
-        of them, open access switched below operator; a device token as the desk says: revoked,
+        made read-only, a personal access token deleted, expired, resting or switched off with
+        all of them, open access switched below operator; a device token as the desk says: revoked,
         paused, the time it may act in over.)"""
         from ..config import ROLE_RANK
+        from ..devtokens import owner_rests
         cfg = self.state.config
         if who.token and any(t.id == who.token for t in cfg.device_tokens):
             return self.state.desk.may_go_on(who.token)
@@ -751,7 +752,9 @@ class Jobs:
                 return False
             owner = cfg.token_owner(mine)
             return (owner is not None and owner.username == who.account
-                    and ROLE_RANK.get(owner.role, 0) >= need)
+                    and ROLE_RANK.get(owner.role, 0) >= need
+                    and owner_rests(self.state, owner, mine.created,
+                                    cfg.personal_token_idle_days) is not True)
         if who.account:
             user = cfg.get_user(who.account)
             return user is not None and ROLE_RANK.get(user.role, 0) >= need

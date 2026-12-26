@@ -576,7 +576,7 @@ SERIAL = [
 # listed counts as short (they keep the lists' order). Rough values are enough; correct
 # one that changed much.
 DURATIONS = {
-    "web/test_mcp_act.py": 60,
+    "web/test_mcp_act.py": 98,
     "bootenv/test_bootenv_resetq.py": 144, "bootenv/test_bootenv_sim.py": 134,
     "bootenv/test_bootenv_sim2.py": 133, "bootenv/test_bootenv_resetq2.py": 79,
     "bootenv/test_bootenv_review.py": 75, "bootenv/test_bootenv_console2.py": 30,

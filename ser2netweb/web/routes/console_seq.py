@@ -32,6 +32,7 @@ from starlette.responses import JSONResponse, Response
 from ...config import (ROLE_RANK, ConfigError, ConfigWriteError, PersonalToken,
                        console_encoding)
 from ... import devtokens, storage
+from ...desk import Refused
 from ...history.manager import mapping_key
 from ...i18n import _
 from ...sequences import library as lib
@@ -42,7 +43,7 @@ from ...sequences.model import (Command, Sequence, SequenceError, compile_sequen
 from ...sequences.regexwork import check_params, check_regexes, probe_sequence
 from ...sequences.xmodem import FILE_MAX_BYTES, PROTOCOLS, FileSource, Source
 from . import device
-from .common import Ctx, acting_user, client_ip, current_user, person_acts, plain_text
+from .common import Ctx, acting_user, client_ip, current_user, person_acts
 
 if TYPE_CHECKING:
     from starlette.requests import HTTPConnection, Request
@@ -519,6 +520,7 @@ class ConsoleCalls:
             return bad or _error(400, "validation")
         jobs = self.state.sequences
         bulk = "targets" in body or "csv" in body
+        checked = False
         wait = _wait_s(request)
         if isinstance(wait, Response):
             return wait
@@ -526,6 +528,7 @@ class ConsoleCalls:
             bad = await self._may_run(request, who, token, body, what, iid, level, bulk)
             if bad is not None:
                 return bad
+            checked = True   # (nothing is waited for from here to its start)
         try:
             if isinstance(what, Command):
                 if bulk:
@@ -549,13 +552,16 @@ class ConsoleCalls:
                 await self._acts(who, [str(body.get("mapping") or "")], "ran a sequence")
                 job = await jobs.start_sequence(str(body.get("mapping") or ""), what,
                                                 body.get("params"), who, item=iid,
-                                                level=level)
+                                                level=level, checked=checked)
                 device.note_job(request, self.state, f"m-{job.mapping_id}", job.id)
         except SequenceError as e:
             return _invalid(e)
         except JobRefused as e:
             return self._refused(who, e)
-        ended = await jobs.wait(job, wait) if wait else False
+        try:
+            ended = await device.during(request, jobs.wait(job, wait)) if wait else False
+        except Refused as e:
+            return device.ended(request, e, job=job.id)
         return JSONResponse({"job": job.status()}, status_code=200 if ended else 202)
 
     async def _may_run(self, request: Request, who: Who, token: devtokens.DeviceToken,
@@ -575,22 +581,23 @@ class ConsoleCalls:
         if found is None or (level == "mapping" and found[1] != mid):
             return self._no_item(who)   # (another line's own: as one that doesn't exist)
         seq = what.as_sequence() if isinstance(what, Command) else what
-        repeat = ""
         try:
             values = {} if isinstance(what, Command) else resolve_params(seq, body.get("params"))
             await check_regexes(seq)
             await check_params(seq, values)
-            shown = [a.shown for a in compile_sequence(
-                seq, values, console_encoding(mapping.options))]
-            if isinstance(what, Command) and what.repeat_s:
-                for_s, count = (body.get(k) for k in ("repeat_for_s", "repeat_count"))
-                repeat = f" every {what.repeat_s:g} s" + (
-                    f" for {plain_text(for_s, 20)} s" if for_s is not None else "") + (
-                    f", at most {plain_text(count, 20)} times" if count is not None else "")
+            compile_sequence(seq, values, console_encoding(mapping.options))
         except SequenceError as e:
             return _invalid(e)
-        return await device.permit(request, self.state, f"m-{mid}", device.saved_run(
-            iid, level, what, values, shown, repeat))
+        run = device.SavedRun(self.state, mid, iid, what, values, body.get("repeat_for_s"),
+                              body.get("repeat_count"))
+        action = run.action()
+        if no := await device.permit(request, self.state, f"m-{mid}", action):
+            return no
+        if run.changed(action):
+            return _error(409, "changed", "nothing was started: what is saved was changed "
+                                          "meanwhile. Look at it, then run it again if it is "
+                                          "still what you want")
+        return None
 
     # ---------------- jobs
     def _job(self, request: Request) -> Optional[Job]:
@@ -610,7 +617,11 @@ class ConsoleCalls:
             return self._no_job(who)
         job = self._job(request)
         if job is not None and wait:
-            await self.state.sequences.wait(job, wait)
+            try:
+                await device.reading(request, self.state, self.state.sequences.wait(job, wait),
+                                     f"m-{job.mapping_id}")
+            except Refused as e:
+                return device.refused(e)
         status = await self.state.sequences.status_of(
             jid, transcript=_transcript_count(request, who))
         if status is None:
@@ -804,7 +815,7 @@ def _api_endpoint(handler: Handler, role: str) -> Callable[..., Any]:
         who = who_of_token(request)
         if _rank(who) < ROLE_RANK[role]:
             return _error(403, "forbidden", f"an {role} or admin token is needed")
-        return await handler(request, who)
+        return await device.recorded(request, handler(request, who))
     return endpoint
 
 
@@ -1030,7 +1041,9 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                    "comes when the job ended (200) or after N seconds (202, "
                                    "still running). 409 unsupported (`reason`: kind, modbus, "
                                    "read_only, stopped) or busy (another job holds the port: "
-                                   "`job` is its id); 400 validation, or invalid with `rows` "
+                                   "`job` is its id), and for a device token changed (the item "
+                                   "was edited while a person was asked about it: nothing was "
+                                   "started); 400 validation, or invalid with `rows` "
                                    "for a bulk run; "
                                    "429 limit." + who)},
         "/console/jobs": {

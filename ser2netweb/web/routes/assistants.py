@@ -3,6 +3,8 @@ device tokens at work, and the REST calls /api/v1/assistants.
 
   /assistants                      the page (operators): what waits for an answer, the lines
                                    assistants have, those they are kept off, the last actions
+  /assistants/saved/{iid}          all of a saved command or sequence (its library's readers), for
+                                   who is asked about a long one
   /api/assistants/panel            what it shows (polled)
   /api/assistants/banner           every page's line about waiting requests (polled)
   /api/assistants/lines/{line}/bar the console's and a CAN bus page's bar (polled): who has the
@@ -31,9 +33,12 @@ from ...config import ROLE_RANK
 from ...desk import (ANSWERS, NOT, ONCE, WHILE, Activity, Approval, AtWork, KeptOff, NotSaved,
                      Refused, shown_bytes, shown_text)
 from ...i18n import _
+from ...sequences import library, shown
+from ...sequences.model import parse_item
 from ..starlette_compat import Route as LimitedRoute
 from . import device
 from .common import Ctx, acting_user, client_ip, has_role, notice, read_form, unchanged_or
+from .console_seq import who_of_session
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -75,16 +80,47 @@ def _result_text(a: Activity) -> str:
              "refused:in_use": _("not done: another client writes there"),
              "refused:denied": _("not done: no permission"),
              "refused:revoked": _("not done: the token doesn’t work any more"),
-             "refused:limit": _("not done: too much at once")}
+             "refused:limit": _("not done: too much at once"),
+             "changed": _("the line was changed"),
+             "refused:changed": _("not done: the line was changed")}
     return texts.get(a.result, a.result)
 
 
-def _ask_view(a: Approval) -> dict[str, Any]:
+def _saved(state: AppState, request: Request, iid: str
+           ) -> Optional[tuple[str, str, dict[str, Any]]]:
+    """(level, key, item) of an item of the console's library that who asks may see: a personal
+    one only its account."""
+    found, who = library.find(state.config.console_library, iid), who_of_session(request)
+    if found is None or who is None or found[0] == "personal" and found[1] != who.account:
+        return None
+    return found
+
+
+def _ask_view(a: Approval, saved: bool = False) -> dict[str, Any]:
+    """`saved`: what it is about is in the library, and who looks may see it there."""
     head = {devtokens.SEND: _("“%(name)s” wants to send to “%(line)s”"),
             devtokens.CONTROL: _("“%(name)s” wants to switch control lines of “%(line)s”"),
             devtokens.RUN: _("“%(name)s” wants to run something saved on “%(line)s”"),
             devtokens.RESTART: _("“%(name)s” wants to restart “%(line)s”")}
-    return {"id": a.id, "line": a.line, "user": a.user, "ip": a.ip,
+    also = {devtokens.SEND: _("This action also sends to the line."),
+            devtokens.CONTROL: _("This action also switches control lines."),
+            devtokens.RUN: _("This action also runs something saved."),
+            devtokens.RESTART: _("This action also restarts the line.")}
+    long = {devtokens.SEND: _("“15 minutes” lets this token send anything to this line without "
+                              "asking again."),
+            devtokens.CONTROL: _("“15 minutes” lets this token switch this line’s control lines "
+                                 "(a reset, a BREAK) without asking again."),
+            devtokens.RUN: _("“15 minutes” lets this token run every saved command and sequence "
+                             "on this line without asking again."),
+            devtokens.RESTART: _("“15 minutes” lets this token restart this line without asking "
+                                 "again.")}
+    more = [r for r in a.action.rights if r != a.right]
+    return {"id": a.id, "line": a.line, "user": a.user, "ip": a.ip, "right": a.right,
+            "also": " ".join([*(also[r] for r in more if r in also),
+                              _("“Allow once” covers all of it.")]) if more else "",
+            "long": long.get(a.right, long[devtokens.SEND])
+            + (" " + _("What the heading doesn’t name is asked again.") if more else ""),
+            "item": a.action.item if saved else "", "mapping": a.line.partition("-")[2],
             "head": head.get(a.right, head[devtokens.SEND]) % {
                 "name": a.name, "line": a.line_name},
             "what": shown_text(a.action.what), "detail": shown_text(a.action.detail),
@@ -141,13 +177,35 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return deny
         return ctx.render(request, "assistants.html", on_assistants=True)
 
+    async def saved(request: Request) -> Response:
+        """All of a saved item, as the text that an approval has the beginning of."""
+        if deny := ctx.require_role(request, "operator"):
+            return deny
+        found = _saved(state, request, request.path_params["iid"])
+        if found is None:
+            return ctx.render(request, "saved_item.html", status_code=404, item=None)
+        level, key, item = found
+        mapping = state.config.get_mapping(
+            key if level == "mapping" else request.query_params.get("mapping", ""))
+        text, problem = "", library.problem(item)
+        if not problem:
+            what = parse_item(item)
+            text = shown_text("\n".join([
+                *shown.params_of(what), *shown.limits_of(what),
+                *shown.steps_of(what, None, mapping.options if mapping is not None else None)]))
+        return ctx.render(request, "saved_item.html", item=item, level=level, text=text,
+                          problem=problem, mapping=mapping,
+                          command=(item.get("kind") or (
+                              "sequence" if "steps" in item else "command")) == "command")
+
     async def panel(request: Request) -> Response:
         if deny := ctx.require_role(request, "operator"):
             return deny
         return unchanged_or(request, await ctx.arender(
             request, "_assistants.html", paused=state.desk.paused,
             tokens=len(state.config.device_tokens),
-            asks=[_ask_view(a) for a in state.desk.waiting()],
+            asks=[_ask_view(a, _saved(state, request, a.action.item) is not None)
+                  for a in state.desk.waiting()],
             work=[_work_view(w) for w in state.desk.at_work()],
             off=[_off_view(state.desk, line, o) for line, o in state.desk.kept_off_lines().items()],
             activity=[_activity_view(a) for a in reversed(state.desk.activity)]))
@@ -185,11 +243,17 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     async def answer(request: Request) -> Response:
         if deny := ctx.require_role(request, "operator"):
             return deny
-        given = (await read_form(request)).get("answer", "")
+        form = await read_form(request)
+        given = form.get("answer", "")
         if given not in ANSWERS:
             return PlainTextResponse(_("Unknown action"), status_code=400)
         name, ip = who(request)
-        why = state.desk.answer(request.path_params["aid"], given, name, ip)
+        why = state.desk.answer(request.path_params["aid"], given, name, ip,
+                                form.get("right", ""))
+        if why == "changed":
+            return PlainTextResponse(
+                _("This request asks for something else now, because another answer covered a "
+                  "part of it: read it again, then answer."), status_code=409, headers=CHANGED)
         if why:
             return PlainTextResponse(
                 _("Somebody else has answered this request already.") if why == "answered" else
@@ -251,6 +315,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
 
     return [
         Route("/assistants", page, methods=["GET"]),
+        Route("/assistants/saved/{iid}", saved, methods=["GET"]),
         Route(f"{UI}/panel", panel, methods=["GET"]),
         Route(f"{UI}/banner", banner, methods=["GET"]),
         Route(f"{UI}/pause", pause, methods=["POST"]),
@@ -273,9 +338,10 @@ def _t(epoch: float) -> Optional[float]:
 
 def _approval_json(a: Approval) -> dict[str, Any]:
     return {"id": a.id, "token": a.name, "account": a.user, "line": a.line,
-            "line_name": a.line_name, "right": a.right, "what": a.action.what,
+            "line_name": a.line_name, "right": a.right,
+            "rights": list(a.action.rights), "what": a.action.what,
             "detail": a.action.detail, "data": a.action.data.hex(), "ip": a.ip,
-            "asked": _t(a.asked), "until": _t(a.until)}
+            "item": a.action.item, "asked": _t(a.asked), "until": _t(a.until)}
 
 
 def _work_json(w: AtWork) -> dict[str, Any]:
@@ -375,7 +441,13 @@ def api_routes(state: AppState) -> list[Route]:
         given = body.get("answer")
         if given not in ANSWERS:
             return _error(400, "validation", f"answer: one of {', '.join(ANSWERS)}")
-        why = state.desk.answer(request.path_params["aid"], given, *who(request))
+        right = body.get("right", "")
+        if not isinstance(right, str):
+            return _error(400, "validation", "right: the `right` the request had")
+        why = state.desk.answer(request.path_params["aid"], given, *who(request), right)
+        if why == "changed":
+            return _error(409, "changed", "15 minutes would be for another right now: read the "
+                                          "request again")
         if why == "gone":
             return _error(404, "not_found", "no such request (any more)")
         if why:
@@ -487,9 +559,13 @@ def openapi_schemas() -> dict[str, Any]:
         "properties": {
             "id": text, "token": text, "account": {**text, "description": "its account, or \"\""},
             "line": text, "line_name": text,
-            "right": {**text, "enum": list(devtokens.ACTING)},
+            "right": {**text, "enum": list(devtokens.ACTING),
+                      "description": "the kind of action, and what `15min` would allow"},
+            "rights": {"type": "array", "items": text, "description":
+                       "every right the action needs; one yes covers all of it"},
             "what": text, "detail": text,
             "data": {**text, "description": "the exact bytes, hex"}, "ip": text,
+            "item": {**text, "description": "the console library's id of what it runs, or \"\""},
             "asked": epoch, "until": {**epoch, "description": "no answer by then is no"}}}
     ref = "#/components/schemas/"
     return {
@@ -539,8 +615,10 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
         "/assistants/approvals/{aid}": {"parameters": [aid], "post": op(
             "Answer what a device token asks", ("200", "AssistantAnswer", "the answer counts"),
             "BadRequest", "NotFound", "Conflict", write=True,
-            body={"required": True, **body(answer={"type": "string", "enum": list(ANSWERS)})},
-            description="`once`: this action, one time. `15min`: everything of this right from "
+            body={"required": True, **body(answer={"type": "string", "enum": list(ANSWERS)}, right={
+                "type": "string", "description": "the request's `right` as you read it: 409 "
+                                                 "changed when 15min would allow another"})},
+            description="`once`: this action, one time. `15min`: everything of its `right` from "
                         "this token on this line for 15 minutes. `no`. An operator or admin "
                         "token; never a device token. 409 answered: somebody was first.")},
         "/assistants/reservations/{line}": {

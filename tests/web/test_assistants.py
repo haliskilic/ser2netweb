@@ -36,6 +36,7 @@ from ser2netweb import desk as D
 from ser2netweb import devtokens
 from ser2netweb.config import AppConfig
 from ser2netweb.engine import serial_io, serial_link
+from ser2netweb.engine.writerhold import WriterHold
 from ser2netweb.history.capture import Actor, actor_fields, token_actor
 from ser2netweb.web import auth
 from ser2netweb.web.routes import assistants
@@ -190,9 +191,12 @@ async def test_approve(lab: Lab) -> None:
     assert "&lt;b&gt;rm -rf /&lt;/b&gt;" in page and NASTY.hex(" ") in page, "every byte is shown"
     assert "\\u202e" in page and "“shy” wants to send to “Board &lt;1&gt;”" in page
     assert re.search(r'id="ask-%s-once"' % ask.id, page) and "22 bytes" in page, len(NASTY)
+    assert lab.desk.marks("m") == {"aa11": {"name": "shy", "asks": True, "off": False}}
+    assert "AI: shy asks" in (await lab.web("op", "GET", "/api/status"))[1]
     banner = (await lab.web("op", "GET", f"{UI}/banner"))[1]
     assert "1 action of an assistant waits" in banner and "(shy)" in banner, banner
-    assert "1 device-token action" not in (await lab.web("op", "GET", "/"))[1]
+    here = (await lab.web("op", "GET", f"{UI}/banner?here=1"))[1]
+    assert "1 action of an assistant waits" in here and "<" not in here, here
     # nobody but a person: not the token itself, not another one, not a viewer
     path = f"{API}/approvals/{ask.id}"
     for who in ("shy", "free", "grafana"):
@@ -231,6 +235,45 @@ async def test_approve(lab: Lab) -> None:
         await asyncio.wait_for(task, 5)
         raise AssertionError("refused by a person, but it went on")
     print("requests: every byte shown and escaped; a person's answer only; once, 15 min, no  OK")
+
+
+async def test_more_rights(lab: Lab) -> None:
+    """An action that needs two rights says both; "15 minutes" only counts for the kind that was
+    on the screen."""
+    lab.fresh()
+    both = D.Action(devtokens.CONTROL, "reset, then send 1 byte", b" ", also=(devtokens.SEND,))
+    task = lab.ask("shy", A, both)
+    (ask,) = await lab.waiting()
+    page = (await lab.web("op", "GET", f"{UI}/panel"))[1]
+    assert "wants to switch control lines of" in page and '"right": "control"' in page
+    for text in ("This action also sends to the line. “Allow once” covers all of it.",
+                 "switch this line’s control lines (a reset, a BREAK) without asking again. "
+                 "What the heading doesn’t name is asked again."):
+        assert text in page, text
+    page = (await lab.web("op", "GET", f"{UI}/panel", headers={"Accept-Language": "tr"}))[1]
+    assert "Bu işlem hatta veri de gönderir. “Bir kez izin ver” hepsini kapsar." in page
+    st, got, _h = await lab.rest("ci", "GET", API)
+    assert got["approvals"][0]["rights"] == ["control", "send"], got["approvals"]
+    # somebody allows resets for 15 minutes elsewhere: this one now asks for sending
+    reset = lab.ask("shy", A, D.Action(devtokens.CONTROL, "reset"))
+    other = next(a for a in await lab.waiting(2) if a.id != ask.id)
+    path = f"{UI}/approvals"
+    assert (await lab.web("op", "POST", f"{path}/{other.id}", answer="15min",
+                          right="control"))[0] == 200
+    await asyncio.wait_for(reset, 5)
+    st, text, _h = await lab.web("ali", "POST", f"{path}/{ask.id}", answer="15min",
+                                 right="control")
+    assert st == 409 and "read it again" in text and not task.done(), (st, text)
+    st, got, _h = await lab.rest("ci", "POST", f"{API}/approvals/{ask.id}",
+                                 {"answer": "15min", "right": "control"})
+    assert (st, got["error"]) == (409, "changed") and not task.done(), got
+    page = (await lab.web("op", "GET", f"{UI}/panel"))[1]
+    assert "wants to send to" in page and "This action also switches control lines." in page
+    assert (await lab.web("ali", "POST", f"{path}/{ask.id}", answer="once",
+                          right="send"))[0] == 200
+    await asyncio.wait_for(task, 5)
+    print("an action with two rights: both said, in both languages; 15 minutes for the kind "
+          "that was shown  OK")
 
 
 # ---------------------------------------------------------------- lines, pause, marks
@@ -313,31 +356,7 @@ async def test_lines(lab: Lab) -> None:
 # ---------------------------------------------------------------- people win
 async def console(lab: Lab, user: str, *typed: bytes) -> None:
     """A console of the board: what is typed arrives there."""
-    sent: list[dict] = []
-    keys: asyncio.Queue = asyncio.Queue()
-    keys.put_nowait({"type": "websocket.connect"})
-
-    async def send(msg):
-        sent.append(msg)
-    task = asyncio.ensure_future(lab.app.app({
-        "type": "websocket", "asgi": {"version": "3.0", "spec_version": "2.4"},
-        "http_version": "1.1", "scheme": "ws", "path": "/api/mappings/aa11/console",
-        "raw_path": b"/api/mappings/aa11/console", "query_string": b"", "root_path": "",
-        "headers": [(b"host", b"127.0.0.1:8080"), (b"origin", b"http://127.0.0.1:8080"),
-                    (b"cookie", lab.cookies(user).encode())],
-        "client": ("10.0.0.9", 5), "server": ("127.0.0.1", 8080), "subprotocols": []},
-        keys.get, send))
-    try:
-        for piece in typed:
-            lab.board.heard.clear()
-            keys.put_nowait({"type": "websocket.receive", "bytes": piece})
-            end = time.monotonic() + 5
-            while piece not in lab.board.heard:
-                assert time.monotonic() < end and not task.done(), (piece, sent[:3])
-                await asyncio.sleep(0.01)
-    finally:
-        keys.put_nowait({"type": "websocket.disconnect", "code": 1000})
-        await asyncio.wait_for(task, 10)
+    await lab.app.console("aa11", lab.cookies(user), lab.board, *typed)
 
 
 async def test_people(lab: Lab) -> None:
@@ -371,6 +390,31 @@ async def test_people(lab: Lab) -> None:
     assert st < 300 and lab.desk.reservation(C) is None, (st, text)
     print("people: a key typed, a restart end what the assistant had; a terminal's answer and "
           "a REST token don't  OK")
+
+
+async def test_nothing_went(lab: Lab) -> None:
+    """A call that was allowed and then sent nothing doesn't keep the line, and says so."""
+    lab.fresh()
+    st, got, _h = await lab.rest("free", "POST", "/api/v1/can/buses/cc33/send?wait=2",
+                                 {"frames": [{"id": "123", "data": "01"}]})   # (it only listens)
+    assert st == 200 and got["results"][0]["result"] not in ("sent", "failed", "queued"), got
+    last = lab.desk.activity[-1]
+    assert last.result == "not_done" and "nothing went out" in last.what, last
+    assert lab.desk.reservation(C) is None
+    page = (await lab.web("op", "GET", f"{UI}/panel"))[1]
+    assert re.search(r'<span class="warn-text">not done</span>', page)
+    # a serial line whose port another job holds
+    runner = lab.state.supervisor.get_runner("aa11")
+    hold = WriterHold("a job of ali", job="0123456789abcdef")
+    assert runner.hold_writers(hold) is None
+    try:
+        st, got, _h = await lab.rest("free", "POST", "/api/v1/mappings/aa11/exchange",
+                                     {"text": "ver", "timeout_s": 1})
+    finally:
+        runner.release_writers(hold)
+    assert (st, got["error"]) == (409, "busy") and lab.desk.reservation(A) is None, (st, got)
+    assert lab.desk.activity[-1].result == "not_done", lab.desk.activity[-1]
+    print("nothing went out: the line is free at once, the last actions say so  OK")
 
 
 async def test_history(lab: Lab) -> None:
@@ -411,8 +455,10 @@ async def scenario(app: App) -> None:
         try:
             await test_page(lab)
             await test_approve(lab)
+            await test_more_rights(lab)
             await test_lines(lab)
             await test_people(lab)
+            await test_nothing_went(lab)
             await test_history(lab)
         finally:
             lab.desk.close()

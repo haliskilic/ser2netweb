@@ -22,7 +22,7 @@ from starlette.datastructures import ImmutableMultiDict
 from starlette.responses import HTMLResponse, PlainTextResponse, Response
 
 from ...config import ROLE_RANK
-from ...devtokens import DeviceToken
+from ...devtokens import LATE, DeviceToken
 from ...explain import explain
 from ...history.capture import Actor
 from ...i18n import _
@@ -296,6 +296,19 @@ def csrf_failed() -> PlainTextResponse:
     return PlainTextResponse(_("CSRF validation failed. Reload the page."), status_code=403)
 
 
+def local_time(when: float, day: bool = False) -> str:
+    """A stored time (epoch seconds) for a page, local; "" for none. config.json can hold one that
+    no calendar has (1e18): said in words."""
+    if not when:
+        return ""
+    try:
+        if when < LATE:
+            return time.strftime("%Y-%m-%d" if day else "%Y-%m-%d %H:%M", time.localtime(when))
+    except (OverflowError, ValueError, OSError):   # (Windows has less room)
+        pass
+    return _("after the year 9999")
+
+
 def plain_text(value: Any, limit: int) -> str:
     """`value` as text another party sent for a log or audit line: without control and
     format characters (C0, C1, bidirectional overrides such as U+202E, zero-width ones,
@@ -401,7 +414,7 @@ class Ctx:
     def set_session(self, response: Response, request: Request, user: User) -> None:
         cfg = self.state.config
         ttl = cfg.session_timeout_s  # Settings -> Web UI access -> session lifetime
-        self.state.signins.note(user.username, user.source)   # its last sign-in
+        self.state.signed_in(user)   # (its last sign-in)
         issued = self.state.sessions_issued
         issued[user.username] = issued.get(user.username, 0) + 1
         auth.set_cookie(response, request, cfg, auth.SESSION_COOKIE,

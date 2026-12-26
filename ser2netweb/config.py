@@ -371,6 +371,7 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "service.log",
                        "cert-notices.json",  # (ser2netweb/certwatch.py)
                        "ha-discovery.json",  # (ser2netweb/engine/ha_discovery.py)
+                       "sign-ins.json",      # (ser2netweb/signins.py)
                        "update-state.json",  # (ser2netweb/updates/service.py)
                        "updates",            # (ser2netweb/updates/install/)
                        "history",            # (ser2netweb/history/)
@@ -380,7 +381,8 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "lost+found", ".DS_Store", "Thumbs.db", "desktop.ini"})
 _OWN_NAME = re.compile(r"(?:all|audit)\.log(?:\.\d+|\.tmp)?|(?:hang|service)\.log\.1|"
                        r"\.cfg\..+\.tmp|setup-code\.txt\.tmp|sparkplug-bdseq\.json\.tmp|"
-                       r"cert-notices\.json\.tmp|ha-discovery\.json\.tmp|update-state\.json\.tmp")
+                       r"cert-notices\.json\.tmp|ha-discovery\.json\.tmp|update-state\.json\.tmp|"
+                       r"sign-ins\.json\.tmp")
 
 
 def foreign_entries(directory: str, config_name: str = "config.json") -> Optional[list[str]]:
@@ -3724,9 +3726,9 @@ def _normalize_node_name(admin: "AdminUI", notes: list[str]) -> None:
 
 # The first path segments of the UI's own pages: a public URL's path can't start with one,
 # or a page asked for without the path would be taken for one under it (ser2netweb/web/proxy.py).
-RESERVED_PATHS = frozenset({"api", "auth", "bootenv", "can", "changes", "favicon.ico",
-                            "fleet", "healthz", "history", "lang", "licenses", "login",
-                            "logout", "mcp", "metrics", "settings", "setup", "static"})
+RESERVED_PATHS = frozenset({"api", "assistants", "auth", "bootenv", "can", "changes",
+                            "favicon.ico", "fleet", "healthz", "history", "lang", "licenses",
+                            "login", "logout", "mcp", "metrics", "settings", "setup", "static"})
 _URL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _HOST_NAME = re.compile(r"(?!-)[a-z0-9_-]{1,63}(?<!-)(\.(?!-)[a-z0-9_-]{1,63}(?<!-))*\.?")
 
@@ -6179,8 +6181,9 @@ class AppConfig:
         cfg.load_notes += device_notes
         if gone := cfg.prune_personal_tokens():
             cfg.load_notes.append(
-                f"Access tokens: {len(gone)} token(s) of accounts that no longer exist were "
-                "removed: " + ", ".join(t.audit_label for t in gone[:10]))
+                f"Access tokens: {len(gone)} token(s) of accounts that no longer exist, or made "
+                "with a REST token that no longer exists, were removed: "
+                + ", ".join(t.audit_label for t in gone[:10]))
         cfg.load_notes += pool_notes
         cfg.load_notes += update_notes
         cfg.load_notes += fleet_notes
@@ -6428,9 +6431,9 @@ class AppConfig:
         return next((u for u in self.users if u.username == username), None)
 
     def token_owner(self, token: Union[PersonalToken, _devtokens.DeviceToken]) -> Optional[User]:
-        """The account a personal token acts as, or a device token belongs to: None when it is gone, has another sign-in
-        method now, can't sign in (LDAP/OIDC switched off) or was refused by its directory or
-        identity provider since (User.no_role). Whether personal tokens are switched on is
+        """The account a personal token acts as, or a device token belongs to: None when it is
+        gone, has another sign-in method now, can't sign in (LDAP/OIDC switched off) or was
+        refused by its directory or identity provider since (User.no_role). Whether personal tokens are switched on is
         the caller's to check (auth.acting_token)."""
         user = self.get_user(token.user)
         if user is None or user.source != token.source or not self.source_enabled(user) \
@@ -6442,15 +6445,21 @@ class AppConfig:
         """The tokens of accounts: their access tokens and device tokens."""
         return [*self.personal_tokens, *(t for t in self.device_tokens if t.user)]
 
-    def prune_personal_tokens(self) -> list[Union[PersonalToken, _devtokens.DeviceToken]]:
+    def prune_personal_tokens(self, now: Optional[float] = None
+                              ) -> list[Union[PersonalToken, _devtokens.DeviceToken]]:
         """Drop the personal tokens and the device tokens whose account no longer exists (or has
         another sign-in method now), so an account made again under the same name never gets
-        them; returns them. state.edit_config() calls it with every change."""
+        them, and the device tokens made with a REST token that is gone (with `now`: or has
+        expired); returns them. state.edit_config() calls it with every change."""
         sources = {u.username: u.source for u in self.users}
         gone = [t for t in self.owned_tokens() if sources.get(t.user) != t.source]
         if gone:
             self.drop_tokens(gone)
-        return gone
+        there = _devtokens.makers(self)
+        with_it = [t for t in self.device_tokens if _devtokens.outlived(t, there, now)]
+        if with_it:
+            self.drop_tokens(with_it)
+        return [*gone, *with_it]
 
     def drop_tokens(self, gone: Iterable[ApiToken]) -> None:
         """Take these access tokens and device tokens out."""

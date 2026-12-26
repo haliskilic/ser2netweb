@@ -10,7 +10,9 @@
   <form method="post" action="{{ base }}/settings/device-tokens/{{ token.id if token else 'new' }}" class="authform" data-device-token>
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     {% if token %}
+    <input type="hidden" name="revision" value="{{ revision }}">
     <p><span class="mono">{{ token.name }}</span>{% if token.user %} <span class="muted">({{ token.user }})</span>{% endif %}</p>
+    {% if maker %}<p class="muted">{{ maker }}</p>{% endif %}
     {% else %}
     <label>{{ _("Name") }} <input type="text" name="name" value="{{ form.name }}" placeholder="{{ _('e.g. %(example)s', example='claude-bench') }}" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" pattern="[A-Za-z0-9._\-]{1,64}" title="{{ _("A token name is 1-64 characters: English letters, digits, '.', '_' or '-'.") }}" required></label>
     {% if may_be_nobodys %}
@@ -55,6 +57,7 @@
         </span>
       </div>
       {% endfor %}
+      <p class="muted">{{ _("Everything but “Read” needs “Read” too: what the device answers comes with it.") }}</p>
       <p class="muted">{{ _("“Ask first”: an operator sees what is about to be sent and says yes or no; without an answer nothing happens. “Run” without “Send” lets it send only what somebody saved, with the values it fills in where a sequence has parameters.") }}</p>
     </fieldset>
 

@@ -190,6 +190,8 @@ class Harness:
             config=self.cfg, revoked_sessions=None, log=self.logs.append,
             supervisor=types.SimpleNamespace(get_runner=self.runners.get),
             view_records=types.SimpleNamespace(open=lambda *a, **k: True),
+            # what a person types ends what an assistant does there: none here
+            desk=types.SimpleNamespace(person_acted=lambda *a: None, stopping=lambda line: False),
             # a console's end tells the console jobs (their repeating commands)
             sequences=types.SimpleNamespace(console_closed=lambda *a: None))
         handlers = {r.path.rsplit("/", 1)[1]: r.endpoint

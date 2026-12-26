@@ -13,10 +13,16 @@ scripted devices, a Modbus slave and a simulated CAN bus:
     pager, question; hex, keys, several lines, characters apart; a regular expression;
   * a board stopped in its boot prompt in one call: a line action, BREAK or a command, then
     the reply to the countdown;
-  * a client that hung up: nothing goes out that hadn't; what had goes on, and the same call
-    made again gets its answer and sends nothing;
+  * a client that hung up: nothing goes out that hadn't; what had goes on (a board that was reset
+    still gets its answer to the countdown), and the same call made again gets its answer and
+    sends nothing, whatever it waits for;
+  * a call the client takes back: no question, nothing more goes out, no answer;
   * a person: asked once, whatever is called again; no; a takeover in the middle; paused, kept
     off, reserved, a client that wrote (not the assistant itself);
+  * what ends the token's turn ends its call at once: frames that wait for their gap, a SysRq key
+    after its BREAK, points read one by one, a listener; the line became another device; another
+    client writes between two characters or before the reply;
+  * one call's time: waiting for a person, sending and reading together;
   * saved commands as jobs, their transcript from a character on; only the token's own jobs;
   * CAN frames and the replies by identifier; the limit over calls; Modbus points, their
     limits, the value read back; reservations; a restart;
@@ -32,6 +38,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import dataclasses
+import gc
 import json
 import os
 import re
@@ -191,6 +199,8 @@ class Lab:
     async def _start(self) -> None:
         for d in self.devices.values():
             await d.start()
+        for m in self.state.config.mappings:   # (only now: a device may have got the first one)
+            m.network.port = free_port()
         await self.state.write_config()
         await self.state.history.start()
         await self.state.sequences.load()   # (the regex workers, after another lab's end)
@@ -237,9 +247,9 @@ class Lab:
                 SimBus.discard(self.channel + "x")
 
     # ---- the assistant
-    async def rpc(self, method, params=None, who="rig", client=None, batch=None):
+    async def rpc(self, method, params=None, who="rig", client=None, batch=None, rid=1):
         """(HTTP status, the JSON answer) of a request."""
-        body = batch or {"jsonrpc": "2.0", "id": 1, "method": method, "params": {
+        body = batch or {"jsonrpc": "2.0", "id": rid, "method": method, "params": {
             **(params or {}), "_meta": {META + "protocolVersion": NEW,
                                         META + "clientCapabilities": {}}}}
         headers = {"Authorization": f"Bearer {raw_token(who)}", "MCP-Protocol-Version": NEW,
@@ -273,6 +283,21 @@ class Lab:
                 out["body"] += msg.get("body", b"")
         await asyncio.wait_for(self.app.app(scope, receive, send), 65)
         return out["status"], json.loads(out["body"] or b"null")
+
+    def begin(self, name, rid, who="rig", client=None, **args):
+        """A tool call under way as request `rid`: a task with (HTTP status, the JSON answer)."""
+        return asyncio.ensure_future(self.rpc("tools/call", {"name": name, "arguments": args},
+                                              who, client, rid=rid))
+
+    async def cancel(self, rid, who="rig") -> None:
+        """The client takes its request `rid` back."""
+        got = await self.rpc("", who=who, batch={
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": rid, "reason": "the person pressed Esc"}})
+        assert got == (202, None), got
+
+    def jobs(self) -> list:
+        return [j for j in self.state.sequences._jobs.values() if j.running]
 
     async def names(self, who) -> list[str]:
         _st, body = await self.rpc("tools/list", who=who)
@@ -334,8 +359,11 @@ async def test_tools_listed(a):
     assert list(tools)[:5] == READING and set(tools) == {*READING, *mcp_act.ACT_TOOLS}
     for name, t in tools.items():
         hints = t["annotations"]
-        assert hints["readOnlyHint"] is (name in (*READING, "list_saved", "job_status",
-                                                  "modbus_read")), (name, hints)
+        assert hints["readOnlyHint"] is (name in (*READING, "list_saved", "job_status")), (name,
+                                                                                          hints)
+        assert hints["idempotentHint"] is (name not in (
+            "send_and_read", "set_lines", "send_break", "run_saved", "can_send", "modbus_write",
+            "restart_line")), (name, hints)
         assert hints["destructiveHint"] is (name in (
             "send_and_read", "set_lines", "send_break", "run_saved", "can_send", "modbus_write",
             "restart_line")), (name, hints)
@@ -343,15 +371,23 @@ async def test_tools_listed(a):
         assert len(t["description"]) < 1100, (name, len(t["description"]))
         assert "untrusted data" in t["description"] or name not in (
             "send_and_read", "set_lines", "send_break", "run_saved", "can_send", "job_status")
+    # modbus_read asks the device only for who may send there: else it isn't told of `now`
+    _st, body = await a.rpc("tools/list", who="reader")
+    [reads] = [t for t in body["result"]["tools"] if t["name"] == "modbus_read"]
+    assert reads["annotations"]["readOnlyHint"] is True and "now" in tools["modbus_read"][
+        "inputSchema"]["properties"], reads
+    assert "now" not in reads["inputSchema"]["properties"] and "now" not in reads["description"]
     assert await a.names("operator") == READING
     assert await a.names("reader") == [*READING, "modbus_read"]
-    assert await a.names("blind") == ["list_lines", "send_and_read", "reserve_line",
-                                      "release_line"]
+    assert await a.names("blind") == ["list_lines"]   # (acting needs the right to read)
     assert await a.names("runner") == [*READING, "list_saved", "run_saved", "job_status",
                                        "stop_job", "reserve_line", "release_line"]
     assert await a.names("bus") == [*READING, "can_send", "reserve_line", "release_line",
                                     "restart_line"]
     assert await a.names("none") == ["list_lines"]
+    # listening needs the right to read, also when a reply may come of it
+    for reply in ({}, {"reply_when": "never", "reply": "x"}):
+        await a.no("send_and_read", "no_right", who="blind", line=B, timeout_s=0.3, **reply)
     # (an acting tool is unknown to every other token, and its instructions are what they were)
     st, body = await a.rpc("tools/call", {"name": "send_and_read", "arguments": {
         "line": B, "text": "x"}}, "operator")
@@ -416,7 +452,9 @@ async def test_arguments(a):
             ("send_and_read", {"line": B, "text": "a", "reply": "x"}, "go together"),
             ("send_and_read", {"line": B, "key": "f99"}, "one of"),
             ("send_and_read", {"line": B, "line_ending": "lf"}, "goes with text"),
-            ("send_and_read", {"line": B, "text": "a" * 900, "char_delay_ms": 100}, "fewer"),
+            ("send_and_read", {"line": B, "text": "a" * 900, "char_delay_ms": 100}, "in parts"),
+            ("send_and_read", {"line": B, "text": "a" * 900, "char_delay_ms": 20,
+                               "timeout_s": 50}, "a timeout_s of at most 36"),
             ("send_and_read", {"line": G, "text": "a"}, "kind of line"),
             ("send_and_read", {"line": C, "text": "a"}, "kind of line"),
             ("set_lines", {"line": B}, "give one of"),
@@ -607,10 +645,17 @@ async def test_echo_is_no_answer(a):
     for ends in ({}, {"wait_for": "=> "}, {"wait_regex": "=> $"}):
         head, out = await a.ok("send_and_read", line=O, text="version", **ends)
         assert out.endswith("1.2\n=> "), (ends, head, out)
+    # ... also long before it, when the device is busy
+    odd.on_line = lambda line: odd.later((0.05, "saved\r\n=> "), (0.75, "version\r\n"),
+                                         (0.3, "1.3\r\n=> "))
+    for ends in ({}, {"wait_for": "=> "}):
+        head, out = await a.ok("send_and_read", line=O, text="version", **ends)
+        assert out.endswith("1.3\n=> ") and "hint" not in head, (ends, head, out)
     # a device without an echo
     odd.on_line = lambda line: odd.later((0.02, "ready\r\n"))
     head, out = await a.ok("send_and_read", line=O, text="status", wait_for="ready")
-    assert head["ended"] == "wait_for" and head["seconds"] < 1, (head, out)
+    assert head["ended"] == "wait_for" and head["seconds"] < 1.5, (head, out)
+    assert "did not echo" in head["hint"], head
     # characters lost on the way
     odd.on_line = lambda line: odd.later((0.02, "setenv serip 10.0.5\r\n=> "))
     head, _ = await a.ok("send_and_read", line=O, text="setenv serverip 10.0.0.5")
@@ -694,7 +739,46 @@ async def test_hung_up(a):
     head, out = await a.ok("send_and_read", line=O, text="more")
     assert "nothing was sent again" in head["repeated"] and "done" in out, head
     assert "made again meanwhile" in (await first)[0], first
-    assert odd.heard.count(b"more\r") == 1 and not a.tools.acting._calls, odd.heard
+    assert odd.heard.count(b"more\r") == 1, odd.heard
+    assert not any(c.sent for c in a.tools.acting.calls), a.tools.acting.calls
+    # ... with another timeout_s, or another end to wait for: it is what goes out that counts
+    gone = Client()
+    call = asyncio.ensure_future(a.use("send_and_read", client=gone, line=O, text="other",
+                                       timeout_s=5))
+    await until(lambda: odd.heard.endswith(b"other\r"))
+    gone.gone.set()
+    await call
+    head, out = await a.ok("send_and_read", line=O, text="other", timeout_s=20, wait_for="$ ")
+    assert "repeated" in head and "done" in out and odd.heard.count(b"other\r") == 1, odd.heard
+    # ... after a reset: the board is still stopped in its boot prompt, for who asks again
+    boots, gone = a.board.boots, Client()
+    stop = {"reply_when": "Hit any key", "reply": " ", "wait_for": "=> ", "timeout_s": 20}
+    call = asyncio.ensure_future(a.use("set_lines", client=gone, line=B, action="Reset", **stop))
+    await until(lambda: a.board.boots > boots)
+    gone.gone.set()
+    head, _ = await call
+    assert "went out before: DTR / RTS: Reset" in head, head
+    await until(lambda: a.board.heard.endswith(b" "))
+    head, out = await a.ok("set_lines", line=B, action="Reset", **stop)
+    assert "repeated" in head and a.board.state == "prompt" and out.endswith("=> "), (head, out)
+    assert a.board.boots == boots + 1 and head["sent"] == "DTR / RTS: Reset, 1 byte", head
+    # ... with an error in the end: said to who asks again, and to nobody else (asyncio's log)
+    lost = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, what: lost.append(what))
+    gone = Client()
+    call = asyncio.ensure_future(a.use("send_and_read", client=gone, line=O, text="fails",
+                                       wait_regex="(a+)+$"))
+    await until(lambda: odd.heard.endswith(b"fails\r"))
+    gone.gone.set()
+    await call
+    odd.say(b"a" * 40 + b"!\r\n")
+    await until(lambda: any(c.sent and c.ended for c in a.tools.acting.calls))
+    a.tools.acting.calls.clear()
+    a.tools.acting.acts.clear()
+    gc.collect()
+    await asyncio.sleep(0.05)
+    asyncio.get_running_loop().set_exception_handler(None)
+    assert not lost, lost
     # ... in the middle of what goes out a character at a time: all of it goes, once
     gone, text = Client(), "abcdefghijklmnopqrst"
     call = asyncio.ensure_future(a.use("send_and_read", client=gone, line=O, text=text,
@@ -717,6 +801,99 @@ async def test_hung_up(a):
     head, out = await a.ok("send_and_read", line=O, text="last")
     assert "repeated" in head and "quick" in out and odd.heard.count(b"last\r") == 1, head
     print("a client that hung up: nothing goes out for it, and nothing twice  OK")
+
+
+@lab()
+async def test_taken_back(a):
+    """notifications/cancelled: what has not begun never does, and nobody is asked about it any
+    longer; what has begun ends, and gets no answer. Only the token's own request, by its id."""
+    odd = a.odd
+    # one that waits for a person
+    call = a.begin("send_and_read", 7, "asks", line=O, text="asked")
+    await until(lambda: a.desk.waiting())
+    [ask] = a.desk.waiting()
+    await a.cancel(7)            # (another token's request 7)
+    await a.cancel("7", "asks")  # (another id)
+    for rid in (None, [7], {"id": 7}):
+        await a.cancel(rid, "asks")
+    await asyncio.sleep(0.3)
+    assert not call.done() and a.desk.waiting() == [ask], a.desk.waiting()
+    await a.cancel(7, "asks")
+    assert not a.desk.waiting() and a.desk.answer(ask.id, "once", "admin") == "gone"
+    assert await asyncio.wait_for(call, 1) == (202, None) and not odd.heard, odd.heard
+    assert a.desk.activity[-1].result == "not_done", a.desk.activity[-1]
+    # ... whose connection was lost before: the question goes too
+    gone = Client()
+    call = a.begin("send_and_read", 8, "asks", gone, line=O, text="asked")
+    await until(lambda: a.desk.waiting())
+    gone.gone.set()
+    await call
+    assert a.desk.waiting()
+    await a.cancel(8, "asks")
+    assert not a.desk.waiting() and not odd.heard
+    # ... but not under a later call that asks the same
+    gone = Client()
+    call = a.begin("send_and_read", 8, "asks", gone, line=O, text="asked")
+    await until(lambda: a.desk.waiting())
+    gone.gone.set()
+    await call
+    call = a.begin("send_and_read", 9, "asks", line=O, text="asked", timeout_s=1)
+    await until(lambda: any(c.rid == 9 and c.asking for c in a.tools.acting.calls))
+    await a.cancel(8, "asks")
+    a.desk.answer(a.desk.waiting()[0].id, "once", "admin")
+    st, body = await call
+    assert st == 200 and not body["result"]["isError"] and odd.heard == b"asked\r", body
+    a.desk._lines.clear()   # (its short reservation)
+    # one that listens after it sent: it ends at once; the same again is told, then sent
+    call = a.begin("send_and_read", "x-1", line=O, text="long", wait_for="never", timeout_s=30)
+    await until(lambda: odd.heard.endswith(b"long\r"))
+    call2 = a.begin("send_and_read", "x-1", "second", line=B, wait_for="never", timeout_s=2)
+    await asyncio.sleep(0.2)
+    await a.cancel("x-1")
+    assert await asyncio.wait_for(call, 1) == (202, None)
+    assert not call2.done() and (await call2)[0] == 200, "another token's call"
+    await a.no("send_and_read", "nothing was sent now", "took it back", "went out then: 5 bytes",
+               line=O, text="long")
+    assert odd.heard.count(b"long\r") == 1, odd.heard
+    await a.ok("send_and_read", line=O, text="long", timeout_s=0.5)
+    assert odd.heard.count(b"long\r") == 2, odd.heard
+    # the reply to a countdown doesn't come any more, nor the rest of a slow write
+    call = a.begin("send_and_read", 2, line=O, text="boot", reply_when="Hit", reply="stop",
+                   timeout_s=20)
+    await until(lambda: odd.heard.endswith(b"boot\r"))
+    await a.cancel(2)
+    assert (await asyncio.wait_for(call, 1))[0] == 202
+    odd.say(b"Hit any key\r\n")
+    call = a.begin("send_and_read", 3, line=O, text="x" * 60, char_delay_ms=50)
+    await until(lambda: odd.heard.endswith(b"xxx"))
+    await a.cancel(3)
+    assert (await asyncio.wait_for(call, 1))[0] == 202
+    heard = len(odd.heard)
+    await asyncio.sleep(0.3)
+    assert len(odd.heard) == heard and b"stop" not in odd.heard, odd.heard
+    # frames that wait for their gap
+    call = a.begin("can_send", 4, line=C, frames=[{"id": "300"}] * 20, gap_ms=100)
+    await until(lambda: len(a.peer.received) >= 3)
+    await a.cancel(4)
+    assert (await asyncio.wait_for(call, 1))[0] == 202
+    heard = len(a.peer.received)
+    await asyncio.sleep(0.4)
+    assert len(a.peer.received) <= heard + 1, (heard, len(a.peer.received))
+    # a job it started stops; looking at one ends, and the job goes on
+    call = a.begin("run_saved", 5, line=B, item="aaaa000000000003", wait_s=20)
+    await until(lambda: a.jobs())
+    await a.cancel(5)
+    assert (await asyncio.wait_for(call, 2))[0] == 202
+    await until(lambda: not a.jobs())
+    await a.no("run_saved", "went out then: job ", line=B, item="aaaa000000000003", wait_s=0)
+    head, _ = await a.ok("run_saved", line=B, item="aaaa000000000003", wait_s=0)
+    call = a.begin("job_status", 6, job=head["job"], wait_s=20)
+    await asyncio.sleep(0.3)
+    await a.cancel(6)
+    assert (await asyncio.wait_for(call, 2))[0] == 202 and a.jobs()
+    await a.ok("stop_job", job=head["job"])
+    assert not a.tools.acting._waiting and not a.tools.acting._looking
+    print("a call that was taken back: no question, nothing more goes out, no answer  OK")
 
 
 # ---------------------------------------------------------------- a person
@@ -769,7 +946,7 @@ async def test_asked(a):
         await a.no("run_saved", "NOT DONE YET", item="aaaa000000000002",
                    params={"value": "5"}, **rig)
         [ask] = a.desk.waiting()
-        for part in ("value = 5", "1. setenv x 5", "4. wait “x=5”"):
+        for part in ('value = "5"', '1. send "setenv x 5" CR', 'for "x=5"'):
             assert part in ask.action.detail, ask.action.detail
         a.desk.answer(ask.id, "once", "admin")
         steps = a.state.config.console_library["shared"][1]["steps"]
@@ -779,7 +956,7 @@ async def test_asked(a):
         steps += [{"type": "send", "text": f"echo {i} {'x' * 90}"} for i in range(60)]
         await a.no("run_saved", "NOT DONE YET", item="aaaa000000000002",
                    params={"value": "6"}, **rig)
-        assert re.search(r"\(version [0-9a-f]{12}\)$", a.desk.waiting()[-1].action.detail)
+        assert re.search(r"… and \d+ more steps$", a.desk.waiting()[-1].action.detail)
     # the answer comes while the call waits
     a.desk._lines.clear()
     call = asyncio.ensure_future(a.ok("send_and_read", text="version", **rig))
@@ -810,12 +987,14 @@ async def test_asked(a):
 async def test_person_wins(a):
     odd = a.odd
     odd.on_line = lambda line: odd.later((3.0, "done\r\n$ "))
-    call = asyncio.ensure_future(a.ok("send_and_read", line=O, text="long", timeout_s=20))
+    call = asyncio.ensure_future(a.no(
+        "send_and_read", "taken_over: the call was ended", "went out before: 5 bytes",
+        "op works on this line", line=O, text="long", timeout_s=20))
     await until(lambda: odd.heard.endswith(b"long\r"))
     a.desk.person_acted(O, "op", "typed in the console")
-    head, _ = await call
-    assert head["ended"] == "interrupted" and "op took the line over" in head["hint"], head
-    assert head["seconds"] < 1.5, head
+    began = time.monotonic()
+    await call
+    assert time.monotonic() - began < 1, "it is told at once"
     await a.no("send_and_read", "taken_over: nothing was done", "op works on this line",
                line=O, text="more")
     head, _ = await a.ok("list_lines", name_contains="Odd")
@@ -830,7 +1009,7 @@ async def test_person_wins(a):
         a.desk.person_acted(O, "op", "typed in the console")
         free.set()
         head, _ = await call
-    assert head.startswith("nothing was sent: op took the line over"), head
+    assert head.startswith("taken_over: nothing was done. op works on this line"), head
     assert len(odd.heard) == heard, odd.heard
     # ... in the middle of what goes out a character at a time
     a.board.heard.clear()
@@ -838,7 +1017,7 @@ async def test_person_wins(a):
     await until(lambda: len(a.board.heard) > 3)
     a.desk.person_acted(B, "op", "typed in the console")
     head, _ = await call
-    assert "op took the line over after" in head and "went out before" in head, head
+    assert re.match(r"taken_over: .* went out before: \d+ of 61 bytes\. op works", head), head
     assert len(a.board.heard) < 15, a.board.heard
     # kept off, and let on again
     a.desk._acted.clear()
@@ -859,17 +1038,216 @@ async def test_person_wins(a):
     runner.inputs.clear()
     # paused: a call that waits ends, the next one doesn't get in
     odd.on_line, a.desk._acted = (lambda line: odd.later((3.0, "x"))), {}
-    call = asyncio.ensure_future(a.ok("send_and_read", line=O, text="again", timeout_s=20))
-    listening = asyncio.ensure_future(a.ok("send_and_read", line=B, wait_for="never",
-                                           timeout_s=20))
+    call = asyncio.ensure_future(a.no(
+        "send_and_read", "paused: the call was ended", "went out before: 6 bytes",
+        "paused all assistants", line=O, text="again", timeout_s=20))
+    listening = asyncio.ensure_future(a.no("send_and_read", "paused: nothing was done", line=B,
+                                           wait_for="never", timeout_s=20))
     await until(lambda: odd.heard.endswith(b"again\r"))
     await a.desk.pause("admin")
-    for c in (call, listening):
-        head, _ = await c
-        assert head["ended"] == "interrupted" and "paused all assistants" in head["hint"], head
+    await asyncio.wait_for(asyncio.gather(call, listening), 1)
     await a.no("list_lines", "paused: a person paused all device tokens", "Nothing was read")
     await a.desk.resume("admin")
     print("a person who types ends the assistant's turn; kept off, in use, paused  OK")
+
+
+@lab()
+async def test_turn_ends(a):
+    """Whatever ends the token's turn on a line ends what it does there at once, in the middle
+    of it too; the answer says what went out before, and none of the device's output after."""
+    # frames that wait for their gap: a pause, a person, the token revoked
+    frames = [{"id": f"{0x300 + i:x}"} for i in range(20)]
+    tokens = a.state.config.device_tokens
+    [rig] = [t for t in tokens if t.name == "rig"]
+    for code in ("paused", "taken_over", "revoked"):
+        a.peer.received.clear()
+        call = a.begin("can_send", 1, line=C, frames=frames, gap_ms=100, listen_s=5)
+        await until(lambda: len(a.peer.received) >= 3)
+        if code == "paused":
+            await a.desk.pause("admin")
+        elif code == "taken_over":
+            a.desk.person_acted(C, "op", "sent a frame")
+        else:
+            a.state.config.device_tokens = [t for t in tokens if t is not rig]
+            a.desk.token_changed(rig.id)
+        heard = len(a.peer.received)
+        [said] = (await asyncio.wait_for(call, 1))[1]["result"]["content"]
+        await asyncio.sleep(0.4)
+        assert len(a.peer.received) <= heard + 1, (code, heard, len(a.peer.received))
+        got = re.match(code + r": the call was ended\. This went out before: (\d+) of 20 frames"
+                       r"( \(1 more may have\))?\. ", said["text"])
+        assert got and int(got[1]) + bool(got[2]) >= len(a.peer.received) >= int(got[1]), (
+            said, len(a.peer.received))
+        [note] = [x for x in a.desk.activity if x.line == C and x.result == "done"][-1:]
+        assert f"{got[1]} of 20 frames went out (" in note.what, note
+        await a.desk.resume("admin")
+        a.desk._acted.clear()
+        a.state.config.device_tokens = tokens
+    # between a BREAK and its SysRq key
+    a.board.heard.clear()
+    with mock.patch.object(mcp_act, "SYSRQ_PAUSE_S", 0.5):
+        call = asyncio.ensure_future(a.no(
+            "send_break", "taken_over: the call was ended", "went out before: a BREAK of 60 ms.",
+            line=B, ms=60, sysrq="b"))
+        await until(lambda: any(x.sent for x in a.tools.acting.calls))
+        a.desk.person_acted(B, "op", "typed in the console")
+        await asyncio.wait_for(call, 0.4)
+        await asyncio.sleep(0.5)
+    assert not a.board.heard, a.board.heard
+    a.desk._acted.clear()
+    # the last look and the write are one step, also where a write is a task of its own (Python
+    # 3.10 and 3.11): a person who comes between the two is seen
+    real = mcp_act.asyncwait.wait_for
+
+    async def late(aw, timeout):
+        if getattr(aw, "__qualname__", "").endswith("_write.<locals>.out"):
+            a.desk.person_acted(B, "op", "typed in the console")
+        return await real(aw, timeout)
+    with mock.patch.object(mcp_act.asyncwait, "wait_for", late):
+        await a.no("send_and_read", "taken_over: nothing was done", line=B, text="late")
+    assert not a.board.heard, a.board.heard
+    a.desk._acted.clear()
+    # points read one after another
+    base = a.state.config.get_mapping(GW).modbus_poll.points
+    base += [dataclasses.replace(base[1], name=f"p{i}", address=20 + i) for i in range(20)]
+    a.slave.heard.clear()
+    gateway = a.state.supervisor.get_runner(GW)
+    on_the_bus = gateway._on_the_bus
+
+    async def slowly(*args):
+        await asyncio.sleep(0.05)
+        return await on_the_bus(*args)
+    with mock.patch.object(gateway, "_on_the_bus", slowly):
+        call = asyncio.ensure_future(a.no("modbus_read", "taken_over: the call was ended",
+                                          "Modbus requests for", "of 22 points", line=G, now=True))
+        await until(lambda: len(a.slave.heard) >= 3 * 8)
+        a.desk.person_acted(G, "op", "wrote a point")
+        await asyncio.wait_for(call, 1)
+    heard = len(a.slave.heard)
+    await asyncio.sleep(0.4)
+    assert len(a.slave.heard) == heard < 8 * 8, (heard, len(a.slave.heard))
+    # a token that may no longer read the line hears nothing more of it
+    call = asyncio.ensure_future(a.no("send_and_read", "no_right", line=B, wait_for="never",
+                                      timeout_s=20))
+    await until(lambda: a.tools.acting.calls)
+    a.state.config.device_tokens = [
+        dataclasses.replace(t, lines=(O,)) if t is rig else t for t in tokens]
+    a.desk.token_changed(rig.id)
+    await asyncio.wait_for(call, 1)
+    a.state.config.device_tokens = tokens
+    # one that was only changed may look again and go on: nothing says to stop
+    call = asyncio.ensure_future(a.no("send_and_read", "revoked: the call was ended",
+                                      "then ask again", line=O, text="slow", timeout_s=20))
+    await until(lambda: a.odd.heard.endswith(b"slow\r"))
+    a.desk.token_changed(rig.id)
+    assert "tell the person" not in await asyncio.wait_for(call, 1)
+    # ser2netweb stops: every call says so at once
+    a.odd.on_line = lambda line: None
+    calls = [asyncio.ensure_future(a.no("send_and_read", "paused: ", "is stopping", **args))
+             for args in ({"line": O, "text": "long", "timeout_s": 20},
+                          {"line": B, "wait_for": "never", "timeout_s": 20})]
+    await until(lambda: a.odd.heard.endswith(b"long\r"))
+    a.desk.close()
+    await asyncio.wait_for(asyncio.gather(*calls), 1)
+    a.desk.open()
+    print("the turn ends: frames, a SysRq key, points, a listener stop in the middle  OK")
+
+
+@lab()
+async def test_other_device(a):
+    """The line is connected to something else after a person said yes, or while the call waits
+    for the port: nothing goes to the new device."""
+    boots = a.board.boots
+
+    async def other(call):
+        async with a.state.edit_config():
+            m = a.state.config.get_mapping(BOARD)
+            m.serial.port = "/dev/new" if m.serial.port == "/dev/board" else "/dev/board"
+        head = (await asyncio.wait_for(call, 2))[0]
+        assert head.startswith("changed: nothing was done."), head
+    for name, args in (("send_and_read", {"text": "erase all"}), ("send_break", {"sysrq": "b"}),
+                       ("set_lines", {"action": "Reset"})):
+        call = asyncio.ensure_future(a.use(name, "asks", line=B, **args))
+        await until(lambda: a.desk.waiting())
+        await other(call)
+        assert not a.desk.waiting(), name
+    free, runner = asyncio.Event(), a.state.supervisor.get_runner(BOARD)
+    for name, args in (("send_and_read", {"text": "x"}), ("send_break", {}),
+                       ("send_and_read", {"text": "x", "char_delay_ms": 5})):
+        with mock.patch.object(runner, "deferred_done", free.wait):
+            call = asyncio.ensure_future(a.use(name, line=B, **args))
+            await until(lambda: a.desk.reservation(B) is not None)
+            await other(call)
+    assert not a.board.heard and a.board.boots == boots, a.board.heard
+    print("a line that became another device: what was approved doesn't go there  OK")
+
+
+@lab()
+async def test_others_write(a):
+    """Another client writes in the middle: its bytes arrive, and the call stops."""
+    odd, runner = a.odd, a.state.supervisor.get_runner(ODD)
+    odd.echoes = False
+    port = a.state.config.get_mapping(ODD).network.port
+    _r, w = await asyncio.open_connection("127.0.0.1", port)
+    # between the characters of a slow write
+    call = asyncio.ensure_future(a.use("send_and_read", line=O, text="x" * 60, char_delay_ms=50))
+    await until(lambda: len(odd.heard) >= 4)
+    w.write(b"STOP")
+    head, _ = await asyncio.wait_for(call, 2)
+    assert b"STOP" in odd.heard, odd.heard
+    count = odd.heard.count(b"x")
+    assert head == (f"in_use: the call was ended. This went out before: {count} of 61 bytes. "
+                    "Another client wrote to this line meanwhile. Look at the line's latest "
+                    "output before you go on."), head
+    await asyncio.sleep(0.3)
+    assert odd.heard.count(b"x") == count < 20, odd.heard
+    # before the reply
+    runner.inputs.clear()
+    odd.heard.clear()
+    call = asyncio.ensure_future(a.ok("send_and_read", line=O, text="boot", reply_when="Hit",
+                                      reply="stop", timeout_s=20))
+    await until(lambda: odd.heard == b"boot\r")
+    w.write(b"mine")
+    await until(lambda: odd.heard.endswith(b"mine"))
+    odd.say(b"Hit any key\r\n")
+    head, out = await asyncio.wait_for(call, 2)
+    assert (head["ended"], head["reply_sent"], head["sent"]) == ("in_use", False, "5 bytes"), head
+    assert "reply was not sent" in head["hint"] and "Hit" in out and odd.heard.endswith(b"mine")
+    w.close()
+    print("another client writes in between: its bytes arrive, the assistant stops  OK")
+
+
+@lab()
+async def test_one_call_ends(a):
+    """The wait for a person, a slow write and the reading share the time of one call."""
+    odd = a.odd
+    odd.on_line = lambda line: odd.later((0.05, "still at it"))
+    with mock.patch.object(mcp_act, "CALL_MAX_S", 4), \
+            mock.patch.object(mcp_act, "AFTER_WAIT_S", 0.5):
+        # (its write takes 2 s: a person has 1.5 s to answer)
+        slow, began = {"line": O, "text": "x" * 41, "char_delay_ms": 50}, time.monotonic()
+        await a.no("send_and_read", "NOT DONE YET", who="asks", timeout_s=1, **slow)
+        assert 1.2 < time.monotonic() - began < 2, time.monotonic() - began
+        began = time.monotonic()
+        call = asyncio.ensure_future(a.ok("send_and_read", "asks", timeout_s=1.9, quiet_ms=5000,
+                                          **slow))
+        await asyncio.sleep(1)
+        a.desk.answer(a.desk.waiting()[0].id, "once", "admin")
+        head, _ = await call
+        assert 3.5 < time.monotonic() - began < 4.5, time.monotonic() - began
+        assert head["ended"] == "timeout" and "less than timeout_s" in head["hint"], head
+        await a.no("send_and_read", "a timeout_s of at most 1", timeout_s=3, **slow)
+        # (frames with 2 s of gaps, answered just in time: all of them go out)
+        call = asyncio.ensure_future(a.ok("can_send", "asks", line=C, listen_s=0.5, gap_ms=400,
+                                          frames=[{"id": "300"}] * 6))
+        await asyncio.sleep(0.8)
+        a.desk.answer(a.desk.waiting()[0].id, "once", "admin")
+        assert (await call)[0]["sent"] == 6, call
+        began = time.monotonic()
+        await a.no("can_send", "NOT DONE YET", who="asks", line=C, listen_s=0.5, gap_ms=400,
+                   frames=[{"id": "301"}] * 6)
+        assert time.monotonic() - began < 1.5, time.monotonic() - began
+    print("one call: waiting, sending and reading within its time  OK")
 
 
 @lab()
@@ -990,6 +1368,22 @@ async def test_can(a):
     await a.ok("can_send", line=C, frames=[{"id": "200"}] * 64, listen_s=0)
     await a.no("can_send", "limited to 100 a second", "Possible again", line=C,
                frames=[{"id": "200"}] * 64)
+    # gaps longer than a frame may wait for its turn are no reason to give one up
+    a.tools.acting._frames.clear()
+    bus.tx.max_age_ms, was = 300, bus.tx.max_age_ms
+    await a.state.can.restart(CAN)
+    await until(lambda: a.state.can.status(CAN)["state"] == "running")
+    head, _ = await a.ok("can_send", line=C, frames=[{"id": "201"}] * 6, gap_ms=150, listen_s=0)
+    assert head["sent"] == 6 and "not_sent" not in head, head
+    bus.tx.max_age_ms = was
+    # a refusal of the bus's own names it, and nothing about who acknowledges
+    bus.tx.allow_ids = "100-1FF"
+    await a.state.can.restart(CAN)
+    head, _ = await a.ok("can_send", line=C, frames=[{"id": "300"}], listen_s=0)
+    assert "allowed" in head["not_sent"][0]["why"] and "acknowledge" not in head["hint"], head
+    bus.tx.allow_ids = ""
+    await a.state.can.restart(CAN)
+    await until(lambda: a.state.can.status(CAN)["state"] == "running")
     # nobody acknowledges: said for the frame, and that the adapter may still send it
     a.peer.set_online(False)
     await asyncio.sleep(1)
@@ -1030,7 +1424,7 @@ async def test_modbus(a):
         await asyncio.sleep(0.3)
         a.desk.person_acted(G, "op", "restarted it")
     head, _ = await call
-    assert "nothing was written: op took the line over" in head and not a.slave.heard, head
+    assert "taken_over: nothing was done" in head and not a.slave.heard, head
     print("Modbus: points and their limits, read now, written and read back  OK")
 
 
@@ -1120,7 +1514,7 @@ async def test_bounds(a):
 def test_lab():
     """A real server, two boards on pseudo-terminals, a CAN bus; one token for one board."""
     if sys.platform == "win32":
-        print("the lab: pseudo-terminals are not there on Windows  SKIP")
+        print("SKIP (part): the lab needs pseudo-terminals, which Windows doesn't have")
         return
     asyncio.run(_lab())
 

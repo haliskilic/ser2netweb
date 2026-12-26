@@ -51,7 +51,7 @@ from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _coer
                        valid_mapping_id)
 from ... import devtokens, live
 from ...changes import secret_field
-from ...desk import Action
+from ...desk import Action, Refused
 from ...history.manager import bus_key
 from ...i18n import _
 from .. import proxy
@@ -335,6 +335,8 @@ class SendBatch:
         self._session: Optional[Session] = session
         self._body: Optional[bytes] = None       # (body(): the ended batch's answer)
         self._forget: Optional[asyncio.TimerHandle] = None
+        # a device token's: what records what became of it (told()), once it ends
+        self.tell: Optional[Callable[[str, bool], None]] = None
         self._timer = asyncio.get_running_loop().call_later(linger_s, self.finish)
         sink.done.add_done_callback(lambda _f: self.finish())
 
@@ -355,6 +357,20 @@ class SendBatch:
         finally:
             self.sink.close("failed", "session-closed")
             self.finished, self.ended = time.time(), time.monotonic()
+        if self.tell is not None:
+            self.tell(*self.told())
+
+    def told(self) -> tuple[str, bool]:
+        """What became of its frames, in words, and whether any went out, or may have (a failed
+        one: it was in the adapter, unless it was dropped from the queue)."""
+        rows = [row or ("failed", "", 0, 0, 0) for row in self.sink.rows()]
+        sent = sum(row[0] == "sent" for row in rows)
+        if sent == len(rows):
+            return device.plural(sent, "frame") + " went out", True
+        why = next(row[1] or row[0] for row in rows if row[0] != "sent")
+        if not any(row[0] in ("sent", "failed") and row[1] != "cancelled" for row in rows):
+            return f"{device.NOTHING} ({why})", False
+        return f"{sent} of {device.plural(len(rows), 'frame')} went out ({why})", True
 
     def settle(self) -> None:
         """Ends it now when every frame has its result (the loop may not have run the
@@ -487,6 +503,10 @@ def batches_of(state: AppState) -> SendBatches:
 
 
 # ---------------------------------------------------------------- answers
+async def _done_within(done: asyncio.Future[None], seconds: float) -> None:
+    await asyncio.wait({done}, timeout=seconds)
+
+
 def _json_bytes(content: Any) -> bytes:
     """`content` as JSONResponse writes it."""
     return json.dumps(content, ensure_ascii=False, allow_nan=False, indent=None,
@@ -846,6 +866,7 @@ class CanCalls:
         if action == "restart":
             if bus.enabled and not self.state.can.lend.is_lent(bus.id):   # (it will run)
                 await self._note(bus.id, "restart", c)
+                device.went(request)   # (also when it doesn't start again)
             why = await self.state.can.restart(bus.id)
             if why:
                 if not c.rest:   # (the same reason in the page's language)
@@ -1089,13 +1110,23 @@ class CanCalls:
         if hub is None:
             return _stopped(c)
         batch = self._submit(hub, bus, c, reqs, refs)
+        batch.tell = device.later(request)
         kept = batches_of(self.state).add(batch)
-        if wait > 0 and not batch.sink.complete:
-            await asyncio.wait({batch.sink.done}, timeout=wait)
+        why: Optional[Refused] = None
+        if not batch.sink.complete:
+            # (whoever takes the bus from a device token: what it still has queued never goes)
+            device.lasting(request, batch.sink.done, batch.cancel)
+            if wait > 0:
+                try:
+                    await device.during(request, _done_within(batch.sink.done, wait))
+                except Refused as e:
+                    why = e
         batch.settle()
         answer = batch.view(bus.id, answer=True)
         if not kept:
             answer["batch"] = None
+        if why is not None:
+            return device.refused(why, **answer, sent=batch.told()[1])
         return JSONResponse(answer)
 
     def _batch(self, request: Request, c: Caller,
@@ -1138,7 +1169,10 @@ class CanCalls:
         if batch is None:
             return self._no_batch(c)
         if wait > 0 and batch.finished is None and not batch.sink.complete:
-            await asyncio.wait({batch.sink.done}, timeout=wait)
+            try:
+                await device.reading(request, self.state, _done_within(batch.sink.done, wait))
+            except Refused as e:
+                return device.refused(e)
         batch.settle()
         return Response(batch.body(bus.id, results), media_type="application/json")
 
@@ -1567,7 +1601,7 @@ def _api_endpoint(handler: Handler, role: str) -> Callable[..., Any]:
         if c.rank < ROLE_RANK[role]:
             return _error(403, "forbidden", f"an {role} token is needed" if role == "admin"
                           else f"an {role} or admin token is needed")
-        return await handler(request, c)
+        return await device.recorded(request, handler(request, c))
     return endpoint
 
 

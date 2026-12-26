@@ -108,10 +108,13 @@ async def _exchange(link: Any, inbox: Inbox, data: bytes, until: Until, timeout:
     try:
         inbox.take_raw()   # (what came before is no answer)
         inbox.lost = False
-        before()
         start = time.monotonic()
+
+        async def write() -> None:   # (one step: nothing comes between the two)
+            before()
+            await link.write(data)
         try:
-            await asyncwait.wait_for(link.write(data), timeout)
+            await asyncwait.wait_for(write(), timeout)
         except asyncio.TimeoutError:
             raise LinkError("port", "the bytes were handed to the port, which is not sending "
                                     f"(for {timeout:g} s; flow control?)") from None

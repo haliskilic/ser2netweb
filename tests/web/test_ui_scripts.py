@@ -19,7 +19,8 @@ this process (tests/_app_page.py: no server, any answer can be changed or held b
   * can-signals.js: value names that repeat or name a few values only, a start value outside
     the range, big whole numbers, the simulation's emptied and refused fields, the messages of
     a bus started later;
-  * can-trace.js: the list after its oldest frames went, the table of identifiers bounded.
+  * can-trace.js: the list after its oldest frames went, the table of identifiers bounded;
+  * devtokens.js: "Read" stays on "Yes" while a device token has any other right.
 
 Opt-in: needs `pip install playwright && python -m playwright install chromium`. Skipped when
 Playwright or its browser is missing, unless SER2NETWEB_UI_TESTS=1.
@@ -1117,7 +1118,28 @@ async def can_trace(w):
     assert after - before < 12, f"300000 identifiers: heap {before:.0f} -> {after:.0f} MB"
 
 
+async def device_token_rights(w):
+    page = w.page
+    await page.goto(BASE + "/settings/device-tokens/new")
+
+    async def radio(right, value):
+        return await page.evaluate(
+            """([r, v]) => { const i = document.querySelector(`input[name=right_${r}][value=${v}]`);
+            return [i.checked, i.disabled]; }""", [right, value])
+    assert await radio("read", "free") == [True, False]
+    await page.check("input[name=right_read][value=no]")
+    assert await radio("read", "no") == [True, False]      # (nothing else is chosen: it may)
+    await page.check("input[name=right_send][value=ask]")
+    assert await radio("read", "free") == [True, False] and await radio("read", "no") == [False, True]
+    await page.check("input[name=right_send][value=no]")
+    assert await radio("read", "no") == [False, False]
+    for preset in await page.query_selector_all("[data-preset]"):
+        await preset.click()
+        assert (await radio("read", "free"))[0]
+
+
 CHECKS = [
+    (device_token_rights, BOARDS, {}),
     (console_editor, BOARDS, {}), (console_bulk, BOARDS, {}), (console_jobs, BOARDS, {}),
     (console_replay, BOARDS, {}), (console_lines, BOARDS, {}),
     (history_marks, BOARDS, {}),

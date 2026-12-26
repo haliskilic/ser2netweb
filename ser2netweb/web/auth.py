@@ -570,9 +570,10 @@ def acting_token(cfg: AppConfig, token: ApiToken, state: AppState | None = None
     """The token as a request acts with it: an admin-issued one as it is; a personal one
     (config.PersonalToken) with its account's role now, at most the token's own role, or
     None when its account can't act any more (gone, LDAP/OIDC switched off, or its groups gave
-    no role at its last sign-in; with `state`, also when it is resting: token_rests) or an admin
-    switched personal tokens off (personal_tokens_off). A device token is None here: what
-    it reaches depends on the request (check_api_token), never on a role alone."""
+    no role at its last sign-in; with `state`, also when it is resting, or that can't be told
+    yet: token_rests) or an admin switched personal tokens off (personal_tokens_off). A device
+    token is None here: what it reaches depends on the request (check_api_token), never on a
+    role alone."""
     from .. import devtokens
     from ..config import PersonalToken
 
@@ -583,14 +584,15 @@ def acting_token(cfg: AppConfig, token: ApiToken, state: AppState | None = None
     if personal_tokens_off(cfg, token):
         return None
     owner = cfg.token_owner(token)
-    if owner is None or (state is not None and token_rests(cfg, state, token)):
+    if owner is None or (state is not None and token_rests(cfg, state, token) is not False):
         return None
     return dataclasses.replace(token, role=lower_role(owner.role, token.role))
 
 
-def token_rests(cfg: AppConfig, state: AppState, token: ApiToken | None) -> bool:
+def token_rests(cfg: AppConfig, state: AppState, token: ApiToken | None) -> bool | None:
     """Has the LDAP / OIDC account of this personal token not signed in for the days an admin
-    set (personal_token_idle_days, 0: that never counts)? The token works again once it has."""
+    set (personal_token_idle_days, 0: that never counts)? The token works again once it has.
+    None: the sign-ins are not read yet (just after the start)."""
     from .. import devtokens
     from ..config import PersonalToken
 
@@ -598,7 +600,7 @@ def token_rests(cfg: AppConfig, state: AppState, token: ApiToken | None) -> bool
         return False
     owner = cfg.token_owner(token)
     return owner is not None and devtokens.owner_rests(
-        state, owner, token.created, cfg.personal_token_idle_days) is True
+        state, owner, token.created, cfg.personal_token_idle_days)
 
 
 def personal_tokens_off(cfg: AppConfig, token: ApiToken | None) -> bool:
@@ -759,6 +761,9 @@ def check_api_token(conn: HTTPConnection, cfg: AppConfig, state: AppState, what:
     if isinstance(token, devtokens.DeviceToken):
         return _check_device_token(conn, state, token, what)
     acting = acting_token(cfg, token, state) if token is not None else None
+    if token is not None and acting is None and not token.expired() \
+            and not personal_tokens_off(cfg, token) and token_rests(cfg, state, token) is None:
+        return _stop_refusal(devtokens.STARTING), token
     if token is None or token.expired() or acting is None:
         from .routes.common import client_ip
 

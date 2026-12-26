@@ -33,17 +33,18 @@ import stat
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from contextlib import suppress as _suppress
 from logging.handlers import RotatingFileHandler
 from typing import Any, Optional
 
-from . import (accounts, changes, clock, clockwatch, devtokens, envvars, logsetup, storage,
-               tlsreload)
+from . import (accounts, changes, clock, clockwatch, devtokens, envvars, logsetup, signins,
+               storage, tlsreload)
 from .can.manager import CanManager
 from .capture import Captures
 from .certwatch import CertWatch
 from .config import (
-    AppConfig, ConfigError, ConfigStore, ConfigWriteError, User, lock_down_dir,
+    ApiToken, AppConfig, ConfigError, ConfigStore, ConfigWriteError, PersonalToken, User, lock_down_dir,
     mapping_file, node_name as configured_name, unstorable_text, valid_mapping_id,
 )
 from .contentwatch import ContentWatch
@@ -90,6 +91,7 @@ AUDIT_LOG_MAX_BYTES = 5 * 1024 * 1024  # rotate audit.log past 5 MB (one backup 
 # hourly retention deletes an older file once its first record is past the limit. audit.log
 # then keeps up to AUDIT_FILES_KEPT older files (audit.log.1 ...), so the period fits.
 AUDIT_FILES_KEPT = 5
+SIGN_INS_EVERY_S = 5.0   # sign-ins.json is written at most this often
 # all.log could not be renamed for its rotation (Windows: another program has it open):
 # written on, and rotated at the first record after this many seconds
 ROLL_RETRY_S = 60.0
@@ -807,8 +809,12 @@ class AppState:
         # when each REST API token was last used: token id ('' for api_token_hash's) ->
         # epoch seconds; in memory only (a save on every request would push out backups)
         self.api_token_used: dict[str, float] = {}
-        # when each account last signed in (from audit.log, then every session issued)
+        # when each account last signed in (from its file and audit.log, then every session
+        # issued); the file as it was read or written last, the task that writes it
         self.signins = SignIns()
+        self._signins_kept, self._signins_due = "", False
+        self._signins_task: Optional[asyncio.Task[None]] = None
+        self._signins_stop = asyncio.Event()
         # sessions issued per account (Ctx.set_session), and that count with the account's
         # pwd_version right after its "Sign out my other sessions": the same again means no
         # other session was made since, so the next click has nothing to end (and doesn't
@@ -1359,16 +1365,70 @@ class AppState:
                 await self.expire_external_accounts()
             except Exception as e:  # never let maintenance crash the loop
                 self.log(f"removing unused LDAP/OIDC accounts failed: {e}")
+            try:
+                await self.revoke_outlived_tokens()
+            except Exception as e:  # never let maintenance crash the loop
+                self.log(f"removing device tokens of expired access tokens failed: {e}")
+            # (without the accounts that are gone; until when they are all on record)
+            self.keep_sign_ins(refresh=True)
             await asyncio.sleep(LOG_MAINTENANCE_INTERVAL)
 
     # ---------------- sign-ins: last sign-in, unused LDAP/OIDC accounts ----------------
     async def load_sign_ins(self) -> None:
-        """Read the sign-ins on record in the audit log (ser2netweb/signins.py)."""
+        """Read the sign-ins on record: their own file, and the audit log (ser2netweb/signins.py)."""
+        self._signins_stop.clear()
+        try:
+            self.signins.restore(await asyncio.to_thread(signins.read_file, self.signins_path))
+        except (OSError, ValueError) as e:
+            self.log(f"{signins.FILE} could not be read, the sign-ins come from the audit log "
+                     f"alone: {e}")
         try:
             await asyncio.to_thread(lambda: self.signins.load(self.read_audit()))
         except Exception as e:  # still usable: sign-ins from now on count
             self.signins.loaded = True
             self.log(f"could not read the sign-ins in the audit log: {e}")
+        self.keep_sign_ins()
+
+    @property
+    def signins_path(self) -> str:
+        return os.path.join(self.data_dir, signins.FILE)
+
+    def signed_in(self, user: User) -> None:
+        """A session was issued for this account."""
+        self.signins.note(user.username, user.source)
+        self.keep_sign_ins()
+
+    def keep_sign_ins(self, refresh: bool = False) -> None:
+        """Have the sign-ins' file say what is known now: written in a thread, at most once per
+        SIGN_INS_EVERY_S. (Not before it has been read.) `refresh`: also when that hasn't
+        changed: it says until when sign-ins were recorded."""
+        self._signins_due |= refresh
+        if self.signins.loaded and (self._signins_task is None or self._signins_task.done()):
+            self._signins_task = asyncio.ensure_future(self._write_sign_ins())
+
+    async def _stop_sign_ins(self) -> None:
+        """The last ones, that still waited to be written."""
+        self._signins_stop.set()
+        self.keep_sign_ins(refresh=True)
+        if self._signins_task is not None:
+            await asyncio.wait({self._signins_task}, timeout=SIGN_INS_EVERY_S)
+
+    async def _write_sign_ins(self) -> None:
+        while True:
+            now, users = time.time(), self.config.users
+            text = self.signins.text(users, 0)
+            if text == self._signins_kept and not self._signins_due:
+                return
+            self._signins_due = False
+            try:
+                await asyncio.to_thread(signins.write_file, self.signins_path,
+                                        self.signins.text(users, now))
+            except OSError as e:   # (tried again with the next sign-in, and hourly)
+                self.log(f"{signins.FILE} could not be written: {e}")
+                return
+            self._signins_kept = text
+            with _suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._signins_stop.wait(), SIGN_INS_EVERY_S)
 
     async def expire_external_accounts(self) -> list[User]:
         """Remove the LDAP/OIDC accounts not signed in for external_users_expire_days
@@ -1383,10 +1443,11 @@ class AppState:
                 return []
             before = self.config.users
             tokens, devices = self.config.personal_tokens, self.config.device_tokens
+            makers, at = devtokens.makers(self.config), storage.now()
             library = copy.deepcopy(self.config.console_library)
             self.config.users = [u for u in before if not any(u is g for g in gone)]
-            self.config.prune_personal_tokens()  # (their access tokens go with them,
-            self._prune_library()                # and their saved console commands)
+            pruned = self.config.prune_personal_tokens(at)  # (their access tokens go with them,
+            self._prune_library()                           # and their saved console commands)
             try:  # removing accounts can't make a valid config invalid: like the CLI's
                 await self.write_config(validate=False)
             except Exception as e:   # (whatever the save raised: nothing is half removed)
@@ -1395,6 +1456,8 @@ class AppState:
                 self.config.console_library = library
                 self.log(f"could not save the removal of unused LDAP/OIDC accounts: {e}")
                 return []
+            self._tell_outlived(pruned, makers, at)
+            self.tell_desk(devices)
         for u in gone:
             last = self.signins.last(u)
             seen = time.strftime("%Y-%m-%d", time.localtime(last)) if last else "none on record"
@@ -1405,6 +1468,36 @@ class AppState:
                        f"{u.username}: {u.source}, no sign-in for {days} days (last: {seen})",
                        user="(maintenance)")
         return gone
+
+    async def revoke_outlived_tokens(self) -> None:
+        """Device tokens made with a REST token that has expired since: they were refused from
+        that moment (devtokens.stopped); now they go."""
+        now, there = storage.now(), devtokens.makers(self.config)
+        if any(devtokens.outlived(t, there, now) for t in self.config.device_tokens):
+            async with self.edit_config():
+                pass   # (it drops them)
+
+    def _tell_outlived(self, pruned: Sequence[object], makers: dict[str, ApiToken],
+                       now: float) -> None:
+        """Logs and audits the device tokens among `pruned` that went with the REST token they
+        were made with (`makers`: those there were). Those of a deleted account went with it."""
+        for t in pruned:
+            if not isinstance(t, devtokens.DeviceToken) or not t.made_by or (
+                    t.user and self.config.get_user(t.user) is None):
+                continue
+            self.api_token_used.pop(t.id, None)
+            maker = makers.get(t.made_by)
+            person = isinstance(maker, PersonalToken)
+            why = "a token that is gone" if maker is None else \
+                f"the {'access token' if person else 'API token'} {maker.audit_label}, " + (
+                    "which has expired" if maker.expired(now) else
+                    "whose account was deleted" if isinstance(maker, PersonalToken)
+                    and self.config.get_user(maker.user) is None
+                    else "which was revoked" if maker.id else "which was replaced or revoked")
+            text = f"{devtokens.described(self.config, t)}: made with {why}"
+            self.log(f"device token revoked: {text}")
+            self.audit("local", "device_token_revoke", (f"{t.user}'s " if t.user else "") + text,
+                       user="(with its access token)" if person else "(with its API token)")
 
     # ---------------- first-run setup ----------------
     @property
@@ -1624,10 +1717,12 @@ class AppState:
 
     def tell_desk(self, before: list[devtokens.DeviceToken]) -> None:
         """What a device token that was changed, revoked or stopped by a change of the settings
-        (`before`: the tokens there were) still does on the lines ends now."""
+        (`before`: the tokens there were) still does on the lines ends now, and what any does on
+        a line that is connected to something else since."""
         for token in before:
             if devtokens.live(self, token.id) != token:
                 self.desk.token_changed(token.id)
+        self.desk.lines_changed()
 
     def _layers(self) -> tuple[list[dict], list[dict]]:
         return ([m.to_dict() for m in self.config.mappings],
@@ -1659,6 +1754,7 @@ class AppState:
             saved_snapshot = _snapshot(self.saved)
             layers = self._layers()
             lines, tokens = self.line_keys(), list(self.config.device_tokens)
+            makers, now = devtokens.makers(self.config), storage.now()
             before = self.disk_config().to_dict()
             edit = ConfigEdit()
 
@@ -1670,8 +1766,9 @@ class AppState:
                 yield edit
                 # an account deleted (or given another sign-in method): its access tokens go
                 # with it, in the same save; so do its saved console commands, and those of
-                # a mapping that is gone from the live and the saved configuration
-                self.config.prune_personal_tokens()
+                # a mapping that is gone from the live and the saved configuration (and the
+                # device tokens made with a REST token that is gone or has expired)
+                pruned = self.config.prune_personal_tokens(now)
                 self._prune_library()
                 # (and a gone mapping's default bootloader environment and board)
                 bootenv_section.prune(self.config.bootenv, self._mapping_ids())
@@ -1714,6 +1811,7 @@ class AppState:
                 raise error
             edit.saved, edit.backed_up = True, save.result()
             self.tell_desk(tokens)
+            self._tell_outlived(pruned, makers, now)
             # (write_config left what config.json still has in tolerated)
             self.still_accepted(live_still, dict(self.config.tolerated))
             if cancelled:
@@ -1776,6 +1874,7 @@ class AppState:
                 with _suppress(asyncio.CancelledError):
                     await task
         self._maint_task = self._requests_task = None
+        await self._stop_sign_ins()
         self.failed_logins.flush()  # failed sign-ins counted but not recorded yet
         for records in (self.view_records, self.console_writes, self.exchange_records,
                         self.api_auth_failures):

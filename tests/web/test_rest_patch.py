@@ -119,6 +119,8 @@ def test_spec():
                                         # mapping's bootloader settings: operators)
                                         or "/bootenv" in rel
                                         or rel == "/mappings/{mid}/bootloader"
+                                        # (what assistants do and ask for: operators)
+                                        or rel == "/assistants"
                                         # (device tokens: their account's or an admin's)
                                         or rel.startswith("/device-tokens")),\
                 (method, rel)

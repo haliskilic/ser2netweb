@@ -1,5 +1,5 @@
-// The form of a device token (Settings -> Device tokens): the lines' filter box and count, and
-// the presets. Without this script the form works as it is.
+// The form of a device token (Settings -> Device tokens): the lines' filter box and count, the
+// presets, and "Read", which any other right needs. Without this script the form works as it is.
 (function () {
   "use strict";
   var form = document.querySelector("[data-device-token]");
@@ -36,6 +36,21 @@
     tell();
   }
 
+  // ---- whatever a token may do needs "Read" too: it stays on "Yes" meanwhile
+  var radios = [].slice.call(form.querySelectorAll("input[type=radio][name^=right_]"));
+  var reading = function () {
+    var acts = radios.some(function (r) {
+      return r.checked && r.name !== "right_read" && r.value !== "no";
+    });
+    radios.forEach(function (r) {
+      if (r.name !== "right_read") return;
+      if (acts) r.checked = r.value === "free";
+      r.disabled = acts && r.value === "no";
+    });
+  };
+  form.addEventListener("change", reading);
+  reading();
+
   // ---- the presets: they only set the choices below them
   var presets = form.querySelector("[data-presets]");
   presets.hidden = false;
@@ -43,8 +58,7 @@
     var b = e.target.closest("[data-preset]");
     if (!b) return;
     var rights = JSON.parse(b.getAttribute("data-preset"));
-    [].forEach.call(form.querySelectorAll("input[type=radio][name^=right_]"), function (r) {
-      r.checked = r.value === (rights[r.name.slice(6)] || "no");
-    });
+    radios.forEach(function (r) { r.checked = r.value === (rights[r.name.slice(6)] || "no"); });
+    reading();
   });
 })();

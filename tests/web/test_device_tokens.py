@@ -23,6 +23,7 @@ import dataclasses
 import json
 import re
 import time
+from unittest import mock
 
 import os
 import sys
@@ -30,10 +31,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from tests._asgi import App
 from tests._server import free_port
 
-from ser2netweb import devtokens
-from ser2netweb.config import AppConfig, ConfigError, _drop_backup_account
+from ser2netweb import devtokens, storage
+from ser2netweb.config import ApiToken, AppConfig, ConfigError, _drop_backup_account
 from ser2netweb.devtokens import DeviceToken, Reach, route_right
 from ser2netweb.web.auth import hash_token
+from ser2netweb.web.routes import device_tokens
 
 MINE, OTHER, BUS, BUS2 = "aa11", "bb22", "cc33", "dd44"
 FULL = {r: "free" for r in devtokens.RIGHTS}
@@ -97,11 +99,15 @@ def test_config():
                  expires="soon", act_until="later", paused="no", role="admin"),
            entry(2, name="rig1"), entry(3, sha256="zz"), entry(4, lines="*"), "text",
            entry(5, lines=["m-a", "*"], rights=None), entry(1, name="same-id"),
-           entry(6, user="gone"), entry(7, expires=True, act_until=float("nan"))]
+           entry(6, user="gone"), entry(7, expires=True, act_until=float("nan")),
+           entry(8, rights={"send": "free", "run": "ask"}),
+           entry(9, rights={"read": "no", "control": "free"})]
     cfg = AppConfig.from_dict({"device_tokens": odd})
     cfg.validate()
     got = {t.name: t for t in cfg.device_tokens}
-    assert list(got) == ["rig1", "rig5", "same-id", "rig7"], list(got)
+    assert list(got) == ["rig1", "rig5", "same-id", "rig7", "rig8", "rig9"], list(got)
+    # (whatever a token does needs the right to read: without it, it has none)
+    assert got["rig8"].rights == {} == got["rig9"].rights, got["rig8"]
     a = got["rig1"]
     assert a.rights == {"read": "free", "run": "ask"} and a.lines == ("m-a",), a
     assert a.expired() and a.act_ended() and a.paused is True and a.role == "viewer", a
@@ -110,9 +116,12 @@ def test_config():
     assert got["rig7"].expired() and got["rig7"].act_ended(), got["rig7"]
     notes = "\n".join(cfg.load_notes)
     for part in ('"soon"', "entry #2", "entry #3", "entry #4", "entry #5",
-                 "its rights are now read, run (asks)", "accounts that no longer exist"):
+                 "its rights are now read, run (asks)", "accounts that no longer exist",
+                 "('rig8') had rights to do something without \"read\"",
+                 "('rig9') had rights to do something without \"read\""):
         assert part in notes, (part, notes)
-    for raw, days in ((-4, 30), ("x", 30), (True, 30), (1e9, 3650), (0, 0), (None, 30)):
+    for raw, days in ((-4, 30), ("x", 30), (True, 30), (1e9, 3650), (0, 0), (None, 30),
+                      (0.5, 1), (29.2, 30), (float("nan"), 30)):   # (never "never" by rounding)
         assert AppConfig.from_dict({"device_token_idle_days": raw}).device_token_idle_days \
             == days, raw
     assert AppConfig.from_dict({"device_tokens_enabled": "yes"}).device_tokens_enabled is False
@@ -127,6 +136,8 @@ def test_may():
                                                               "run": "free", "fly": "free"})
     assert [t.may("m-a", r) for r in ("read", "send", "run", "control", "fly")] \
         == ["free", "ask", "free", "", ""]
+    less = dataclasses.replace(t, rights={"send": "free", "run": "ask"})
+    assert not [r for r in devtokens.RIGHTS if less.may("m-a", r)], "acts without reading"
     assert t.may("m-b", "read") == "" and not t.acts_on("m-b") and t.acts_on("m-a")
     everywhere = dataclasses.replace(t, lines=("*",), rights={"read": "free"})
     assert everywhere.may("c-x", "read") == "free" and not everywhere.acts_on("c-x")
@@ -408,6 +419,241 @@ def test_works(app):
     print("works: its switch, pause, end, account and the days without a sign-in  OK")
 
 
+def test_made_with(app):
+    """One made with an access token (9: eve's) goes with it, and rests with it."""
+    state, cfg = app.state, app.state.config
+    before = list(cfg.device_tokens)
+    maker = next(t for t in cfg.personal_tokens if t.id == f"{9:016x}")
+
+    def ask(n):
+        st, _h, body = app.call("GET", f"/api/v1/mappings/{MINE}", headers=bearer(n))
+        return st, json.loads(body).get("detail", "") if st != 200 else ""
+
+    # config.json: its maker's id is kept; one whose maker isn't there goes, with a note
+    raw = config([entry(20, made_by=f"{9:016x}"), entry(21, made_by=f"{7:016x}"),
+                  entry(22, made_by=["?"]), entry(23)],
+                 personal_tokens=cfg.to_dict()["personal_tokens"])
+    loaded = AppConfig.from_dict(raw)
+    assert [t.name for t in loaded.device_tokens] == ["rig20", "rig23"], loaded.device_tokens
+    assert any("rig21" in n and "rig22" in n for n in loaded.load_notes), loaded.load_notes
+    assert loaded.to_dict()["device_tokens"][0]["made_by"] == f"{9:016x}"
+    assert "made_by" not in loaded.to_dict()["device_tokens"][1]
+
+    cfg.device_tokens = [*before, *loaded.device_tokens]
+    try:
+        assert ask(20) == (200, "") == ask(23)
+        cfg.personal_tokens_enabled = False
+        assert ask(20)[0] == 401 and "switched off" in ask(20)[1] and ask(23)[0] == 200
+        cfg.personal_tokens_enabled, cfg.personal_token_idle_days = True, 20
+        state.signins._last.clear()
+        assert ask(20)[0] == 401 and "rests" in ask(20)[1] and ask(23)[0] == 200, ask(20)
+        cfg.personal_token_idle_days, eve = 0, cfg.get_user("eve")
+        eve.role = "viewer"
+        assert ask(20)[0] == 401 and "no longer an operator" in ask(20)[1], ask(20)
+        eve.role = "operator"
+        # over: refused at once, gone with the hourly look (or any change), and why
+        maker.expires = time.time() - 1
+        assert ask(20)[0] == 401 and "expired" in ask(20)[1], ask(20)
+        app.loop.run_until_complete(state.revoke_outlived_tokens())
+        left = [t.name for t in cfg.device_tokens]
+        assert "rig20" not in left and "rig23" in left, left
+        with open(state.audit_path, encoding="utf-8") as f:
+            said = [x for x in f if "device_token_revoke" in x]
+        assert len(said) == 1 and "rig20: " in said[0] \
+            and "eve (token:rig9), which has expired" in said[0], said
+    finally:
+        maker.expires, cfg.device_tokens = 0.0, before
+        cfg.personal_tokens_enabled, cfg.personal_token_idle_days = True, 0
+    print("made with an access token: ends, rests and goes with it  OK")
+
+
+def test_made_with_api_token(app):
+    """One made with a named API token, or the main one, goes with that one too."""
+    state, cfg = app.state, app.state.config
+    before = list(cfg.device_tokens)
+    main, named = raw_token(40), raw_token(41)
+    new = {"lines": "*", "rights": {"read": "free"}, "account": False}
+
+    def make(raw, name, **more):
+        st, _h, body = app.call("POST", "/api/v1/device-tokens", json_body={
+            **new, "name": name, **more}, headers={"Authorization": f"Bearer {raw}"})
+        return st, json.loads(body)
+
+    def works(made):
+        st, _h, body = app.call("GET", "/api/v1/info", headers={
+            "Authorization": "Bearer " + made["token"]})
+        return st, json.loads(body).get("detail", "") if st != 200 else ""
+
+    async def edit(change):
+        async with state.edit_config():
+            change()
+
+    def run(change):
+        n = len(said())
+        app.loop.run_until_complete(edit(change))
+        return said()[n:]
+
+    def said():
+        with open(state.audit_path, encoding="utf-8") as f:
+            return [x for x in f if "device_token_revoke" in x]
+
+    def main_is(raw, role="admin"):
+        cfg.api_token_hash, cfg.api_token_role = hash_token(raw) if raw else "", role
+    try:
+        run(lambda: main_is(main))
+        run(lambda: cfg.api_tokens.append(ApiToken(
+            id="ab" * 8, name="lab", sha256=hash_token(named), role="admin", created=1.0,
+            expires=time.time() + 5 * 86400)))
+        (st, a), (_s, b), (_s, c) = make(main, "a"), make(named, "b", expires_days=0), \
+            make(named, "c")
+        assert st == 201 and (a["made_with"], b["made_with"]) == ("api-token", "lab"), (a, b)
+        assert b["expires"] == cfg.api_tokens[-1].expires, "no longer than its maker"
+        assert [works(t)[0] for t in (a, b, c)] == [200, 200, 200]
+        raw = cfg.to_dict()
+        assert cfg.api_token_hash[:12] not in json.dumps(raw["device_tokens"])
+        # config.json as it is: they stay; without the tokens they were made with: gone, a note
+        assert len(AppConfig.from_dict(raw).device_tokens) == len(before) + 3
+        for less in ({"api_token_hash": hash_token("another")}, {"api_tokens": []}):
+            loaded = AppConfig.from_dict({**raw, **less})
+            left = {t.name for t in loaded.device_tokens} & {"a", "b", "c"}
+            assert left == ({"b", "c"} if "api_token_hash" in less else {"a"}), left
+            assert any("made with a REST token that no longer exists" in n
+                       for n in loaded.load_notes), loaded.load_notes
+        # the main token's role: with less than an operator's they rest, and are back with it
+        assert run(lambda: main_is(main, "viewer")) == []
+        assert works(a) == (401, "the API token it was made with only reads now")
+        assert run(lambda: main_is(main)) == [] and works(a)[0] == 200
+        # it is replaced: what it made goes, and why
+        lines = run(lambda: main_is(raw_token(42)))
+        assert len(lines) == 1 and "made with the API token api-token, which was replaced or " \
+            "revoked" in lines[0] and "a: " in lines[0] and "(with its API token)" in lines[0], lines
+        assert works(a)[0] == 401 and works(b)[0] == 200
+        st, a = make(raw_token(42), "a")
+        assert st == 201 and len(run(lambda: main_is(""))) == 1 and works(a)[0] == 401
+        # the named one expires (b, c end with it at the latest), or is revoked
+        cfg.api_tokens[-1].expires = time.time() - 1
+        assert works(b)[0] == works(c)[0] == 401 and "expired" in works(c)[1], works(c)
+        cfg.api_tokens[-1].expires = 0.0
+        assert works(c)[0] == 200
+        lines = run(lambda: cfg.api_tokens.pop())
+        assert len(lines) == 2 and all(
+            "made with the API token api-token:lab, which was revoked" in x for x in lines), lines
+        assert [t.name for t in cfg.device_tokens] == [t.name for t in before]
+        # it was there when the call was checked, not any more when the token is made
+        gone = device_tokens.Manager("", "", "admin", "api-token:lab", "1", 0.0, "ab" * 8)
+        try:
+            app.loop.run_until_complete(device_tokens.make(
+                state, gone, name="late", lines="*", rights={"read": "free"}, for_account=False))
+            raise AssertionError("made with a token that is gone")
+        except ConfigError as e:
+            assert "revoked meanwhile" in str(e), e
+    finally:
+        cfg.device_tokens, cfg.api_token_hash, cfg.api_tokens = before, "", []
+        cfg.api_token_role = "admin"
+    print("made with an API token: goes with it, replaced, revoked or expired  OK")
+
+
+def test_resting_maker(app):
+    """While its account rests, an access token (9: eve's) neither makes a device token nor
+    changes one: it would go on that way without anybody signing in. Pausing goes on."""
+    state, cfg = app.state, app.state.config
+    before = list(cfg.device_tokens)
+    maker = next(t for t in cfg.personal_tokens if t.id == f"{9:016x}")
+    new = {"name": "fresh", "lines": "*", "rights": {"read": "free"}}
+
+    def ask(method, path="", body=None):
+        st, h, text = app.call(method, "/api/v1/device-tokens" + path, json_body=body,
+                               headers=bearer(9))
+        return st, json.loads(text), dict(h)
+    state.signins._last.clear()
+    try:
+        cfg.device_tokens = [*before, dataclasses.replace(
+            before[0], id=f"{30:016x}", name="hers", user="eve", source="oidc", paused=False)]
+        path = f"/{30:016x}"
+        for method, where, body in (("POST", "", new), ("PATCH", path, {"expires_days": 0}),
+                                    ("PATCH", path, {"paused": True, "act_hours": 5})):
+            st, got, _h = ask(method, where, body)
+            assert (st, got["error"]) == (403, "resting") and "30 days" in got["detail"], got
+        assert cfg.device_tokens[-1].name == "hers" and not cfg.device_tokens[-1].paused
+        assert ask("PATCH", path, {"paused": True})[0] == 200
+        assert ask("PATCH", path, {"paused": False})[0] == 200
+        state.signins.loaded = False
+        assert ask("POST", body=new)[:1] == (503,)
+        state.signins.loaded = True
+        state.signins.note("eve", "oidc", time.time() - 29 * 86400)
+        assert ask("PATCH", path, {"act_hours": 5})[0] == 200
+        st, made, _h = ask("POST", body=new)
+        assert st == 201, made
+
+        def works():
+            return app.call("GET", "/api/v1/info", headers={
+                "Authorization": "Bearer " + made["token"]})[0]
+        # it was made just now, but that is no sign-in of eve's: the access token's making was
+        assert works() == 200
+        state.signins._last.clear()
+        assert works() == 401
+        maker.created = time.time()
+        assert works() == 200
+        assert ask("DELETE", path)[0] == 200
+    finally:
+        maker.created, cfg.device_tokens = time.time() - 100 * 86400, before
+        state.signins._last.clear()
+    print("an access token of a resting account makes and changes no device token  OK")
+
+
+def test_starting(app):
+    """Until the sign-ins are read, the access token of an account that may rest waits too."""
+    state, cfg = app.state, app.state.config
+    cfg.personal_token_idle_days, state.signins.loaded = 20, False
+    try:
+        st, h, body = app.call("GET", "/api/v1/info", headers=bearer(9))
+        assert (st, json.loads(body)["error"]) == (503, "starting"), (st, body)
+        assert dict(h)["retry-after"] == "2", h
+        state.signins.loaded = True
+        st, _h, body = app.call("GET", "/api/v1/info", headers=bearer(9))
+        assert st == 401 and "not signed in for 20 days" in body, (st, body)
+    finally:
+        cfg.personal_token_idle_days, state.signins.loaded = 0, True
+    assert app.call("GET", "/api/v1/info", headers=bearer(9))[0] == 200
+    print("just after the start an access token whose account may rest is told to wait  OK")
+
+
+def test_clock(app):
+    """The end times are made with the clock they are checked with (storage.now(), for what is
+    removed by its age, goes on from the start's when the clock is set)."""
+    cfg = app.state.config
+    before = list(cfg.device_tokens)
+    app.state.signins.note("eve", "oidc")
+    try:
+        with mock.patch.object(storage, "now", lambda: time.time() - 40 * 86400):
+            st, _h, body = app.call("POST", "/api/v1/device-tokens", headers=bearer(9), json_body={
+                "name": "clock", "lines": "*", "rights": {"read": "free"}, "expires_days": 1,
+                "act_hours": 1})
+            assert st == 201, body
+            t = cfg.device_tokens[-1]
+            assert abs(t.created - time.time()) < 60 and abs(t.expires - time.time() - 86400) < 60
+            assert abs(t.act_until - time.time() - 3600) < 60 and not t.expired(), t
+            eve = cfg.get_user("eve")
+            app.state.signins._last.clear()
+            assert devtokens.owner_rests(app.state, eve, time.time() - 31 * 86400, 30) is True
+    finally:
+        cfg.device_tokens = before
+    print("end times count from the clock they are compared with  OK")
+
+
+def test_names_once(app):
+    """However many lines and tokens: every name is looked up once per answer."""
+    cfg = app.state.config
+    with mock.patch.object(devtokens, "line_name", side_effect=AssertionError("one by one")), \
+            mock.patch.object(devtokens, "line_names", wraps=devtokens.line_names) as names:
+        assert app.call("GET", "/api/v1/device-tokens", headers=bearer(9))[0] == 200
+        assert names.call_count == 1
+        got = devtokens.view(cfg, next(t for t in cfg.device_tokens if t.lines == ("*",)))
+        assert [e["name"] for e in got["lines"]] == ["Board", "Neighbour", "Bench", "Foreign bus"]
+        assert names.call_count == 2
+    print("names: one look-up per answer  OK")
+
+
 # ---------------------------------------------------------------- a line that goes
 def test_gone_line(app):
     state = app.state
@@ -465,6 +711,12 @@ def main():
         test_paused_mcp(app)
         test_base_path(app)
         test_works(app)
+        test_made_with(app)
+        test_made_with_api_token(app)
+        test_resting_maker(app)
+        test_starting(app)
+        test_clock(app)
+        test_names_once(app)
         test_gone_line(app)
     print("ALL OK")
 
