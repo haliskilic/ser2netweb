@@ -27,7 +27,7 @@ license-files = ["LICENSE", "NOTICE", "COMMERCIAL_LICENSE.md", "THIRD-PARTY-NOTI
 authors = [{ name = "Halis KILIÇ", email = "mail@haliskilic.com.tr" }]
 keywords = ["serial", "serial-port", "rs232", "rs485", "usb-serial", "rfc2217", "telnet",
             "serial-over-ip", "serial-to-ethernet", "ser2net", "modbus", "modbus-gateway",
-            "mqtt", "sparkplug", "can-bus", "socketcan", "web-ui", "iot"]
+            "mqtt", "sparkplug", "home-assistant", "can-bus", "socketcan", "mcp", "web-ui", "iot"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Web Environment",

@@ -1,10 +1,49 @@
 # Changelog
 
-All notable changes to ser2net. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
+All notable changes to ser2netweb. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/). Detailed notes for each version:
 [GitHub Releases](https://github.com/haliskilic/ser2netweb/releases) and [ROADMAP.md](ROADMAP.md).
 
 ## [Unreleased]
+
+## [3.14.0] — 2026-12-26
+AI assistants can work on a lab's boards, not only read them: with a token that is limited to
+the lines and the actions you choose, a person who can be asked first, and people who always come
+first on a line. Nothing changes until such a token is made.
+
+### Added
+- **Device tokens** (*Settings → Device tokens*) for AI assistants and test rigs: chosen lines,
+  and for each of reading, sending, reset lines and BREAK, saved commands and restart *No*, *Yes*
+  or *Ask first*. They have an end date and, if wanted, a time after which they only read.
+  Operators make them for their own work; admins see, pause and revoke all of them and can switch
+  them off. The same limits hold over MCP and the REST API.
+- **AI assistants can work on devices (MCP):** with a device token an assistant can send a command
+  and read the answer, switch DTR / RTS, send a BREAK, run saved commands and sequences, send CAN
+  frames, read and write Modbus points, reserve a line and restart it. One call can reset a board
+  and stop its boot countdown. A call repeated after a lost connection gets the first one's
+  answer; nothing is sent twice.
+- **Assistants page:** who works on which line, what waits for a person's yes (with exactly what
+  would be sent), what was done, and *Pause all*. The console shows an assistant at work, with
+  *Take over* and *Keep assistants off*; typing takes the line over as well.
+- **Reservations:** an assistant or a script reserves a line, so that two of them don't work on
+  the same board; a reservation ends by itself when it is not used.
+- **LDAP / SSO accounts:** a device token rests when its account has not signed in for 30 days
+  (adjustable). The same can be set for access tokens, off by default.
+- **REST API 1.15.0:** `/device-tokens`, `/assistants` and the reservations; answers that say why a
+  device token was refused.
+- **Guide:** *AI assistants in a lab* and a use case for shared lab boards, in English and
+  Turkish.
+
+### Changed
+- **Restore preview:** it lists device tokens with their lines and rights.
+- **Going back to 3.13** drops the device tokens and their settings; 3.13 never lets such a token
+  in.
+
+### Fixed
+- **Traffic history:** a mark set after the system clock was set back no longer waits at the last
+  mark's time until the clock has caught up.
+- **CAN:** a replay from the traffic history shows the frames' real duration once its first loop
+  has been read, not an estimate.
 
 ## [3.13.0] — 2026-12-26
 Reading the lines from an AI assistant, more tools in the console and over REST for working on
@@ -3109,7 +3148,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.13.0...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.14.0...HEAD
+[3.14.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.14.0
 [3.13.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.13.0
 [3.12.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.12.1
 [3.12.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.12.0

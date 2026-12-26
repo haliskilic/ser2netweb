@@ -63,7 +63,7 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.14.0"
+API_VERSION = "1.15.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
@@ -74,7 +74,9 @@ API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools",
                 # (1.14.0)
                 "exchange", "lines", "break", "console-replay", "history-marks", "mcp",
                 "mqtt-ha-discovery", "local-echo", "modbus-holdoff", "modbus-urgent",
-                "modbus-rtu-clients", "modbus-cache", "modbus-stats")
+                "modbus-rtu-clients", "modbus-cache", "modbus-stats",
+                # (1.15.0)
+                "device-tokens", "assistants", "mcp-act")
 # (features that are a preview: they work and are tested, and may still change)
 API_PREVIEW = ("bootloader-env", "bootloader-board")
 

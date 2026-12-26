@@ -1950,7 +1950,7 @@ def test_rest_api():
                 st, _h, info = a.call("GET", "/api/v1/info",
                                       headers={"Authorization": f"Bearer {TOKENS['viewer']}"})
                 info = json.loads(info)
-                assert info["api"] == "1.14.0" and "update-install" in info["features"], info
+                assert info["api"] == "1.15.0" and "update-install" in info["features"], info
                 _stop(a)
 
             # a release that could not be verified completely: only with the approval

@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.13.0**. CI is green across Linux + Windows × Python 3.10–3.15.
+> Current release: **v3.14.0**. CI is green across Linux + Windows × Python 3.10–3.15.
 
 ## Shipped
 
@@ -471,6 +471,15 @@
 - **Integrations:** Home Assistant by MQTT discovery; alert mail through Microsoft 365 without a
   password; domain and claim rules for single sign-on, whose accounts now belong to one person at
   the provider.
+
+### v3.14.0 — AI assistants at work in a lab ([#300](https://github.com/haliskilic/ser2netweb/issues/300), [#301](https://github.com/haliskilic/ser2netweb/issues/301), [#302](https://github.com/haliskilic/ser2netweb/issues/302), [#303](https://github.com/haliskilic/ser2netweb/issues/303))
+- **Device tokens:** chosen lines, and for each action no, yes or ask first; an end date; the
+  same limits over MCP and REST.
+- **People first:** reservations, an Assistants page with approvals and *Pause all*, *Take over*
+  and *Keep assistants off* in the console.
+- **MCP tools that act:** commands with their answers, DTR / RTS, BREAK, saved sequences, CAN
+  frames, Modbus points, restart.
+- **Guide:** *AI assistants in a lab*, with a use case for shared boards.
 
 ## Planned
 
