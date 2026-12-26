@@ -188,7 +188,7 @@ Ne kadarının tutulacağını eşleme formunda *Trace ve konsol* altındaki *Ko
 
 - Eşleme başladığı andan itibaren, açık konsol yokken de bellekte tutulur: eşlemenin ya da
   ser2netweb'in yeniden başlaması ve eşlemede kaydedilen bir değişiklik onu sıfırlar. Daha
-  eskisi için [trafik geçmişini](traffic-history.md) kullan.
+  eskisi için [trafik geçmişini](traffic-history.md) kullanın.
 - Yalnızca cihazın gönderdiklerini tutar. Yazılanı geri yansıtan bir cihaz onu da gönderir;
   konsolu sonra açan kişi, viewer'lar da, son komutları görür. Bunun istenmediği yerde `0` yap.
 - Tutulandan fazlası geldiyse bir sonraki satırın başından, satır sonu olmayan bir çıktıda bir
@@ -209,7 +209,7 @@ menüsünde dahası var:
 - **Her saniye tekrarla**: *Tekrarlamayı durdur* seçilene, eşlemedeki son konsolun kapandıktan
   birkaç saniye sonrasına ya da en çok 60 saniyeye kadar. Sunucuda çalışır ve **İşler** altında
   görünür. Açılışının yalnızca bir anında dinleyen cihazlar içindir, örneğin bir Cisco
-  yönlendiricinin ROM monitörü (parola kurtarma): önce bunu başlat, sonra cihazı aç.
+  yönlendiricinin ROM monitörü (parola kurtarma): önce bunu başlatın, sonra cihazı açın.
 - **Linux SysRq**: bir BREAK ve hemen ardından tek bir tuş; port o sırada başkasına kapalıdır,
   böylece yazılan başka bir şey tuş yerine geçmez. `s` diskleri yazar, `u` onları salt okunur
   yapar, `b` hemen yeniden başlatır: bu sırayla gönderilince takılmış bir sunucu en az zararla
@@ -255,7 +255,7 @@ kendi kartının bağlantısıyla karşılaştır:
 |---|---|
 | ESP32 reset, ESP32 bootloader | alışılmış iki transistörlü devresi olan kartlar (RTS EN'e, DTR IO0'a) |
 | Arduino reset | DTR'deki bir kondansatörle sıfırlanan kartlar |
-| STM32 BOOT0 | DTR'si NRST'ye, RTS'si BOOT0'a bağlı bir adaptör (bazılarında tam tersi bağlıdır: kendi kartının bağlantısına bak) |
+| STM32 BOOT0 | DTR'si NRST'ye, RTS'si BOOT0'a bağlı bir adaptör (bazılarında tam tersi bağlıdır: kendi kartınızın bağlantısına bakın) |
 
 Bir dizi, eylemi adıyla ya da kendi adımlarıyla uygular (*DTR /
 RTS* adımı); REST API de aynısını yapar ve cihazın ardından gönderdiklerini yanıtta verebilir
