@@ -30,8 +30,10 @@ test rig repeats a saved sequence every night. A person can take any board over 
    name `Reset` and the steps `dtr on, 100 ms, dtr off`. Play it once from the console's **DTR / RTS**
    menu and watch the board boot.
 3. **Save the test as a sequence** in the console's **Commands** panel, for this mapping: play
-   `Reset`, wait for `login:`, send the commands, verify the answers.
-4. **Let assistants connect** (an admin): *Settings → AI assistants (MCP)*.
+   `Reset`, wait for `login:`, send the commands, verify the answers. If it has parameters, give them
+   choices, a kind or a pattern: a value of any text could carry a command of its own.
+4. **Let assistants connect** (an admin): *Settings → AI assistants (MCP)*. Leave *Require login* on
+   under *Settings → Web UI access*, or anybody who reaches the page can approve requests.
 5. **Make the tokens** under *Settings → Device tokens → New device token…*:
 
     | Token | Lines | Rights | Ends |

@@ -165,21 +165,31 @@ aynı şeyler sınırlar:
 - Yalnızca adını verdikleri hatlara ulaşırlar, orada da yalnızca verilen hakları kullanırlar: okuma,
   gönderme, sıfırlama, çalıştırma, yeniden başlatma. Gerisi reddedilir; başkasının hattı, olmayan bir
   hat gibi yanıtlanır.
-- Bir hak önce sorabilir: bir insan gönderilecek baytları olduğu gibi, kayıtlı bir dizinin de
-  adımlarını görür, evet ya da hayır der.
-  Cihaz token'ı hiçbir şeyi onaylayamaz, kendi isteklerini de.
+- Bir şey yapma hakkı her zaman okuma hakkını gerektirir ve önce sorabilir: bir insan gönderilecek
+  baytları olduğu gibi, kayıtlı bir dizinin de (kişisel olsa bile) adımlarını ve değerlerini görür, evet
+  ya da hayır der. Cihaz token'ı hiçbir şeyi onaylayamaz, kendi isteklerini de.
+- Ziyaretçilerin operatör olduğu açık erişimde web arayüzüne ulaşan herkes bu izni verebilir, asistanın
+  kendi bilgisayarından da. Önce soran bir token oluşturmadan önce girişi zorunlu kılın.
+- Kayıtlı dizileri çalıştırma hakkı, dizilerin parametreleri kadar dardır. Her metni kabul eden bir
+  parametreyle asistan istediğini yazar (`1; setenv bootcmd …`): ona seçenekler, bir tür ya da bir desen
+  verin ([Konsol](console.md)). Değerleri izin istenen kişi görür, denetim kaydında da kalırlar; oraya
+  parola yazılmaz.
 - Kendiliğinden biterler; oluşturan başka bir süre vermediyse 30 günde. Bir hesaba ait olan, hesap
   silinince, askıya alınınca ya da operatörlükten çıkınca çalışmaz; LDAP ya da SSO hesabınınki, hesap 30
   gün oturum açmazsa beklemeye geçer (`device_token_idle_days`; `0`: hiçbir zaman).
-- Bir hesabın erişim token'ıyla REST API üzerinden oluşturulan, o token'la birlikte iptal edilir.
-- Hatta yazan ya da işlem yapan bir insan hattı onlardan alır. Operatörler bir hattı onlara
-  kapatabilir ya da hepsini tek tıkla duraklatabilir.
+- REST API üzerinden oluşturulan, onu oluşturan token'la birlikte iptal edilir: bir hesabın erişim
+  token'ı, adlı bir token ya da ana token.
+- Hatta yazan ya da işlem yapan bir insan hattı onlardan alır, orada verilmiş izinler de biter.
+  Operatörler bir hattı onlara kapatabilir ya da hepsini tek tıkla duraklatabilir; ikisi de yeniden
+  başlatmadan sonra sürer. Bir token'daki her değişiklik onun o an yaptığını bitirir.
 - Adminler herkesinkini görür, duraklatır, iptal eder; bu türü bütünüyle de kapatabilir
   (`"device_tokens_enabled": false`). Token'ların yalnızca SHA-256 özeti tutulur (`config.json`'da
   `device_tokens`). Bir yedek onları yalnızca hesaplarla birlikte geri getirir, önizlemesi de onları
-  listeler. 3.14.0 öncesi bir sürüm onları yok sayar ve bir sonraki kayıtta atar.
+  listeler; şu an duraklatılmış olan duraklatılmış kalır. 3.14.0 öncesi bir sürüm onları yok sayar ve
+  bir sonraki kayıtta atar.
 - Denetim kaydında bir token'daki her değişiklik (`device_token_create`, `_edit`, `_pause`, `_resume`,
-  `_revoke`), her işlem ve her onay bulunur.
+  `_revoke`), her işlem ve her onay bulunur; bir token'ın dakikada 60 kaydı aşanları tek kayıtta
+  toplanır (`assistant_actions`).
 
 Bir eşlemenin TCP portunu bunlar sınırlamaz: porta ulaşan herkes onu kullanabilir; bu yüzden **İzin
 verilen istemci IP’leri**'ni girin. Dahası [güvene kalanlar](ai-lab.md#güvene-kalanlar) bölümünde.

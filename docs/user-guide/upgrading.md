@@ -50,7 +50,7 @@ Each release's row applies also when you skip it (3.5 to 3.12: every row from 3.
 
 | Release | What its first start changes |
 |---|---|
-| 3.14.0 | nothing in the data; there is no device token until somebody makes one, and every other token goes on only reading at `/mcp` ([AI assistants in a lab](ai-lab.md)) |
+| 3.14.0 | nothing in the data; there is no device token until somebody makes one, and every other token goes on only reading at `/mcp` ([AI assistants in a lab](ai-lab.md)). `/assistants` is a page of the web UI now: a *Public URL* whose path starts with it is left out with a note in the log, so choose another path first |
 | 3.13.0 | nothing in the data; consoles open with the device's last output, viewers' too (`options.console_replay_kb`: `0` turns it off, [Console](console.md)); each single sign-on account is bound to its person at the provider at the next sign-in ([Single sign-on](../SSO.md)) |
 | 3.12.1 | nothing in the data; a note names saved console commands and sequences with doubled braces, which are now sent as typed ([Console](console.md)) |
 | 3.12.0 | nothing in the data; every CAN bus on an adapter that confirms each frame sends with *Burst for a lone sender* at 8 ms (`tx.burst_ms`, written at the next save of `config.json`): `0` keeps the earlier scheduling ([CAN bus](../CAN.md)) |
@@ -169,7 +169,7 @@ each step back loses (the changelog's *Going back* lines and the settings each r
 
 | Going back | What is lost |
 |---|---|
-| 3.14 → 3.13 | the device tokens: 3.13 ignores them, so they stop working there, and drops them at its next save, with their switch, the pause of all assistants and the lines kept off for good; the days after which an LDAP or SSO account's access tokens rest (`personal_token_idle_days`): they work there again |
+| 3.14 → 3.13 | the device tokens: 3.13 ignores them, so they stop working there, and drops them at its next save, with their switch, the pause of all assistants and the lines kept off; the days after which an LDAP or SSO account's access tokens rest (`personal_token_idle_days`): they work there again |
 | 3.13 → 3.12 | the settings of 3.13: e-mail goes back to the stored SMTP server, and single sign-on admits everyone the groups and the default role allow and forgets whose account is whose; sequences with a DTR / RTS step or a BREAK length stay in the library but can't run. Switch *Announce to Home Assistant* off first, or its entities stay there |
 | 3.12 → 3.11 | the CAN buses' *Burst for a lone sender* (`tx.burst_ms`): 3.11 sends with the window alone, and the next 3.12 start sets 8 ms again unless the newer file is restored; the REST sends' batches, kept only in memory |
 | 3.11 → 3.10 | nothing |

@@ -96,7 +96,8 @@ These tools act. Only a device token has them (3.14.0), and only those its right
 | `restart_line` | restarts the mapping or the CAN bus, not the device | Restart |
 
 `set_lines` and `send_break` need *Send* as well when they are to answer a countdown. When something
-is refused, the answer says why: [what each refusal means](ai-lab.md#when-a-call-is-refused).
+is refused, the answer says why: [what each refusal means](ai-lab.md#when-a-call-is-refused). A call
+repeated after a lost connection doesn't send twice ([more](ai-lab.md#when-a-call-is-cut-off)).
 
 ## Before you use it
 
@@ -154,6 +155,10 @@ there too ([the names](ai-lab.md#what-people-see-and-how-they-step-in)).
 2026-07-28 (`server/discover`, version and method in the headers) and, for older clients, 2025-11-25,
 2025-06-18 and 2025-03-26 with their `initialize`. `GET` and `DELETE` get `405`. The HTTP+SSE
 transport of 2024 isn't there.
+
+A client of the revision 2026-07-28 cancels a call by closing its connection, an older one with
+`notifications/cancelled`. With a device token, `initialize` gives these an `Mcp-Session-Id`. It only
+tells two clients with the same token apart, so that one doesn't cancel the other's call.
 
 ---
 

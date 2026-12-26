@@ -156,20 +156,30 @@ alike:
 
 - They reach the lines they name, and there the rights they were given: read, send, reset, run,
   restart. Everything else is refused, and a foreign line is answered like one that doesn't exist.
-- A right can ask first: a person sees the exact bytes, or a saved sequence's steps, and says yes or no. A device token can't approve
-  anything, not its own requests either.
+- Every right to do something needs the right to read. It can ask first: a person sees the exact bytes,
+  or a saved sequence's steps and values (a personal one's too), and says yes or no. A device token can't
+  approve anything, not its own requests either.
+- With open access for operators, anybody who reaches the web UI can say that yes, from the assistant's
+  own computer too. Require a login before you make a token that asks.
+- The right to run saved sequences is as narrow as their parameters. One that takes any text lets an
+  assistant type anything (`1; setenv bootcmd …`): give it choices, a kind or a pattern
+  ([Console](console.md)). The values are shown to whoever is asked and are kept in the audit log, so
+  passwords don't belong there.
 - They end by themselves, after 30 days unless their maker says otherwise. One that belongs to an account
   stops when the account is deleted, suspended or no longer an operator; an LDAP or SSO account's rests
   after 30 days without a sign-in (`device_token_idle_days`; `0`: never).
-- One made over the REST API with an account's access token is revoked with that token.
-- A person who types or acts on a line takes it from them. Operators keep them off a line, or pause all
-  of them with one click.
+- One made over the REST API is revoked with the token it was made with: an account's access token, a
+  named token or the main one.
+- A person who types or acts on a line takes it from them and ends every permission given there.
+  Operators keep them off a line, or pause all of them with one click; both outlast a restart. Any change
+  of a token ends what it is doing.
 - Admins see, pause and revoke everybody's and can switch the whole kind off
   (`"device_tokens_enabled": false`). Only the tokens' SHA-256 is kept (`device_tokens` in
-  `config.json`). A backup brings them back only with the accounts, and its preview lists them. A
-  release before 3.14.0 ignores them and drops them at its next save.
+  `config.json`). A backup brings them back only with the accounts, and its preview lists them; one that
+  is paused now stays paused. A release before 3.14.0 ignores them and drops them at its next save.
 - The audit log has every change of a token (`device_token_create`, `_edit`, `_pause`, `_resume`,
-  `_revoke`), every action and every approval.
+  `_revoke`), every action and every approval; past 60 records a minute, the rest of one token's are
+  summed up in one (`assistant_actions`).
 
 A mapping's TCP port is not limited by them: whoever reaches it can use it, so give it **Allowed client
 IPs**. More in [what stays a matter of trust](ai-lab.md#what-stays-a-matter-of-trust).

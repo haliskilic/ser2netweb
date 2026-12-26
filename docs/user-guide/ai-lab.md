@@ -18,7 +18,9 @@ People come first. Type in the console, and the assistant on that line stops.
 ## Set it up
 
 1. **Let assistants connect** (an admin, once): *Settings → AI assistants (MCP)*, tick **Let AI
-   assistants connect** and save.
+   assistants connect** and save. The web UI must ask for a login (*Settings → Web UI access*): where
+   visitors may operate without one, anybody who reaches the page can say yes to a request, from the
+   assistant's own computer too.
 2. **Prepare the lines.** Give each mapping a name that says which board it is: the assistant sees
    the names. If a board resets through DTR or RTS, save that as a
    [line action](console.md#dtr-rts-and-reset-patterns); then nobody has to explain the wiring to
@@ -42,8 +44,9 @@ People come first. Type in the console, and the assistant on that line stops.
 | **Run** | the saved commands and sequences |
 | **Restart** | restart the mapping or the CAN bus in ser2netweb (not the device) |
 
-Each is **No**, **Yes** or **Ask first**; *Read* is only yes or no. Three presets fill the form in,
-and you can change every row afterwards:
+Each is **No**, **Yes** or **Ask first**. *Read* is only yes or no, and every other right needs it:
+whatever is done to a device, its answer comes with it. Three presets fill the form in, and you can
+change every row afterwards:
 
 | Job | Preset | What it sets |
 |---|---|---|
@@ -54,6 +57,12 @@ and you can change every row afterwards:
 
 - **Only saved sequences is the strict one.** What goes out is what a person wrote and saved, with
   the values the assistant fills in where a sequence has parameters.
+- **A parameter that takes any text opens it again.** With `1; setenv bootcmd …` as its value, an
+  assistant that has only *Run* types what it likes. Give such a parameter a list of choices, a kind
+  such as a whole number or an IPv4 address, or a pattern, which the whole value has to match
+  ([Console commands](console.md)).
+- **No passwords as values.** Whoever is asked sees them, and they are kept in the audit log and in the
+  job's transcript.
 - **There is no list of forbidden commands.** A shell or a boot loader offers too many ways to say
   the same thing, so such a list would promise more than it keeps. Where a wrong command would do
   harm, leave *Send* off or let it ask.
@@ -66,33 +75,43 @@ and you can change every row afterwards:
 **Ask first.** When an assistant wants something that needs a person's yes, every operator sees a
 line at the top of the page, and **Assistants** shows the request: which token, which line, and the
 exact bytes as text and in hexadecimal; for a saved command or sequence, its steps with the values
-filled in. **Allow once** lets this one action through. **Allow for 15 minutes** covers everything of
-the kind the question's heading names (switching the control lines, for example) from this token on
-this line, whatever it is; another kind asks again. No answer within two minutes counts as **No**, and
-nothing is sent.
+filled in, also when it comes from somebody's personal library. **Allow once** lets this one action
+through. **Allow for 15 minutes** covers everything of the kind the question's heading names (switching
+the control lines, for example) from this token on this line, whatever it is; another kind asks again.
+No answer within two minutes counts as **No**, and nothing is sent.
+
+An action of two kinds, such as a reset that also answers the boot prompt, is one question that says
+so, and **Allow once** covers all of it. Every yes is for the device that is connected now: it ends when
+the line gets another port, other serial settings, another target or another CAN adapter, and when the
+token is changed.
 
 **On the line.** The mapping's or the CAN bus's row says **AI: name** while an assistant works there.
 The console has a bar with the name, the reason the assistant gave and what it sent last.
 
 **Take over.** Type in the console, or do anything else on the line in the web UI. The assistant's
-reservation ends, its running jobs stop, what still waits for an answer is withdrawn, and assistants
-are refused there until a minute after your last action. **Take over** in the bar does the same without typing. **Keep assistants off**
-closes the line to them for 1 hour, for 8 hours or until you let them on again.
+reservation ends, its running jobs and what it is in the middle of stop at once, what still waits for an
+answer is withdrawn, what you allowed for 15 minutes ends, and assistants are refused there until a
+minute after your last action. **Take over** in the bar does the same without typing. **Keep assistants off**
+closes the line to them for 1 hour, for 8 hours or until you let them on again, also when ser2netweb is
+restarted meanwhile.
 
 **Pause.** **Pause all assistants** on the *Assistants* page stops everything at once: no device
 token reads or does anything, also after a restart of ser2netweb, until somebody lets them act
-again. The assistant is told that a person paused it. A single token is paused or revoked under
-*Settings → Device tokens*.
+again. The assistant is told that a person paused it. A single token is paused, changed or revoked
+under *Settings → Device tokens*. Each of these ends what it is doing at that moment, and a paused token
+stays paused when an older backup is restored.
 
 **Between assistants.** An assistant can reserve a line with a reason; the others are refused
 meanwhile. A reservation ends 10 minutes after its last call, at its time limit (at most 24 hours)
-or when a person takes over. A program that is connected to the line's TCP port counts too: if it
-wrote in the last 5 seconds, the assistant has to wait.
+or when a person takes over. A program that is connected to the line's TCP port counts too, and so does
+a script with an ordinary REST API token: if one of them wrote to the device in the last 5 seconds, the
+assistant has to wait.
 
 **Afterwards.** The [traffic history](traffic-history.md) marks what an assistant sent with
 *AI: name*. The audit log names the token, with its account (`alice (device-token:claude-bench)`):
 `assistant_send`, `assistant_control`, `assistant_run`, `assistant_restart`, who approved or refused
-(`assistant_approve`, `assistant_deny`) and who took over (`assistant_takeover`).
+(`assistant_approve`, `assistant_deny`) and who took over (`assistant_takeover`). Of one token it
+writes up to 60 records a minute one by one and sums the rest up in one (`assistant_actions`).
 
 ## What stays a matter of trust
 
@@ -109,7 +128,7 @@ wrote in the last 5 seconds, the assistant has to wait.
   computer can also connect to a mapping's TCP port, like any program there. Set **Allowed client
   IPs** on lines where that matters.
 - **Answer in a browser the assistant can't use.** One that drives your signed-in browser could
-  approve its own request.
+  approve its own request. Where the web UI asks for no login, it doesn't even need your browser.
 - **Use HTTPS** when the assistant runs on another computer: over plain HTTP the token crosses the
   network in clear ([Security](security.md)).
 
@@ -144,7 +163,7 @@ setx SER2NETWEB_TOKEN "s2n_..."        # Windows: for programs started from now 
 ```
 
 The three set-ups below follow these programs' own documentation as of December 2026. What *Settings*
-shows beside a new device token is the one for Claude Code and VS Code.
+shows beside a new device token is the one for Claude Code and VS Code, with what to change for Cursor.
 
 ### Claude Code
 
@@ -276,8 +295,9 @@ call is refused with `taken_over`, and it waits.
 
 ## When a call is refused
 
-A refused call says why, and that nothing was done. The assistant should then stop and tell you. The
-answer begins with one of these words; the REST API has them in `error`.
+A refused call says why, and that nothing was done; one that is ended in the middle says what went out
+before. The assistant should then stop and tell you. The answer begins with one of these words; the REST
+API has them in `error`.
 
 | Answer | What happened | What you can do |
 |---|---|---|
@@ -285,17 +305,32 @@ answer begins with one of these words; the REST API has them in `error`.
 | `denied` | a person said no, or two minutes passed without an answer | tell the assistant what to do instead. The same action can be asked for again a minute later |
 | `taken_over` | a person works on the line | nothing: a minute after the last action the line is free again |
 | `reserved` | another assistant has the line; the answer names it | wait, or **Take over** under *Assistants* |
-| `in_use` | another program wrote to the line in the last seconds | end that program, or wait until it is quiet |
+| `in_use` | another program or script wrote to the line in the last seconds | end that program, or wait until it is quiet |
+| `changed` | the line is connected to something else now, or with other settings | nothing: the assistant looks at the line again and asks anew |
 | `kept_off` | a person keeps assistants off this line | **Let assistants on again** in the console's bar or under *Assistants* |
 | `no_right` (REST: `forbidden`) | the token may not do this here | change its rights under *Settings → Device tokens*, if you want it |
 | `act_ended` | the hours in which it may act are over; it still reads | give it more hours there |
-| `revoked`, or HTTP `401` | the token was revoked or has expired, or its account may no longer use it | look at the token under *Settings → Device tokens*, or make a new one |
+| `revoked`, or HTTP `401` | the token was revoked, was changed just now or has expired, or its account or the token it was made with doesn't work any more | look at the token under *Settings → Device tokens*, or make a new one. After a change the assistant may ask again |
+| `unfinished` | half a command that was cut off stands at the device's prompt; nothing was sent | nothing: the answer tells the assistant [how to clear it](#when-a-call-is-cut-off) |
 | `limit` | too much at once: three requests wait for an answer already, or 32 lines are reserved | answer what waits under *Assistants*, or let it release lines |
 | `paused` | a person paused all assistants or this token | let them act again under *Assistants* or *Settings → Device tokens* |
 
 *No line has this key or name* means a line the token doesn't have. The answer is the same whether
 such a line exists or not. A call with a wrong or too long argument (more than 4096 bytes, for example)
 is refused in plain words, without such a code and before anybody is asked.
+
+## When a call is cut off
+
+- **The connection breaks.** The assistant makes the same call again. If the first one had sent
+  something, it gets that one's answer, and nothing goes out twice. This works for two minutes. Where the
+  assistant speaks the MCP revision 2026-07-28, a broken connection is a cancelled call.
+- **The call is cancelled** in the assistant. What hasn't gone out doesn't, and nobody is asked about it
+  any longer; a sequence stops between two steps. If something had gone out, the same call made again
+  only says what that was. Made once more, it sends.
+- **A long command is stopped half-way.** At a low baud rate it takes seconds to go out. When a person
+  takes the line in that time, or the call is cancelled, its beginning stands at the device's prompt,
+  and whatever comes next would be added to it. So the next call that would send something there is
+  refused once, with `unfinished`: it says what stands there and how to clear it, with Ctrl-C or Ctrl-U.
 
 ## Limits
 
@@ -309,11 +344,12 @@ is refused in plain words, without such a code and before anybody is asked.
 - 50 device tokens per account, 500 in all, up to 1000 lines each or all lines.
 - Device tokens of an LDAP or SSO account rest once it hasn't signed in for 30 days (an admin can
   change that), and work again when it does.
-- A device token made over the REST API with an account's access token goes with it: revoke that one, or
-  let it expire, and the device token is revoked too.
+- A device token made over the REST API goes with the token it was made with, be that an account's access
+  token, a named token or the main API token: when that one is revoked, replaced or expires, the device
+  token is revoked too.
 - A line that is deleted leaves the tokens. If it comes back from a backup, tick it again.
-- Reservations, requests and *Keep assistants off* for some hours are kept in memory: a restart of
-  ser2netweb ends them.
+- Reservations, requests and what you allowed are kept in memory: a restart of ser2netweb ends them. A
+  pause and *Keep assistants off* go on after it.
 - A release before 3.14.0 ignores device tokens and drops them from `config.json` at its next save
   ([Going back](upgrading.md#going-back)).
 

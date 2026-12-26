@@ -31,8 +31,10 @@ devralabilir.
    adımları `dtr on, 100 ms, dtr off`. Konsolun **DTR / RTS** menüsünden bir kez uygulayıp kartın
    açılışını izleyin.
 3. **Testi bir dizi olarak kaydedin:** konsolun **Komutlar** panelinde, bu eşleme için: `Reset`'i
-   uygula, `login:` bekle, komutları gönder, yanıtları doğrula.
-4. **Asistanların bağlanmasına izin verin** (bir admin): *Ayarlar → Yapay zekâ asistanları (MCP)*.
+   uygula, `login:` bekle, komutları gönder, yanıtları doğrula. Parametreleri varsa onlara seçenekler,
+   bir tür ya da bir desen verin: her metin olabilen bir değer kendi komutunu da taşıyabilir.
+4. **Asistanların bağlanmasına izin verin** (bir admin): *Ayarlar → Yapay zekâ asistanları (MCP)*. *Ayarlar
+   → Web arayüzü erişimi* altında giriş zorunlu kalsın; yoksa sayfaya ulaşan herkes istekleri onaylayabilir.
 5. **Token'ları oluşturun:** *Ayarlar → Cihaz token'ları → Yeni cihaz token'ı…*
 
     | Token | Hatlar | Haklar | Bitiş |

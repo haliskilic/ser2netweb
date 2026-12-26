@@ -18,7 +18,9 @@ evet, hayır ya da "önce bir insana sor" der. Diğer bütün token'lar yalnızc
 ## Kurulum
 
 1. **Asistanların bağlanmasına izin verin** (bir admin, bir kez): *Ayarlar → Yapay zekâ asistanları
-   (MCP)*, **Yapay zekâ asistanları bağlanabilsin** kutusunu işaretleyip kaydedin.
+   (MCP)*, **Yapay zekâ asistanları bağlanabilsin** kutusunu işaretleyip kaydedin. Web arayüzü giriş
+   istemelidir (*Ayarlar → Web arayüzü erişimi*): ziyaretçilerin giriş yapmadan operatör olduğu yerde
+   sayfaya ulaşan herkes bir isteğe evet diyebilir, asistanın kendi bilgisayarından da.
 2. **Hatları hazırlayın.** Her eşlemeye hangi kart olduğunu söyleyen bir ad verin; asistan bu adları
    görür. Kart DTR ya da RTS ile sıfırlanıyorsa bunu bir
    [hat eylemi](console.md#dtr-rts-ve-sıfırlama-desenleri) olarak kaydedin: böylece kimsenin asistana
@@ -41,7 +43,8 @@ evet, hayır ya da "önce bir insana sor" der. Diğer bütün token'lar yalnızc
 | **Çalıştır** | kayıtlı komutlar ve diziler |
 | **Yeniden başlat** | eşlemeyi ya da CAN hattını ser2netweb'de yeniden başlatmak (cihazı değil) |
 
-Her biri **Hayır**, **Evet** ya da **Önce sor** olur; *Oku* için yalnızca evet ve hayır vardır. Üç hazır
+Her biri **Hayır**, **Evet** ya da **Önce sor** olur. *Oku* için yalnızca evet ve hayır vardır, diğer
+bütün haklar da onu gerektirir: cihaza ne yapılırsa yapılsın, yanıtı onunla birlikte gelir. Üç hazır
 seçim formu doldurur, sonra her satırı değiştirebilirsiniz:
 
 | İş | Hazır seçim | Ne ayarlar |
@@ -53,6 +56,12 @@ seçim formu doldurur, sonra her satırı değiştirebilirsiniz:
 
 - **En sıkısı "Yalnız kayıtlı diziler"dir.** Dışarı çıkan, bir insanın yazıp kaydettiğidir; dizinin
   parametresi varsa asistan yalnızca onun değerini girer.
+- **Her metni kabul eden bir parametre bu sınırı kaldırır.** Değer olarak `1; setenv bootcmd …` veren
+  bir asistan, yalnızca *Çalıştır* hakkıyla istediğini yazar. Böyle bir parametreye seçenek listesi, tam
+  sayı ya da IPv4 adresi gibi bir tür ya da değerin tamamının uyması gereken bir desen verin
+  ([Konsol komutları](console.md)).
+- **Değer olarak parola verilmesin.** İsteği gören herkes değerleri de görür; denetim kaydında ve işin
+  dökümünde de kalırlar.
 - **Yasak komut listesi yoktur.** Bir kabukta ya da önyükleyicide aynı şeyi söylemenin çok fazla yolu
   vardır; böyle bir liste tutamayacağı bir söz verirdi. Yanlış bir komutun zarar vereceği yerde
   *Gönder* kapalı kalsın ya da önce sorsun.
@@ -65,34 +74,42 @@ seçim formu doldurur, sonra her satırı değiştirebilirsiniz:
 
 **Önce sor.** Asistan bir insanın onayını gerektiren bir şey istediğinde bütün operatörler sayfanın
 üstünde bir satır görür; **Asistanlar** sayfası isteği gösterir: hangi token, hangi hat, gönderilecek
-baytların metin ve onaltılık hâli; kayıtlı bir komut ya da dizi için, değerleri yerine konmuş adımları.
-**Bir kez izin ver** yalnızca bu işlemi geçirir. **15 dakika izin ver**, bu token'ın bu hatta yapacağı,
-sorunun başlığındaki türden her şeyi (örneğin kontrol hatlarını değiştirmeyi) kapsar, ne olursa olsun;
-başka bir tür yeniden sorulur. İki dakika içinde yanıt gelmezse **Hayır** sayılır ve hiçbir şey
-gönderilmez.
+baytların metin ve onaltılık hâli; kayıtlı bir komut ya da dizi için, birinin kişisel kitaplığından
+gelse de, değerleri yerine konmuş adımları. **Bir kez izin ver** yalnızca bu işlemi geçirir. **15 dakika
+izin ver**, bu token'ın bu hatta yapacağı, sorunun başlığındaki türden her şeyi (örneğin kontrol hatlarını
+değiştirmeyi) kapsar, ne olursa olsun; başka bir tür yeniden sorulur. İki dakika içinde yanıt gelmezse
+**Hayır** sayılır ve hiçbir şey gönderilmez.
+
+İki türden bir işlem, örneğin açılış istemini de yanıtlayan bir sıfırlama, bunu söyleyen tek bir sorudur
+ve **Bir kez izin ver** hepsini kapsar. Her izin o an bağlı olan cihaz içindir: hattın portu, seri
+ayarları, bağlandığı adres ya da CAN adaptörü değişince ve token değiştirilince biter.
 
 **Hatta.** Bir asistan çalışırken eşlemenin ya da CAN hattının satırında **AI: ad** yazar. Konsolda
 asistanın adını, bildirdiği nedeni ve en son ne gönderdiğini gösteren bir çubuk vardır.
 
 **Devralma.** Konsola yazın ya da web arayüzünde o hatta başka bir işlem yapın. Asistanın ayırdığı hat
-boşalır, çalışan işleri durur, yanıt bekleyen istekleri geri çekilir ve asistanlar orada son
-işleminizden bir dakika sonrasına kadar reddedilir. Çubuktaki **Devral** aynısını bir şey yazmadan yapar. **Asistanlara kapat** hattı onlara 1
-saatliğine, 8 saatliğine ya da siz yeniden açana kadar kapatır.
+boşalır, çalışan işleri ve o an yaptığı işlem hemen durur, yanıt bekleyen istekleri geri çekilir, 15
+dakikalığına verdiğiniz izinler biter ve asistanlar orada son işleminizden bir dakika sonrasına kadar
+reddedilir. Çubuktaki **Devral** aynısını bir şey yazmadan yapar. **Asistanlara kapat** hattı onlara 1
+saatliğine, 8 saatliğine ya da siz yeniden açana kadar kapatır; ser2netweb bu arada yeniden başlasa da
+kapalı kalır.
 
 **Duraklatma.** *Asistanlar* sayfasındaki **Tüm asistanları duraklat** her şeyi bir anda durdurur:
 biri yeniden izin verene kadar hiçbir cihaz token'ı okuyamaz, bir şey yapamaz; ser2netweb yeniden
 başlasa da böyle kalır. Asistana, bir insanın onu duraklattığı söylenir. Tek bir token *Ayarlar →
-Cihaz token'ları* altında duraklatılır ya da iptal edilir.
+Cihaz token'ları* altında duraklatılır, değiştirilir ya da iptal edilir. Bunların her biri token'ın o an
+yaptığını bitirir; duraklatılmış bir token, eski bir yedek geri yüklenince de duraklatılmış kalır.
 
 **Asistanlar arasında.** Bir asistan bir hattı nedenini yazarak kendine ayırabilir; o sırada diğerleri
 reddedilir. Ayırma, asistanın son çağrısından 10 dakika sonra, süresi dolunca (en çok 24 saat) ya da
-bir insan hattı devralınca biter. Hattın TCP portuna bağlı bir program da hesaba katılır: son 5
-saniyede yazdıysa asistan bekler.
+bir insan hattı devralınca biter. Hattın TCP portuna bağlı bir program da, sıradan bir REST API
+token'ı kullanan bir betik de hesaba katılır: biri son 5 saniyede cihaza yazdıysa asistan bekler.
 
 **Sonradan.** [Trafik geçmişi](traffic-history.md) asistanın gönderdiklerini *AI: ad* ile işaretler.
 Denetim kaydı token'ı hesabıyla birlikte yazar (`ayse (device-token:claude-bench)`):
 `assistant_send`, `assistant_control`, `assistant_run`, `assistant_restart`, kimin izin verdiği ya da
-reddettiği (`assistant_approve`, `assistant_deny`) ve kimin devraldığı (`assistant_takeover`).
+reddettiği (`assistant_approve`, `assistant_deny`) ve kimin devraldığı (`assistant_takeover`). Bir
+token'ın dakikada en çok 60 kaydını tek tek yazar, gerisini tek kayıtta toplar (`assistant_actions`).
 
 ## Güvene kalanlar
 
@@ -109,7 +126,8 @@ reddettiği (`assistant_approve`, `assistant_deny`) ve kimin devraldığı (`ass
   asistan, oradaki her program gibi, bir eşlemenin TCP portuna da bağlanabilir. Bunun önemli olduğu
   hatlarda **İzin verilen istemci IP’leri**'ni girin.
 - **İsteklere asistanın kullanamadığı bir tarayıcıda yanıt verin.** Oturum açtığınız tarayıcıyı
-  kullanabilen bir asistan kendi isteğini onaylayabilir.
+  kullanabilen bir asistan kendi isteğini onaylayabilir. Web arayüzü giriş istemiyorsa bunun için sizin
+  tarayıcınız da gerekmez.
 - Asistan başka bir bilgisayardaysa **HTTPS kullanın**: düz HTTP'de token ağdan açık metin olarak
   geçer ([Güvenlik](security.md)).
 
@@ -144,7 +162,8 @@ setx SER2NETWEB_TOKEN "s2n_..."        # Windows: bundan sonra açılan programl
 ```
 
 Aşağıdaki üç kurulum, bu programların Aralık 2026'daki kendi belgelerine göredir. *Ayarlar*'ın yeni bir
-cihaz token'ının yanında gösterdiği, Claude Code ve VS Code içindir.
+cihaz token'ının yanında gösterdiği, Claude Code ve VS Code içindir; Cursor için neyin değişeceği de
+orada yazar.
 
 ### Claude Code
 
@@ -274,8 +293,9 @@ ile reddedilir ve asistan bekler.
 
 ## Bir çağrı reddedilince
 
-Reddedilen çağrı nedenini ve hiçbir şey yapılmadığını söyler. Asistanın bundan sonra durup size haber
-vermesi gerekir. Yanıt şu sözcüklerden biriyle başlar; REST API'de bunlar `error` alanındadır.
+Reddedilen çağrı nedenini ve hiçbir şey yapılmadığını söyler; ortasında bitirilen bir çağrı da o âna
+kadar neyin gönderildiğini. Asistanın bundan sonra durup size haber vermesi gerekir. Yanıt şu
+sözcüklerden biriyle başlar; REST API'de bunlar `error` alanındadır.
 
 | Yanıt | Ne oldu | Siz ne yapabilirsiniz |
 |---|---|---|
@@ -283,17 +303,32 @@ vermesi gerekir. Yanıt şu sözcüklerden biriyle başlar; REST API'de bunlar `
 | `denied` | bir insan hayır dedi ya da iki dakika yanıt gelmedi | asistana bunun yerine ne yapacağını söyleyin. Aynı işlem bir dakika sonra yeniden sorulabilir |
 | `taken_over` | hatta bir insan çalışıyor | bir şey yapmanız gerekmez: hat, son işlemden bir dakika sonra yeniden açılır |
 | `reserved` | hat başka bir asistanda; yanıtta adı yazar | bekleyin ya da *Asistanlar* sayfasında **Devral**'ı seçin |
-| `in_use` | başka bir program son saniyelerde hatta yazdı | o programı kapatın ya da susmasını bekleyin |
+| `in_use` | başka bir program ya da betik son saniyelerde hatta yazdı | o programı kapatın ya da susmasını bekleyin |
+| `changed` | hat artık başka bir şeye ya da başka ayarlarla bağlı | bir şey yapmanız gerekmez: asistan hatta yeniden bakar ve yeniden sorar |
 | `kept_off` | bir insan bu hattı asistanlara kapattı | konsoldaki çubukta ya da *Asistanlar* sayfasında **Asistanlara yeniden aç** |
 | `no_right` (REST: `forbidden`) | token'ın burada buna hakkı yok | istiyorsanız haklarını *Ayarlar → Cihaz token'ları* altında değiştirin |
 | `act_ended` | işlem yapabileceği süre doldu; okumayı sürdürür | orada yeni bir süre verin |
-| `revoked` ya da HTTP `401` | token iptal edildi, süresi doldu ya da hesabı onu artık kullanamıyor | *Ayarlar → Cihaz token'ları* altında token'a bakın ya da yenisini oluşturun |
+| `revoked` ya da HTTP `401` | token iptal edildi, az önce değiştirildi ya da süresi doldu; ya da hesabı veya onu oluşturan token artık çalışmıyor | *Ayarlar → Cihaz token'ları* altında token'a bakın ya da yenisini oluşturun. Bir değişiklikten sonra asistan yeniden sorabilir |
+| `unfinished` | cihazın isteminde yarıda kesilmiş bir komut duruyor; hiçbir şey gönderilmedi | bir şey yapmanız gerekmez: yanıt asistana [onu nasıl temizleyeceğini](#bir-çağrı-yarıda-kalınca) söyler |
 | `limit` | bir seferde çok fazla: üç istek zaten yanıt bekliyor ya da 32 hat ayrılmış | *Asistanlar* sayfasında bekleyenleri yanıtlayın ya da asistan hat bıraksın |
 | `paused` | bir insan bütün asistanları ya da bu token'ı duraklattı | *Asistanlar* sayfasında ya da *Ayarlar → Cihaz token'ları* altında yeniden izin verin |
 
 *No line has this key or name*, token'da olmayan bir hat demektir. Böyle bir hat olsa da olmasa da
 yanıt aynıdır. Yanlış ya da fazla uzun bir değerle yapılan çağrı (örneğin 4096 bayttan çok), kimseye
 sorulmadan, böyle bir kod olmadan, düz bir cümleyle reddedilir.
+
+## Bir çağrı yarıda kalınca
+
+- **Bağlantı koptu.** Asistan aynı çağrıyı yineler. İlki bir şey göndermişse onun yanıtını alır, hiçbir
+  şey iki kez gönderilmez. Bu iki dakika boyunca geçerlidir. Asistan MCP'nin 2026-07-28 sürümünü
+  konuşuyorsa kopan bağlantı iptal edilmiş bir çağrıdır.
+- **Çağrı asistanda iptal edildi.** Gönderilmemiş olan gönderilmez, onun için kimseye de artık soru
+  sorulmaz; bir dizi iki adımın arasında durur. Bir şey gönderilmişse aynı çağrının ilk yinelenişi
+  yalnızca bunun ne olduğunu söyler; bir kez daha yinelenince gönderir.
+- **Uzun bir komut yarıda kesildi.** Düşük bir baud hızında gönderilmesi saniyeler sürer. Bu sırada bir
+  insan hattı devralırsa ya da çağrı iptal edilirse komutun başı cihazın isteminde kalır, sonra gelen de
+  onun ardına eklenirdi. Bu yüzden oraya bir şey gönderecek ilk çağrı bir kez `unfinished` ile
+  reddedilir: istemde ne kaldığını ve onun Ctrl-C ya da Ctrl-U ile nasıl temizleneceğini söyler.
 
 ## Sınırlar
 
@@ -307,11 +342,12 @@ sorulmadan, böyle bir kod olmadan, düz bir cümleyle reddedilir.
 - Hesap başına 50, toplam 500 cihaz token'ı; her birinde en çok 1000 hat ya da bütün hatlar.
 - LDAP ya da SSO hesabının cihaz token'ları, hesap 30 gün oturum açmazsa beklemeye geçer (bir admin bu
   süreyi değiştirebilir), oturum açınca yeniden çalışır.
-- Bir hesabın erişim token'ıyla REST API üzerinden oluşturulan cihaz token'ı onunla birlikte gider: o
-  iptal edilince ya da süresi dolunca cihaz token'ı da iptal edilir.
+- REST API üzerinden oluşturulan cihaz token'ı, onu oluşturan token'la birlikte gider; bu bir hesabın
+  erişim token'ı, adlı bir token ya da ana API token'ı olabilir. O iptal edilince, değiştirilince ya da
+  süresi dolunca cihaz token'ı da iptal edilir.
 - Silinen bir hat token'lardan çıkar. Bir yedekten geri gelirse onu yeniden işaretleyin.
-- Ayrılan hatlar, istekler ve saatli *Asistanlara kapat* yalnızca bellekte tutulur: ser2netweb yeniden
-  başlayınca biterler.
+- Ayrılan hatlar, istekler ve verdiğiniz izinler yalnızca bellekte tutulur: ser2netweb yeniden
+  başlayınca biterler. Duraklatma ve *Asistanlara kapat* sonra da sürer.
 - 3.14.0 öncesi bir sürüm cihaz token'larını yok sayar ve bir sonraki kayıtta `config.json`'dan atar
   ([Geri dönme](upgrading.md#geri-dönme)).
 

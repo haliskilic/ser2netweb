@@ -99,7 +99,8 @@ izin verdikleri:
 | `restart_line` | eşlemeyi ya da CAN hattını yeniden başlatır, cihazı değil | Yeniden başlat |
 
 `set_lines` ve `send_break` bir geri sayıma yanıt verecekse *Gönder* hakkı da gerekir. Bir şey
-reddedilince yanıt nedenini söyler: [her ret ne demek](ai-lab.md#bir-çağrı-reddedilince).
+reddedilince yanıt nedenini söyler: [her ret ne demek](ai-lab.md#bir-çağrı-reddedilince). Bağlantı
+koptuktan sonra yinelenen bir çağrı ikinci kez göndermez ([ayrıntılar](ai-lab.md#bir-çağrı-yarıda-kalınca)).
 
 ## Kullanmadan önce
 
@@ -157,6 +158,10 @@ yaptıkları da oradadır ([adları](ai-lab.md#kim-ne-görür-nasıl-araya-girer
 (`server/discover`, sürüm ve yöntem başlıklarda), eski istemciler için de `initialize`'larıyla
 2025-11-25, 2025-06-18 ve 2025-03-26 sürümlerini konuşur. `GET` ve `DELETE` `405` alır. 2024'ün
 HTTP+SSE taşıması yoktur.
+
+2026-07-28 sürümünü konuşan bir istemci bir çağrıyı bağlantısını kapatarak iptal eder, daha eskisi
+`notifications/cancelled` ile. Cihaz token'ıyla `initialize` eskilere bir `Mcp-Session-Id` verir. Bu
+yalnızca aynı token'ı kullanan iki istemciyi ayırt eder; böylece biri diğerinin çağrısını iptal etmez.
 
 ---
 

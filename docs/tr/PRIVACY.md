@@ -217,7 +217,8 @@ başka hiçbiri varsayılan olarak açık değildir.
   olabilir. Cihaz token'ıyla (3.14.0) yalnızca token'daki hatları okur ve onlarda işlem yapabilir;
   böyle bir hatta bir insan çalışırken asistana o kişinin hesap adı söylenir. `all.log` her çağrının
   token'ını, aracını ve hattını; denetim kaydı bir cihaz token'ının ne yaptığını (kaç bayt gönderdiğini,
-  ilk CAN çerçevelerini ve Modbus değerlerini olduğu gibi), kimin onayladığını ya da devraldığını yazar
+  ilk CAN çerçevelerini, Modbus değerlerini ve kayıtlı bir diziye verilen değerleri olduğu gibi), kimin
+  onayladığını ya da devraldığını yazar
   ([Yapay zekâ asistanları](kilavuz/ai-assistants.md), [laboratuvarda](kilavuz/ai-lab.md)).
 - **Telemetri yok.** ser2netweb yukarıdakiler dışında kendiliğinden bağlantı kurmaz: kullanım
   istatistiği yok, çökme raporu yok; güncelleme kontrolü de bu kurulum hakkında hiçbir şey

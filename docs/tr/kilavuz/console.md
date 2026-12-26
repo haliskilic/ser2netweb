@@ -58,8 +58,11 @@ birkaç saniye sonra durur. Komut her istemci gibi yazar: portu tutmaz.
 - **parametreler**: bir gönderme, bekleme ya da doğrulamadaki `{ipaddr}` dizi çalışırken
   sorulur (metin, tam sayı, IPv4 ya da MAC adresi, hex rakamlar ya da bir listeden biri;
   değerin uyması gereken isteğe bağlı bir desen; bir varsayılan). Bir değer kontrol
-  karakteri içeremez (böylece ikinci bir komut ekleyemez) ve düzenli ifadede harfiyen
-  eşleşir. *Önizleme* her adımı değerler yerleştirilmiş olarak, gönderileceği gibi gösterir.
+  karakteri içeremez (böylece ikinci bir satır ekleyemez) ve düzenli ifadede harfiyen
+  eşleşir. Bir metin yine de kendi satırına bir komut ekleyebilir (`1; setenv bootcmd …`):
+  bunun önemli olduğu ya da diziyi bir [yapay zekâ asistanının](ai-lab.md) çalıştırabileceği
+  yerde bir liste, başka bir tür ya da değerin tamamının uyması gereken bir desen kullanın.
+  *Önizleme* her adımı değerler yerleştirilmiş olarak, gönderileceği gibi gösterir.
   `{ipaddr}` metninin kendisi için `{{ipaddr}}` yazın; diğer her süslü parantez, komutlarda
   da, yazıldığı gibi gönderilir (`{"cmd":{"led":1}}`); `{{{ipaddr}}}` süslü parantez içinde
   değerdir. 3.12.0'a kadar her `{{` ve `}}` tek parantez olarak gönderilirdi: o zaman çift
@@ -211,7 +214,7 @@ operatörlere en son ne gönderdiğini söyler. Öncelik insanlarda:
   sizinkilerden önce gider. Terminalin cihaza kendiliğinden verdiği yanıtlar yazmak sayılmaz.
 - **Devral** hiçbir şey göndermeden aynısını yapar.
 - **Asistanlara kapat** hattı hepsine kapatır: 1 saatliğine, 8 saatliğine ya da biri yeniden açana
-  kadar. Yalnızca sonuncusu ser2netweb yeniden başladığında da sürer.
+  kadar; ser2netweb yeniden başlasa da sürer.
 
 Oturum açmadan girişe izin verilen yerde, web sayfalarını öyle açan biri de insan sayılır. REST
 API token'ıyla yapılan bir çağrı sayılmaz: seri hatta o da bir istemcidir ve asistan yalnızca bir

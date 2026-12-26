@@ -33,7 +33,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   they are switched on) and the cluster key stay as they are unless you tick the box to restore them
   too (that also signs everyone else out). The preview lists each device token that would come back or
   change, with its lines and rights, and those that would go (3.14.0). Whether assistants are paused or
-  kept off a line stays as it is now, also with the box ticked. *Only its mappings*
+  kept off a line stays as it is now, also with the box ticked, and a device token that is paused now
+  stays paused. *Only its mappings*
   (and its CAN buses, and its mappings' bootloaders without their secret fields) goes
   through the import preview. A restore is applied like a reload of
   `config.json` (see below): mappings it leaves as they are keep running with their clients, its admin
@@ -177,11 +178,12 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   sequences: `shared`, `mappings` (by mapping id) and `users` (by account), each a list of
   items as the REST API shows them ([Console commands and sequences](console.md)).
 - `config.json`'s keys for [device tokens](ai-lab.md) (3.14.0), each written only when it isn't at its
-  default: `device_tokens` (of each its name, SHA-256, lines, rights, ends and account),
+  default: `device_tokens` (of each its name, SHA-256, lines, rights, ends, account and which REST API
+  token it was made with),
   `device_tokens_enabled` (`false`: none can be made or used), `device_token_idle_days` (30: those of
   an LDAP or SSO account rest after so many days without a sign-in; `0`: never), `assistants_paused`
-  (`true`: all of them are paused) and `assistants_kept_off` (the lines closed to them until somebody
-  lets them on, as `m-<mapping id>` and `c-<CAN bus id>`). `personal_token_idle_days` (`0`: never) is
+  (`true`: all of them are paused) and `assistants_kept_off` (the lines closed to them, for some hours
+  or until somebody lets them on, by `m-<mapping id>` and `c-<CAN bus id>`). `personal_token_idle_days` (`0`: never) is
   the same number of days for the accounts' own access tokens. A line that is deleted leaves the device
   tokens; when it comes back from a backup or the change history, tick it again.
 - `ha-discovery.json` (3.13.0) — what the mappings announced to Home Assistant, by broker and

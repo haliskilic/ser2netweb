@@ -35,7 +35,9 @@ klasörünü verin:
   işaretlenmedikçe olduğu gibi kalır (işaretlenirse diğer herkesin oturumu da kapanır). Önizleme, geri
   gelecek ya da değişecek her cihaz token'ını hatları ve haklarıyla, kalkacak olanları da listeler
   (3.14.0). Asistanların duraklatılmış ya da bir hattın onlara kapalı olması, kutu işaretlense de şimdiki
-  gibi kalır. *Yalnızca eşlemeleri* (ve CAN hatlarını, eşlemelerinin önyükleyicilerini de gizli alanları olmadan) içe aktarma önizlemesinden geçer. Geri yükleme,
+  gibi kalır; şu an duraklatılmış bir cihaz token'ı da duraklatılmış kalır. *Yalnızca eşlemeleri* (ve
+  CAN hatlarını, eşlemelerinin önyükleyicilerini de gizli alanları olmadan) içe aktarma önizlemesinden
+  geçer. Geri yükleme,
   `config.json`'un yeniden yüklenmesi gibi uygulanır (aşağıya bakın): değiştirmediği
   eşlemeler istemcileriyle çalışmayı sürdürür, yönetim arayüzü TLS ayarı hemen kullanılır
   (yüklenemeyen dosyalar geri yüklemeyi reddettirir), yönetim arayüzü adresi bir sonraki
@@ -190,11 +192,12 @@ klasörünü verin:
   API'nin gösterdiği gibi öğelerden oluşan bir liste
   ([Konsol komutları ve diziler](console.md)).
 - `config.json`'daki [cihaz token'ı](ai-lab.md) anahtarları (3.14.0); her biri yalnızca varsayılanından
-  farklıysa yazılır: `device_tokens` (her birinin adı, SHA-256'sı, hatları, hakları, bitişleri ve
-  hesabı), `device_tokens_enabled` (`false`: hiçbiri oluşturulamaz ve kullanılamaz),
+  farklıysa yazılır: `device_tokens` (her birinin adı, SHA-256'sı, hatları, hakları, bitişleri,
+  hesabı ve hangi REST API token'ıyla oluşturulduğu), `device_tokens_enabled` (`false`: hiçbiri oluşturulamaz ve kullanılamaz),
   `device_token_idle_days` (30: LDAP ya da SSO hesabınınkiler, o kadar gün oturum açılmazsa beklemeye
   geçer; `0`: hiçbir zaman), `assistants_paused` (`true`: hepsi duraklatılmış) ve `assistants_kept_off`
-  (biri yeniden açana kadar onlara kapalı hatlar; `m-<eşleme kimliği>`, `c-<CAN hattı kimliği>`).
+  (birkaç saatliğine ya da biri yeniden açana kadar onlara kapalı hatlar; `m-<eşleme kimliği>`,
+  `c-<CAN hattı kimliği>`).
   `personal_token_idle_days` (`0`: hiçbir zaman) hesapların kendi erişim token'ları için aynı gün
   sayısıdır. Silinen bir hat cihaz token'larından çıkar; bir yedekten ya da değişiklik geçmişinden geri
   gelince onu yeniden işaretleyin.
